@@ -2427,9 +2427,15 @@ suite('bank statement import (#326)', () => {
         }
         expect(await listedCount(testOrgId, cRev)).toBe(2);
 
-        const otherOrgId = String((await admin((c) => c.query<{ org_id: string }>(`SELECT org_id FROM ludy_kernel.tenant WHERE slug = $1`, [otherSlug]))).rows[0]?.org_id);
-        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(outsider), orgId: otherOrgId })).toEqual({ removed: 0 });
-        expect(await worker.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: SYSTEM, orgId: otherOrgId })).toEqual({ removed: 0 });
+        const otherCreated = await rpc('org/create', await tokenFor(outsider), { name: 'Công ty Khác Prune #2086', idempotencyKey: randomUUID() }, null);
+        expect(otherCreated.status).toBe(200);
+        const otherOrgId = String(otherCreated.body?.orgId);
+        try {
+          expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(outsider), orgId: otherOrgId })).toEqual({ removed: 0 });
+          expect(await worker.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: SYSTEM, orgId: otherOrgId })).toEqual({ removed: 0 });
+        } finally {
+          await closeTestOrg(otherOrgId);
+        }
         expect(await listedCount(testOrgId, cRev)).toBe(2);
 
         expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(owner), orgId: testOrgId })).toEqual({ removed: 2 });
