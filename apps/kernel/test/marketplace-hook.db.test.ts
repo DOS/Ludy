@@ -749,4 +749,67 @@ suite('Marketplace push hook (#4316)', () => {
       await clear();
     });
   });
+
+  // #5290 (slice a): the claim picks its batch in a materialized CTE, so it takes at most the limit, the oldest first, whatever the plan.
+  it('claims at most the limit of waiting pushes, the oldest first, takes one for a null, zero or negative limit, never more than a thousand, and two claims at once never take the same push', async () => {
+    // Its own channel, marketplace connection and hook (an active hook of an active org with Finance on), so every push of this test is handed out by the claim and none can be another test's; the table is emptied first
+    // because a claim takes the oldest of all hooks.
+    const channel = randomUUID();
+    const connection = randomUUID();
+    await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'marketplace_lazada', $3, 'Lazada giới hạn', $4)", [orgId, channel, `acct-${randomUUID().slice(0, 8)}`, owner.userId]);
+    await rows("INSERT INTO ludy_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform) VALUES ($1, $2, $3, 'marketplace_lazada', 'lazada')", [orgId, connection, channel]);
+    const own = (await rows<{ id: string }>('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id', [orgId, connection, sha(randomBytes(16).toString('base64url'))]))[0]?.id ?? '';
+    expect(own).not.toBe('');
+    try {
+      const clear = () => rows('DELETE FROM ludy_finance.marketplace_hook_notice');
+      // The waiting pushes of this hook alone, the oldest first.
+      const left = async () => (await rows<{ dedupe_key: string }>('SELECT dedupe_key FROM ludy_finance.marketplace_hook_notice WHERE hook_id = $1 ORDER BY received_at, id', [own])).map((r) => r.dedupe_key);
+      const claimOf = (limit: number | null) => asWorker<{ hook_id: string; dedupe_key: string }>('SELECT * FROM ludy_finance.marketplace_hook_claim($1::int)', [limit]);
+      const keyOf = (i: number) => sha(`limit-${i}`);
+      const keys = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => keyOf(from + i));
+      const dedupeKeys = (claimed: Array<{ dedupe_key: string }>) => claimed.map((c) => c.dedupe_key).sort();
+      // Eight pushes of this hook, a second apart (all far inside the ten minutes after which a claim sweeps them), limit-1 the oldest.
+      const fill = async () => {
+        for (let i = 1; i <= 8; i++) {
+          await rows("INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body, received_at) VALUES ($1, $2, $3, $4, $5, now() - ($6::int * interval '1 second'))", [orgId, own, keyOf(i), HEADER, BODY, 9 - i]);
+        }
+      };
+      await clear();
+      await fill();
+      const first = await claimOf(3);
+      expect(first.every((c) => c.hook_id === own)).toBe(true);
+      expect(dedupeKeys(first)).toEqual(keys(1, 3).sort());
+      expect(await left()).toEqual(keys(4, 8));
+      // A null, a zero and a negative limit each take exactly one, the oldest left.
+      for (const [limit, taken] of [[null, 4], [0, 5], [-3, 6]] as const) {
+        expect(dedupeKeys(await claimOf(limit)), String(limit)).toEqual([keyOf(taken)]);
+        expect(await left(), String(limit)).toEqual(keys(taken + 1, 8));
+      }
+      // Never more than a thousand, however large the limit.
+      await clear();
+      await rows(
+        "INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body, received_at) SELECT $1::uuid, $2::uuid, encode(sha256(convert_to('cap-' || i, 'UTF8')), 'hex'), $3::text, $4::bytea, now() FROM generate_series(1, 1001) i",
+        [orgId, own, HEADER, BODY],
+      );
+      expect(await claimOf(5000)).toHaveLength(1000);
+      expect(await left()).toHaveLength(1);
+      // Two claims at once share the eight pushes: each takes some, neither more than five, and no push is handed out twice.
+      await clear();
+      await fill();
+      const [a, b] = await Promise.all([claimOf(5), claimOf(5)]);
+      expect(a.length).toBeGreaterThan(0);
+      expect(b.length).toBeGreaterThan(0);
+      expect(a.length).toBeLessThanOrEqual(5);
+      expect(b.length).toBeLessThanOrEqual(5);
+      const got = [...a, ...b].map((c) => c.dedupe_key);
+      expect(got).toHaveLength(8);
+      expect(new Set(got).size).toBe(8);
+      expect(await left()).toEqual([]);
+    } finally {
+      await rows('DELETE FROM ludy_finance.marketplace_hook_notice WHERE hook_id = $1', [own]);
+      await rows('DELETE FROM ludy_finance.marketplace_hook WHERE org_id = $1 AND id = $2', [orgId, own]);
+      await rows('DELETE FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, connection]);
+      await rows('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, channel]);
+    }
+  });
 });
