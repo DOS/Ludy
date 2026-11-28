@@ -749,4 +749,35 @@ suite('Marketplace push hook (#4316)', () => {
       await clear();
     });
   });
+
+  // #5290 (slice a): the claim picks its batch in a materialized CTE, so it takes at most the limit, the oldest first, whatever the plan.
+  it('claims at most the limit of waiting pushes, the oldest first, takes one for a null, zero or negative limit, and two claims at once never take the same push', async () => {
+    const clear = () => rows('DELETE FROM ludy_finance.marketplace_hook_notice WHERE hook_id = $1', [hookId]);
+    // Eight pushes of this hook, a second apart (all far inside the ten minutes after which a claim sweeps them), the first the oldest.
+    const fill = async () => {
+      for (let i = 1; i <= 8; i++) {
+        await rows("INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body, received_at) VALUES ($1, $2, $3, $4, $5, now() - ($6::int * interval '1 second'))", [orgId, hookId, sha(`limit-${i}`), HEADER, BODY, 9 - i]);
+      }
+    };
+    const left = async () => (await waiting()).map((w) => w.dedupe_key);
+    const keys = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => sha(`limit-${from + i}`));
+    await clear();
+    await fill();
+    expect((await asWorker('SELECT * FROM ludy_finance.marketplace_hook_claim($1::int)', [3])).length).toBeLessThanOrEqual(3);
+    expect(await left()).toEqual(keys(4, 8));
+    // A null, a zero and a negative limit each take one.
+    for (const [limit, remaining] of [[null, keys(5, 8)], [0, keys(6, 8)], [-3, keys(7, 8)]] as const) {
+      expect((await asWorker('SELECT * FROM ludy_finance.marketplace_hook_claim($1::int)', [limit])).length, String(limit)).toBeLessThanOrEqual(1);
+      expect(await left(), String(limit)).toEqual(remaining);
+    }
+    await clear();
+    await fill();
+    const [a, b] = await Promise.all([asWorker('SELECT * FROM ludy_finance.marketplace_hook_claim(5)'), asWorker('SELECT * FROM ludy_finance.marketplace_hook_claim(5)')]);
+    expect(a.length).toBeLessThanOrEqual(5);
+    expect(b.length).toBeLessThanOrEqual(5);
+    // Each push left the queue once, so the two claims shared the eight between them.
+    expect(await left()).toEqual([]);
+    const got = [...a, ...b].map((r) => String((r as { dedupe_key: string }).dedupe_key));
+    expect(new Set(got).size).toBe(got.length);
+  });
 });

@@ -1380,6 +1380,45 @@ suite('bank statement import (#326)', () => {
     }
   });
 
+  // #5290 (slice a): the claim picks its batch in a materialized CTE, so it takes at most the limit, the oldest first, whatever the plan.
+  it('claims at most the limit of waiting accounts, the oldest first, takes one for a null, zero or negative limit and never more than a thousand, and two claims at once never take the same notice', async () => {
+    const clear = () => admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_notice_pending'));
+    const fill = (n: number) => admin((c) => c.query(`INSERT INTO ludy_finance.bank_feed_notice_pending (provider, external_account_id) SELECT 'bank_sandbox', 'limit-' || lpad(i::text, 5, '0') FROM generate_series(1, $1::int) i`, [n]));
+    const left = () => admin(async (c) => (await c.query<{ external_account_id: string }>('SELECT external_account_id FROM ludy_finance.bank_feed_notice_pending ORDER BY seq')).rows.map((r) => r.external_account_id));
+    // Each notice names no listed account, so each claimed one answers one all-null row.
+    const claimOf = async (limit: number | null) => {
+      const url = new URL(adminUrl);
+      url.username = 'ludy_worker';
+      url.password = 'test-worker-pw';
+      const c = new pg.Client({ connectionString: url.toString() });
+      await c.connect();
+      try {
+        return (await c.query('SELECT * FROM ludy_finance.bank_feed_notice_claim($1::int)', [limit])).rows.length;
+      } finally {
+        await c.end();
+      }
+    };
+    await clear();
+    await fill(8);
+    expect(await claimOf(3)).toBe(3);
+    expect(await left()).toEqual(['limit-00004', 'limit-00005', 'limit-00006', 'limit-00007', 'limit-00008']);
+    for (const limit of [null, 0, -4]) expect(await claimOf(limit), String(limit)).toBe(1);
+    expect(await left()).toEqual(['limit-00007', 'limit-00008']);
+    expect(await claimOf(100)).toBe(2);
+    expect(await claimOf(100)).toBe(0);
+    await clear();
+    await fill(1001);
+    expect(await claimOf(5000)).toBe(1000);
+    expect(await left()).toEqual(['limit-01001']);
+    await clear();
+    await fill(8);
+    const [a, b] = await Promise.all([claimOf(5), claimOf(5)]);
+    expect(a).toBeLessThanOrEqual(5);
+    expect(b).toBeLessThanOrEqual(5);
+    expect(a + b).toBe(8);
+    expect(await left()).toEqual([]);
+  });
+
   // #2079: a mapping that row security hides from the caller (here a test policy; in the books, another entity's rows)
   // answers like a visible one in another entity, not a generic conflict.
   it('answers BANK_FEED_ACCOUNT_MAPPED for an account whose mapping the caller cannot see', async () => {

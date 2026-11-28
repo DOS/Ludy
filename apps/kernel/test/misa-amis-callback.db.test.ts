@@ -776,5 +776,37 @@ suite('MISA AMIS callback (#3903)', () => {
       expect(rowA?.org_refid).not.toBe(rowB?.org_refid);
       expect(rowA?.org_refid).not.toBe(injectedId);
     });
+
+    // #5290 (slice a): the claim picks its batch in a materialized CTE, so it takes at most the limit, the oldest first, whatever the plan.
+    it('claim takes at most the limit of waiting results, the oldest first, one for a null, zero or negative limit, never more than a thousand, and two claims at once take different rows', async () => {
+      await clearPending();
+      const fill = (n: number) =>
+        rows("INSERT INTO ludy_finance.misa_amis_callback_pending (org_refid, voucher_type, org_company_code, success) SELECT gen_random_uuid(), 1, 'ludy-fill', true FROM generate_series(1, $1::int)", [n]);
+      const seqs = async () => (await pending()).map((r) => String(r.seq));
+      const taken = async () => (await pending()).filter((r) => r.claimed_at !== null).map((r) => String(r.seq));
+      await fill(8);
+      const all = await seqs();
+      expect((await claim(3)).map((r) => String(r.seq))).toEqual(all.slice(0, 3));
+      expect(await taken()).toEqual(all.slice(0, 3));
+      expect((await claim(2)).map((r) => String(r.seq))).toEqual(all.slice(3, 5));
+      // A null, a zero and a negative limit each take one.
+      expect((await claim(null as unknown as number)).map((r) => String(r.seq))).toEqual(all.slice(5, 6));
+      expect((await claim(0)).map((r) => String(r.seq))).toEqual(all.slice(6, 7));
+      expect((await claim(-4)).map((r) => String(r.seq))).toEqual(all.slice(7, 8));
+      expect(await claim(5)).toEqual([]);
+      await clearPending();
+      await fill(1001);
+      expect(await claim(5000)).toHaveLength(1000);
+      expect(await taken()).toHaveLength(1000);
+      await clearPending();
+      await fill(8);
+      const [a, b] = await Promise.all([claim(5), claim(5)]);
+      const got = [...a, ...b].map((r) => String(r.seq));
+      expect(a.length).toBeLessThanOrEqual(5);
+      expect(b.length).toBeLessThanOrEqual(5);
+      expect(got).toHaveLength(8);
+      expect(new Set(got).size).toBe(8);
+      await clearPending();
+    });
   });
 });
