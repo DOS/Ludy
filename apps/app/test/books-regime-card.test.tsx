@@ -139,6 +139,24 @@ describe('BooksRegimeCard', () => {
     expect(locked).toContain('Entries already fall under it');
     expect(locked).not.toContain('No entry falls under it yet');
     expect(locked).not.toContain(prefix(b.takeBack));
+    // A pending posting proposal dated from the choice on also holds taking it back, so the button is not offered and the proposals are named.
+    const held = render(
+      [
+        entity({
+          nextSwitchDate: null,
+          scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+          blockers: [
+            { code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' },
+            { code: 'PENDING_PROPOSALS', proposalIds: [idA], nextSwitchDate: null, effectiveFrom: '2027-01-01' },
+          ],
+        }),
+      ],
+      'owner',
+    );
+    expect(held).toContain('taking the choice back waits');
+    expect(held).toContain('1 posting proposal is not finished');
+    expect(held).toContain('Open proposal 1');
+    expect(held).not.toContain(prefix(b.takeBack));
   });
 
   it('says why a switch is not offered, one sentence per blocker, with a link to each waiting proposal', () => {

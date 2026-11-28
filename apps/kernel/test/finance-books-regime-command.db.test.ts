@@ -294,12 +294,76 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
     expect(await vouchersOf('cash_voucher', entity)).toBe(0);
   });
 
-  it('refuses to take a choice back while a posting proposal is dated from it on', async () => {
+  it('refuses to take a choice back while a posting proposal is dated from it on, reports PENDING_PROPOSALS in regime_state within RLS scope, and allows take-back once cleared', async () => {
     const entity = await newEntity('Hủy khi còn phiếu chờ');
     await setRegime(entity, '2041-01-01');
     const waiting = await askVoucher(entity, '2041-05-01');
+    expect(await stateOf(entity)).toMatchObject({
+      scheduled: { effectiveFrom: '2041-01-01', cancellable: true },
+      nextSwitchDate: null,
+      blockers: [
+        { code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' },
+        { code: 'PENDING_PROPOSALS', proposalIds: [waiting], nextSwitchDate: null, effectiveFrom: '2041-01-01' },
+      ],
+    });
     expect(await refusal(cancel(entity, '2041-01-01'))).toMatchObject({ code: 'BOOKS_PENDING_PROPOSALS', status: 409, details: { proposalIds: [waiting] } });
     expect(await rowsOf(entity)).toHaveLength(1);
+
+    // Rejecting the waiting proposal clears the blocker and lets take-back succeed.
+    await rt.execute('kernel.proposal.reject', { id: waiting, reason: 'Từ chối để hủy lựa chọn' }, { actor: asUser(who.owner), orgId });
+    expect((await stateOf(entity))?.blockers).toEqual([{ code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' }]);
+    await cancel(entity, '2041-01-01');
+    expect(await rowsOf(entity)).toEqual([]);
+
+    // Undated pending proposals also block a scheduled choice; proposals dated before the choice do not.
+    const undatedEntity = await newEntity('Hủy khi có phiếu không ngày');
+    await setRegime(undatedEntity, '2041-01-01');
+    const undatedId = await admin(
+      async (a) =>
+        (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, legal_entity_id, eligible_approvers, authors) VALUES ($1, 'finance.cash_voucher', 'finance.voucher.record', 'Phiếu không ngày', '{}'::jsonb, $2, ARRAY[$3::uuid], '[]') RETURNING id`,
+            [orgId, undatedEntity, who.owner],
+          )
+        ).rows[0]?.id as string,
+    );
+    expect((await stateOf(undatedEntity))?.blockers).toContainEqual({
+      code: 'PENDING_PROPOSALS',
+      proposalIds: [undatedId],
+      nextSwitchDate: null,
+      effectiveFrom: '2041-01-01',
+    });
+
+    const earlierEntity = await newEntity('Hủy khi có phiếu ngày trước');
+    await setRegime(earlierEntity, '2041-01-01');
+    await askVoucher(earlierEntity, '2040-12-31');
+    expect((await stateOf(earlierEntity))?.blockers).toEqual([{ code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' }]);
+    await cancel(earlierEntity, '2041-01-01');
+    expect(await rowsOf(earlierEntity)).toEqual([]);
+
+    // Caller RLS scope: an entity-scoped member sees only their entity and its pending proposals in regime_state.
+    const otherEntity = await newEntity('Pháp nhân ngoài phạm vi');
+    await setRegime(otherEntity, '2041-01-01');
+    const otherWaiting = await askVoucher(otherEntity, '2041-06-01');
+    const scopedUser = await upsertIdentity(db, { issuer: 'test', subject: 'scoped-books-regime', email: 'scoped@books-switch.test', name: null });
+    await admin(async (a) => {
+      await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, scopedUser]);
+      await a.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+        orgId,
+        scopedUser,
+        undatedEntity,
+        who.owner,
+      ]);
+    });
+    const scopedState = await rt.query<BooksRegimeState>('finance.books.regime_state', {}, { actor: asUser(scopedUser), orgId });
+    expect(scopedState.entities.map((e) => e.legalEntityId)).toEqual([undatedEntity]);
+    expect(scopedState.entities[0]?.blockers).toContainEqual({
+      code: 'PENDING_PROPOSALS',
+      proposalIds: [undatedId],
+      nextSwitchDate: null,
+      effectiveFrom: '2041-01-01',
+    });
+    expect(JSON.stringify(scopedState)).not.toContain(otherWaiting);
   });
 
   it('keeps the books an asset was registered under, so a switch added later holds its depreciation back', async () => {

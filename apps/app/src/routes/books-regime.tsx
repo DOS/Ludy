@@ -126,6 +126,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const offered = entity.nextSwitchDate;
   const scheduled = entity.scheduled;
   const waiting = waitingProposalIds(entity.blockers);
+  const hasPendingProposals = entity.blockers.some((b) => b.code === 'PENDING_PROPOSALS');
   const stepUpSet = isStepUpRequired(set.error);
   const stepUpCancel = isStepUpRequired(cancel.error);
 
@@ -133,7 +134,11 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
     <section aria-label={entity.name} className="pt-4 first:pt-0" data-testid="books-regime-entity" data-regime={entity.regime}>
       {named && <h3 className="text-sm font-semibold text-foreground">{entity.name}</h3>}
       <p className="text-sm text-foreground">{entity.regime === 'tt99' ? t('current99', { date: f.date(entity.since) }) : t('current133')}</p>
-      {scheduled && <p className="mt-1 text-sm text-muted-foreground">{t(scheduled.cancellable ? 'scheduledOpen' : 'scheduledLocked', { date: f.date(scheduled.effectiveFrom) })}</p>}
+      {scheduled && (
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t(scheduled.cancellable ? (hasPendingProposals ? 'scheduledPending' : 'scheduledOpen') : 'scheduledLocked', { date: f.date(scheduled.effectiveFrom) })}
+        </p>
+      )}
       {offered && !scheduled && <p className="mt-1 text-sm text-muted-foreground">{t('offered', { date: f.date(offered) })}</p>}
       {entity.blockers.length > 0 && (
         <div className="mt-3">

@@ -25,11 +25,14 @@ describe('booksRegimeActions', () => {
     expect(booksRegimeActions('owner', later).canChoose).toBe(true);
   });
 
-  it('offers taking a choice back to an owner or an admin, while no entry falls under it', () => {
+  it('offers taking a choice back to an owner or an admin, while no entry falls under it and no posting proposal holds it', () => {
     expect(booksRegimeActions('owner', waiting)).toEqual({ canChoose: false, canTakeBack: true });
     expect(booksRegimeActions('admin', waiting)).toEqual({ canChoose: false, canTakeBack: true });
     for (const role of ['member', 'viewer', null, undefined]) expect(booksRegimeActions(role, waiting).canTakeBack, String(role)).toBe(false);
     expect(booksRegimeActions('owner', { ...waiting, scheduled: { effectiveFrom: '2027-01-01', cancellable: false } }).canTakeBack).toBe(false);
+    const heldScheduled = { ...waiting, blockers: [{ code: 'PENDING_PROPOSALS', proposalIds: ['00000000-0000-7000-8000-00000000000a'], nextSwitchDate: null }] satisfies BooksBlocker[] };
+    expect(booksRegimeActions('owner', heldScheduled)).toEqual({ canChoose: false, canTakeBack: false });
+    expect(booksRegimeActions('admin', heldScheduled)).toEqual({ canChoose: false, canTakeBack: false });
     expect(booksRegimeActions('owner', offered).canTakeBack).toBe(false);
   });
 });
