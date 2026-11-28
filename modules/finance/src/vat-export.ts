@@ -6,7 +6,7 @@
 import ExcelJS from 'exceljs';
 import { money } from '@ludy/l10n-vn';
 import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
-import { addSideTotals, type VatRate } from './domain/vat-return.ts';
+import { addSideTotals, type SideTotals, type VatRate } from './domain/vat-return.ts';
 import type { VatInvoiceView, VatReport, VatSide, VatWarning } from './vat.ts';
 
 export const VAT_RATE_LABELS: Readonly<Record<VatRate, string>> = {
@@ -78,6 +78,13 @@ function invoiceSheet(workbook: ExcelJS.Workbook, name: string, side: VatSide, p
   total.font = { bold: true };
 }
 
+// The sales at a rate Ludy cannot place, when there are any: a non-zero taxable value or a non-zero VAT (a sale with VAT and no taxed line has the VAT on this rate and no taxable value, #5238).
+function unplacedRate(totals: Pick<SideTotals, 'byRate'>): { taxable: string; vat: string } | null {
+  const other = totals.byRate.find((r) => r.rate === 'other');
+  if (!other || (money(other.taxable).isZero() && money(other.vat).isZero())) return null;
+  return { taxable: other.taxable, vat: other.vat };
+}
+
 function rateTotalsTable(summary: ExcelJS.Worksheet, title: string, side: Pick<VatSide, 'available' | 'totals'>, brand: string): void {
   summary.addRow([]);
   const head = summary.addRow([]);
@@ -129,12 +136,14 @@ export async function buildVatWorkbook(report: VatReport, orgName: string, brand
   }
   const note = summary.addRow([]);
   setText(note.getCell('label'), 'Chỉ tiêu [25] (thuế GTGT được khấu trừ) do kế toán xác định; hàng hóa 8% kê khai thêm phụ lục giảm thuế GTGT.');
-  // Sales at a rate Ludy cannot place are in the totals but in no indicator (issue #358).
-  const otherSales = report.output.totals.byRate.find((r) => r.rate === 'other')?.taxable ?? '0';
-  if (!money(otherSales).isZero()) {
+  // Sales at a rate Ludy cannot place are in the totals but in no indicator (issue #358). A sale with VAT and no taxed line puts its VAT on this rate with a taxable value of 0 (#5238),
+  // so the note stands when either figure is not zero.
+  const otherSales = unplacedRate(report.output.totals);
+  if (otherSales) {
     const row = summary.addRow([]);
     setText(row.getCell('label'), 'Doanh thu bán ra chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai');
-    setMoney(row.getCell('taxable'), otherSales);
+    setMoney(row.getCell('taxable'), otherSales.taxable);
+    setMoney(row.getCell('vat'), otherSales.vat);
   }
 
   rateTotalsTable(summary, 'Hóa đơn bán ra theo thuế suất', report.output, brand);
@@ -153,11 +162,12 @@ export async function buildVatWorkbook(report: VatReport, orgName: string, brand
       suppNote.getCell('label'),
       'Các hóa đơn cần kê khai bổ sung nằm ngoài bảng kê bán ra và chỉ tiêu [26] đến [35] ở trên (kỳ đã khóa sổ hoặc đã nộp tờ khai); số tổng sau bổ sung dùng để đối chiếu khi lập tờ khai bổ sung.',
     );
-    const otherSupplementary = report.supplementary.totals.byRate.find((r) => r.rate === 'other')?.taxable ?? '0';
-    if (!money(otherSupplementary).isZero()) {
+    const otherSupplementary = unplacedRate(report.supplementary.totals);
+    if (otherSupplementary) {
       const row = summary.addRow([]);
       setText(row.getCell('label'), 'Doanh thu bán ra cần kê khai bổ sung chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai bổ sung');
-      setMoney(row.getCell('taxable'), otherSupplementary);
+      setMoney(row.getCell('taxable'), otherSupplementary.taxable);
+      setMoney(row.getCell('vat'), otherSupplementary.vat);
     }
   }
 
