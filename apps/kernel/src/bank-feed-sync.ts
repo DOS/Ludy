@@ -15,7 +15,7 @@ import { TingeeError, type BankFeedProvider } from '@ludy/bank-feed';
 import { BANK_FEED_MAX_ACCOUNTS, BANK_FEED_MAX_LINES, type BankFeedPullOutcome } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, moduleOffOf, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 
 const SYSTEM = { type: 'system' as const, component: 'finance.bank_feed' };
 
@@ -68,6 +68,23 @@ export async function bankFeedsDue(workerDb: Db, after: { orgId: string; connect
   return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id, provider: r.provider }));
 }
 
+export async function pruneBankFeedListings(
+  deps: Pick<BankFeedSyncDeps, 'runtime'>,
+  target: BankFeedSyncJob,
+): Promise<{ removed: number; skipped: boolean }> {
+  try {
+    const result = await deps.runtime.execute<{ removed: number }>(
+      'finance.bank_feed.prune_listed',
+      { connectionId: target.connectionId },
+      { actor: SYSTEM, orgId: target.orgId },
+    );
+    return { removed: result.removed, skipped: false };
+  } catch (error) {
+    if (moduleOffOf(error) !== null) return { removed: 0, skipped: true };
+    throw error;
+  }
+}
+
 export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJob): Promise<{ accounts: number; pages: number; stored: number }> {
   const options = { actor: SYSTEM, orgId: job.orgId };
   // The connection's version, so marking it expired leaves alone one connected again meanwhile.
@@ -81,6 +98,7 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
       if (error.code === 'CHANNEL_OWNER_LEFT') {
         await deps.runtime.execute('kernel.channel.mark_expired', { connectionId: job.connectionId, reason: 'owner_left', ifVersion: seen.updatedAt }, options);
       }
+      await pruneBankFeedListings(deps, job);
       return { accounts: 0, pages: 0, stored: 0 };
     }
     throw error;

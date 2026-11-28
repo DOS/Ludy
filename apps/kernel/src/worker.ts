@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { MINUTES_PUBLISHED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type UsageLimits } from '@ludy/kernel';
 import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InvoiceReader } from '@ludy/agent';
@@ -133,7 +133,7 @@ import type { SessionRevoker, SignOutTarget } from './sessions.ts';
 import { withJobLogContext } from './log.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { opsAlert } from './ops-alert.ts';
-import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, runBankFeedSync, type BankFeedSyncJob } from './bank-feed-sync.ts';
+import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, pruneBankFeedListings, runBankFeedSync, type BankFeedSyncJob } from './bank-feed-sync.ts';
 import { runEInvoiceIssue, type EInvoiceIssueJob } from './einvoice-issue-job.ts';
 import { marketplaceJobKind, runMarketplaceAuthorize, runMarketplacePoll, runMarketplaceTest, zMarketplaceJob, type MarketplacePollJob } from './marketplace-poll-job.ts';
 import { runMarketplaceColumns, type MarketplaceColumnsJob } from './marketplace-columns-job.ts';
@@ -2550,8 +2550,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   }
 
   // In-app notifications of the kernel and finance (#671): the module's dispatch reads the event from the outbox.
-  await boss.work<AgentDispatchJob & { type: string }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
+  await boss.work<AgentDispatchJob & { type: string; bankFeedConnectionId?: string }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
+    if (typeof job.data.bankFeedConnectionId === 'string') {
+      if (!deps.runtime.installed('finance')) return;
+      await pruneBankFeedListings({ runtime: deps.runtime }, { orgId: job.data.orgId, connectionId: job.data.bankFeedConnectionId });
+      return;
+    }
     // The wake-up of an AI app for the minutes of an org-visible meeting (#3803): stored and handed to the wake queue here, by the worker (a module cannot build the signed body).
     // Without a credential key QUEUES.mcpWake is not worked, so skip storing deliveries or enqueuing unworked wake jobs (#4354).
     if (job.data.type === MINUTES_PUBLISHED_EVENT) {
@@ -3720,6 +3725,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryDelay: 30,
                   retryBackoff: true,
                 });
+              }
+              // Disconnecting or expiring a bank feed connection removes its last-listed accounts (#2086) in the background;
+              // calls while Finance is switched off for the org skip cleanly via moduleOffOf.
+              if (
+                finance &&
+                (row.type === 'kernel.channel.disconnected' || row.type === 'kernel.channel.expired') &&
+                typeof row.payload.provider === 'string' &&
+                isBankFeedProviderId(row.payload.provider) &&
+                typeof row.payload.connection_id === 'string'
+              ) {
+                const connectionId = row.payload.connection_id;
+                await boss.send(
+                  QUEUES.notify,
+                  { orgId: row.org_id, eventId: row.event_id, type: row.type, bankFeedConnectionId: connectionId } satisfies AgentDispatchJob & {
+                    type: string;
+                    bankFeedConnectionId?: string;
+                  },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.notify, `bank-feed-prune:${row.event_id}`),
+                    retryLimit: NOTIFY_RETRY_LIMIT,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
               }
               // A sales e-invoice approved for issue (ADR-0044, #2502): its job begins the call, sends or asks, and records the answer. Ids only in the job.
               if (finance && deps.channels?.einvoiceProviders && Object.keys(deps.channels.einvoiceProviders).length > 0 && row.type === 'finance.einvoice_issue_requested') {
