@@ -147,9 +147,9 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
         await report({ kind: 'too_many_lines' }, here);
         throw new Error('bank feed: the page carries more lines than one pull may store');
       }
-      let result: { counts?: { new: number; ambiguous: number } };
+      let result: { counts?: { new: number; ambiguous: number; conflict: number } };
       try {
-        result = await deps.runtime.execute<{ counts?: { new: number; ambiguous: number } }>(
+        result = await deps.runtime.execute<{ counts?: { new: number; ambiguous: number; conflict: number } }>(
           'finance.bank_feed.record_pull',
           { feedAccountId: account.feedAccountId, fromCursor: cursor, lines: pulled.transactions, cursor: pulled.cursor },
           options,
@@ -161,7 +161,8 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
         throw error;
       }
       pages++;
-      stored += (result.counts?.new ?? 0) + (result.counts?.ambiguous ?? 0);
+      // Every line the page stored: a conflict (a reference that came again with other figures, #2191) is stored, flagged, like an ambiguous one, so it counts too (#5314).
+      stored += (result.counts?.new ?? 0) + (result.counts?.ambiguous ?? 0) + (result.counts?.conflict ?? 0);
       cursor = pulled.cursor;
       if (!pulled.more) break;
     }

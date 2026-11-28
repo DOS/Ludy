@@ -638,6 +638,10 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
       'd.corrected_number',
     ])
     .where(sql<boolean>`(SELECT pg_catalog.count(*) FROM purchase_docs) <= ${VAT_PERIOD_LIMIT}`)
+    // The sale date is never after the invoice date (einvoice_draft_sale_date_check), so a document dated before the period cannot have a sale date inside it: this lower bound on the column
+    // itself drops nothing the period test below keeps, and lets purchase_document_direction_date_idx prune an entity's older history (the test of the period date, written on the left join,
+    // cannot use an index) (#5314). There is no such upper bound: an invoice may be dated after the period it sells in (a late sale).
+    .where('d.invoice_date', '>=', period.from)
     .where(salePeriodDate, '>=', period.from)
     .where(salePeriodDate, '<=', period.to)
     .where('v.voided', 'is', null)
