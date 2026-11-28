@@ -3,7 +3,7 @@
 // the header and the lines under it. The column detection itself is covered through the browser import in
 // apps/app/test/bank-statement.test.ts.
 import { describe, expect, it } from 'vitest';
-import { findAccountNumber, findColumns, parseCsv, statementLines, type StatementCell, type StatementGrid } from '../src/index.ts';
+import { BANK_STATEMENT_SKIPPED_LIMIT, findAccountNumber, findColumns, parseCsv, readStatementSheet, statementLines, type StatementCell, type StatementGrid } from '../src/index.ts';
 
 const grid = (rows: Record<number, Array<string | number | null>>): StatementGrid =>
   new Map(
@@ -121,6 +121,58 @@ describe('statementLines', () => {
     });
     const mapping = findColumns(withTotals) as NonNullable<ReturnType<typeof findColumns>>;
     expect(statementLines(withTotals, mapping, 100)?.map((l) => l.rowNo)).toEqual([2, 5]);
+    expect(readStatementSheet(withTotals, mapping, 100)).toMatchObject({ skipped: [], skippedCount: 0 });
+  });
+
+  it('reports skipped dateless rows that hold an amount while ignoring totals/balance rows and zero/empty rows (#2188)', () => {
+    const table = grid({
+      1: ['STT', 'Ngày giao dịch', 'Diễn giải', 'Ghi nợ', 'Ghi có', 'Số dư'],
+      2: [1, '01/09/2026', 'Thu tiền hàng', null, '2.000.000', '12.000.000'],
+      // Continuation memo row with no amount, balance-only opening line, and zero-amount row are ignored.
+      3: [null, null, 'Ghi chú bổ sung', null, null, null],
+      4: [null, null, 'Số dư đầu kỳ', 0, 0, '10.000.000'],
+      // Dateless transactions: including memos containing "công ty", "công tác", or "Tổng tiền hàng".
+      5: [2, null, 'Thanh toán công ty ABC', '500.000', null, null],
+      6: [3, '-', 'Thu tiếp trong ngày', 0, 1500000, null],
+      7: [4, '', 'Tổng tiền hàng hóa đơn 01', null, '1.250.000,50', null],
+      8: [5, '', 'Chi phí công tác', 2.5e5, null, null],
+      // Totals rows in date column, description column, or unmapped STT column must never trigger a warning.
+      9: [null, 'Tổng cộng', null, '750.000', '4.750.000,50', null],
+      10: [null, null, 'Tổng cộng phát sinh', '750.000', '4.750.000,50', null],
+      11: ['Tổng cộng', null, null, '750.000', '4.750.000,50', null],
+      12: [null, null, 'Total (VND)', '750.000', '4.750.000,50', null],
+      13: [null, null, 'Tổng số tiền phát sinh trong kỳ', '750.000', '4.750.000,50', null],
+      14: [null, null, 'Số dư cuối kỳ ngày 30/09/2026', null, '11.489.000', null],
+    });
+    const mapping = findColumns(table) as NonNullable<ReturnType<typeof findColumns>>;
+    const sheet = readStatementSheet(table, mapping, 100);
+    expect(sheet?.lines.map((l) => l.rowNo)).toEqual([2]);
+    expect(sheet?.skipped).toEqual([
+      { rowNo: 5, amount: '-500000' },
+      { rowNo: 6, amount: '1500000' },
+      { rowNo: 7, amount: '1250000.5' },
+      { rowNo: 8, amount: '-250000' },
+    ]);
+    expect(sheet?.skippedCount).toBe(4);
+  });
+
+  it('bounds skipped samples while keeping total skippedCount and handles signed or extreme amounts (#2188)', () => {
+    const entries: Record<number, Array<string | number | null>> = {
+      1: ['Ngày', 'Nội dung', 'Số tiền'],
+      2: ['01/09/2026', 'Dòng hợp lệ', '100000'],
+    };
+    for (let i = 0; i < BANK_STATEMENT_SKIPPED_LIMIT + 5; i += 1) {
+      entries[i + 3] = ['', `Giao dịch thiếu ngày ${i + 1}`, i === 0 ? '-50000' : i === 1 ? 1.5e16 : '10000'];
+    }
+    const signed = grid(entries);
+    const mapping = findColumns(signed) as NonNullable<ReturnType<typeof findColumns>>;
+    const sheet = readStatementSheet(signed, mapping, 100);
+    expect(sheet?.lines.map((l) => l.rowNo)).toEqual([2]);
+    expect(sheet?.skipped).toHaveLength(BANK_STATEMENT_SKIPPED_LIMIT);
+    expect(sheet?.skippedCount).toBe(BANK_STATEMENT_SKIPPED_LIMIT + 5);
+    expect(sheet?.skipped[0]).toEqual({ rowNo: 3, amount: '-50000' });
+    // Amounts at or above 1e16 keep null amount while still flagging rowNo.
+    expect(sheet?.skipped[1]).toEqual({ rowNo: 4, amount: null });
   });
 });
 

@@ -8,10 +8,10 @@
 // is an answer, not a failure: recognized is false, and the worker goes on to treat the file as it did before, so an
 // archive of invoices is still opened as one. Only a statement past the line cap is flagged apart (tooMany).
 import { EXTRACT_LIMITS, type ExtractedBankStatement } from '@ludy/extract-contract';
-import { findAccountNumber, findColumns, parseCsv, statementLines, type StatementCell } from '@ludy/l10n-vn';
+import { findAccountNumber, findColumns, parseCsv, readStatementSheet, type StatementCell } from '@ludy/l10n-vn';
 import { readSheetAt, serialToDate, XlsxError } from './xlsx.ts';
 
-const NONE: ExtractedBankStatement = { recognized: false, accountNumber: null, tooMany: false, rows: [] };
+const NONE: ExtractedBankStatement = { recognized: false, accountNumber: null, tooMany: false, rows: [], skipped: [], skippedCount: 0 };
 
 // The cells of the workbook's sheet at a 0-based position, a date cell as its calendar day (the sheet's own date system decides it), every
 // other cell as the text it holds. null when the bytes are not a workbook or it has no such sheet.
@@ -88,15 +88,15 @@ export function readBankStatement(bytes: Uint8Array): ExtractedBankStatement {
   const mapping = findColumns(grid);
   if (!mapping) return NONE;
   const accountNumber = findAccountNumber(grid, mapping.headerRow);
-  const lines = statementLines(grid, mapping, EXTRACT_LIMITS.maxStatementRows);
-  if (lines === null) return { recognized: true, accountNumber, tooMany: true, rows: [] };
-  // A header with no line under it is no statement of anything.
-  if (lines.length === 0) return NONE;
+  const sheet = readStatementSheet(grid, mapping, EXTRACT_LIMITS.maxStatementRows, EXTRACT_LIMITS.maxStatementSkipped);
+  if (sheet === null) return { recognized: true, accountNumber, tooMany: true, rows: [], skipped: [], skippedCount: 0 };
+  // A header with neither dated lines nor skipped amount rows is no statement of anything.
+  if (sheet.lines.length === 0 && sheet.skippedCount === 0) return NONE;
   return {
     recognized: true,
     accountNumber,
     tooMany: false,
-    rows: lines.map((line) => ({
+    rows: sheet.lines.map((line) => ({
       rowNo: line.rowNo,
       date: line.date,
       description: line.description,
@@ -106,5 +106,7 @@ export function readBankStatement(bytes: Uint8Array): ExtractedBankStatement {
       moneyOut: cellOut(line.moneyOut),
       balance: cellOut(line.balance),
     })),
+    skipped: sheet.skipped,
+    skippedCount: sheet.skippedCount,
   };
 }

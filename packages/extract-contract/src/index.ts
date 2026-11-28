@@ -75,6 +75,8 @@ export const EXTRACT_LIMITS = {
   maxStatementBytes: 10 * MiB,
   maxStatementRows: 5000,
   maxStatementCellChars: 1000,
+  // Rows below the header that hold an amount and no date (#2188), bounded while skippedCount keeps all of them.
+  maxStatementSkipped: 20,
   // A marketplace order report (#2515): a file of at most this size with at most this many lines (the sheet reader takes about 20,000 rows; Lazada has a row per unit sold).
   maxOrderReportBytes: 10 * MiB,
   maxOrderLines: 20_000,
@@ -426,6 +428,17 @@ export const zExtractedBankStatement = z.strictObject({
       }),
     )
     .max(EXTRACT_LIMITS.maxStatementRows),
+  // Rows below the header whose date cell held no digit yet carried an amount (#2188): bounded sample + total count.
+  skipped: z
+    .array(
+      z.strictObject({
+        rowNo: z.number().int().positive().max(1_048_576),
+        amount: zMoney.nullable(),
+      }),
+    )
+    .max(EXTRACT_LIMITS.maxStatementSkipped)
+    .default([]),
+  skippedCount: z.number().int().min(0).max(1_048_576).default(0),
 });
 export type ExtractedBankStatement = z.infer<typeof zExtractedBankStatement>;
 

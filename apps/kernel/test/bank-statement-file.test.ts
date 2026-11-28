@@ -86,6 +86,8 @@ const staged: StatementStageOutcome = {
     conflictLines: 0,
     conflictRows: [],
     feed: null,
+    skippedRows: [],
+    skippedRowCount: 0,
     from: '2026-09-01',
     to: '2026-09-03',
     totalIn: '2000000',
@@ -272,6 +274,51 @@ describe('readStatementFile', () => {
     expect(await h.run()).toEqual({ handled: true });
     expect(h.calls).toHaveLength(1);
     expect(String(h.calls[0]?.input['error'])).toContain('hơn 5.000 dòng');
+  });
+
+  it('forwards skipped dateless rows holding an amount to statement_stage and records them on summary (#2188)', async () => {
+    const xlsx = buildXlsx([
+      [`Số tài khoản: ${STATEMENT_ACCOUNT}`],
+      ['Ngày giao dịch', 'Diễn giải', 'Ghi nợ', 'Ghi có', 'Số dư'],
+      ['01/09/2026', 'Thu tiền hàng', null, 2_000_000, 12_000_000],
+      [null, 'Phí chuyển khoản cùng ngày', 11_000, null, null],
+      [null, 'Tổng cộng', 11_000, 2_000_000, null],
+    ]);
+    const withSkipped: StatementStageOutcome = {
+      outcome: 'staged',
+      summary: {
+        ...staged.summary,
+        lines: 1,
+        newLines: 1,
+        skippedRows: [{ rowNo: 4, amount: '-11000' }],
+        skippedRowCount: 1,
+      },
+    };
+    const h = harness(xlsx, ZIP, withSkipped);
+    expect(await h.run()).toEqual({ handled: true });
+    expect(h.stages[0]).toMatchObject({
+      skippedRows: [{ rowNo: 4, amount: '-11000' }],
+      skippedRowCount: 1,
+    });
+    expect(h.calls[0]?.input).toMatchObject({
+      status: 'done',
+      result: { kind: 'bank_statement', summary: { skippedRows: [{ rowNo: 4, amount: '-11000' }], skippedRowCount: 1 } },
+      summary: 'Sao kê tài khoản 1121 chờ nhập: 1 dòng, 1 dòng mới, 1 dòng thiếu ngày bị bỏ qua',
+    });
+  });
+
+  it('records a clear failure naming row numbers when every row with an amount has no date (#2188)', async () => {
+    const xlsx = buildXlsx([
+      [`Số tài khoản: ${STATEMENT_ACCOUNT}`],
+      ['Ngày giao dịch', 'Diễn giải', 'Ghi nợ', 'Ghi có'],
+      [null, 'Thu tiền', null, 500_000],
+      [null, 'Chi phí', 50_000, null],
+    ]);
+    const h = harness(xlsx, ZIP, staged);
+    expect(await h.run()).toEqual({ handled: true });
+    expect(h.stages).toEqual([]);
+    expect(h.calls[0]?.input).toMatchObject({ status: 'failed' });
+    expect(String(h.calls[0]?.input['error'])).toContain('dòng 3, 4');
   });
 });
 

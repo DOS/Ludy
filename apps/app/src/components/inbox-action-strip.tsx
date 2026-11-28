@@ -105,6 +105,11 @@ export function InboxFileChip({
           })}
         </span>
       )}
+      {file.statement && file.statement.skippedRowCount > 0 && (
+        <Badge variant="warning" data-testid="statement-skipped-badge">
+          {t('staged.skippedBadge', { count: file.statement.skippedRowCount })}
+        </Badge>
+      )}
       {onReextract && (file.status === 'failed' || file.voided) && file.canReextract && (
         <Button
           type="button"

@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BankImportPreview, BankImportResult, FileStatus } from '@ludy/kernel-contract';
+import type { BankImportPreview, BankImportResult, FileStatus, SkippedStatementRow } from '@ludy/kernel-contract';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -95,6 +95,8 @@ const stagedFile = (over: Partial<NonNullable<FileStatus['statement']>> = {}): F
     duplicateLines: 1,
     conflictLines: 0,
     feed: { from: '2026-10-15', leftOut: 2 },
+    skippedRows: [],
+    skippedRowCount: 0,
     from: '2026-10-10',
     to: '2026-10-18',
     totalIn: '600000',
@@ -148,6 +150,40 @@ describe('StatementImportPreview and StatementImportedNotice (#4223)', () => {
 
     const plainOnly = render('vi', <StatementImportedNotice result={{ importId: result.importId, counts: { new: 2, duplicate: 1, ambiguous: 0, conflict: 0, invalid: 0 }, breaks: [] }} />);
     expect(plainOnly).toContain('Đã nhập 2 dòng (1 dòng đã có được bỏ qua).');
+    expect(plainOnly).not.toContain('data-testid="bank-imported-skipped-rows"');
+  });
+
+  it('warns with skipped row numbers and amounts in browser preview and post-import notice while keeping import enabled (#2188)', () => {
+    const skipped: SkippedStatementRow[] = [
+      { rowNo: 5, amount: '2000000' },
+      { rowNo: 6, amount: '-50000' },
+    ];
+    const enHtml = render('en', <StatementImportPreview data={previewData()} importing={false} onImport={() => undefined} skippedRows={skipped} skippedRowCount={2} />);
+    expect(enHtml).toContain('data-testid="bank-skipped-rows"');
+    expect(enHtml).toContain('role="note"');
+    expect(enHtml).toContain('text-warning');
+    expect(enHtml).toContain('Left out 2 rows with an amount and no date (row 5 (₫2,000,000), row 6 (-₫50,000))');
+    // Import button stays enabled for the valid dated lines.
+    const importButton = /<button[^>]*>Import 2 lines<\/button>/.exec(enHtml)?.[0] ?? '';
+    expect(importButton).toContain('Import 2 lines');
+    expect(importButton).not.toMatch(/\sdisabled(?:=|>)/);
+    expect(importButton).not.toContain('data-disabled');
+
+    const viHtml = render('vi', <StatementImportPreview data={previewData()} importing={false} onImport={() => undefined} skippedRows={skipped} skippedRowCount={15} />);
+    expect(viHtml).toContain('data-testid="bank-skipped-rows"');
+    expect(viHtml).toContain('Đã bỏ qua 15 dòng có số tiền nhưng ô ngày không có ngày');
+    expect(viHtml).toContain('dòng 5 (2.000.000');
+    expect(viHtml).toContain('và 13 dòng khác');
+
+    const noSkipped = render('en', <StatementImportPreview data={previewData()} importing={false} onImport={() => undefined} />);
+    expect(noSkipped).not.toContain('data-testid="bank-skipped-rows"');
+
+    const importedWithSkipped = render(
+      'vi',
+      <StatementImportedNotice result={{ importId: '0190a000-0000-7000-8000-0000000000a1', counts: { new: 2, duplicate: 0, ambiguous: 0, conflict: 0, invalid: 0 }, breaks: [] }} skippedRows={skipped} skippedRowCount={2} />,
+    );
+    expect(importedWithSkipped).toContain('data-testid="bank-imported-skipped-rows"');
+    expect(importedWithSkipped).toContain('dòng 5');
   });
 });
 
@@ -172,5 +208,24 @@ describe('StagedStatements cut-over summary (#4223)', () => {
     const html = render('en', <StagedStatements canDecide={true} refetchMs={false} />);
     expect(html).toContain('4 lines (1 new, 2 already there)');
     expect(html).not.toContain('data-testid="staged-feed-skipped"');
+    expect(html).not.toContain('data-testid="staged-skipped-rows"');
+  });
+
+  it('warns on the staged Inbox card with skipped row numbers and amounts in both languages while keeping Import available (#2188)', () => {
+    const skippedRows: SkippedStatementRow[] = [
+      { rowNo: 7, amount: '1500000' },
+      { rowNo: 8, amount: null },
+    ];
+    client.current.setQueryData(['files', 'staged'], [stagedFile({ feed: null, duplicateLines: 0, skippedRows, skippedRowCount: 12 })]);
+    const enHtml = render('en', <StagedStatements canDecide={true} refetchMs={false} />);
+    expect(enHtml).toContain('data-testid="staged-skipped-rows"');
+    expect(enHtml).toContain('role="note"');
+    expect(enHtml).toContain('Left out 12 rows with an amount and no date (row 7 (₫1,500,000), row 8, and 10 more)');
+    expect(enHtml).toContain('Import statement');
+
+    const viHtml = render('vi', <StagedStatements canDecide={true} refetchMs={false} />);
+    expect(viHtml).toContain('data-testid="staged-skipped-rows"');
+    expect(viHtml).toContain('Đã bỏ qua 12 dòng có số tiền nhưng ô ngày không có ngày (dòng 7 (1.500.000');
+    expect(viHtml).toContain('dòng 8, và 10 dòng khác');
   });
 });
