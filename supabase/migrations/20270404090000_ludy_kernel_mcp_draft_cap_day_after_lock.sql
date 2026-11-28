@@ -48,8 +48,7 @@ BEGIN
   UPDATE ludy_kernel.agent_grant g
   SET drafts_used = CASE WHEN g.drafts_day = v_today THEN g.drafts_used + 1 ELSE 1 END,
       drafts_day = v_today
-  WHERE g.org_id = p_org_id AND g.id = p_grant_id
-    AND (g.drafts_day IS NULL OR g.drafts_day <= v_today);
+  WHERE g.org_id = p_org_id AND g.id = p_grant_id;
   RETURN 0;
 END
 $$;
