@@ -511,6 +511,10 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
       .limit(1)
       .as('v');
 
+  // The number an issued e-invoice draft carries, as a sales document names it: digits without their leading zeros, anything else upper-cased. `document` is the alias of the sales document.
+  const draftNumberIs = (document: string) =>
+    sql<boolean>`CASE WHEN pg_catalog.btrim(e.issued_number) ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.btrim(e.issued_number), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.btrim(e.issued_number)) END = ${sql.ref(`${document}.invoice_number`)}`;
+
   // The sale date of the e-invoice draft a sales invoice was issued from (#3535), or null: the draft of the same
   // entity, issued, with the invoice's symbol and normalized number. Earliest issued_at answers, so a row is never
   // doubled and an earlier draft without a sale date never borrows a later draft's.
@@ -527,9 +531,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
             .whereRef('e.legal_entity_id', '=', 'd.legal_entity_id')
             .where('e.state', '=', 'issued')
             .whereRef('es.symbol', '=', 'd.invoice_series')
-            .where(
-              sql<boolean>`CASE WHEN pg_catalog.btrim(e.issued_number) ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.btrim(e.issued_number), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.btrim(e.issued_number)) END = d.invoice_number`,
-            )
+            .where(draftNumberIs('d'))
             .orderBy('e.issued_at')
             .orderBy('e.id')
             .limit(1)
@@ -605,6 +607,16 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
     .limit(VAT_PERIOD_LIMIT + 1);
 
   const salePeriodDate = sql<string>`COALESCE(sd.sale_date, d.invoice_date)`;
+  const saleCandidates = sql<boolean>`d.id IN (
+    SELECT a.id FROM ludy_finance.purchase_document AS a
+    WHERE a.org_id = ${ctx.orgId} AND a.legal_entity_id = ${legalEntityId} AND a.direction = 'sale' AND a.invoice_date >= ${period.from}
+    UNION ALL
+    SELECT c.id FROM ludy_finance.einvoice_draft AS e
+    INNER JOIN ludy_finance.einvoice_series AS es ON es.org_id = e.org_id AND es.id = e.series_id
+    INNER JOIN ludy_finance.purchase_document AS c ON c.org_id = e.org_id AND c.legal_entity_id = e.legal_entity_id AND c.direction = 'sale' AND c.invoice_series = es.symbol AND ${draftNumberIs('c')}
+    WHERE e.org_id = ${ctx.orgId} AND e.legal_entity_id = ${legalEntityId} AND e.state = 'issued'
+      AND e.sale_date >= ${period.from} AND e.sale_date <= ${period.to} AND c.invoice_date < ${period.from}
+  )`;
   const saleDocs = baseSalesDocs()
     .crossJoinLateral((eb) =>
       eb
@@ -638,10 +650,11 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
       'd.corrected_number',
     ])
     .where(sql<boolean>`(SELECT pg_catalog.count(*) FROM purchase_docs) <= ${VAT_PERIOD_LIMIT}`)
-    // The sale date is never after the invoice date (einvoice_draft_sale_date_check), so a document dated before the period cannot have a sale date inside it: this lower bound on the column
-    // itself drops nothing the period test below keeps, and lets purchase_document_direction_date_idx prune an entity's older history (the test of the period date, written on the left join,
-    // cannot use an index) (#5314). There is no such upper bound: an invoice may be dated after the period it sells in (a late sale).
-    .where('d.invoice_date', '>=', period.from)
+    // The documents that can be in the period, read through the invoice-date index instead of every sales document of the entity (#5314); the period test below decides, unchanged. The period date of a
+    // document is its draft's sale date when it has one and its own invoice date otherwise, so a document dated on or after the period's first day is a candidate (first branch, index range), and a
+    // document dated before it can be in only when the draft it is matched to (by symbol and number) has a sale date inside the period (second branch, from those drafts). The two branches split the
+    // documents by their own date, so no document is in both; nothing is assumed about how a document's date compares with its draft's.
+    .where(saleCandidates)
     .where(salePeriodDate, '>=', period.from)
     .where(salePeriodDate, '<=', period.to)
     .where('v.voided', 'is', null)
