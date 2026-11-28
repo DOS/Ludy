@@ -75,9 +75,10 @@ suite('the pre-filter of the VAT report sales invoices', () => {
     expect(def).toMatch(/sale_date IS NULL\)? OR \(?sale_date <= invoice_date/);
   });
 
-  it('range-scans purchase_document_direction_date_idx on the invoice date with the pre-filter, and cannot without it', async () => {
+  it('range-scans an index on the invoice date with the pre-filter, and cannot without it', async () => {
     const withBound = await planOf(salesQuery(true));
-    expect(withBound).toContain('purchase_document_direction_date_idx');
+    // An index on the invoice date takes the bound as a condition of the scan, whichever of the two the planner prefers on tables this empty: (org, direction, invoice date) or (org, invoice date).
+    expect(withBound).toMatch(/purchase_document_(direction_)?date_idx/);
     expect(withBound).toMatch(/Index Cond:[^\n]*invoice_date >= /);
     // Without it the only condition on the date is the period test written on the join's column, which no index can take.
     const withoutBound = await planOf(salesQuery(false));

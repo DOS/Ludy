@@ -2190,33 +2190,23 @@ suite('bank statement import (#326)', () => {
     });
 
     // #5314: the sync's summary counted the new and the ambiguous lines a page stored but not the conflicts, which are stored too (flagged), so the user was told fewer lines than were kept.
+    // Its own references (FX26...), so no other test's lines are touched.
     it('counts the conflict lines a pull stores, with the new ones, in the sync summary', async () => {
       const connected = await connect(owner, { clientId: TINGEE_CLIENT, secretToken: TINGEE_SECRET, displayName: 'Tingee đếm xung đột' });
       const connectionId = String(connected.body.connectionId);
       await tingeeSync(connectionId);
       const mapped = await feed('map', owner, { connectionId, externalAccountId: TINGEE_VA, bankAccount: '1121.VCB', idempotencyKey: randomUUID() });
       expect(mapped.status).toBe(200);
-      // The lines the feed brings are stored once, whichever test came first; a second pull of them stores nothing.
-      await tingeeSync(connectionId);
-      expect((await tingeeSync(connectionId)).stored).toBe(0);
-      const held = await admin(async (c) =>
-        (await c.query<{ date: string; amount: string }>(`SELECT value_date::text AS date, amount::text AS amount FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_account = '1121.VCB' AND bank_ref = 'FT26000001' AND dedupe_key IS NOT NULL`, [orgId])).rows[0],
-      );
-      expect(held).toBeDefined();
+      const syncPage = (transactions: Array<{ date: string; description: string; amount: string; balance: null; reference: string }>, cursor: string) =>
+        runBankFeedSync({ runtime: worker, broker: vault, providers: { bank_tingee: { ...tingeeAdapter, pull: async () => ({ transactions, cursor, more: false }) } } }, { orgId, connectionId });
       const linesOfRef = async () =>
-        Number((await admin(async (c) => (await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_account = '1121.VCB' AND bank_ref = 'FT26000001'`, [orgId])).rows[0]?.n)));
-      const before = await linesOfRef();
-      // One reference that came again with another amount (a conflict) and one new transaction: both are stored.
-      const pulled = {
-        transactions: [
-          { date: held?.date as string, description: 'HD 0000123 thanh toan', amount: String(Number(held?.amount) + 1), balance: null, reference: 'FT26000001' },
-          { date: held?.date as string, description: 'Khoan moi', amount: '777000', balance: null, reference: 'FT26000777' },
-        ],
-        cursor: '20990101000000',
-        more: false,
-      };
-      const summary = await runBankFeedSync({ runtime: worker, broker: vault, providers: { bank_tingee: { ...tingeeAdapter, pull: async () => pulled } } }, { orgId, connectionId });
-      expect(await linesOfRef()).toBe(before + 1);
+        Number((await admin(async (c) => (await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_account = '1121.VCB' AND bank_ref = 'FX26000001'`, [orgId])).rows[0]?.n)));
+      const first = { date: '2026-01-15', description: 'Thu tien hoa don cu', amount: '100000', balance: null, reference: 'FX26000001' } as const;
+      expect(await syncPage([first], '20990101000000')).toMatchObject({ pages: 1, stored: 1 });
+      expect(await linesOfRef()).toBe(1);
+      // One reference that came again with another amount (a conflict) and one new transaction: both are stored, and both are counted.
+      const summary = await syncPage([{ ...first, amount: '100001' }, { ...first, description: 'Khoan moi', amount: '777000', reference: 'FX26000777' }], '20990102000000');
+      expect(await linesOfRef()).toBe(2);
       expect(summary).toMatchObject({ pages: 1, stored: 2 });
     });
 
