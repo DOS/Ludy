@@ -356,6 +356,7 @@ export const bankFeedRecordAccounts = defineCommand({
       .select(['id', 'provider', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
+      .forShare()
       .executeTakeFirst();
     if (!connection || !isBankFeedProviderId(connection.provider)) throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
     if (connection.status !== 'active') throw new DomainError('BANK_FEED_INACTIVE', 422, 'Kết nối nguồn giao dịch ngân hàng không còn hoạt động; hãy kết nối lại');

@@ -3726,8 +3726,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // Disconnecting or expiring a bank feed connection removes its last-listed accounts (#2086) in the background
-              // so worker-side expiries and off-app retries never leave PII behind in bank_feed_listed_account.
+              // Disconnecting or expiring a bank feed connection removes its last-listed accounts (#2086) in the background;
+              // calls while Finance is switched off for the org skip cleanly via moduleOffOf.
               if (
                 finance &&
                 (row.type === 'kernel.channel.disconnected' || row.type === 'kernel.channel.expired') &&
