@@ -2,7 +2,7 @@
 // The privacy pin of `finance.mcp.month_close` (#5346; design approved on the issue): what a grant reads is the month it asked for and, per checklist item, exactly its key, how many things are open and
 // the VAT period it refers to, and nothing else: no amount, no name, no title or text of a proposal, no bank line text, no id, not the legal entity id and not the screen's link hint. The month is required
 // and strict (no entity, no other key). An org with more than one legal entity is refused, a member-bound grant (even of a branch-limited member) is refused, and so are a browser session, a grant without
-// the scope and a member. Part of the invariant suite: its fixtures are its own. The product flow stays in apps/kernel/test/mcp-month-close.db.test.ts.
+// the scope and a member. Part of the invariant suite: its fixtures are its own. The product flow stays in apps/kernel/test/mcp-cash-forecast-month-close.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -136,18 +136,25 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
     await expect(o.read(o.owner)).rejects.toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
   });
 
-  it('refuses a member-bound grant, of a member who sees the whole org and of a branch-limited one: the finance reads are for a company grant only', async () => {
-    const o = await org(true);
-    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [o.orgId]);
-    for (const member of [o.member, o.branchMember]) {
-      const g = await o.grant(member, 'member');
-      const error = await rt.query('finance.mcp.month_close', { month: '2026-03' }, { actor: mcp(member, g, ['ludy.read'], 'member'), orgId: o.orgId }).then(
+  it('refuses a member-bound grant with 403, of a member who sees the whole org, of a branch-limited one and of an owner in a one-entity org: the finance reads are for a company grant only', async () => {
+    const refusedWith = async (o: Awaited<ReturnType<typeof org>>, who: string) => {
+      const g = await o.grant(who, 'member');
+      return rt.query('finance.mcp.month_close', { month: '2026-03' }, { actor: mcp(who, g, ['ludy.read'], 'member'), orgId: o.orgId }).then(
         () => null,
         (e: unknown) => e,
       );
-      expect(error, 'a member-bound grant must be refused').toBeInstanceOf(DomainError);
-      expect([401, 403]).toContain((error as DomainError).status);
+    };
+    const two = await org(true);
+    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [two.orgId]);
+    const one = await org();
+    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [one.orgId]);
+    for (const [o, who, label] of [[two, two.member, 'member'], [two, two.branchMember, 'branch-limited member'], [one, one.owner, 'owner, one entity']] as const) {
+      const error = await refusedWith(o, who);
+      expect(error, `${label}: a member-bound grant must be refused`).toBeInstanceOf(DomainError);
+      expect({ label, status: (error as DomainError).status, code: (error as DomainError).code }).toEqual({ label, status: 403, code: 'FORBIDDEN' });
     }
+    // The same owner's company grant is answered: the refusal is the grant's kind, not the owner.
+    expect(await one.read(one.owner)).toHaveProperty('month', '2026-03');
   });
 
   it('refuses a missing or malformed month and any other argument, a browser session, a grant without the scope and a member', async () => {

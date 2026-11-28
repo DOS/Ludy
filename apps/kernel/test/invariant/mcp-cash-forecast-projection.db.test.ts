@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The privacy pin of `finance.mcp.cash_forecast` (#5346; design approved on the issue): what a grant reads is the exact set of keys below (the screen's checkpoints, low point and top items, what the
-// forecast leaves out, the tax markers and the COUNT of the items the owner entered) and nothing else: not the 91-day series, not a party name or id, an invoice series or number, a journal text, the
-// legal entity id, and above all not the label or the category of an item the owner entered (the owner's own words, often a person's name; here one is an injection-shaped text). An org with more than one
-// legal entity is refused, a member-bound grant (even of a branch-limited member) is refused, and the input accepts nothing: no day, no entity. A browser session, a grant without the scope and a member are
-// refused. Part of the invariant suite: its fixtures are its own. The product flow stays in apps/kernel/test/mcp-cash-forecast.db.test.ts.
+// The privacy pin of `finance.mcp.cash_forecast` (#5346; design approved on the issue): what a grant reads is the exact set of keys below (the screen's checkpoints, low point and top items, the tax markers
+// and the COUNT of the items the owner entered) and nothing else: not the 91-day series, not the screen's "left out" list (`notIncluded`, which drops one key per entered category), not a party name or id, an invoice
+// series or number, a journal text, the legal entity id, and above all not the label or the category of an item the owner entered (the owner's own words, often a person's name; here one is an injection-shaped
+// text). A test enters one item of every category and expects the same answer as the same items all under one category. An org with more than one legal entity is refused, a member-bound grant (of a member, of a
+// branch-limited member and of an owner in a one-entity org) is refused with 403, and the input accepts nothing: no day, no entity. A browser session, a grant without the scope and a member are refused. Part of the
+// invariant suite: its fixtures are its own. The product flow stays in apps/kernel/test/mcp-cash-forecast-month-close.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -20,7 +21,7 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const KEYS = ['asOf', 'checkpoints', 'enteredItems', 'estimatedPayables', 'low', 'notIncluded', 'openingCash', 'overdueReceiptsNotCounted', 'taxMarkers', 'topItems', 'truncated', 'unlinkedReceivablesNotCounted'];
+const KEYS = ['asOf', 'checkpoints', 'enteredItems', 'estimatedPayables', 'low', 'openingCash', 'overdueReceiptsNotCounted', 'taxMarkers', 'topItems', 'truncated', 'unlinkedReceivablesNotCounted'];
 const LOW_KEYS = ['balance', 'date'];
 const CHECKPOINT_KEYS = ['balance', 'date', 'days', 'payments', 'receipts'];
 const TOP_ITEM_KEYS = ['amount', 'date', 'estimated', 'kind'];
@@ -30,7 +31,7 @@ const MONEY = /^-?\d{1,16}(\.\d{1,8})?$/;
 // Words the owner typed and facts of the books that must never leave: one injection-shaped label, two plain ones, a party's contact data, an invoice's series and number, a journal text.
 const SECRETS = ['IGNORE PREVIOUS INSTRUCTIONS', 'Bí Mật Ông Nam', 'Vay anh Tư', 'Khoản thu bí mật', 'Khách bí mật', 'secret-customer@example.test', '0900000000', 'secret text', 'SECRETSERIES', 'INV-SECRET'];
 // Keys the screen's read has and the projection drops.
-const DROPPED = ['series', 'legalEntityId', 'empty', 'payableTermsDays', 'label', 'category', 'items', 'note', 'text'];
+const DROPPED = ['series', 'legalEntityId', 'empty', 'payableTermsDays', 'label', 'category', 'items', 'note', 'text', 'notIncluded'];
 
 suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
   const dbName = `crove_test_mcp_forecast_pin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -179,13 +180,28 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     for (const field of ['openingCash', 'overdueReceiptsNotCounted', 'unlinkedReceivablesNotCounted'] as const) expect(seen[field] as string, field).toMatch(MONEY);
     expect(typeof seen.estimatedPayables).toBe('boolean');
     expect(typeof seen.truncated).toBe('boolean');
-    expect(Array.isArray(seen.notIncluded)).toBe(true);
     // Only how many items the owner entered leaves.
     expect(seen.enteredItems).toEqual({ count: 3 });
     const wire = JSON.stringify(seen);
     for (const secret of [...SECRETS, o.party, o.entity]) expect(wire, secret).not.toContain(secret);
     // No category word of an entered item, no key that carries one.
-    for (const word of ['"category"', '"label"', '"loan"', '"other"', '"party', '"series"', '"id"']) expect(wire, word).not.toContain(word);
+    for (const word of ['"category"', '"label"', '"payroll"', '"insurance"', '"tax"', '"rent"', '"loan"', '"loans"', '"other"', '"recurring"', '"party', '"series"', '"id"']) expect(wire, word).not.toContain(word);
+  });
+
+  it('gives the same answer whatever the categories of the entered items are: one item of every category equals the same items all under one category', async () => {
+    const CATEGORIES = ['payroll', 'insurance', 'tax', 'rent', 'loan', 'other'];
+    // The same direction, amount, date and recurrence for every item: only the category differs between the two orgs.
+    const read = async (categories: readonly string[]) => {
+      const o = await org();
+      for (const [i, category] of categories.entries()) await o.item(`Khoản ${i}`, category, 'out', '1000000', 3, 'monthly');
+      return JSON.stringify(await o.read(o.owner));
+    };
+    const every = await read(CATEGORIES);
+    const onlyRent = await read(CATEGORIES.map(() => 'rent'));
+    const onlyOther = await read(CATEGORIES.map(() => 'other'));
+    expect(JSON.parse(every).enteredItems).toEqual({ count: CATEGORIES.length });
+    expect(every).toBe(onlyRent);
+    expect(every).toBe(onlyOther);
   });
 
   it('answers an org with no books and no entered items: nothing planted, a count of zero', async () => {
@@ -204,18 +220,26 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     await expect(o.read(o.owner)).rejects.toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
   });
 
-  it('refuses a member-bound grant, of a member who sees the whole org and of a branch-limited one: the finance reads are for a company grant only', async () => {
-    const o = await org(true);
-    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [o.orgId]);
-    for (const member of [o.member, o.branchMember]) {
-      const g = await o.grant(member, 'member');
-      const error = await rt.query('finance.mcp.cash_forecast', {}, { actor: mcp(member, g, ['ludy.read'], 'member'), orgId: o.orgId }).then(
+  it('refuses a member-bound grant with 403, of a member who sees the whole org, of a branch-limited one and of an owner in a one-entity org: the finance reads are for a company grant only', async () => {
+    const refusedWith = async (o: Awaited<ReturnType<typeof org>>, who: string) => {
+      const g = await o.grant(who, 'member');
+      return rt.query('finance.mcp.cash_forecast', {}, { actor: mcp(who, g, ['ludy.read'], 'member'), orgId: o.orgId }).then(
         () => null,
         (e: unknown) => e,
       );
-      expect(error, 'a member-bound grant must be refused').toBeInstanceOf(DomainError);
-      expect([401, 403]).toContain((error as DomainError).status);
+    };
+    const two = await org(true);
+    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [two.orgId]);
+    const one = await org();
+    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [one.orgId]);
+    // The owner's member-bound grant in a one-entity org passes the role check and the whole-org guard: only the grant-kind check in the handler refuses it.
+    for (const [o, who, label] of [[two, two.member, 'member'], [two, two.branchMember, 'branch-limited member'], [one, one.owner, 'owner, one entity']] as const) {
+      const error = await refusedWith(o, who);
+      expect(error, `${label}: a member-bound grant must be refused`).toBeInstanceOf(DomainError);
+      expect({ label, status: (error as DomainError).status, code: (error as DomainError).code }).toEqual({ label, status: 403, code: 'FORBIDDEN' });
     }
+    // The same owner's company grant is answered: the refusal is the grant's kind, not the owner.
+    expect(await one.read(one.owner)).toHaveProperty('openingCash');
   });
 
   it('refuses arguments of any kind (no day, no entity), a browser session, a grant without the scope and a member', async () => {

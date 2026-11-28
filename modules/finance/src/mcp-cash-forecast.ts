@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // `finance.mcp.cash_forecast` (#5346): the 90-day cash forecast of the Kế toán screen, as an AI app the owner connected may read it. It is the screen's own read (financeCashForecast), cut down.
-// Privacy review: dates and money (decimal strings, book currency), and a few fixed words (the kind of a top item, what the forecast leaves out, a tax obligation and its period); never a party name,
+// Privacy review: dates and money (decimal strings, book currency), and a few fixed words (the kind of a top item, a tax obligation and its period); never a party name,
 // an invoice or document id, the legal entity id, the 91-day series, the coworker's note (a model text, the client writes its own), and NEVER the label or the category of an item the owner entered
-// (the owner's own words, often a person's name): only how many such items there are (`enteredItems.count`) and, through the figures and `notIncluded`, what they do to the forecast. The day 0 is the
-// database's today: no input, so the as-of bound of the screen is not reachable from outside. The figures are the whole org's or nothing (wholeOrgEntity). Read only, no model call.
+// (the owner's own words, often a person's name): only how many such items there are (`enteredItems.count`) and, through the figures, what they do to the forecast. `notIncluded` is NOT returned either: the screen
+// builds it by taking one key off for each category the owner entered, so it would tell a client which categories exist (Accounting PO security review of #5350); an invariant pins that the answer is the same
+// whatever the categories of the entered items are. The day 0 is the database's today: no input, so the as-of bound of the screen is not reachable from outside. A company grant only (companyGrantOnly), and the
+// figures are the whole org's or nothing (wholeOrgEntity). Read only, no model call.
 import type { MemberRole } from '@ludy/db';
-import type { CashForecast, CashForecastCheckpoint, CashForecastDay, CashForecastItem, CashForecastNotIncluded, CashForecastTaxMarker } from '@ludy/kernel-contract';
+import type { CashForecast, CashForecastCheckpoint, CashForecastDay, CashForecastItem, CashForecastTaxMarker } from '@ludy/kernel-contract';
 import { z } from 'zod';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { financeCashForecast } from './cash-forecast.ts';
-import { wholeOrgEntity } from './mcp-whole-org.ts';
+import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 
@@ -30,8 +32,6 @@ export interface McpCashForecast {
   unlinkedReceivablesNotCounted: string;
   // True when a counted payable fell back to invoice date + 30 days.
   estimatedPayables: boolean;
-  // What the forecast still leaves out: the money these would move is not in the figures.
-  notIncluded: CashForecastNotIncluded[];
   // Tax due dates of the next 30 days, with no amount.
   taxMarkers: CashForecastTaxMarker[];
   // How many items the owner entered (their labels and categories never leave); their effect is in the figures.
@@ -51,7 +51,6 @@ export function projectCashForecast(forecast: CashForecast, enteredCount: number
     overdueReceiptsNotCounted: forecast.overdueReceiptsNotCounted,
     unlinkedReceivablesNotCounted: forecast.unlinkedReceivablesNotCounted,
     estimatedPayables: forecast.estimatedPayables === true,
-    notIncluded: [...forecast.notIncluded],
     taxMarkers: forecast.taxMarkers.map((m) => ({ obligation: m.obligation, period: m.period, dueDate: m.dueDate })),
     enteredItems: { count: enteredCount },
     truncated: forecast.truncated,
@@ -64,6 +63,7 @@ export const mcpCashForecast = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<McpCashForecast> => {
+    companyGrantOnly(ctx);
     const entity = await wholeOrgEntity(ctx);
     const forecast = await financeCashForecast(ctx, { legalEntityId: entity });
     // Only the number of entered items, by the entity index (the table is capped); the rows themselves are never read here.

@@ -98,7 +98,7 @@ suite('the finance MCP reads of the cash forecast and the month-close checklist 
     await root.end();
   });
 
-  it('reads the cash forecast: the screen\'s own opening cash, low point, checkpoints and left-out line, the entered items as a count that also moves the figures', async () => {
+  it('reads the cash forecast: the screen\'s own opening cash, low point, checkpoints, the entered items as a count that also moves the figures, and no left-out list', async () => {
     const o = await org();
     await o.post(10, '111', '511', '50000000');
     const bare = await o.forecast();
@@ -109,17 +109,16 @@ suite('the finance MCP reads of the cash forecast and the month-close checklist 
     expect(bare.openingCash).toBe(bareScreen.openingCash);
     expect(bare.low).toEqual(bareScreen.low);
     expect(bare.checkpoints).toEqual(bareScreen.checkpoints);
-    expect(bare.notIncluded).toEqual(bareScreen.notIncluded);
     expect(bare.taxMarkers).toEqual(bareScreen.taxMarkers);
     expect(bare.truncated).toBe(bareScreen.truncated);
-    expect(bare.notIncluded).toContain('rent');
     expect(bare).not.toHaveProperty('series');
-    // One monthly rent: it is counted, it lowers the 90-day balance and it comes off the left-out line, and only its count is read.
+    // The screen's "left out" list drops a key per entered category, so the tool never returns it (the invariant pins that the answer does not depend on the categories).
+    expect(bare).not.toHaveProperty('notIncluded');
+    // One monthly rent: it is counted, it lowers the 90-day balance and and only its count is read.
     await o.item('Thuê văn phòng', 'rent', 'out', '10000000', 5, 'monthly');
     const withRent = await o.forecast();
     const withRentScreen = await o.screenForecast();
     expect(withRent.enteredItems).toEqual({ count: 1 });
-    expect(withRent.notIncluded).not.toContain('rent');
     expect(withRent.checkpoints).toEqual(withRentScreen.checkpoints);
     expect(withRent.low).toEqual(withRentScreen.low);
     const last = (withRent.checkpoints as Array<{ balance: string }>)[2] as { balance: string };
