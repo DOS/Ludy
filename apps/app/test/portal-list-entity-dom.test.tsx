@@ -151,7 +151,7 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
 
   it('switches the kept shell entity immediately when clicking a portal notification CTA link', async () => {
     const body = domHarness.installScopedDom();
-    const container = globalThis.document.createElement('div');
+    const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
@@ -218,7 +218,7 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     );
 
     const body = domHarness.installScopedDom();
-    const container = globalThis.document.createElement('div');
+    const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);

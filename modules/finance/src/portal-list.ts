@@ -443,20 +443,18 @@ async function ludyInvoices(
       .where(sql`coalesce(payload ->> 'direction', 'purchase')`, '=', direction)
       .limit(PORTAL_RECONCILE_LIMIT + 1);
 
-  const [inPeriodDocs, inPeriodProposals] = await Promise.all([
-    baseDocuments()
-      .where((eb) =>
-        eb.or([
-          eb.and([eb('d.invoice_date', '>=', period.from), eb('d.invoice_date', '<=', period.to)]),
-          eb.and([eb('d.invoice_date', '<', period.from), eb('j.entry_date', '>=', period.from), eb('j.entry_date', '<=', period.to)]),
-        ]),
-      )
-      .execute(),
-    baseProposals()
-      .where(sql`payload #>> '{invoice,issueDate}'`, '>=', period.from)
-      .where(sql`payload #>> '{invoice,issueDate}'`, '<=', period.to)
-      .execute(),
-  ]);
+  const inPeriodDocs = await baseDocuments()
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('d.invoice_date', '>=', period.from), eb('d.invoice_date', '<=', period.to)]),
+        eb.and([eb('d.invoice_date', '<', period.from), eb('j.entry_date', '>=', period.from), eb('j.entry_date', '<=', period.to)]),
+      ]),
+    )
+    .execute();
+  const inPeriodProposals = await baseProposals()
+    .where(sql`payload #>> '{invoice,issueDate}'`, '>=', period.from)
+    .where(sql`payload #>> '{invoice,issueDate}'`, '<=', period.to)
+    .execute();
   if (inPeriodDocs.length + inPeriodProposals.length > PORTAL_RECONCILE_LIMIT) throw tooLarge();
 
   const portalNumbers = [...new Set(rows.map((r) => normalizeNumber(r.number)))];
@@ -466,43 +464,41 @@ async function ludyInvoices(
     const windows = portalLookupWindows(rows, period);
     const windowFroms = windows.map((w) => w.from);
     const windowTos = windows.map((w) => w.to);
-    [outDocs, outProposals] = await Promise.all([
-      baseDocuments()
-        .where((eb) =>
-          eb.or([
-            eb('d.invoice_date', '>', period.to),
-            eb.and([
-              eb('d.invoice_date', '<', period.from),
-              eb.or([eb('j.entry_date', 'is', null), eb('j.entry_date', '<', period.from), eb('j.entry_date', '>', period.to)]),
-            ]),
+    outDocs = await baseDocuments()
+      .where((eb) =>
+        eb.or([
+          eb('d.invoice_date', '>', period.to),
+          eb.and([
+            eb('d.invoice_date', '<', period.from),
+            eb.or([eb('j.entry_date', 'is', null), eb('j.entry_date', '<', period.from), eb('j.entry_date', '>', period.to)]),
           ]),
-        )
-        .where((eb) =>
-          windows.length <= WINDOW_OR_MAX
-            ? eb.or(windows.map((w) => eb.and([eb('d.invoice_date', '>=', w.from), eb('d.invoice_date', '<=', w.to)])))
-            : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::date[], ${sql.val(windowTos)}::date[]) AS w(f, t) WHERE d.invoice_date >= w.f AND d.invoice_date <= w.t)`,
-        )
-        .where(sql<boolean>`${sqlNormalizedNumber(sql.ref('d.invoice_number'))} = ANY(${sql.val(portalNumbers)}::text[])`)
-        .execute(),
-      baseProposals()
-        .where((eb) =>
-          eb.or([
-            eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<', period.from),
-            eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>', period.to),
-          ]),
-        )
-        .where((eb) =>
-          windows.length <= WINDOW_OR_MAX
-            ? eb.or(
-                windows.map((w) =>
-                  eb.and([eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>=', w.from), eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<=', w.to)]),
-                ),
-              )
-            : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::text[], ${sql.val(windowTos)}::text[]) AS w(f, t) WHERE (payload #>> '{invoice,issueDate}') >= w.f AND (payload #>> '{invoice,issueDate}') <= w.t)`,
-        )
-        .where(sql<boolean>`${sqlNormalizedNumber(sql`payload #>> '{invoice,number}'`)} = ANY(${sql.val(portalNumbers)}::text[])`)
-        .execute(),
-    ]);
+        ]),
+      )
+      .where((eb) =>
+        windows.length <= WINDOW_OR_MAX
+          ? eb.or(windows.map((w) => eb.and([eb('d.invoice_date', '>=', w.from), eb('d.invoice_date', '<=', w.to)])))
+          : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::date[], ${sql.val(windowTos)}::date[]) AS w(f, t) WHERE d.invoice_date >= w.f AND d.invoice_date <= w.t)`,
+      )
+      .where(sql<boolean>`${sqlNormalizedNumber(sql.ref('d.invoice_number'))} = ANY(${sql.val(portalNumbers)}::text[])`)
+      .execute();
+    outProposals = await baseProposals()
+      .where((eb) =>
+        eb.or([
+          eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<', period.from),
+          eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>', period.to),
+        ]),
+      )
+      .where((eb) =>
+        windows.length <= WINDOW_OR_MAX
+          ? eb.or(
+              windows.map((w) =>
+                eb.and([eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>=', w.from), eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<=', w.to)]),
+              ),
+            )
+          : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::text[], ${sql.val(windowTos)}::text[]) AS w(f, t) WHERE (payload #>> '{invoice,issueDate}') >= w.f AND (payload #>> '{invoice,issueDate}') <= w.t)`,
+      )
+      .where(sql<boolean>`${sqlNormalizedNumber(sql`payload #>> '{invoice,number}'`)} = ANY(${sql.val(portalNumbers)}::text[])`)
+      .execute();
   }
 
   const docsById = new Map([...inPeriodDocs, ...outDocs].map((d) => [d.id, d]));

@@ -249,11 +249,12 @@ export function PortalListPage() {
   const fallback = defaultPeriod('month');
   const fallbackKey = periodKey(fallback);
   const choice = (search.period ? periodChoiceOf(search.period) : null) ?? fallback;
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(periodKey(next), fallbackKey, direction) });
   const period = periodKey(choice);
   // The portal's list against the books of the entity chosen in the shell (#1280), or targeted by ?legalEntityId=
   // from a notification link (#2157); once settled, keep the shell switcher aligned and drop the transient query param.
   const entity = useChosenEntity();
+  const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
+  const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
   const activeEntityId = search.legalEntityId ?? entity.legalEntityId;
   useEffect(() => {
     if (!entity.ready || !search.legalEntityId) return;
@@ -339,7 +340,7 @@ export function PortalListPage() {
               importList.reset();
               setProblem(null);
               setSyncOpen(false);
-              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(period, periodKey(fallback), d) });
+              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, periodKey(fallback), d), ...pendingEntity } });
             }}
           >
             {t(`tabs.${d}`)}
