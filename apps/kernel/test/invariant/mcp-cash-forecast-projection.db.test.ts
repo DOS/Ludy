@@ -21,7 +21,15 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const KEYS = ['asOf', 'checkpoints', 'enteredItems', 'estimatedPayables', 'low', 'openingCash', 'overdueReceiptsNotCounted', 'taxMarkers', 'topItems', 'truncated', 'unlinkedReceivablesNotCounted'];
+const REQUIRED_KEYS = ['asOf', 'checkpoints', 'enteredItems', 'estimatedPayables', 'low', 'openingCash', 'overdueReceiptsNotCounted', 'taxMarkers', 'topItems', 'truncated', 'unlinkedReceivablesNotCounted'];
+// `empty` (the screen's own flag: the books hold no entry at all) is the follow-up #5365 of #5346. This step accepts the answer with and without it; the follow-up makes it required, so an answer that carries it is pinned exactly afterwards.
+const OPTIONAL_KEYS = ['empty'];
+// The answer has every required key and no key outside the required and optional ones.
+const expectKeys = (seen: Record<string, unknown>) => {
+  const keys = Object.keys(seen);
+  for (const key of REQUIRED_KEYS) expect(keys, key).toContain(key);
+  for (const key of keys) expect([...REQUIRED_KEYS, ...OPTIONAL_KEYS], key).toContain(key);
+};
 const LOW_KEYS = ['balance', 'date'];
 const CHECKPOINT_KEYS = ['balance', 'date', 'days', 'payments', 'receipts'];
 const TOP_ITEM_KEYS = ['amount', 'date', 'estimated', 'kind'];
@@ -31,7 +39,7 @@ const MONEY = /^-?\d{1,16}(\.\d{1,8})?$/;
 // Words the owner typed and facts of the books that must never leave: one injection-shaped label, two plain ones, a party's contact data, an invoice's series and number, a journal text.
 const SECRETS = ['IGNORE PREVIOUS INSTRUCTIONS', 'Bí Mật Ông Nam', 'Vay anh Tư', 'Khoản thu bí mật', 'Khách bí mật', 'secret-customer@example.test', '0900000000', 'secret text', 'SECRETSERIES', 'INV-SECRET'];
 // Keys the screen's read has and the projection drops.
-const DROPPED = ['series', 'legalEntityId', 'empty', 'payableTermsDays', 'label', 'category', 'items', 'note', 'text', 'notIncluded'];
+const DROPPED = ['series', 'legalEntityId', 'payableTermsDays', 'label', 'category', 'items', 'note', 'text', 'notIncluded'];
 
 suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
   const dbName = `crove_test_mcp_forecast_pin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -157,7 +165,7 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     await o.item('Vay anh Tư 20 triệu', 'loan', 'out', '3000000', 40, 'once');
     await o.item('Khoản thu bí mật', 'other', 'in', '1000000', 10, 'once');
     const seen = await o.read(o.owner);
-    expect(Object.keys(seen).sort()).toEqual(KEYS);
+    expectKeys(seen);
     for (const key of DROPPED) expect(seen, key).not.toHaveProperty(key);
     // The day 0 is the database's today; the opening cash is the booked 111 of the entries up to it.
     expect(seen.asOf).toBe(await dayText(0));
@@ -207,7 +215,7 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
   it('answers an org with no books and no entered items: nothing planted, a count of zero', async () => {
     const o = await org();
     const seen = await o.read(o.owner);
-    expect(Object.keys(seen).sort()).toEqual(KEYS);
+    expectKeys(seen);
     expect(seen.enteredItems).toEqual({ count: 0 });
     expect(seen.openingCash).toBe('0');
     expect(JSON.stringify(seen)).not.toContain(o.party);
