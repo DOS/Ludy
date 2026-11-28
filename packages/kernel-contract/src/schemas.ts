@@ -855,6 +855,16 @@ export const zInboxDetail = zInboxItem.extend({
   originals: z.array(zInboxOriginal),
 });
 
+// Rows below the header whose date cell held no digit yet carried an amount (#2188): kept bounded on the summary
+// so the Inbox card and file list stay small while `skippedRowCount` gives the full count.
+export const BANK_STATEMENT_SKIPPED_MAX = 20;
+export const zSkippedStatementRow = z.object({
+  rowNo: z.number().int().positive(),
+  // Signed decimal string (money in positive, money out negative), or null when both sides carry an amount or the value exceeds zMoney.
+  amount: zMoney.nullable(),
+});
+export type SkippedStatementRow = z.infer<typeof zSkippedStatementRow>;
+
 // What the Inbox shows of a bank statement read from a file (#2142): the bank account its account number is mapped to, the
 // lines it holds (newLines and duplicateLines as checked against the account when it was read, then as stored when a member
 // imported it), its period and its totals. state: staged (waiting for a member), imported, rejected (skipped).
@@ -875,6 +885,10 @@ export const zStatementSummary = z.object({
   // Set when the account is fed from a cut-over day on (#4218, #4223): the file's lines on or after `from` are
   // skipped (not booked twice), `leftOut` of them, kept apart from `duplicateLines` already in the books.
   feed: z.object({ from: zLocalDate, leftOut: z.number().int().nonnegative() }).nullable().default(null),
+  // Rows with an amount and no date left out when reading the file (#2188): never filled down because totals rows also
+  // lack a date; dated lines are still staged and imported.
+  skippedRows: z.array(zSkippedStatementRow).max(BANK_STATEMENT_SKIPPED_MAX).default([]),
+  skippedRowCount: z.number().int().nonnegative().default(0),
   from: zLocalDate.nullable(),
   to: zLocalDate.nullable(),
   totalIn: zMoney,

@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankImportPreview, BankImportResult, BankLine, BankLineStatus, BankLineVoucher, BankRowError, BankSignDepositCandidate } from '@ludy/kernel-contract';
+import type { BankImportPreview, BankImportResult, BankLine, BankLineStatus, BankLineVoucher, BankRowError, BankSignDepositCandidate, SkippedStatementRow } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -18,6 +18,7 @@ import { BankMatchGroups } from '../components/bank-match-groups.tsx';
 import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
 import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
+import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Notice, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
@@ -33,7 +34,7 @@ import {
   headerLabels,
   lastFullMonth,
   readStatementFile,
-  statementRows,
+  readStatementRows,
   type StatementColumn,
   type StatementMapping,
 } from '../lib/bank-statement.ts';
@@ -55,7 +56,19 @@ type FileState =
 
 const STATUS_VARIANT: Record<BankLineStatus, 'success' | 'secondary' | 'warning'> = { new: 'success', duplicate: 'secondary', ambiguous: 'warning', conflict: 'warning' };
 
-export function StatementImportPreview({ data, importing, onImport }: { data: BankImportPreview; importing: boolean; onImport: () => void }) {
+export function StatementImportPreview({
+  data,
+  importing,
+  onImport,
+  skippedRows = [],
+  skippedRowCount = 0,
+}: {
+  data: BankImportPreview;
+  importing: boolean;
+  onImport: () => void;
+  skippedRows?: readonly SkippedStatementRow[];
+  skippedRowCount?: number;
+}) {
   const t = useTranslations('bank');
   const f = useFormat();
   const toStore = data.counts.new + data.counts.ambiguous + data.counts.conflict;
@@ -90,6 +103,7 @@ export function StatementImportPreview({ data, importing, onImport }: { data: Ba
           </AlertDescription>
         </Alert>
       )}
+      <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
       <DataTable numeric={[4, 5, 6]} head={[t('columns.row'), t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('columns.status')]}>
         {shownRows.map((row) => {
           const out = row.amount?.startsWith('-') ?? false;
@@ -125,12 +139,20 @@ export function StatementImportPreview({ data, importing, onImport }: { data: Ba
   );
 }
 
-export function StatementImportedNotice({ result }: { result: BankImportResult }) {
+export function StatementImportedNotice({
+  result,
+  skippedRows = [],
+  skippedRowCount = 0,
+}: {
+  result: BankImportResult;
+  skippedRows?: readonly SkippedStatementRow[];
+  skippedRowCount?: number;
+}) {
   const t = useTranslations('bank');
   const f = useFormat();
   const stored = result.counts.new + result.counts.ambiguous + result.counts.conflict;
   const feedSkipped = result.feed?.leftOut ?? 0;
-  return (
+  const notice = (
     <Notice>
       {feedSkipped > 0 && result.feed
         ? t('importedWithFeed', {
@@ -141,6 +163,13 @@ export function StatementImportedNotice({ result }: { result: BankImportResult }
           })
         : t('imported', { ...result.counts, stored })}
     </Notice>
+  );
+  if (skippedRowCount === 0 && skippedRows.length === 0) return notice;
+  return (
+    <div className="space-y-3">
+      {notice}
+      <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-imported-skipped-rows" />
+    </div>
   );
 }
 
@@ -154,7 +183,10 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
-  const statement = file.status === 'read' && mapping ? statementRows(file.rows, mapping) : null;
+  const parsed = file.status === 'read' && mapping ? readStatementRows(file.rows, mapping) : null;
+  const statement = parsed?.rows ?? null;
+  const skippedRows = parsed?.skipped ?? [];
+  const skippedRowCount = parsed?.skippedCount ?? 0;
   // The lines go to the books of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const input = statement && statement.length > 0 && entity.ready ? { bankAccount, filename: file.status === 'read' ? file.name : '', rows: statement, legalEntityId: entity.legalEntityId } : null;
@@ -184,9 +216,9 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
       if (current !== pick.current) return;
       const found = findColumns(rows);
       if (!found) return setFile({ status: 'problem', problem: 'no_columns' });
-      const lines = statementRows(rows, found);
-      if (lines === null) return setFile({ status: 'problem', problem: 'too_many' });
-      if (lines.length === 0) return setFile({ status: 'problem', problem: 'no_lines' });
+      const read = readStatementRows(rows, found);
+      if (read === null) return setFile({ status: 'problem', problem: 'too_many' });
+      if (read.rows.length === 0 && read.skippedCount === 0) return setFile({ status: 'problem', problem: 'no_lines' });
       setMapping(found);
       setFile({ status: 'read', name: picked.name, rows });
     } catch {
@@ -259,12 +291,25 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
               </label>
             ))}
           </div>
-          {statement && statement.length === 0 && <Notice>{t('problems.no_lines')}</Notice>}
+          {statement && statement.length === 0 && (
+            <>
+              <Notice>{t('problems.no_lines')}</Notice>
+              <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
+            </>
+          )}
           {preview.isLoading && <Spinner />}
           {preview.error && <ErrorText>{errorMessage(preview.error)}</ErrorText>}
-          {data && !imported.data && <StatementImportPreview data={data} importing={imported.isPending} onImport={() => input && imported.mutate({ ...input, idempotencyKey })} />}
+          {data && !imported.data && (
+            <StatementImportPreview
+              data={data}
+              importing={imported.isPending}
+              onImport={() => input && imported.mutate({ ...input, idempotencyKey })}
+              skippedRows={skippedRows}
+              skippedRowCount={skippedRowCount}
+            />
+          )}
           {imported.error && <ErrorText>{errorMessage(imported.error)}</ErrorText>}
-          {imported.data && <StatementImportedNotice result={imported.data} />}
+          {imported.data && <StatementImportedNotice result={imported.data} skippedRows={skippedRows} skippedRowCount={skippedRowCount} />}
         </div>
       )}
     </Card>

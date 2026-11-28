@@ -16,6 +16,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
+import { SkippedStatementRowsAlert } from './skipped-statement-rows-alert.tsx';
 import { CardSkeleton, DataTable, ErrorText, Spinner } from './ui.tsx';
 
 type Statement = NonNullable<FileStatus['statement']>;
@@ -79,6 +80,7 @@ function Source({ file, statement }: { file: FileStatus; statement: Statement })
 
 export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean; refetchMs: number | false }) {
   const t = useTranslations('inbox.staged');
+  const tBank = useTranslations('bank');
   const f = useFormat();
   // The statement whose lines are open (one at a time keeps the page short).
   const [open, setOpen] = useState<string | null>(null);
@@ -88,15 +90,15 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const settle = () => void queryClient.invalidateQueries();
   const confirm = useMutation(
     orpc.bank.statementConfirm.mutationOptions({
-      onSuccess: (result) => {
+      onSuccess: (result, variables) => {
+        const skippedCount = staged.find((file) => file.id === variables.fileId)?.statement.skippedRowCount ?? 0;
         settle();
         const count = result.counts.new + result.counts.ambiguous + result.counts.conflict;
-        toast(
+        const base =
           result.feed && result.feed.leftOut > 0
             ? t('importedWithFeed', { count, feedSkipped: result.feed.leftOut, from: f.date(result.feed.from) })
-            : t('imported', { count }),
-          'success',
-        );
+            : t('imported', { count });
+        toast(skippedCount > 0 ? `${base}${tBank('skippedToastSuffix', { count: skippedCount })}` : base, 'success');
       },
       onError: (error) => {
         settle();
@@ -202,6 +204,14 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
                   <Alert className="mt-3 border-warning/30 bg-warning/10 text-warning" role="note" data-testid="staged-conflicts">
                     <AlertDescription className="text-warning">{t('conflicts', { count: file.statement.conflictLines })}</AlertDescription>
                   </Alert>
+                )}
+                {file.statement.skippedRowCount > 0 && (
+                  <SkippedStatementRowsAlert
+                    className="mt-3"
+                    rows={file.statement.skippedRows}
+                    count={file.statement.skippedRowCount}
+                    testId="staged-skipped-rows"
+                  />
                 )}
                 {/* Only those who may decide may read the lines (the query is theirs). */}
                 {canDecide && (

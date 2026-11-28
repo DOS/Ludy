@@ -4,6 +4,7 @@
 // grid of cells, shared by the browser import (apps/app) and the parsing sandbox that reads a statement forwarded by
 // email or dropped in the Inbox (apps/extract), so both find the same columns. Cells are text; the finance module
 // decides every rule about their content.
+import { Decimal } from './money.ts';
 
 // A cell as the sheet readers give it: a number cell keeps the exact digits Excel stored, a date cell the serial day
 // number (kind 'date', the sandbox's reader only), a text cell what was typed.
@@ -126,34 +127,152 @@ export interface StatementLine {
   balance: StatementCell | undefined;
 }
 
-// The lines under the header: every row whose date cell holds a digit (a title, a blank or a "Tổng cộng" row below the
-// lines has none, and a total labelled with a year is told by its words). At most maxRows; null when the file has more.
+// A row below the header whose date cell held no digit (and is not a totals/balance row) yet carries a transaction
+// amount (#2188): never filled down (a totals row also lacks a date and must never become a transaction), returned with
+// its 1-based sheet row number and signed decimal amount so both preview and Inbox warn while still importing valid rows.
+export const BANK_STATEMENT_SKIPPED_LIMIT = 20;
+
+export interface SkippedStatementRow {
+  rowNo: number;
+  amount: string | null;
+}
+
+export interface StatementSheet {
+  lines: StatementLine[];
+  skipped: SkippedStatementRow[];
+  skippedCount: number;
+}
+
 const TOTAL_ROW = /\b(?:tong|cong|total|so du|balance|ket chuyen)\b/;
-export function statementLines(rows: StatementGrid, mapping: StatementMapping, maxRows: number): StatementLine[] | null {
+// Anchored phrases for description and unmapped cells so transaction memos such as "Thanh toán công ty ABC" or
+// "Tổng tiền hàng hóa đơn 01" are never mistaken for totals rows.
+const SUMMARY_LABELS: readonly RegExp[] = [
+  /^tong cong\b/,
+  /^cong (?:(?:so )?phat sinh|trong ky|total|tong)\b/,
+  /^tong (?:so )?(?:phat sinh|ghi no|ghi co|thu|chi|giao dich)\b/,
+  /^tong (?:so )?tien(?: (?:trong ky|phat sinh|vnd|d))?(?: \d{1,4})*$/,
+  /^(?:tong|cong)(?: \d{1,4})*$/,
+  /^so du(?: (?:dau|cuoi)(?: ky)?| trong ky| (?:opening|closing) balance)?(?:$| (?:vnd|d|\d))/,
+  /^(?:opening|closing|ending|beginning) balance\b/,
+  /^balance(?: (?:brought|carried) forward)?$/,
+  /^(?:ton (?:dau|cuoi)(?: ky)?|dau ky|cuoi ky|ket chuyen|carried forward|brought forward)\b/,
+  /^(?:grand |sub ?)totals?(?: \d{1,4})*$/,
+  /^totals?(?: (?:debit|debits|credit|credits|amount|amounts|in|out|for (?:the )?period|in period|vnd|usd|eur|d))?(?: \d{1,4})*$/,
+];
+
+const GROUPED_AMOUNT = /^-?[1-9]\d{0,2}(?:([.,])\d{3})(?:\1\d{3})*$/;
+const PLAIN_NUMBER = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$/;
+const PLAIN_DECIMAL = /^-?\d+(?:\.\d+)?$/;
+
+function statementCellAmount(cell: StatementCell | undefined): { present: boolean; amount: string | null } {
+  if (!cell) return { present: false, amount: null };
+  const raw = cell.value.trim();
+  if (raw === '') return { present: false, amount: null };
+  let plain = raw;
+  if (cell.kind === 'number') {
+    if (!PLAIN_NUMBER.test(plain)) return { present: false, amount: null };
+  } else {
+    let compact = raw.replace(/[\s\u00a0\u202f]/g, '').replace(/(?:VND|VNĐ|đ|₫)$/i, '');
+    if (compact.startsWith('+')) compact = compact.slice(1);
+    if (compact === '' || compact === '-' || compact === '\u2013' || compact === '\u2014') return { present: false, amount: null };
+    const lastDot = compact.lastIndexOf('.');
+    const lastComma = compact.lastIndexOf(',');
+    if (lastDot >= 0 && lastComma >= 0) {
+      const decimal = lastDot > lastComma ? '.' : ',';
+      const group = decimal === '.' ? ',' : '.';
+      plain = compact.split(group).join('').replace(decimal, '.');
+    } else if (GROUPED_AMOUNT.test(compact)) {
+      plain = compact.replace(/[.,]/g, '');
+    } else if (lastComma >= 0 && compact.indexOf(',') === lastComma) {
+      plain = compact.replace(',', '.');
+    } else {
+      plain = compact;
+    }
+    if (!PLAIN_DECIMAL.test(plain)) return { present: false, amount: null };
+  }
+  const value = new Decimal(plain);
+  if (value.isZero()) return { present: false, amount: null };
+  if (value.abs().greaterThanOrEqualTo('1e16') || value.decimalPlaces() > 8) return { present: true, amount: null };
+  return { present: true, amount: value.toFixed() };
+}
+
+function isSummaryRow(row: ReadonlyMap<number, StatementCell>, columns: StatementMapping['columns'], date: string): boolean {
+  if (TOTAL_ROW.test(headerKey(date))) return true;
+  const skipCols = new Set<number>();
+  for (const field of ['date', 'moneyIn', 'moneyOut', 'amount', 'balance', 'reference', 'counterpartyAccount'] as const) {
+    const col = columns[field];
+    if (col !== null) skipCols.add(col);
+  }
+  for (const [col, cell] of row) {
+    if (skipCols.has(col)) continue;
+    const key = headerKey(cellText(cell));
+    if (key !== '' && SUMMARY_LABELS.some((re) => re.test(key))) return true;
+  }
+  return false;
+}
+
+function skippedAmountOf(moneyInCell: StatementCell | undefined, moneyOutCell: StatementCell | undefined): { present: boolean; amount: string | null } {
+  const moneyIn = statementCellAmount(moneyInCell);
+  const moneyOut = statementCellAmount(moneyOutCell);
+  if (!moneyIn.present && !moneyOut.present) return { present: false, amount: null };
+  if (moneyIn.present && moneyOut.present) return { present: true, amount: null };
+  if (moneyIn.present) return { present: true, amount: moneyIn.amount };
+  return {
+    present: true,
+    amount: moneyOut.amount === null ? null : new Decimal(moneyOut.amount).abs().negated().toFixed(),
+  };
+}
+
+// The lines under the header: every row whose date cell holds a digit (except totals/balance rows carrying a year),
+// plus bounded samples and the full count of dateless non-summary rows that hold an amount (#2188). At most maxRows
+// lines; null when the file has more.
+export function readStatementSheet(
+  rows: StatementGrid,
+  mapping: StatementMapping,
+  maxRows: number,
+  maxSkipped = BANK_STATEMENT_SKIPPED_LIMIT,
+): StatementSheet | null {
   const { headerRow, columns } = mapping;
   const out: StatementLine[] = [];
+  const skipped: SkippedStatementRow[] = [];
+  let skippedCount = 0;
   const cell = (row: ReadonlyMap<number, StatementCell>, col: number | null) => (col === null ? undefined : row.get(col));
+  const signed = columns.amount !== null && columns.moneyIn === null && columns.moneyOut === null;
   for (const n of [...rows.keys()].sort((a, b) => a - b)) {
     if (n <= headerRow) continue;
     const row = rows.get(n) ?? new Map<number, StatementCell>();
     const date = cellText(cell(row, columns.date));
-    if (!/\d/.test(date)) continue;
+    const moneyIn = cell(row, signed ? columns.amount : columns.moneyIn);
+    const moneyOut = signed ? undefined : cell(row, columns.moneyOut);
+    if (!/\d/.test(date)) {
+      if (!isSummaryRow(row, columns, date)) {
+        const skippedAmount = skippedAmountOf(moneyIn, moneyOut);
+        if (skippedAmount.present) {
+          skippedCount += 1;
+          if (skipped.length < maxSkipped) skipped.push({ rowNo: n, amount: skippedAmount.amount });
+        }
+      }
+      continue;
+    }
     // A totals or balance row can carry a year in its label ("Tổng cộng 2026"): it is no line of the statement.
     if (TOTAL_ROW.test(headerKey(date))) continue;
     if (out.length === maxRows) return null;
-    const signed = columns.amount !== null && columns.moneyIn === null && columns.moneyOut === null;
     out.push({
       rowNo: n,
       date: date.slice(0, 40),
       description: cellText(cell(row, columns.description)).slice(0, 1000),
       reference: cellText(cell(row, columns.reference)).slice(0, 100),
       counterpartyAccount: cellText(cell(row, columns.counterpartyAccount)).slice(0, 40),
-      moneyIn: cell(row, signed ? columns.amount : columns.moneyIn),
-      moneyOut: signed ? undefined : cell(row, columns.moneyOut),
+      moneyIn,
+      moneyOut,
       balance: cell(row, columns.balance),
     });
   }
-  return out;
+  return { lines: out, skipped, skippedCount };
+}
+
+export function statementLines(rows: StatementGrid, mapping: StatementMapping, maxRows: number): StatementLine[] | null {
+  return readStatementSheet(rows, mapping, maxRows)?.lines ?? null;
 }
 
 // What labels the account number in the rows above the lines. "Số tài khoản", "STK" and "Account number" name the number

@@ -1963,6 +1963,42 @@ suite('bank statement import (#326)', () => {
       expect(await status(fileId)).toMatchObject({ status: 'staged', statement: { origin: { channel: 'email', by: null }, conflictLines: 0 } });
     });
 
+    it('keeps skipped dateless rows on the staged summary and still imports valid rows (#2188)', async () => {
+      const rows = rowsOf('SKIP2188');
+      const skippedRows = [
+        { rowNo: 7, amount: '500000' },
+        { rowNo: 8, amount: '-11000' },
+      ];
+      const outcome = await worker.query<StatementStageOutcome>(
+        'finance.bank.statement_stage',
+        { fileId: randomUUID(), filename: 'sao-ke.xlsx', accountNumber: NUMBER, rows, skippedRows, skippedRowCount: 2 },
+        { actor: WORKER, orgId },
+      );
+      expect(outcome).toMatchObject({
+        outcome: 'staged',
+        summary: { lines: 3, newLines: 3, skippedRows, skippedRowCount: 2 },
+      });
+      if (outcome.outcome !== 'staged') throw new Error('expected staged');
+      const fileId = await ingestZip();
+      await recordRead(fileId, { status: 'done', statement: true, result: { kind: 'bank_statement', summary: outcome.summary, rows }, summary: 'Sao kê chờ nhập' });
+
+      expect(await status(fileId)).toMatchObject({
+        status: 'staged',
+        statement: { state: 'staged', skippedRows, skippedRowCount: 2 },
+      });
+      const stagedList = (await rpc('files/staged', await tokenFor(member), {})).body as Array<{ id: string; statement: unknown }>;
+      expect(stagedList.find((f) => f.id === fileId)?.statement).toMatchObject({ skippedRows, skippedRowCount: 2 });
+
+      // Valid rows can still be imported, and the imported summary keeps the skipped-row warning metadata.
+      const done = await confirm(fileId);
+      expect(done.status).toBe(200);
+      expect(done.body.counts).toMatchObject({ new: 3 });
+      expect(await status(fileId)).toMatchObject({
+        status: 'imported',
+        statement: { state: 'imported', skippedRows, skippedRowCount: 2 },
+      });
+    });
+
     // #2183: the number of a bank account recorded by an owner or admin, so a statement matches without a bank feed.
     describe('with the number of a bank account recorded instead of a bank feed', () => {
       const NO_FEED = '0123456789';

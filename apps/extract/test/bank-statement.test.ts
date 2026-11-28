@@ -52,7 +52,7 @@ describe('readBankStatement', () => {
   });
 
   it('answers recognized false for a file that is no statement', () => {
-    const none = { recognized: false, accountNumber: null, tooMany: false, rows: [] };
+    const none = { recognized: false, accountNumber: null, tooMany: false, rows: [], skipped: [], skippedCount: 0 };
     // A workbook with no date and amount columns, a header with no lines, a ZIP of documents, text and binary bytes.
     expect(readBankStatement(buildXlsx([['Họ tên', 'Địa chỉ'], ['An', 'Hà Nội']]))).toEqual(none);
     expect(readBankStatement(buildXlsx([STATEMENT_HEADER]))).toEqual(none);
@@ -69,7 +69,54 @@ describe('readBankStatement', () => {
       moneyIn: 1000,
       reference: `FT${i}`,
     }));
-    expect(readBankStatement(statementXlsx({ lines }))).toEqual({ recognized: true, accountNumber: STATEMENT_ACCOUNT, tooMany: true, rows: [] });
+    expect(readBankStatement(statementXlsx({ lines }))).toEqual({
+      recognized: true,
+      accountNumber: STATEMENT_ACCOUNT,
+      tooMany: true,
+      rows: [],
+      skipped: [],
+      skippedCount: 0,
+    });
+  });
+
+  it('returns skipped dateless rows holding an amount with bounded samples while excluding totals rows (#2188)', () => {
+    const rows = [
+      ['SAO KÊ TÀI KHOẢN'],
+      [`Số tài khoản: ${STATEMENT_ACCOUNT}`],
+      STATEMENT_HEADER,
+      ['01/09/2026', 'Thu tiền hàng', null, 2_000_000, 12_000_000, 'FT001'],
+      [null, 'Phí giao dịch cùng ngày', 11_000, null, null, 'FT002'],
+      [null, 'Thu khách lẻ cùng ngày', null, '500.000', null, 'FT003'],
+      [null, 'Tổng cộng', 11_000, 2_500_000, null, null],
+    ];
+    const parsed = zExtractResponse.parse({ ok: true, kind: 'bank_statement', statement: readBankStatement(buildXlsx(rows)) });
+    expect(parsed.ok && parsed.kind === 'bank_statement' ? parsed.statement : null).toMatchObject({
+      recognized: true,
+      accountNumber: STATEMENT_ACCOUNT,
+      tooMany: false,
+      skipped: [
+        { rowNo: 5, amount: '-11000' },
+        { rowNo: 6, amount: '500000' },
+      ],
+      skippedCount: 2,
+    });
+    expect(parsed.ok && parsed.kind === 'bank_statement' ? parsed.statement.rows.map((r) => r.rowNo) : []).toEqual([4]);
+
+    // When every row with an amount has no date, the file is still recognized as a statement with empty rows.
+    const allDateless = [
+      [`Số tài khoản: ${STATEMENT_ACCOUNT}`],
+      STATEMENT_HEADER,
+      ...Array.from({ length: EXTRACT_LIMITS.maxStatementSkipped + 3 }, (_, i) => [null, `Giao dịch ${i + 1}`, null, 1000]),
+    ];
+    const datelessParsed = zExtractResponse.parse({ ok: true, kind: 'bank_statement', statement: readBankStatement(buildXlsx(allDateless)) });
+    expect(datelessParsed.ok && datelessParsed.kind === 'bank_statement' ? datelessParsed.statement : null).toMatchObject({
+      recognized: true,
+      rows: [],
+      skippedCount: EXTRACT_LIMITS.maxStatementSkipped + 3,
+    });
+    expect(datelessParsed.ok && datelessParsed.kind === 'bank_statement' ? datelessParsed.statement.skipped : []).toHaveLength(
+      EXTRACT_LIMITS.maxStatementSkipped,
+    );
   });
 });
 
@@ -77,7 +124,7 @@ describe('readBankStatement', () => {
 // file), with the limits the workbook reader and the archive reader already have (#465, #314): none is loosened here. Every
 // one of these ends as an answer "this is no statement" and never as a thrown error, a hang or an expanded entity.
 describe('a file that is hostile or only pretends to be a statement', () => {
-  const NONE = { recognized: false, accountNumber: null, tooMany: false, rows: [] };
+  const NONE = { recognized: false, accountNumber: null, tooMany: false, rows: [], skipped: [], skippedCount: 0 };
   const MiB = 1024 * 1024;
 
   it('refuses an XML entity in any part it reads: an external one, and a billion laughs', () => {
