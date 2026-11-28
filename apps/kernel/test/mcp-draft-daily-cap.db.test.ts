@@ -236,6 +236,8 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     const { orgId } = await freshOrg('Cap invalid');
     const other = await freshOrg('Cap invalid other org');
     const grantId = await grantOf(orgId);
+    // Org B's grant exists before the cross-org call, so its counter can show the call did not touch it.
+    const otherGrant = await grantOf(other.orgId);
     for (const [grantCap, orgCap] of [[0, 5], [5, 0], [100_001, 5], [5, 1_000_001]]) {
       await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, $3, $4)', [grantId, orgId, grantCap, orgCap]))).rejects.toMatchObject({ code: '22023' });
     }
@@ -245,8 +247,7 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, 5, 5)', [grantId, randomUUID()]))).rejects.toMatchObject({ code: '22023' });
     await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, 5, 5)', [randomUUID(), orgId]))).rejects.toMatchObject({ code: '22023' });
     expect((await counter(orgId, grantId)).used).toBe(0);
-    const otherGrant = await grantOf(other.orgId);
-    expect((await counter(other.orgId, otherGrant)).used).toBe(0);
+    expect(await counter(other.orgId, otherGrant)).toMatchObject({ used: 0, day: null });
   });
 
   it('never rolls the day back: a charge that finds a later day recorded counts against that day and leaves it', async () => {
