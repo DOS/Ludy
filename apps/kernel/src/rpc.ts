@@ -168,7 +168,7 @@ import { misaAmisPreview } from './misa-amis-preview.ts';
 import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-candidates-line-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -277,6 +277,21 @@ async function clearAgenda(runtime: Runtime, as: { actor: UserActor; orgId: stri
     await runtime.execute('meetings.agenda.clear', { connectionId }, as);
   } catch (error: unknown) {
     console.error(`[calendar] cached meetings of connection ${connectionId.slice(0, 8)} not cleared: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+  }
+}
+
+// Clears the last-listed bank accounts of a bank feed connection right after channels.disconnect (#2086). Queries first so
+// non-bank disconnects emit no finance audit row, and swallows module-off or best-effort errors so disconnect never fails.
+async function pruneBankFeedListedBestEffort(runtime: Runtime, as: { actor: UserActor; orgId: string }, connectionId: string): Promise<void> {
+  if (!runtime.installed('finance')) return;
+  try {
+    const listed = await runtime.query<unknown[]>('finance.bank_feed.listed', { connectionId }, as);
+    if (listed.length === 0) return;
+    await runtime.execute('finance.bank_feed.prune_listed', { connectionId }, as);
+  } catch (error: unknown) {
+    if (moduleOffOf(error) !== null) return;
+    if (error instanceof DomainError && (error.code === 'COMMAND_NOT_FOUND' || error.code === 'QUERY_NOT_FOUND')) return;
+    console.error(`[bank-feed] listed accounts of connection ${connectionId.slice(0, 8)} not pruned: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
   }
 }
 
@@ -3008,9 +3023,11 @@ export function createRpcHandler(
         }),
       ),
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => {
+        inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
+          const done = await runtime.execute<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
+          await pruneBankFeedListedBestEffort(runtime, { actor, orgId }, done.connectionId);
+          return done;
         }),
       ),
       // Telegram bot chats on or off (#3132): the connection holds the bot token already; the webhook call is a job's.

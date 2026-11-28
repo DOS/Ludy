@@ -10,6 +10,7 @@
 // - finance.bank_feed.accounts: the mappings the caller's entities hold, with their connection's name and status.
 // - finance.bank_feed.connections: live connections (mapped or not) plus revoked connections that still hold a mapping, mapped first then newest first, for the Settings card.
 // - finance.bank_feed.listed: the accounts a connection reaches, as the worker last listed them.
+// - finance.bank_feed.prune_listed: clears the last-listed accounts once a connection is revoked or expired (#2086).
 // The worker's sync (#2044 part 2b, apps/kernel/src/bank-feed-sync.ts) runs two system commands:
 // - finance.bank_feed.record_accounts: the accounts the provider lists for a connection, replacing the last listing;
 // - finance.bank_feed.record_outcome: why a pull stopped (a closed kind, #4244), on the mapped account or on every mapped account of the connection;
@@ -192,6 +193,36 @@ export const bankFeedUnmap = defineCommand({
     if (!removed) throw new DomainError('BANK_FEED_ACCOUNT_NOT_FOUND', 404, 'Không tìm thấy tài khoản của nguồn giao dịch ngân hàng');
     ctx.audit({ feedAccountId: removed.id, bankAccount: removed.bank_account, legalEntityId: removed.legal_entity_id });
     return { feedAccountId: removed.id };
+  },
+});
+
+// Clears the last-listed bank accounts cached for a revoked or expired bank feed connection (#2086), while leaving
+// bank_feed_account mappings and imported bank_line rows untouched. Safe no-op for active, missing, or non-bank rows.
+export const bankFeedPruneListed = defineCommand({
+  name: 'finance.bank_feed.prune_listed',
+  input: z.strictObject({ connectionId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<{ removed: number }> => {
+    const connection = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .forShare()
+      .executeTakeFirst();
+    if (!connection || !isBankFeedProviderId(connection.provider) || (connection.status !== 'revoked' && connection.status !== 'expired')) {
+      return { removed: 0 };
+    }
+    const deleted = await ctx.trx
+      .deleteFrom('ludy_finance.bank_feed_listed_account')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connection.id)
+      .returning('id')
+      .execute();
+    ctx.audit({ connectionId: connection.id, provider: connection.provider, status: connection.status, removed: deleted.length });
+    return { removed: deleted.length };
   },
 });
 
@@ -489,5 +520,5 @@ export const bankFeedHook = defineQuery({
   },
 });
 
-export const bankFeedCommands = [bankFeedMap, bankFeedUnmap, bankFeedRecordAccounts, bankFeedRecordOutcome, bankFeedRecordPull, bankFeedHookSet];
+export const bankFeedCommands = [bankFeedMap, bankFeedUnmap, bankFeedPruneListed, bankFeedRecordAccounts, bankFeedRecordOutcome, bankFeedRecordPull, bankFeedHookSet];
 export const bankFeedQueries = [bankFeedAccounts, bankFeedConnections, bankFeedListed, bankFeedPullDue, bankFeedConnection, bankFeedHook];
