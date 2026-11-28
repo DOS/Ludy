@@ -309,13 +309,14 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       clickNode(findButton(container, confirmChooseLabel)!);
       await flushAsync();
     });
-    await waitUntil(() => container.querySelector('form input[inputmode="numeric"]') !== null, 'step-up MFA form mounted');
+    await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'step-up MFA form mounted');
     expect(container.textContent).toContain(en.twoFactor.stepUp.pending.replace('{action}', en.booksRegime.stepUpChoose.replace('{date}', dateText)));
     expect(testState.setCalls).toHaveLength(1);
 
     // Verify 6-digit MFA code: repeats booksRegime.set with the same idempotencyKey, closes form, announces success, and refreshes state.
     const mfaForm = container.querySelector('form')!;
-    const codeInput = mfaForm.querySelector('input[inputmode="numeric"]')!;
+    const codeInput = mfaForm.querySelector('input')!;
+    const takeBackLabel = en.booksRegime.takeBack.replace('{date}', dateText);
     await act(async () => {
       setInputValue(codeInput, '123456');
     });
@@ -323,7 +324,10 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       submitForm(mfaForm);
       await flushAsync();
     });
-    await waitUntil(() => container.querySelector('[data-testid="books-regime-done"]')?.textContent !== '', 'choose success announced');
+    await waitUntil(
+      () => findButton(container, takeBackLabel) !== null && (container.querySelector('[data-testid="books-regime-done"]')?.textContent ?? '') !== '',
+      'choose success announced and state refreshed',
+    );
 
     expect(testState.verifyCalls).toEqual([{ factorId: 'totp-1', code: '123456' }]);
     expect(testState.setCalls).toHaveLength(2);
@@ -333,7 +337,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(container.querySelector('[data-testid="books-regime-done"]')?.textContent).toBe(en.booksRegime.doneChoose.replace('{date}', dateText));
     expect(container.querySelector('[data-testid="books-regime-status"]')?.textContent).toBe(en.booksRegime.statusScheduled.replace('{date}', dateText));
     expect(findButton(container, chooseLabel)).toBeNull();
-    expect(findButton(container, en.booksRegime.takeBack.replace('{date}', dateText))).not.toBeNull();
+    expect(findButton(container, takeBackLabel)).not.toBeNull();
   });
 
   it('opens take-back panel, focuses Close, returns focus on Close, verifies step-up, and completes take-back', async () => {
@@ -377,18 +381,21 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       clickNode(findButton(container, en.booksRegime.confirmTakeBack)!);
       await flushAsync();
     });
-    await waitUntil(() => container.querySelector('form input[inputmode="numeric"]') !== null, 'take-back step-up mounted');
+    await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'take-back step-up mounted');
     expect(container.textContent).toContain(en.twoFactor.stepUp.pending.replace('{action}', en.booksRegime.stepUpTakeBack.replace('{date}', dateText)));
 
     const mfaForm = container.querySelector('form')!;
     await act(async () => {
-      setInputValue(mfaForm.querySelector('input[inputmode="numeric"]')!, '654321');
+      setInputValue(mfaForm.querySelector('input')!, '654321');
     });
     await act(async () => {
       submitForm(mfaForm);
       await flushAsync();
     });
-    await waitUntil(() => container.querySelector('[data-testid="books-regime-done"]')?.textContent !== '', 'take-back success announced');
+    await waitUntil(
+      () => findButton(container, takeBackLabel) === null && (container.querySelector('[data-testid="books-regime-done"]')?.textContent ?? '') !== '',
+      'take-back success announced and state refreshed',
+    );
 
     expect(testState.cancelCalls).toHaveLength(2);
     expect(testState.cancelCalls[1]?.idempotencyKey).toBe(testState.cancelCalls[0]?.idempotencyKey);

@@ -10746,7 +10746,7 @@ export const en = {
       ALREADY_TT99: 'This entity already chose Circular 99 from {date}.',
       ENTRIES_ON_OR_AFTER: 'Entries exist up to {date}, so a switch can only start on a 1 January after that date.',
       OPENING_ENTRY_BLOCKS: 'An opening entry dated {date} keeps the next year on the old chart of accounts, so a switch cannot start in that year.',
-      PENDING_PROPOSALS: '{count, plural, one {# posting proposal is} other {# posting proposals are}} not finished (waiting for approval or for posting). Deal with {count, plural, one {it} other {them}} before switching or taking the choice back.',
+      PENDING_PROPOSALS: '{count, plural, one {# posting proposal is} other {# posting proposals are}} not finished (waiting for approval or for posting). Deal with them before switching or taking the choice back.',
     },
     openProposal: 'Open proposal {n}',
     choose: 'Switch to Circular 99 from {date}',
