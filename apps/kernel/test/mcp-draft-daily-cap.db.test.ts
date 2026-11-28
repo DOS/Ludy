@@ -234,13 +234,43 @@ suite('the daily cap on MCP drafts (#3253)', () => {
 
   it('refuses a cap or a grant the function cannot take, and charges nothing', async () => {
     const { orgId } = await freshOrg('Cap invalid');
+    const other = await freshOrg('Cap invalid other org');
     const grantId = await grantOf(orgId);
     for (const [grantCap, orgCap] of [[0, 5], [5, 0], [100_001, 5], [5, 1_000_001]]) {
       await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, $3, $4)', [grantId, orgId, grantCap, orgCap]))).rejects.toMatchObject({ code: '22023' });
     }
-    // A grant of another org, or one that does not exist.
+    // A grant of another org: a real second org's id with the first org's grant is refused, and neither org's counter moves.
+    await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, 5, 5)', [grantId, other.orgId]))).rejects.toMatchObject({ code: '22023' });
+    // An unknown org, and a grant that does not exist.
     await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, 5, 5)', [grantId, randomUUID()]))).rejects.toMatchObject({ code: '22023' });
     await expect(admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, 5, 5)', [randomUUID(), orgId]))).rejects.toMatchObject({ code: '22023' });
     expect((await counter(orgId, grantId)).used).toBe(0);
+    const otherGrant = await grantOf(other.orgId);
+    expect((await counter(other.orgId, otherGrant)).used).toBe(0);
+  });
+
+  it('never rolls the day back: a charge that finds a later day recorded counts against that day and leaves it', async () => {
+    // The midnight race: a call that read its time before midnight but got the org's lock after a charge of the new day used to write the old day back with a count of 1.
+    // Here the recorded day is a day ahead, as that new-day charge leaves it for the late call.
+    const { orgId } = await freshOrg('Cap stale day');
+    const grantId = await grantOf(orgId);
+    const second = await grantOf(orgId);
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'UTC')::date + 1, drafts_used = 1 WHERE org_id = $1 AND id = $2`, [orgId, grantId]));
+    const charge = async (id: string, grantCap: number) => Number((await admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, $3, 100) AS wait', [id, orgId, grantCap]))).rows[0].wait);
+    const ahead = async (id: string) =>
+      (await admin((c) => c.query(`SELECT drafts_day::text AS day, drafts_used AS used, ((now() AT TIME ZONE 'UTC')::date + 1)::text AS tomorrow FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, id]))).rows[0] as {
+        day: string | null;
+        used: number;
+        tomorrow: string;
+      };
+    // The count goes on from 1 to 2 on the recorded day: it is not reset to 1 and the day is not moved back to today.
+    expect(await charge(grantId, 2)).toBe(0);
+    const a = await ahead(grantId);
+    expect(a).toMatchObject({ used: 2, day: a.tomorrow });
+    // So the grant's cap of 2 holds, and a second grant of the org starts on that same day (its old counter is for an earlier day).
+    expect(await charge(grantId, 2)).toBeGreaterThanOrEqual(1);
+    expect(await ahead(grantId)).toMatchObject({ used: 2, day: a.tomorrow });
+    expect(await charge(second, 2)).toBe(0);
+    expect(await ahead(second)).toMatchObject({ used: 1, day: a.tomorrow });
   });
 });
