@@ -3,7 +3,8 @@
 // with too little history raises nothing, and the sentences carry the figures a person needs and nothing more of an account
 // number than its last four characters.
 import { describe, expect, it } from 'vitest';
-import { AMOUNT_MIN_HISTORY, amountCheck, anomalyChecks, bankAccountCheck, maskBankAccount, normalizeBankAccount, priceCheck } from '../src/domain/anomaly.ts';
+import { descriptionRuleText } from '@ludy/l10n-vn';
+import { AMOUNT_MIN_HISTORY, amountCheck, anomalyChecks, anomalyPriceKey, bankAccountCheck, maskBankAccount, normalizeBankAccount, priceCheck } from '../src/domain/anomaly.ts';
 
 describe('bank account', () => {
   it('flags an account the vendor never used before, naming the last one by its last four characters', () => {
@@ -97,13 +98,13 @@ describe('amount', () => {
 
 describe('unit price', () => {
   const earlier = [
-    { description: 'Cước internet tháng 10/2026', unitPrice: '1000000' },
-    { description: 'Cước internet tháng 09/2026', unitPrice: '1000000' },
-    { description: 'Cước internet tháng 08/2026', unitPrice: '1100000' },
-    { description: 'Giấy A4', unitPrice: '60000' },
+    { documentId: 'inv-3', description: 'Cước internet tháng 10/2026', unitPrice: '1000000' },
+    { documentId: 'inv-2', description: 'Cước internet tháng 09/2026', unitPrice: '1000000' },
+    { documentId: 'inv-1', description: 'Cước internet tháng 08/2026', unitPrice: '1100000' },
+    { documentId: 'inv-0', description: 'Giấy A4', unitPrice: '60000' },
   ];
 
-  it('flags a price at least a quarter above the usual price of the same item, whatever the month or number in its name', () => {
+  it('flags a price at least a quarter above the usual price of the same item across billing months', () => {
     const check = priceCheck([{ description: 'Cước internet tháng 11/2026', unitPrice: '1400000' }], earlier);
     expect(check).toMatchObject({ id: 'anomaly_price', status: 'warn', code: 'anomaly_price.jump', params: { usual: '1000000', current: '1400000', percent: '40' } });
     expect(check?.params?.item).toBe('Cước internet tháng 11/2026');
@@ -126,6 +127,104 @@ describe('unit price', () => {
     expect(priceCheck([{ description: 'Mực in', unitPrice: '999999999' }], earlier)).toBeNull();
     expect(priceCheck([{ description: 'Giấy A4', unitPrice: null }], earlier)).toBeNull();
     expect(priceCheck([{ description: '12345', unitPrice: '1' }], earlier)).toBeNull();
+  });
+
+  it('keeps variant tokens with digits distinct while normalizing whitespace, punctuation and billing dates (#2424)', () => {
+    // Categorization rule normalization stays unchanged.
+    expect(descriptionRuleText('Giấy A4')).toBe('giay');
+    expect(descriptionRuleText('Laptop Dell 5420 i7')).toBe('laptop dell');
+
+    expect(anomalyPriceKey('Giấy A4')).toBe('giay a4');
+    expect(anomalyPriceKey('Giấy A3')).toBe('giay a3');
+    expect(anomalyPriceKey('  Giấy   A4 (70gsm)! ')).toBe('giay a4 70gsm');
+    expect(anomalyPriceKey('Giấy-A4 / 70gsm')).toBe('giay a4 70gsm');
+    expect(anomalyPriceKey('Giấy A4 80gsm')).toBe('giay a4 80gsm');
+    expect(anomalyPriceKey('Laptop Dell 5420 i7')).toBe('laptop dell 5420 i7');
+    expect(anomalyPriceKey('Laptop Dell 7420 i7')).toBe('laptop dell 7420 i7');
+    expect(anomalyPriceKey('Gói 6 tháng')).toBe('goi 6 thang');
+    expect(anomalyPriceKey('Gói 12 tháng')).toBe('goi 12 thang');
+    expect(anomalyPriceKey('Bóng đèn T5')).toBe('bong den t5');
+    expect(anomalyPriceKey('Bóng đèn T8')).toBe('bong den t8');
+    expect(anomalyPriceKey('Thang 4 bậc')).toBe('thang 4 bac');
+    expect(anomalyPriceKey('Thang 6 bậc')).toBe('thang 6 bac');
+    expect(anomalyPriceKey('SN-05/2025-A')).toBe('sn 05 2025 a');
+    expect(anomalyPriceKey('Cước internet tháng 10/2026')).toBe('cuoc internet thang');
+    expect(anomalyPriceKey('Cước internet tháng 11')).toBe('cuoc internet thang');
+    expect(anomalyPriceKey('Cước internet tháng 10 năm 2026')).toBe('cuoc internet thang');
+    expect(anomalyPriceKey('Cước internet'.normalize('NFD'))).toBe(anomalyPriceKey('Cước internet'.normalize('NFC')));
+    expect(anomalyPriceKey('Dịch vụ kỳ 2026-10')).toBe('dich vu ky');
+    expect(anomalyPriceKey('Phí ngày 15/10/2026')).toBe('phi ngay');
+    expect(anomalyPriceKey('12345')).toBeNull();
+    expect(anomalyPriceKey('10/2026')).toBeNull();
+    expect(anomalyPriceKey('A')).toBeNull();
+    expect(anomalyPriceKey('A4')).toBe('a4');
+
+    // Different variants on earlier invoices do not collide, while noisy formatting of the same variant matches.
+    const variants = [
+      { documentId: 'doc-1', description: 'Giấy A4', unitPrice: '60000' },
+      { documentId: 'doc-1', description: 'Giấy A3', unitPrice: '120000' },
+      { documentId: 'doc-2', description: 'Laptop Dell 5420 i7', unitPrice: '15000000' },
+    ];
+    expect(priceCheck([{ description: 'Giấy A3', unitPrice: '120000' }], variants)).toBeNull();
+    expect(priceCheck([{ description: 'Laptop Dell 7420 i7', unitPrice: '25000000' }], variants)).toBeNull();
+    expect(priceCheck([{ description: '  Giấy   A4  ', unitPrice: '90000' }], variants)).toMatchObject({
+      code: 'anomaly_price.jump',
+      params: { usual: '60000', current: '90000', percent: '50' },
+    });
+  });
+
+  it('takes at most one price per earlier invoice (up to 3) and skips multi-line keys on an invoice (#2424)', () => {
+    // One earlier invoice with three lines of the same item must not fill the 3-invoice baseline; it is skipped.
+    const oneMultiLineDoc = [
+      { documentId: 'doc-1', description: 'Giấy A4', unitPrice: '60000' },
+      { documentId: 'doc-1', description: 'Giấy A4', unitPrice: '60000' },
+      { documentId: 'doc-1', description: 'Giấy A4', unitPrice: '100000' },
+    ];
+    expect(priceCheck([{ description: 'Giấy A4', unitPrice: '90000' }], oneMultiLineDoc)).toBeNull();
+
+    // Multi-line invoices (including an unpriced second line with the same key) are skipped while up to 3 unambiguous
+    // earlier invoices build the baseline, and older invoices beyond 3 do not enter it.
+    const mixedDocs = [
+      { documentId: 'doc-5', description: 'Giấy A4', unitPrice: '40000' },
+      { documentId: 'doc-5', description: 'Giấy A4', unitPrice: '40000' },
+      { documentId: 'doc-4', description: 'Giấy A4', unitPrice: '100000' },
+      { documentId: 'doc-3', description: 'Giấy A4', unitPrice: '100000' },
+      { documentId: 'doc-2', description: 'Giấy A4', unitPrice: '60000' },
+      { documentId: 'doc-2-unpriced', description: 'Giấy A4', unitPrice: '60000' },
+      { documentId: 'doc-2-unpriced', description: 'Giấy A4', unitPrice: null },
+      { documentId: 'doc-1', description: 'Giấy A4', unitPrice: '20000' },
+    ];
+    // Unambiguous newest 3: doc-4 (100000), doc-3 (100000), doc-2 (60000) -> median 100000 (doc-2-unpriced & doc-5 skipped, doc-1 past 3).
+    expect(priceCheck([{ description: 'Giấy A4', unitPrice: '120000' }], mixedDocs)).toBeNull();
+    expect(priceCheck([{ description: 'Giấy A4', unitPrice: '130000' }], mixedDocs)).toMatchObject({
+      code: 'anomaly_price.jump',
+      params: { usual: '100000', current: '130000', percent: '30' },
+    });
+
+    // A key appearing on more than one line of the current invoice is skipped too, without suppressing other single-line items.
+    const cleanDocs = [
+      { documentId: 'doc-1', description: 'Giấy A4', unitPrice: '60000' },
+      { documentId: 'doc-1', description: 'Mực in', unitPrice: '100000' },
+    ];
+    expect(
+      priceCheck(
+        [
+          { description: 'Giấy A4', unitPrice: '60000' },
+          { description: 'Giấy A4', unitPrice: '90000' },
+        ],
+        cleanDocs,
+      ),
+    ).toBeNull();
+    expect(
+      priceCheck(
+        [
+          { description: 'Giấy A4', unitPrice: '90000' },
+          { description: 'Giấy A4', unitPrice: null },
+          { description: 'Mực in', unitPrice: '150000' },
+        ],
+        cleanDocs,
+      ),
+    ).toMatchObject({ code: 'anomaly_price.jump', params: { item: 'Mực in', usual: '100000', current: '150000', percent: '50' } });
   });
 
   it('cuts a long item name', () => {

@@ -164,7 +164,6 @@ async function vendorHistory(ctx: QueryContext, partyId: string, current: { seri
     .select(['l.document_id', 'l.line_no', 'l.description', 'l.unit_price'])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.document_id', 'in', documents.map((d) => d.id))
-    .where('l.unit_price', 'is not', null)
     .execute();
   lines.sort((a, b) => (order.get(a.document_id) ?? 0) - (order.get(b.document_id) ?? 0) || a.line_no - b.line_no);
   const proposalIds = documents.flatMap((d) => (d.proposal_id ? [d.proposal_id] : []));
@@ -181,7 +180,7 @@ async function vendorHistory(ctx: QueryContext, partyId: string, current: { seri
   const byProposal = new Map(accounts.map((a) => [a.id, a.account]));
   return {
     totals,
-    prices: lines.flatMap((l) => (l.unit_price === null ? [] : [{ description: l.description, unitPrice: l.unit_price }])),
+    prices: lines.map((l) => ({ documentId: l.document_id, description: l.description, unitPrice: l.unit_price })),
     bankAccounts: documents.flatMap((d) => {
       const account = d.proposal_id ? byProposal.get(d.proposal_id) : null;
       return account ? [account] : [];
