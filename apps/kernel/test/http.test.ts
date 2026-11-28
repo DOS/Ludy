@@ -1246,6 +1246,25 @@ describe('export slots', () => {
       expect(refused.status, path).toBe(503);
       expect(await refused.json(), path).toMatchObject({ code: 'EXPORT_BUSY' });
     }
+    // The two household worksheets are POST (#5324: the typed amounts travel in a JSON body, never in a URL) and are behind the same slots: refused at once, before the body is read, with Retry-After.
+    const worksheets: Array<[string, Record<string, unknown>]> = [
+      ['/api/export/household-cnkd.xlsx', { legalEntityId: randomUUID(), year: 2026, quarter: 3 }],
+      ['/api/export/household-qtt.xlsx', { legalEntityId: randomUUID(), year: 2026 }],
+    ];
+    for (const [path, input] of worksheets) {
+      for (const who of ['a', 'b']) {
+        const refused = await app.request(path, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${who}`, [ORG_HEADER]: 'acme', 'content-type': 'application/json' },
+          body: JSON.stringify(input),
+        });
+        expect(refused.status, `${who} ${path}`).toBe(503);
+        expect(refused.headers.get('retry-after'), `${who} ${path}`).toBe('5');
+        expect(await refused.json(), `${who} ${path}`).toMatchObject({ code: 'EXPORT_BUSY' });
+      }
+    }
+    // A refused POST takes no slot and gives none back: the two held exports are still the only ones in use.
+    expect(exports.inUse).toBe(2);
 
     open();
     for (const done of await Promise.all([first, second])) {
