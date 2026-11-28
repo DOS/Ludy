@@ -193,9 +193,11 @@ export const booksRegimeState = defineQuery({
         lastOrdinaryDate: last?.entry_date ?? null,
         openingEntries: openings.map((o) => ({ id: o.id, entryDate: o.entry_date, reversed: o.reversed === true })),
       });
-      // The posting proposals that wait for approval from that date on hold the switch, as set_books_regime() holds it (BOOKS_PENDING_PROPOSALS); seen as far as the caller may see proposals.
+      // The posting proposals that wait for approval from the offered switch date or a cancellable scheduled choice date on hold set_regime / cancel_regime (BOOKS_PENDING_PROPOSALS);
+      // read under the caller's own role so RLS hides entities and proposals outside the caller's scope.
       let blockers = state.blockers;
-      if (state.nextSwitchDate !== null) {
+      const pendingFrom = state.nextSwitchDate ?? (state.scheduled?.cancellable ? state.scheduled.effectiveFrom : null);
+      if (pendingFrom !== null) {
         const proposalDate = sql<string | null>`coalesce(payload #>> '{invoice,issueDate}', payload ->> 'date', payload ->> 'entryDate')`;
         const pending = await ctx.trx
           .selectFrom('ludy_kernel.proposal')
@@ -204,11 +206,21 @@ export const booksRegimeState = defineQuery({
           .where('legal_entity_id', '=', entity.id)
           .where('status', 'in', ['pending', 'approved'])
           .where('kind', 'in', POSTING_PROPOSAL_KINDS)
-          .where((eb) => eb.or([eb(proposalDate, 'is', null), eb(proposalDate, '>=', state.nextSwitchDate as string)]))
+          .where((eb) => eb.or([eb(proposalDate, 'is', null), eb(proposalDate, '>=', pendingFrom)]))
           .orderBy('id')
           .limit(20)
           .execute();
-        if (pending.length > 0) blockers = [...blockers, { code: 'PENDING_PROPOSALS', proposalIds: pending.map((p) => p.id), nextSwitchDate: state.nextSwitchDate }];
+        if (pending.length > 0) {
+          blockers = [
+            ...blockers,
+            {
+              code: 'PENDING_PROPOSALS',
+              proposalIds: pending.map((p) => p.id),
+              nextSwitchDate: state.nextSwitchDate,
+              ...(state.nextSwitchDate === null && state.scheduled ? { effectiveFrom: state.scheduled.effectiveFrom } : {}),
+            },
+          ];
+        }
       }
       out.push({ legalEntityId: entity.id, name: entity.name, isDefault: entity.is_default, ...state, blockers });
     }

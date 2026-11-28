@@ -1412,7 +1412,7 @@ export const zBooksBlocker = z.object({
   entryId: zId.optional(),
   entryDate: zLocalDate.optional(),
   reversed: z.boolean().optional(),
-  // PENDING_PROPOSALS: the posting proposals (as many as the caller may see, up to 20) that wait for approval dated from nextSwitchDate on, or with no date; they are approved or rejected before the switch.
+  // PENDING_PROPOSALS: the posting proposals (as many as the caller may see, up to 20) that wait for approval dated from nextSwitchDate (or a scheduled choice's effectiveFrom) on, or with no date; they are approved or rejected before switching or taking a scheduled choice back.
   proposalIds: z.array(zId).max(20).optional(),
   nextSwitchDate: zLocalDate.nullable().optional(),
 });
