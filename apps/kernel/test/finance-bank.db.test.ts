@@ -2247,9 +2247,13 @@ suite('bank statement import (#326)', () => {
     const userActor = (who: Account) => ({ type: 'user' as const, userId: who.userId, aal: 'aal2' as const, sessionId: who.session, mfaAt: null });
 
     const createTestOrg = async (name: string) => {
-      const created = await rpc('org/create', await tokenFor(owner), { name, idempotencyKey: randomUUID() }, null);
+      const testOwner: Account = { subject: randomUUID(), email: `owner-2086-${randomUUID().slice(0, 8)}@bank.test`, session: randomUUID(), userId: '' };
+      const me = await rpc('me/get', await tokenFor(testOwner), undefined, null);
+      expect(me.status).toBe(200);
+      testOwner.userId = String(me.body?.userId);
+      const created = await rpc('org/create', await tokenFor(testOwner), { name, idempotencyKey: randomUUID() }, null);
       expect(created.status).toBe(200);
-      return { testSlug: String(created.body?.slug), testOrgId: String(created.body?.orgId) };
+      return { testOwner, testSlug: String(created.body?.slug), testOrgId: String(created.body?.orgId) };
     };
 
     const closeTestOrg = async (testOrgId: string) => {
@@ -2292,15 +2296,15 @@ suite('bank statement import (#326)', () => {
       ).rows;
 
     it('prunes listed accounts on channel disconnect while keeping mappings, bank lines, active connections, and non-bank channels clean', async () => {
-      const { testSlug, testOrgId } = await createTestOrg('Công ty Gỡ DS Ngắt #2086');
+      const { testOwner, testSlug, testOrgId } = await createTestOrg('Công ty Gỡ DS Ngắt #2086');
       try {
         const feedOn = async (path: string, who: Account, input?: unknown) => rpc(`bankFeeds/${path}`, await tokenFor(who), input, testSlug, feedApp);
-        const cRevoked = String((await feedOn('connectSandbox', owner, { displayName: 'Ngân hàng sẽ ngắt' })).body.connectionId);
-        const cActive = String((await feedOn('connectSandbox', owner, { displayName: 'Ngân hàng còn chạy' })).body.connectionId);
+        const cRevoked = String((await feedOn('connectSandbox', testOwner, { displayName: 'Ngân hàng sẽ ngắt' })).body.connectionId);
+        const cActive = String((await feedOn('connectSandbox', testOwner, { displayName: 'Ngân hàng còn chạy' })).body.connectionId);
 
         expect((await sync(cRevoked, testOrgId)).accounts).toBe(2);
         expect((await sync(cActive, testOrgId)).accounts).toBe(2);
-        expect((await feedOn('map', owner, { connectionId: cRevoked, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+        expect((await feedOn('map', testOwner, { connectionId: cRevoked, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
         expect((await sync(cRevoked, testOrgId)).stored).toBeGreaterThan(0);
 
         expect(await listedCount(testOrgId, cRevoked)).toBe(2);
@@ -2315,10 +2319,10 @@ suite('bank statement import (#326)', () => {
           c.query(
             `INSERT INTO ludy_kernel.channel_connection (id, org_id, provider, external_account_id, display_name, status, connected_by, chat_state)
              VALUES ($1, $2, 'telegram', $3, 'Telegram kênh thường', 'active', $4, 'off')`,
-            [nonBankId, testOrgId, `tg-${nonBankId.slice(0, 8)}`, owner.userId],
+            [nonBankId, testOrgId, `tg-${nonBankId.slice(0, 8)}`, testOwner.userId],
           ),
         );
-        expect(await rpc('channels/disconnect', await tokenFor(owner), { connectionId: nonBankId, idempotencyKey: randomUUID() }, testSlug, feedApp)).toMatchObject({
+        expect(await rpc('channels/disconnect', await tokenFor(testOwner), { connectionId: nonBankId, idempotencyKey: randomUUID() }, testSlug, feedApp)).toMatchObject({
           status: 200,
           body: { connectionId: nonBankId, status: 'revoked' },
         });
@@ -2330,15 +2334,15 @@ suite('bank statement import (#326)', () => {
           ).rows,
         ).toEqual([]);
 
-        const disconnected = await rpc('channels/disconnect', await tokenFor(owner), { connectionId: cRevoked, idempotencyKey: randomUUID() }, testSlug, feedApp);
+        const disconnected = await rpc('channels/disconnect', await tokenFor(testOwner), { connectionId: cRevoked, idempotencyKey: randomUUID() }, testSlug, feedApp);
         expect(disconnected).toMatchObject({ status: 200, body: { connectionId: cRevoked, status: 'revoked' } });
 
         expect(await listedCount(testOrgId, cRevoked)).toBe(0);
-        expect((await feedOn('listed', owner, { connectionId: cRevoked })).body).toEqual([]);
+        expect((await feedOn('listed', testOwner, { connectionId: cRevoked })).body).toEqual([]);
         expect(await listedCount(testOrgId, cActive)).toBe(2);
         expect(await mappedRows(testOrgId, cRevoked)).toEqual(mappingsBefore);
         expect(await bankLinesSnapshot(testOrgId)).toEqual(linesBefore);
-        expect((await feedOn('connections', owner)).body.map((c: { id: string }) => c.id)).toContain(cRevoked);
+        expect((await feedOn('connections', testOwner)).body.map((c: { id: string }) => c.id)).toContain(cRevoked);
       } finally {
         await closeTestOrg(testOrgId);
       }
@@ -2350,9 +2354,9 @@ suite('bank statement import (#326)', () => {
       expect(me.status).toBe(200);
       tempAdmin.userId = String(me.body?.userId);
 
-      const { testSlug, testOrgId } = await createTestOrg('Công ty Hết Hạn #2086');
+      const { testOwner, testSlug, testOrgId } = await createTestOrg('Công ty Hết Hạn #2086');
       try {
-        const invite = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: tempAdmin.email, role: 'admin' }, testSlug);
+        const invite = await rpc('org/invite', await tokenFor(testOwner, { mfa: true }), { email: tempAdmin.email, role: 'admin' }, testSlug);
         expect(invite.status).toBe(200);
         expect((await rpc('invites/accept', await tokenFor(tempAdmin), { token: String(invite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
 
@@ -2396,25 +2400,25 @@ suite('bank statement import (#326)', () => {
     });
 
     it('enforces manager role, cross-org isolation, active safety, and apps_off skip for bank_feed.prune_listed', async () => {
-      const { testSlug, testOrgId } = await createTestOrg('Công ty Quyền Prune #2086');
+      const { testOwner, testSlug, testOrgId } = await createTestOrg('Công ty Quyền Prune #2086');
       try {
         for (const [who, role] of [
           [member, 'member'],
           [viewer, 'viewer'],
         ] as const) {
-          const invite = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: who.email, role }, testSlug);
+          const invite = await rpc('org/invite', await tokenFor(testOwner, { mfa: true }), { email: who.email, role }, testSlug);
           expect(invite.status).toBe(200);
           expect((await rpc('invites/accept', await tokenFor(who), { token: String(invite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
         }
 
         const feedOn = async (path: string, who: Account, input?: unknown) => rpc(`bankFeeds/${path}`, await tokenFor(who), input, testSlug, feedApp);
-        const cAct = String((await feedOn('connectSandbox', owner, { displayName: 'Còn hoạt động' })).body.connectionId);
-        const cRev = String((await feedOn('connectSandbox', owner, { displayName: 'Đã thu hồi' })).body.connectionId);
+        const cAct = String((await feedOn('connectSandbox', testOwner, { displayName: 'Còn hoạt động' })).body.connectionId);
+        const cRev = String((await feedOn('connectSandbox', testOwner, { displayName: 'Đã thu hồi' })).body.connectionId);
         expect((await sync(cAct, testOrgId)).accounts).toBe(2);
         expect((await sync(cRev, testOrgId)).accounts).toBe(2);
 
         // Active connections are never pruned even when invoked directly.
-        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cAct }, { actor: userActor(owner), orgId: testOrgId })).toEqual({ removed: 0 });
+        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cAct }, { actor: userActor(testOwner), orgId: testOrgId })).toEqual({ removed: 0 });
         expect(await listedCount(testOrgId, cAct)).toBe(2);
 
         // Mark cRev revoked directly so its listed rows remain until prune_listed runs.
@@ -2427,18 +2431,16 @@ suite('bank statement import (#326)', () => {
         }
         expect(await listedCount(testOrgId, cRev)).toBe(2);
 
-        const otherCreated = await rpc('org/create', await tokenFor(outsider), { name: 'Công ty Khác Prune #2086', idempotencyKey: randomUUID() }, null);
-        expect(otherCreated.status).toBe(200);
-        const otherOrgId = String(otherCreated.body?.orgId);
+        const { testOwner: otherOwner, testOrgId: otherOrgId } = await createTestOrg('Công ty Khác Prune #2086');
         try {
-          expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(outsider), orgId: otherOrgId })).toEqual({ removed: 0 });
+          expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(otherOwner), orgId: otherOrgId })).toEqual({ removed: 0 });
           expect(await worker.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: SYSTEM, orgId: otherOrgId })).toEqual({ removed: 0 });
         } finally {
           await closeTestOrg(otherOrgId);
         }
         expect(await listedCount(testOrgId, cRev)).toBe(2);
 
-        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(owner), orgId: testOrgId })).toEqual({ removed: 2 });
+        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(testOwner), orgId: testOrgId })).toEqual({ removed: 2 });
         expect(await listedCount(testOrgId, cRev)).toBe(0);
         expect(await listedCount(testOrgId, cAct)).toBe(2);
       } finally {
@@ -2446,8 +2448,8 @@ suite('bank statement import (#326)', () => {
       }
 
       // When finance is switched off for an org, pruneBankFeedListings skips cleanly and channels/disconnect stays 200.
-      const { testOrgId: offWorkerOrgId } = await createTestOrg('Công ty Tắt Tài chính Worker #2086');
-      const { testSlug: offRpcSlug, testOrgId: offRpcOrgId } = await createTestOrg('Công ty Tắt Tài chính RPC #2086');
+      const { testOwner: offWorkerOwner, testOrgId: offWorkerOrgId } = await createTestOrg('Công ty Tắt Tài chính Worker #2086');
+      const { testOwner: offRpcOwner, testSlug: offRpcSlug, testOrgId: offRpcOrgId } = await createTestOrg('Công ty Tắt Tài chính RPC #2086');
       try {
         const cOffWorker = randomUUID();
         const cOffRpc = randomUUID();
@@ -2455,7 +2457,7 @@ suite('bank statement import (#326)', () => {
           await c.query(
             `INSERT INTO ludy_kernel.channel_connection (id, org_id, provider, external_account_id, display_name, status, connected_by)
              VALUES ($1, $2, 'bank_sandbox', $3, 'Ngắt khi tắt app (worker)', 'revoked', $4)`,
-            [cOffWorker, offWorkerOrgId, `sbx-off-w-${cOffWorker.slice(0, 8)}`, owner.userId],
+            [cOffWorker, offWorkerOrgId, `sbx-off-w-${cOffWorker.slice(0, 8)}`, offWorkerOwner.userId],
           );
           await c.query(
             `INSERT INTO ludy_finance.bank_feed_listed_account (org_id, channel_connection_id, external_account_id, display_name)
@@ -2465,7 +2467,7 @@ suite('bank statement import (#326)', () => {
           await c.query(
             `INSERT INTO ludy_kernel.channel_connection (id, org_id, provider, external_account_id, display_name, status, connected_by)
              VALUES ($1, $2, 'bank_sandbox', $3, 'Ngắt khi tắt app (rpc)', 'active', $4)`,
-            [cOffRpc, offRpcOrgId, `sbx-off-r-${cOffRpc.slice(0, 8)}`, owner.userId],
+            [cOffRpc, offRpcOrgId, `sbx-off-r-${cOffRpc.slice(0, 8)}`, offRpcOwner.userId],
           );
           await c.query(
             `INSERT INTO ludy_finance.bank_feed_listed_account (org_id, channel_connection_id, external_account_id, display_name)
@@ -2480,7 +2482,7 @@ suite('bank statement import (#326)', () => {
         expect(await pruneBankFeedListings({ runtime: worker }, { orgId: offWorkerOrgId, connectionId: cOffWorker })).toEqual({ removed: 0, skipped: true });
         expect(await listedCount(offWorkerOrgId, cOffWorker)).toBe(1);
 
-        expect(await rpc('channels/disconnect', await tokenFor(owner), { connectionId: cOffRpc, idempotencyKey: randomUUID() }, offRpcSlug, feedApp)).toMatchObject({
+        expect(await rpc('channels/disconnect', await tokenFor(offRpcOwner), { connectionId: cOffRpc, idempotencyKey: randomUUID() }, offRpcSlug, feedApp)).toMatchObject({
           status: 200,
           body: { connectionId: cOffRpc, status: 'revoked' },
         });
