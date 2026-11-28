@@ -18,7 +18,9 @@ export type PortalListStatus = (typeof PORTAL_LIST_STATUSES)[number];
 
 // declared_late (#560): a Ludy document of an earlier invoice date, posted in this period after its own month was
 // locked (#478). The VAT working declares it here; the portal lists it under its invoice date, in an earlier period.
-export const RECONCILE_OUTCOMES = ['matched', 'in_inbox', 'amount_mismatch', 'missing', 'void_in_ludy', 'void', 'not_on_portal', 'declared_late'] as const;
+// unvalued (#2157): a portal row with blank VAT and blank total that matches a booked document in Ludy with matching
+// currency, so amounts could not be compared and it must not be counted as matched.
+export const RECONCILE_OUTCOMES = ['matched', 'in_inbox', 'amount_mismatch', 'missing', 'void_in_ludy', 'void', 'not_on_portal', 'declared_late', 'unvalued'] as const;
 export type ReconcileOutcome = (typeof RECONCILE_OUTCOMES)[number];
 
 export const RECONCILE_DIFFERENCES = ['total', 'vat', 'currency'] as const;
@@ -119,6 +121,7 @@ export const zPortalReconciliation = z.object({
   summary: z.object({
     portalInvoices: z.number().int().nonnegative(),
     matched: z.number().int().nonnegative(),
+    unvaluedCount: z.number().int().nonnegative(),
     inInbox: z.number().int().nonnegative(),
     amountMismatch: z.number().int().nonnegative(),
     missing: z.number().int().nonnegative(),

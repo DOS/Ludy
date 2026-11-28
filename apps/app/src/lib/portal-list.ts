@@ -1,17 +1,18 @@
 // The tax portal reconciliation screen (issue #465): who may import a list, which sections the outcomes fall into and
 // in what order, and when to poll. The kernel decides every rule; these only arrange its answer.
 import { z } from 'zod';
-import { MAX_IMPORT_BYTES, type MissingInvoiceStatusView, type PortalListDirection, type PortalReconciliation, type ReconcileOutcome } from '@ludy/kernel-contract';
+import { MAX_IMPORT_BYTES, zId, type MissingInvoiceStatusView, type PortalListDirection, type PortalReconciliation, type ReconcileOutcome } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 import { periodChoiceOf } from './vat.ts';
 
 export type ReconcileItem = PortalReconciliation['items'][number];
 
-// ?period= (as the VAT screen, #1513) and ?direction=sale of the screen: the sales tab (#2141), left out for the
-// purchase list, so a notification about a sales list opens the right tab.
+// ?period= (as the VAT screen, #1513), ?direction=sale (#2141), and ?legalEntityId= (so a portal notification link
+// targets the notified list's legal entity instead of the shell's active choice, #2157).
 const zPortalSearch = z.object({
   period: z.string().refine((key) => periodChoiceOf(key) !== null).optional().catch(undefined),
   direction: z.literal('sale').optional().catch(undefined),
+  legalEntityId: zId.optional().catch(undefined),
 });
 export type PortalSearch = Defined<z.output<typeof zPortalSearch>>;
 export const parsePortalSearch = (search: Record<string, unknown>): PortalSearch => readSearch(zPortalSearch, search);
@@ -34,6 +35,7 @@ export const SECTIONS: ReadonlyArray<{ outcome: ReconcileOutcome; folded: boolea
   { outcome: 'amount_mismatch', folded: false },
   { outcome: 'not_on_portal', folded: false },
   { outcome: 'in_inbox', folded: false },
+  { outcome: 'unvalued', folded: false },
   { outcome: 'matched', folded: true },
   { outcome: 'declared_late', folded: true },
   { outcome: 'void', folded: true },
@@ -62,6 +64,8 @@ export function outcomeTotal(summary: PortalReconciliation['summary'], outcome: 
       return summary.notOnPortal;
     case 'in_inbox':
       return summary.inInbox;
+    case 'unvalued':
+      return summary.unvaluedCount;
     case 'matched':
       return summary.matched;
     case 'declared_late':

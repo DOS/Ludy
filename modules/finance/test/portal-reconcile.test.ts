@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { PORTAL_LIST_SKIP_REASONS as EXTRACT_SKIP_REASONS, type ExtractedPortalList } from '@ludy/extract-contract';
 import { PORTAL_LIST_SKIP_REASONS } from '@ludy/kernel-contract';
-import { checkPortalList, firstPerOutcome, invoiceSymbol, portalStatus, reconcilePortalList, type LudyInvoice, type PortalRow } from '../src/index.ts';
+import { checkPortalList, firstPerOutcome, invoiceSymbol, portalLookupWindows, portalStatus, reconcilePortalList, shiftCalendarDate, type LudyInvoice, type PortalRow } from '../src/index.ts';
 
 const LIST = '00000000-0000-7000-8000-000000000001';
 const SELLER = '0100109107';
@@ -72,7 +72,7 @@ describe('reconcilePortalList', () => {
       ['3', 'in_inbox'],
       ['1', 'matched'],
     ]);
-    expect(result.summary).toEqual({ portalInvoices: 3, matched: 1, inInbox: 1, amountMismatch: 0, missing: 1, voidInLudy: 0, void: 0, notOnPortal: 1, declaredLate: 0, duplicateRows: 0 });
+    expect(result.summary).toEqual({ portalInvoices: 3, matched: 1, unvaluedCount: 0, inInbox: 1, amountMismatch: 0, missing: 1, voidInLudy: 0, void: 0, notOnPortal: 1, declaredLate: 0, duplicateRows: 0 });
   });
 
   it('does not match another seller, series or template, and normalizes numbers and series', () => {
@@ -95,20 +95,70 @@ describe('reconcilePortalList', () => {
     expect(twoSellers.map((o) => o[1])).toEqual(['missing', 'missing', 'not_on_portal']);
   });
 
-  it('checks the total, the VAT and the currency, allowing one dong of rounding', () => {
-    const items = reconcilePortalList(
+  it('checks the total, the VAT and the currency, allowing one dong of rounding, and keeps blank-VAT/blank-total rows apart from matched (#2157)', () => {
+    const result = reconcilePortalList(
       [portal('1', { total: '1100001' }), portal('2', { total: '1100002' }), portal('3', { vatAmount: '99000' }), portal('4', { currency: 'USD' }), portal('5', { total: null, vatAmount: null })],
       [ludy('1'), ludy('2'), ludy('3'), ludy('4'), ludy('5', { total: '1' })],
       PERIOD,
-    ).items;
-    const byNumber = Object.fromEntries(items.map((i) => [i.portal?.number, [i.outcome, i.differences]]));
+    );
+    const byNumber = Object.fromEntries(result.items.map((i) => [i.portal?.number, [i.outcome, i.differences]]));
     expect(byNumber).toEqual({
       '1': ['matched', []],
       '2': ['amount_mismatch', ['total']],
       '3': ['amount_mismatch', ['vat']],
       '4': ['amount_mismatch', ['currency']],
-      // Without the portal's amounts there is nothing to check.
-      '5': ['matched', []],
+      // Without VAT and total on the portal, amounts cannot be verified and must not count as matched (#2157).
+      '5': ['unvalued', []],
+    });
+    expect(result.summary).toMatchObject({ portalInvoices: 5, matched: 1, unvaluedCount: 1, amountMismatch: 3 });
+  });
+
+  it('classifies blank VAT and blank total portal rows accurately across outcomes (#2157)', () => {
+    const blank = { subtotal: '1000000', vatAmount: null, total: null };
+    const result = reconcilePortalList(
+      [
+        portal('1', blank),
+        portal('2', { ...blank, currency: 'USD' }),
+        portal('3', blank),
+        portal('4', { ...blank, status: 'cancelled' }),
+        portal('5', { ...blank, status: 'replaced' }),
+        portal('6', blank),
+        portal('7', { vatAmount: null, total: '1100000' }),
+        portal('8', { vatAmount: '100000', total: null }),
+        portal('9', { subtotal: '0', vatAmount: '0', total: '0' }),
+      ],
+      [
+        ludy('1'),
+        ludy('2'),
+        ludy('4'),
+        ludy('6', { kind: 'proposal' }),
+        ludy('7'),
+        ludy('8', { vatAmount: '90000' }),
+        ludy('9', { vatAmount: '0', total: '0' }),
+      ],
+      PERIOD,
+    );
+    const byNumber = Object.fromEntries(result.items.map((i) => [i.portal?.number, [i.outcome, i.differences]]));
+    expect(byNumber).toEqual({
+      '1': ['unvalued', []],
+      '2': ['amount_mismatch', ['currency']],
+      '3': ['missing', []],
+      '4': ['void_in_ludy', []],
+      '5': ['void', []],
+      '6': ['in_inbox', []],
+      '7': ['matched', []],
+      '8': ['amount_mismatch', ['vat']],
+      '9': ['matched', []],
+    });
+    expect(result.summary).toMatchObject({
+      portalInvoices: 9,
+      matched: 2,
+      unvaluedCount: 1,
+      inInbox: 1,
+      amountMismatch: 2,
+      missing: 1,
+      voidInLudy: 1,
+      void: 1,
     });
   });
 
@@ -222,6 +272,20 @@ describe('reconciliation size', () => {
     const result = reconcilePortalList(rows, [ludy('1', { template: 'T7' })], PERIOD);
     expect(performance.now() - started).toBeLessThan(2000);
     expect(result.summary).toMatchObject({ portalInvoices: 50_000, matched: 1, missing: 49_999, duplicateRows: 0 });
+  });
+  it('keeps bounded lookup windows around out-of-period rows instead of spanning years (#2157)', () => {
+    expect(portalLookupWindows([portal('1')], PERIOD)).toEqual([{ from: '2026-08-01', to: '2026-10-31' }]);
+    expect(
+      portalLookupWindows(
+        [portal('1'), portal('2', { issueDate: '2020-01-05' }), portal('3', { issueDate: '2026-08-30' })],
+        PERIOD,
+      ),
+    ).toEqual([
+      { from: '2019-12-05', to: '2020-02-05' },
+      { from: '2026-07-30', to: '2026-10-31' },
+    ]);
+    expect(shiftCalendarDate('0001-01-05', -31)).toBe('0001-01-01');
+    expect(shiftCalendarDate('9999-12-20', 31)).toBe('9999-12-31');
   });
 });
 

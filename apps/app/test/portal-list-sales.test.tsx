@@ -135,6 +135,7 @@ const sampleData = (): PortalReconciliation => ({
   summary: {
     portalInvoices: 4,
     matched: 1,
+    unvaluedCount: 0,
     inInbox: 0,
     amountMismatch: 0,
     missing: 3,
