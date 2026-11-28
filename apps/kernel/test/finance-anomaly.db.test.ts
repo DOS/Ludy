@@ -313,8 +313,55 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     expect((await anomalies(next)).map((c) => c.id)).toContain('anomaly_bank');
   });
 
+  const xmlWith = (
+    base: string,
+    opts: { number: string; date: string; bank: string; relatedNumber?: string; relatedDate?: string; body?: string },
+  ) => {
+    let out = base
+      .replace(/<SHDon>\d+<\/SHDon>/, `<SHDon>${opts.number}</SHDon>`)
+      .replace(/<NLap>[\d-]+<\/NLap>/, `<NLap>${opts.date}</NLap>`)
+      .replace('</NBan>', `<STKNHang>${opts.bank}</STKNHang></NBan>`);
+    if (opts.relatedNumber) out = out.replace(/<SHDCLQuan>\d+<\/SHDCLQuan>/, `<SHDCLQuan>${opts.relatedNumber}</SHDCLQuan>`);
+    if (opts.relatedDate) out = out.replace(/<NLHDCLQuan>[\d-]+<\/NLHDCLQuan>/, `<NLHDCLQuan>${opts.relatedDate}</NLHDCLQuan>`);
+    if (opts.body) out = out.replace(/<DSHHDVu>[\s\S]*<\/TToan>/, opts.body);
+    return out;
+  };
+
+  const xmlOps = (targetOrgId: () => string) => ({
+    proposeXml: async (xml: string, number: string) => {
+      const bytes = new TextEncoder().encode(xml);
+      const sha256 = sha256Hex(bytes);
+      const storageKey = fileKey(targetOrgId(), sha256);
+      const generation = await store.put(storageKey, bytes);
+      const { fileId } = await rt.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+        { actor: asUser(users.owner), orgId: targetOrgId() },
+      );
+      const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, targetOrgId(), fileId);
+      return proposalId as string;
+    },
+    approveXml: async (id: string) => {
+      const detail = await rt.query<Detail>('kernel.inbox.get', { id }, { actor: asUser(users.approver), orgId: targetOrgId() });
+      return rt.execute('kernel.proposal.approve', { id, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true }, { actor: asMfa(users.approver), orgId: targetOrgId() });
+    },
+    anomaliesXml: async (id: string) =>
+      (
+        await admin(
+          async (c) =>
+            (
+              await c.query<{ checks: Array<{ id: string; status: string; code: string; params?: Record<string, string> }> }>(
+                `SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+                [targetOrgId(), id],
+              )
+            ).rows[0]?.checks ?? [],
+        )
+      ).filter((c) => c.id.startsWith('anomaly')),
+  });
+
   describe('correction invoices and non-correction history (#2425)', () => {
     let testOrgId = '';
+    const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => testOrgId);
 
     beforeAll(async () => {
       ({ orgId: testOrgId } = await createOrg(rt, asUser(users.owner), 'Công ty hóa đơn điều chỉnh'));
@@ -322,52 +369,6 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
         await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`, [testOrgId, users.admin, users.approver]);
       });
     });
-
-    const xmlWith = (
-      base: string,
-      opts: { number: string; date: string; bank: string; relatedNumber?: string; relatedDate?: string; body?: string },
-    ) => {
-      let out = base
-        .replace(/<SHDon>\d+<\/SHDon>/, `<SHDon>${opts.number}</SHDon>`)
-        .replace(/<NLap>[\d-]+<\/NLap>/, `<NLap>${opts.date}</NLap>`)
-        .replace('</NBan>', `<STKNHang>${opts.bank}</STKNHang></NBan>`);
-      if (opts.relatedNumber) out = out.replace(/<SHDCLQuan>\d+<\/SHDCLQuan>/, `<SHDCLQuan>${opts.relatedNumber}</SHDCLQuan>`);
-      if (opts.relatedDate) out = out.replace(/<NLHDCLQuan>[\d-]+<\/NLHDCLQuan>/, `<NLHDCLQuan>${opts.relatedDate}</NLHDCLQuan>`);
-      if (opts.body) out = out.replace(/<DSHHDVu>[\s\S]*<\/TToan>/, opts.body);
-      return out;
-    };
-
-    const proposeXml = async (xml: string, number: string) => {
-      const bytes = new TextEncoder().encode(xml);
-      const sha256 = sha256Hex(bytes);
-      const storageKey = fileKey(testOrgId, sha256);
-      const generation = await store.put(storageKey, bytes);
-      const { fileId } = await rt.execute<{ fileId: string }>(
-        'kernel.file.ingest',
-        { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
-        { actor: asUser(users.owner), orgId: testOrgId },
-      );
-      const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, testOrgId, fileId);
-      return proposalId as string;
-    };
-
-    const approveXml = async (id: string) => {
-      const detail = await rt.query<Detail>('kernel.inbox.get', { id }, { actor: asUser(users.approver), orgId: testOrgId });
-      return rt.execute('kernel.proposal.approve', { id, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true }, { actor: asMfa(users.approver), orgId: testOrgId });
-    };
-
-    const anomaliesXml = async (id: string) =>
-      (
-        await admin(
-          async (c) =>
-            (
-              await c.query<{ checks: Array<{ id: string; status: string; code: string; params?: Record<string, string> }> }>(
-                `SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
-                [testOrgId, id],
-              )
-            ).rows[0]?.checks ?? [],
-        )
-      ).filter((c) => c.id.startsWith('anomaly'));
 
     const positiveAdjBody =
       '<DSHHDVu><HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>Điều chỉnh tăng phí quảng cáo Facebook</THHDVu><DVTinh>Gói</DVTinh><SLuong>2</SLuong><DGia>100000</DGia><ThTien>200000</ThTien><TSuat>10%</TSuat></HHDVu></DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>200000</ThTien><TThue>20000</TThue></LTSuat></THTTLTSuat><TgTCThue>200000</TgTCThue><TgTThue>20000</TgTThue><TgTTTBSo>220000</TgTTTBSo></TToan>';
@@ -452,6 +453,71 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
       expect(await anomaliesXml(lowNormal)).toMatchObject([
         { id: 'anomaly_amount', status: 'warn', code: 'anomaly_amount.unusual', params: { direction: 'low', usual: '1980000', count: '5', total: '550000' } },
       ]);
+    });
+  });
+
+  describe('item price key and per-invoice baseline (#2424)', () => {
+    let priceOrgId = '';
+    const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => priceOrgId);
+
+    const xmlBody = (items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) => {
+      const rows = items
+        .map(
+          (item, i) =>
+            `<HHDVu><TChat>1</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu><DVTinh>Cái</DVTinh><SLuong>${item.qty}</SLuong><DGia>${item.unitPrice}</DGia><ThTien>${item.qty * item.unitPrice}</ThTien><TSuat>10%</TSuat></HHDVu>`,
+        )
+        .join('');
+      const subtotal = items.reduce((acc, item) => acc + item.qty * item.unitPrice, 0);
+      const vat = Math.round(subtotal * 0.1);
+      const total = subtotal + vat;
+      return `<DSHHDVu>${rows}</DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal}</ThTien><TThue>${vat}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal}</TgTCThue><TgTThue>${vat}</TgTThue><TgTTTBSo>${total}</TgTTTBSo></TToan>`;
+    };
+
+    const bookXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>
+      approveXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank: BANK, body: xmlBody(items) }), number));
+
+    const checkXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>
+      anomaliesXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank: BANK, body: xmlBody(items) }), number));
+
+    beforeAll(async () => {
+      ({ orgId: priceOrgId } = await createOrg(rt, asUser(users.owner), 'Công ty đơn giá theo hóa đơn'));
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`, [priceOrgId, users.admin, users.approver]);
+      });
+    });
+
+    it('keeps variants with digits separate and enforces one price per earlier invoice, skipping multi-line keys (#2424)', async () => {
+      // Variant tokens stay distinct: Giấy A4 at 60,000 does not trigger a price jump on Giấy A3 at 120,000.
+      await bookXml('9501', '2026-09-01', [{ description: 'Văn phòng phẩm Giấy A4', qty: 1, unitPrice: 60000 }]);
+      expect(await checkXml('9502', '2026-09-02', [{ description: 'Văn phòng phẩm Giấy A3', qty: 1, unitPrice: 120000 }])).toEqual([]);
+
+      // A single earlier invoice with multiple lines of the same key is skipped rather than filling the baseline.
+      await bookXml('9503', '2026-09-03', [
+        { description: 'Văn phòng phẩm Mực in', qty: 1, unitPrice: 100000 },
+        { description: 'Văn phòng phẩm Mực in', qty: 1, unitPrice: 100000 },
+      ]);
+      expect(await checkXml('9504', '2026-09-04', [{ description: 'Văn phòng phẩm Mực in', qty: 1, unitPrice: 150000 }])).toEqual([]);
+
+      // Up to 3 unambiguous earlier invoices (4000, 10000, 10000 -> median 10000) build the baseline while a newer multi-line invoice (9508) is skipped.
+      await bookXml('9505', '2026-09-05', [{ description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 4000 }]);
+      await bookXml('9506', '2026-09-06', [{ description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 10000 }]);
+      await bookXml('9507', '2026-09-07', [{ description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 10000 }]);
+      await bookXml('9508', '2026-09-08', [
+        { description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 4000 },
+        { description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 4000 },
+      ]);
+
+      expect(await checkXml('9509', '2026-09-09', [{ description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 11000 }])).toEqual([]);
+      expect(await checkXml('9510', '2026-09-10', [{ description: 'Văn phòng phẩm Bút bi', qty: 10, unitPrice: 15000 }])).toMatchObject([
+        { id: 'anomaly_price', status: 'warn', code: 'anomaly_price.jump', params: { item: 'Văn phòng phẩm Bút bi', usual: '10000', current: '15000', percent: '50' } },
+      ]);
+      // A key appearing on more than one line of the current invoice is skipped too.
+      expect(
+        await checkXml('9511', '2026-09-11', [
+          { description: 'Văn phòng phẩm Bút bi', qty: 5, unitPrice: 15000 },
+          { description: 'Văn phòng phẩm Bút bi', qty: 5, unitPrice: 16000 },
+        ]),
+      ).toEqual([]);
     });
   });
 });
