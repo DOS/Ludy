@@ -10565,6 +10565,8 @@ export const vi = {
     summaryTitle: 'Tóm tắt đối chiếu',
     summaryLine:
       'Cổng thuế có {portal, plural, other {# hóa đơn}}: {matched, plural, other {# hóa đơn}} khớp, {inbox, plural, other {# hóa đơn}} đang chờ duyệt.',
+    unvaluedSummary:
+      '{count, plural, other {# hóa đơn}} trên cổng thuế chưa có tiền thuế và tổng tiền nên chưa đối chiếu được số tiền.',
     tiles: {
       missing: '{brand} chưa có',
       amount_mismatch: 'Lệch số tiền',
@@ -10591,6 +10593,10 @@ export const vi = {
       in_inbox: {
         title: 'Chứng từ đang chờ duyệt ({count})',
         hint: '{brand} đã đọc các hóa đơn này nhưng chưa ghi sổ. Hãy duyệt để đưa vào sổ sách.',
+      },
+      unvalued: {
+        title: 'Chưa có số tiền trên cổng thuế để đối chiếu ({count})',
+        hint: 'Các hóa đơn này đã ghi sổ trong {brand}, nhưng dòng trên cổng thuế để trống cả tiền thuế và tổng tiền nên chưa kiểm tra được khớp số tiền. Hãy đối chiếu với hóa đơn gốc.',
       },
       matched: {
         title: 'Khớp ({count})',
@@ -10663,6 +10669,8 @@ export const vi = {
       droppedOtherBuyers: '{file}: {count, plural, other {# dòng}} ghi người bán là doanh nghiệp khác',
       summaryLine:
         'Cổng thuế có {portal, plural, other {# hóa đơn bán ra}}: {matched, plural, other {# hóa đơn}} khớp, {inbox, plural, other {# hóa đơn}} đang chờ duyệt.',
+      unvaluedSummary:
+        '{count, plural, other {# hóa đơn bán ra}} trên cổng thuế chưa có tiền thuế và tổng tiền nên chưa đối chiếu được số tiền.',
       tiles: {
         missing: 'Hóa đơn bán {brand} chưa có',
         amount_mismatch: 'Lệch số tiền hoặc thuế',
@@ -10689,6 +10697,10 @@ export const vi = {
         in_inbox: {
           title: 'Chứng từ đang chờ duyệt ({count})',
           hint: '{brand} đã đọc các hóa đơn bán ra này nhưng chưa ghi sổ. Hãy duyệt để đưa vào sổ sách.',
+        },
+        unvalued: {
+          title: 'Chưa có số tiền trên cổng thuế để đối chiếu ({count})',
+          hint: 'Các hóa đơn bán ra này đã ghi sổ trong {brand}, nhưng dòng trên cổng thuế để trống cả tiền thuế và tổng tiền nên chưa kiểm tra được khớp số tiền. Hãy đối chiếu với hóa đơn đã phát hành.',
         },
         matched: {
           title: 'Khớp ({count})',

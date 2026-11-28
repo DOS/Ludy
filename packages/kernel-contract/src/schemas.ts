@@ -1087,6 +1087,8 @@ export const zNotifications = z.object({
       kind: zNotificationKind,
       subjectType: z.string().nullable(),
       subjectId: zId.nullable(),
+      // The legal entity this notification belongs to (#1280, #2157), so links open the right entity's books.
+      legalEntityId: zId.optional(),
       detail: z.record(z.string(), z.string()),
       // True when the title in `detail` is a task title an AI coworker wrote (a person approved the ask): the screen marks its invisible characters (#4421). Absent for any other notice.
       tainted: z.boolean().optional(),

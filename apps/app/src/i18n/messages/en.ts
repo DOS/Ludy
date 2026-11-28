@@ -10568,6 +10568,8 @@ export const en = {
     summaryTitle: 'Reconciliation summary',
     summaryLine:
       'The tax portal lists {portal, plural, one {# invoice} other {# invoices}}: {matched, plural, one {# matches} other {# match}}, {inbox, plural, one {# is} other {# are}} waiting for approval.',
+    unvaluedSummary:
+      '{count, plural, one {# invoice has} other {# invoices have}} no VAT or total on the portal, so amounts could not be compared.',
     tiles: {
       missing: 'Missing in {brand}',
       amount_mismatch: 'Amount differs',
@@ -10594,6 +10596,10 @@ export const en = {
       in_inbox: {
         title: 'Waiting for approval in the Inbox ({count})',
         hint: '{brand} has read these invoices but not booked them yet. Approve them to book them.',
+      },
+      unvalued: {
+        title: 'No portal amounts to compare ({count})',
+        hint: 'These invoices are booked in {brand}, but the portal row has blank VAT and total, so their amounts could not be verified. Check the original invoice.',
       },
       matched: {
         title: 'Matched ({count})',
@@ -10666,6 +10672,8 @@ export const en = {
       droppedOtherBuyers: '{file}: {count, plural, one {# row names} other {# rows name}} another company as the seller',
       summaryLine:
         'The tax portal lists {portal, plural, one {# sale} other {# sales}}: {matched, plural, one {# matches} other {# match}}, {inbox, plural, one {# is} other {# are}} waiting for approval.',
+      unvaluedSummary:
+        '{count, plural, one {# sale has} other {# sales have}} no VAT or total on the portal, so amounts could not be compared.',
       tiles: {
         missing: 'Sales missing in {brand}',
         amount_mismatch: 'Amount or VAT differs',
@@ -10692,6 +10700,10 @@ export const en = {
         in_inbox: {
           title: 'Waiting for approval in the Inbox ({count})',
           hint: '{brand} has read these sales but not booked them yet. Approve them to book them.',
+        },
+        unvalued: {
+          title: 'No portal amounts to compare ({count})',
+          hint: 'These sales are booked in {brand}, but the portal row has blank VAT and total, so their amounts could not be verified. Check the issued invoice.',
         },
         matched: {
           title: 'Matched ({count})',

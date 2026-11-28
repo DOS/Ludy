@@ -121,7 +121,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { NotificationsPage } = await import('../src/routes/notifications.tsx');
 const { NotificationPreferences } = await import('../src/routes/settings/notifications-card.tsx');
 
-type Item = { id: string; kind: string; subjectId: string | null; detail: Record<string, string>; tainted?: boolean; read: boolean; createdAt: string };
+type Item = { id: string; kind: string; subjectId: string | null; legalEntityId?: string; detail: Record<string, string>; tainted?: boolean; read: boolean; createdAt: string };
 const approvals = (count: number, read = false): Item[] =>
   Array.from({ length: count }, (_v, i) => ({ id: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, kind: 'kernel.approval_waiting', subjectId: `00000000-0000-4000-9000-0000000000${String(i).padStart(2, '0')}`, detail: { title: `HĐ C26TFA-${1185 + i}` }, read, createdAt: '2026-11-18T08:00:00.000Z' }));
 const bank = (n: number): Item => ({ id: `00000000-0000-4000-a000-00000000000${n}`, kind: 'finance.bank_attention', subjectId: null, detail: { bankAccount: '1121', lines: '3' }, read: false, createdAt: '2026-11-18T07:00:00.000Z' });
@@ -596,5 +596,22 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(malformedEn).not.toContain(catalog('en').notifications.detail.fields.voidInLudy);
     expect(malformedEn).not.toContain('NaN');
     expect(malformedEn).not.toContain('undefined');
+  });
+
+  it('targets the portal notification link to the notification legalEntityId (#2157)', () => {
+    state.desktop = true;
+    const entityB = '00000000-0000-4000-8000-0000000000e2';
+    const notice: Item = {
+      id: '00000000-0000-4000-8000-000000000106',
+      kind: 'finance.portal_attention',
+      subjectId: '00000000-0000-4000-9000-000000000106',
+      legalEntityId: entityB,
+      detail: { period: '2026-09', direction: 'sale', missing: '1', amountMismatch: '0', voidInLudy: '0' },
+      read: false,
+      createdAt: '2026-11-24T14:20:00.000Z',
+    };
+    state.search = { selected: notice.id };
+    const html = page({ items: [notice] }, 'vi');
+    expect(html).toContain(`href="/o/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09&amp;legalEntityId=${entityB}"`);
   });
 });

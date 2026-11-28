@@ -424,6 +424,7 @@ export interface NotificationItem {
   kind: string;
   subjectType: string | null;
   subjectId: string | null;
+  legalEntityId?: string;
   detail: Record<string, string>;
   // True when the title in `detail` is a task title an AI coworker wrote (#4421); left out for any other notice.
   tainted?: boolean;
@@ -455,6 +456,7 @@ export const notificationList = defineQuery({
       kind: string;
       subject_type: string | null;
       subject_id: string | null;
+      legal_entity_id: string;
       detail: Record<string, unknown>;
       subject_title: string | null;
       subject_tainted: boolean | null;
@@ -462,7 +464,7 @@ export const notificationList = defineQuery({
       created_at: Date;
       read: boolean;
     }>`
-      SELECT n.id, n.kind, n.subject_type, n.subject_id, n.detail, n.created_at, (n.read_at IS NOT NULL OR ${settled}) AS read,
+      SELECT n.id, n.kind, n.subject_type, n.subject_id, n.legal_entity_id, n.detail, n.created_at, (n.read_at IS NOT NULL OR ${settled}) AS read,
              CASE n.subject_type
                WHEN 'kernel.proposal' THEN (SELECT p.title FROM ludy_kernel.proposal p WHERE p.org_id = n.org_id AND p.id = n.subject_id)
                WHEN 'kernel.task' THEN (SELECT t.title FROM ludy_kernel.task t WHERE t.org_id = n.org_id AND t.id = n.subject_id)
@@ -519,6 +521,7 @@ export const notificationList = defineQuery({
           kind: r.kind,
           subjectType: r.subject_type,
           subjectId: r.subject_id,
+          legalEntityId: r.legal_entity_id,
           detail: {
             ...Object.fromEntries(Object.entries(r.detail ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string')),
             ...(resolvedTitle !== null ? { title: resolvedTitle.slice(0, 200) } : {}),

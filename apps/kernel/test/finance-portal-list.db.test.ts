@@ -829,4 +829,91 @@ suite('tax portal purchase list (#465)', () => {
     const otherReconcile = await rpc('portalList/reconcile', outsiderToken, { period: '2025-04', direction: 'sale', legalEntityId: otherBranchId }, otherOrg.slug);
     expect(otherReconcile.body.lists).toEqual([expect.objectContaining({ id: otherImported.body.listId, status: 'done', rowCount: 1 })]);
   }, 60_000);
+
+  it('keeps blank VAT and blank total rows out of matched and exposes unvaluedCount (#2157)', async () => {
+    const token = await tokenFor(owner);
+    await receive('9701', '2025-10-10');
+    await receiveSale('9703', '2025-10-12');
+
+    const blankPurchase = { ...spec('9701', '10/10/2025'), subtotal: undefined, vat: undefined, total: undefined };
+    const blankMissing = { ...spec('9702', '11/10/2025'), subtotal: undefined, vat: undefined, total: undefined };
+    await importList([blankPurchase, blankMissing], '2025-10', 'purchase');
+    const purchaseRes = await rpc('portalList/reconcile', token, { period: '2025-10', direction: 'purchase' });
+    expect(purchaseRes.status, JSON.stringify(purchaseRes.body)).toBe(200);
+    const byNumPurchase = Object.fromEntries(purchaseRes.body.items.map((i: any) => [i.portal?.number ?? i.ludy?.number, i.outcome]));
+    expect(byNumPurchase).toEqual({
+      '9701': 'unvalued',
+      '9702': 'missing',
+    });
+    expect(purchaseRes.body.summary).toMatchObject({ portalInvoices: 2, matched: 0, unvaluedCount: 1, missing: 1 });
+
+    const blankSale = { ...saleSpec('9703', '12/10/2025'), subtotal: undefined, vat: undefined, total: undefined };
+    await importList([blankSale], '2025-10', 'sale');
+    const saleRes = await rpc('portalList/reconcile', token, { period: '2025-10', direction: 'sale' });
+    expect(saleRes.status, JSON.stringify(saleRes.body)).toBe(200);
+    expect(saleRes.body.items).toEqual([expect.objectContaining({ outcome: 'unvalued', portal: expect.objectContaining({ number: '9703', vatAmount: null, total: null }) })]);
+    expect(saleRes.body.summary).toMatchObject({ portalInvoices: 1, matched: 0, unvaluedCount: 1 });
+  }, 60_000);
+
+  it('does not throw PERIOD_TOO_LARGE on an old outlier portal row spanning >20,000 unrelated docs, while enforcing the limit when in-period exceeds 20,000 (#2157)', async () => {
+    const token = await tokenFor(owner);
+    const spanTax = '0107776661';
+    const bigTax = '0107776662';
+    const spanEntityRes = await rpc('legalEntities/create', token, { name: 'Chi nhánh Span', kind: 'company', taxCode: spanTax, parentId: null });
+    expect(spanEntityRes.status, JSON.stringify(spanEntityRes.body)).toBe(200);
+    const spanEntityId = spanEntityRes.body.id as string;
+    const bigEntityRes = await rpc('legalEntities/create', token, { name: 'Chi nhánh Over Limit', kind: 'company', taxCode: bigTax, parentId: null });
+    expect(bigEntityRes.status, JSON.stringify(bigEntityRes.body)).toBe(200);
+    const bigEntityId = bigEntityRes.body.id as string;
+
+    await admin(async (c) => {
+      const partyRow = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND tax_code = $2 LIMIT 1`, [org.orgId, SELLER]);
+      const partyId = partyRow.rows[0]?.id as string;
+      // 20,005 historical docs in 2021..2025 between an outlier row (2020-01-10) and the reconciled period (2026-01).
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         SELECT $1::uuid, $2::uuid, 'purchase', $3::uuid, 'C21OLD', 'OLD-' || i, ('2021-01-01'::date + (i % 1500))::date, 'VND', 100000, 10000, 110000
+         FROM generate_series(1, 20005) AS g(i)`,
+        [org.orgId, spanEntityId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES
+           ($1::uuid, $2::uuid, 'purchase', $3::uuid, 'C26TAB', 'MATCH2020', '2020-01-10', 'VND', 1800000, 180000, 1980000),
+           ($1::uuid, $2::uuid, 'purchase', $3::uuid, 'C26TAB', 'IN2026', '2026-01-10', 'VND', 1800000, 180000, 1980000)`,
+        [org.orgId, spanEntityId, partyId],
+      );
+      // 20,001 docs genuinely inside period 2026-02 on a separate entity.
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         SELECT $1::uuid, $2::uuid, 'purchase', $3::uuid, 'C26BIG', 'BIG-' || i, '2026-02-01'::date, 'VND', 100000, 10000, 110000
+         FROM generate_series(1, 20001) AS g(i)`,
+        [org.orgId, bigEntityId, partyId],
+      );
+    });
+
+    await importList(
+      [
+        spec('IN2026', '10/01/2026', { buyerTaxCode: spanTax }),
+        spec('MATCH2020', '10/01/2020', { buyerTaxCode: spanTax }),
+        spec('MISS2020', '12/01/2020', { buyerTaxCode: spanTax }),
+      ],
+      '2026-01',
+      'purchase',
+      spanEntityId,
+    );
+    const okRes = await rpc('portalList/reconcile', token, { period: '2026-01', direction: 'purchase', legalEntityId: spanEntityId });
+    expect(okRes.status, JSON.stringify(okRes.body)).toBe(200);
+    const byNum = Object.fromEntries(okRes.body.items.map((i: any) => [i.portal?.number, { outcome: i.outcome, outsidePeriod: i.outsidePeriod }]));
+    expect(byNum).toEqual({
+      IN2026: { outcome: 'matched', outsidePeriod: false },
+      MATCH2020: { outcome: 'matched', outsidePeriod: true },
+      MISS2020: { outcome: 'missing', outsidePeriod: true },
+    });
+
+    await importList([spec('BIG-1', '01/02/2026', { buyerTaxCode: bigTax })], '2026-02', 'purchase', bigEntityId);
+    const overRes = await rpc('portalList/reconcile', token, { period: '2026-02', direction: 'purchase', legalEntityId: bigEntityId });
+    expect(overRes.status).toBe(422);
+    expect(overRes.body.code).toBe('PERIOD_TOO_LARGE');
+  }, 60_000);
 });

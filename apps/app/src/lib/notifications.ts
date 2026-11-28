@@ -46,7 +46,7 @@ export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }
   | { to: 'bank'; account?: string }
-  | { to: 'portal'; sale?: true }
+  | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'myWork' }
   | { to: 'task'; id: string }
@@ -65,7 +65,12 @@ export type NotificationTarget =
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
 // bank account with lines to look at, the tax-portal check, the ledger, where the period is locked, or My work, where
 // the reminded to-do is, or the task that came to me (else the task list).
-export function notificationTarget(item: { kind: string; subjectId: string | null; detail: Record<string, string> }): NotificationTarget | null {
+export function notificationTarget(item: {
+  kind: string;
+  subjectId: string | null;
+  detail: Record<string, string>;
+  legalEntityId?: string | undefined;
+}): NotificationTarget | null {
   switch (item.kind) {
     case 'kernel.approval_waiting':
     case 'kernel.original_flagged':
@@ -80,9 +85,15 @@ export function notificationTarget(item: { kind: string; subjectId: string | nul
       return item.subjectId ? { to: 'conversation', id: item.subjectId } : { to: 'conversations' };
     case 'finance.bank_attention':
       return item.detail.bankAccount ? { to: 'bank', account: item.detail.bankAccount } : { to: 'bank' };
-    case 'finance.portal_attention':
-      // A sales list's notification (#2141) opens the sales tab.
-      return item.detail.direction === 'sale' ? { to: 'portal', sale: true } : { to: 'portal' };
+    case 'finance.portal_attention': {
+      // A sales list's notification (#2141) opens the sales tab; carry the list's legal entity (#2157) so the link opens its books.
+      const legalEntityId = item.legalEntityId || item.detail.legalEntityId || undefined;
+      return {
+        to: 'portal',
+        ...(item.detail.direction === 'sale' ? { sale: true as const } : {}),
+        ...(legalEntityId ? { legalEntityId } : {}),
+      };
+    }
     case 'finance.period_closing':
       return { to: 'ledger' };
     case 'notes.todo_due':

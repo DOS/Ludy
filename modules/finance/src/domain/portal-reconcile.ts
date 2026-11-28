@@ -106,6 +106,7 @@ export interface ReconcileItem {
 export interface ReconcileSummary {
   portalInvoices: number;
   matched: number;
+  unvaluedCount: number;
   inInbox: number;
   amountMismatch: number;
   missing: number;
@@ -151,10 +152,50 @@ const RANK: Record<ReconcileOutcome, number> = {
   amount_mismatch: 2,
   not_on_portal: 3,
   in_inbox: 4,
-  matched: 5,
-  declared_late: 6,
-  void: 7,
+  unvalued: 5,
+  matched: 6,
+  declared_late: 7,
+  void: 8,
 };
+
+const MIN_CALENDAR_DATE = '0001-01-01';
+const MAX_CALENDAR_DATE = '9999-12-31';
+
+export function shiftCalendarDate(date: string, days: number): string {
+  const ms = Date.parse(`${date}T00:00:00Z`) + days * 86_400_000;
+  if (!Number.isFinite(ms)) return days < 0 ? MIN_CALENDAR_DATE : MAX_CALENDAR_DATE;
+  const minMs = Date.parse(`${MIN_CALENDAR_DATE}T00:00:00Z`);
+  const maxMs = Date.parse(`${MAX_CALENDAR_DATE}T00:00:00Z`);
+  if (ms <= minMs) return MIN_CALENDAR_DATE;
+  if (ms >= maxMs) return MAX_CALENDAR_DATE;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export interface DateWindow {
+  from: string;
+  to: string;
+}
+
+// Disjoint [date - 31d, date + 31d] windows covering the period and every out-of-period portal row, so one old
+// outlier row never widens lookup across years of unrelated invoices (#2157).
+export function portalLookupWindows(rows: readonly Pick<PortalRow, 'issueDate'>[], period: DateWindow): DateWindow[] {
+  const raw: DateWindow[] = [{ from: shiftCalendarDate(period.from, -31), to: shiftCalendarDate(period.to, 31) }];
+  for (const row of rows) {
+    if (row.issueDate >= period.from && row.issueDate <= period.to) continue;
+    raw.push({ from: shiftCalendarDate(row.issueDate, -31), to: shiftCalendarDate(row.issueDate, 31) });
+  }
+  raw.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to < b.to ? -1 : a.to > b.to ? 1 : 0));
+  const merged: DateWindow[] = [];
+  for (const win of raw) {
+    const prev = merged.at(-1);
+    if (prev && win.from <= shiftCalendarDate(prev.to, 1)) {
+      if (win.to > prev.to) prev.to = win.to;
+    } else {
+      merged.push({ from: win.from, to: win.to });
+    }
+  }
+  return merged;
+}
 
 // Posted after the period: a document dated up to the end of the period whose entry is dated after it.
 function declaredLater(ludy: LudyInvoice | null, period: { from: string; to: string }): boolean {
@@ -252,6 +293,7 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
     for (const c of candidates) if (c.invoice !== ludy) duplicates.add(c.invoice);
     const voided = VOID_STATUSES.has(row.status);
     const diffs = ludy && !voided ? differences(row, ludy) : [];
+    const unvalued = row.vatAmount === null && row.total === null;
     const outcome: ReconcileOutcome = voided
       ? ludy
         ? 'void_in_ludy'
@@ -262,7 +304,9 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
           ? 'amount_mismatch'
           : ludy.kind === 'proposal'
             ? 'in_inbox'
-            : 'matched';
+            : unvalued
+              ? 'unvalued'
+              : 'matched';
     items.push({
       outcome,
       portal: row,
@@ -311,6 +355,7 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
     summary: {
       portalInvoices: invoices.length,
       matched: count('matched'),
+      unvaluedCount: count('unvalued'),
       inInbox: count('in_inbox'),
       amountMismatch: count('amount_mismatch'),
       missing: count('missing'),

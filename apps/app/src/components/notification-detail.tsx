@@ -10,6 +10,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc, type client } from '../lib/api.ts';
+import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   formatRelativeNotificationTime,
   groupSubjectCount,
@@ -263,6 +264,7 @@ export function NotificationTargetLink({
           search={{
             ...(target.sale ? { direction: 'sale' as const } : {}),
             ...(typeof detail.period === 'string' && detail.period ? { period: detail.period } : {}),
+            ...(target.legalEntityId ? { legalEntityId: target.legalEntityId } : {}),
           }}
           {...shared}
         >
@@ -609,6 +611,7 @@ export function NotificationDetailActions({
           testId="notification-primary-cta"
           className={cn(buttonVariants({ variant: 'default', size: 'default' }), PHONE_TARGET)}
           onClick={() => {
+            if (target.to === 'portal' && target.legalEntityId) keepEntity(slug, target.legalEntityId);
             if (!item.read) onMarkSingleRead(item.id);
           }}
         >
@@ -721,6 +724,7 @@ export function NotificationDetailBody({
                     detail={item.detail}
                     className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET, 'shrink-0')}
                     onClick={() => {
+                      if (target.to === 'portal' && target.legalEntityId) keepEntity(slug, target.legalEntityId);
                       if (!item.read) onMarkSingleRead(item.id);
                     }}
                   >

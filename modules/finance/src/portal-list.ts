@@ -38,10 +38,10 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
-import { isCalendarDate, parseTaxCode, toMoney, money } from '@ludy/l10n-vn';
+import { isCalendarDate, money, normalizeNumber, parseTaxCode, toMoney } from '@ludy/l10n-vn';
 import { portalStatus } from './domain/portal-status.ts';
 import { PORTAL_SYNC_CONTENT_TYPE, readSyncedList } from './domain/portal-api.ts';
-import { reconcilePortalList, type LudyInvoice, type PortalRow, type Reconciliation } from './domain/portal-reconcile.ts';
+import { portalLookupWindows, reconcilePortalList, type LudyInvoice, type PortalRow, type Reconciliation } from './domain/portal-reconcile.ts';
 import { vatPeriod, type VatPeriod } from './domain/vat-return.ts';
 import { defaultLegalEntityId, resolveLegalEntity } from './legal-entity.ts';
 import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity } from './own-tax-code.ts';
@@ -377,81 +377,139 @@ function skippedRows(value: unknown): PortalListView['skipped'] {
   });
 }
 
-function addDays(date: string, days: number): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-}
+const WINDOW_OR_MAX = 32;
 
-// Ludy's purchases dated in [from, to]: the recorded documents that are not voided, and the purchase proposals waiting
-// in the Inbox. Also the documents dated before the period but posted in it (#478): the VAT working declares them in
-// the period of their posting date, so the reconciliation reports them there (declared_late, #560). Each document
-// carries its posting date, the date of its own journal entry (every document has one: purchase_document_entry). All of
-// one legal entity (#1280): its documents, and the proposals that name it (or name none, for the default entity).
-// direction 'sale' (#2141): the recorded sales instead of the purchases. A sale's party is its buyer; the seller is the
-// org itself, and a recorded sale does not say which branch issued it, so its seller tax code is left empty and it meets
-// the portal row on series and number alone (reconcilePortalList does that only when exactly one portal invoice has
-// them, so two branches' invoices of the same series and number are flagged, never merged). The buyer is carried for
-// the screen.
+const sqlNormalizedNumber = (column: ReturnType<typeof sql>) => {
+  const squeezed = sql`pg_catalog.regexp_replace(pg_catalog.btrim(${column}), '[[:space:]]+', '', 'g')`;
+  return sql<string>`CASE WHEN ${squeezed} ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(${squeezed}, '^0+(?=[0-9])', '') ELSE pg_catalog.upper(${squeezed}) END`;
+};
+
+// Ludy's purchases for one reconciliation: every recorded (unvoided) document and pending proposal dated in the period
+// (plus earlier documents posted in this period, #478/#560), and bounded matching candidates for out-of-period portal
+// rows (matching normalized invoice numbers inside disjoint ±31d windows, #2157). One outlier row from years ago
+// never sweeps unrelated historical documents past PORTAL_RECONCILE_LIMIT. All of one legal entity (#1280).
+// direction 'sale' (#2141): recorded sales instead of purchases. A sale's party is its buyer; sellerTaxCode stays empty
+// so reconcilePortalList matches on series and number alone when unambiguous.
 async function ludyInvoices(
   ctx: QueryContext,
-  from: string,
-  to: string,
+  rows: readonly PortalRow[],
   period: { from: string; to: string },
   legalEntityId: string,
   direction: PortalListDirection,
 ): Promise<LudyInvoice[]> {
   const sale = direction === 'sale';
-  const documents = await ctx.trx
-    .selectFrom('ludy_finance.purchase_document as d')
-    .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
-    .leftJoin('ludy_kernel.proposal as q', (join) => join.onRef('q.org_id', '=', 'd.org_id').onRef('q.id', '=', 'd.proposal_id'))
-    .leftJoin('ludy_finance.journal_entry as j', (join) =>
-      join.onRef('j.org_id', '=', 'd.org_id').onRef('j.source_id', '=', 'd.id').on('j.source_type', '=', 'finance.purchase_document').on(latestRevision('j')),
-    )
-    .select([
-      'd.id',
-      'p.tax_code',
-      'p.name',
-      'd.invoice_series',
-      'd.invoice_number',
-      'd.invoice_date',
-      'd.currency',
-      'd.vat_amount',
-      'd.total',
-      'd.source_file_id',
-      'j.entry_date',
-      sql<string | null>`q.payload #>> '{invoice,template}'`.as('template'),
-    ])
-    .where('d.org_id', '=', ctx.orgId)
-    .where('d.legal_entity_id', '=', legalEntityId)
-    .where('d.direction', '=', direction)
-    .where((eb) =>
-      eb.or([
-        eb.and([eb('d.invoice_date', '>=', from), eb('d.invoice_date', '<=', to)]),
-        eb.and([eb('d.invoice_date', '<', period.from), eb('j.entry_date', '>=', period.from), eb('j.entry_date', '<=', period.to)]),
-      ]),
-    )
-    .where(({ not, exists, selectFrom }) =>
-      not(exists(selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 'd.org_id').whereRef('v.document_id', '=', 'd.id'))),
-    )
-    .limit(PORTAL_RECONCILE_LIMIT + 1)
-    .execute();
+  const tooLarge = () =>
+    new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này có hơn ${PORTAL_RECONCILE_LIMIT} hóa đơn ${sale ? 'bán ra' : 'mua vào'}; hệ thống chưa đối chiếu được khối lượng này`);
+
+  const baseDocuments = () =>
+    ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .leftJoin('ludy_kernel.proposal as q', (join) => join.onRef('q.org_id', '=', 'd.org_id').onRef('q.id', '=', 'd.proposal_id'))
+      .leftJoin('ludy_finance.journal_entry as j', (join) =>
+        join.onRef('j.org_id', '=', 'd.org_id').onRef('j.source_id', '=', 'd.id').on('j.source_type', '=', 'finance.purchase_document').on(latestRevision('j')),
+      )
+      .select([
+        'd.id',
+        'p.tax_code',
+        'p.name',
+        'd.invoice_series',
+        'd.invoice_number',
+        'd.invoice_date',
+        'd.currency',
+        'd.vat_amount',
+        'd.total',
+        'd.source_file_id',
+        'j.entry_date',
+        sql<string | null>`q.payload #>> '{invoice,template}'`.as('template'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
+      .where('d.direction', '=', direction)
+      .where(({ not, exists, selectFrom }) =>
+        not(exists(selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 'd.org_id').whereRef('v.document_id', '=', 'd.id'))),
+      )
+      .limit(PORTAL_RECONCILE_LIMIT + 1);
+
   const isDefault = legalEntityId === (await defaultLegalEntityId(ctx));
-  const proposals = await ctx.trx
-    .selectFrom('ludy_kernel.proposal')
-    .select(['id', 'payload', 'source_file_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where(isDefault ? sql<boolean>`coalesce(payload ->> 'legalEntityId', ${legalEntityId}) = ${legalEntityId}` : sql<boolean>`payload ->> 'legalEntityId' = ${legalEntityId}`)
-    .where('kind', '=', 'finance.purchase')
-    .where('status', '=', 'pending')
-    .where(sql`coalesce(payload ->> 'direction', 'purchase')`, '=', direction)
-    .where(sql`payload #>> '{invoice,issueDate}'`, '>=', from)
-    .where(sql`payload #>> '{invoice,issueDate}'`, '<=', to)
-    .limit(PORTAL_RECONCILE_LIMIT + 1)
-    .execute();
-  if (documents.length + proposals.length > PORTAL_RECONCILE_LIMIT) {
-    throw new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này có hơn ${PORTAL_RECONCILE_LIMIT} hóa đơn ${sale ? 'bán ra' : 'mua vào'}; hệ thống chưa đối chiếu được khối lượng này`);
+  const baseProposals = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', 'payload', 'source_file_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where(isDefault ? sql<boolean>`coalesce(payload ->> 'legalEntityId', ${legalEntityId}) = ${legalEntityId}` : sql<boolean>`payload ->> 'legalEntityId' = ${legalEntityId}`)
+      .where('kind', '=', 'finance.purchase')
+      .where('status', '=', 'pending')
+      .where(sql`coalesce(payload ->> 'direction', 'purchase')`, '=', direction)
+      .limit(PORTAL_RECONCILE_LIMIT + 1);
+
+  const [inPeriodDocs, inPeriodProposals] = await Promise.all([
+    baseDocuments()
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('d.invoice_date', '>=', period.from), eb('d.invoice_date', '<=', period.to)]),
+          eb.and([eb('d.invoice_date', '<', period.from), eb('j.entry_date', '>=', period.from), eb('j.entry_date', '<=', period.to)]),
+        ]),
+      )
+      .execute(),
+    baseProposals()
+      .where(sql`payload #>> '{invoice,issueDate}'`, '>=', period.from)
+      .where(sql`payload #>> '{invoice,issueDate}'`, '<=', period.to)
+      .execute(),
+  ]);
+  if (inPeriodDocs.length + inPeriodProposals.length > PORTAL_RECONCILE_LIMIT) throw tooLarge();
+
+  const portalNumbers = [...new Set(rows.map((r) => normalizeNumber(r.number)))];
+  let outDocs: typeof inPeriodDocs = [];
+  let outProposals: typeof inPeriodProposals = [];
+  if (portalNumbers.length > 0) {
+    const windows = portalLookupWindows(rows, period);
+    const windowFroms = windows.map((w) => w.from);
+    const windowTos = windows.map((w) => w.to);
+    [outDocs, outProposals] = await Promise.all([
+      baseDocuments()
+        .where((eb) =>
+          eb.or([
+            eb('d.invoice_date', '>', period.to),
+            eb.and([
+              eb('d.invoice_date', '<', period.from),
+              eb.or([eb('j.entry_date', 'is', null), eb('j.entry_date', '<', period.from), eb('j.entry_date', '>', period.to)]),
+            ]),
+          ]),
+        )
+        .where((eb) =>
+          windows.length <= WINDOW_OR_MAX
+            ? eb.or(windows.map((w) => eb.and([eb('d.invoice_date', '>=', w.from), eb('d.invoice_date', '<=', w.to)])))
+            : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::date[], ${sql.val(windowTos)}::date[]) AS w(f, t) WHERE d.invoice_date >= w.f AND d.invoice_date <= w.t)`,
+        )
+        .where(sql<boolean>`${sqlNormalizedNumber(sql.ref('d.invoice_number'))} = ANY(${sql.val(portalNumbers)}::text[])`)
+        .execute(),
+      baseProposals()
+        .where((eb) =>
+          eb.or([
+            eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<', period.from),
+            eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>', period.to),
+          ]),
+        )
+        .where((eb) =>
+          windows.length <= WINDOW_OR_MAX
+            ? eb.or(
+                windows.map((w) =>
+                  eb.and([eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>=', w.from), eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<=', w.to)]),
+                ),
+              )
+            : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::text[], ${sql.val(windowTos)}::text[]) AS w(f, t) WHERE (payload #>> '{invoice,issueDate}') >= w.f AND (payload #>> '{invoice,issueDate}') <= w.t)`,
+        )
+        .where(sql<boolean>`${sqlNormalizedNumber(sql`payload #>> '{invoice,number}'`)} = ANY(${sql.val(portalNumbers)}::text[])`)
+        .execute(),
+    ]);
   }
-  const out: LudyInvoice[] = documents.map((d) => ({
+
+  const docsById = new Map([...inPeriodDocs, ...outDocs].map((d) => [d.id, d]));
+  const proposalsById = new Map([...inPeriodProposals, ...outProposals].map((p) => [p.id, p]));
+  if (docsById.size + proposalsById.size > PORTAL_RECONCILE_LIMIT) throw tooLarge();
+
+  const out: LudyInvoice[] = [...docsById.values()].map((d) => ({
     kind: 'document',
     id: d.id,
     sellerTaxCode: sale ? null : d.tax_code,
@@ -468,7 +526,7 @@ async function ludyInvoices(
     sourceFileId: d.source_file_id,
     postingDate: d.entry_date,
   }));
-  for (const p of proposals) {
+  for (const p of proposalsById.values()) {
     // A pending proposal's payload passed zPurchaseProposal when it was stored; it is read defensively all the same.
     const payload = p.payload as { seller?: { taxCode?: unknown; name?: unknown }; buyer?: { taxCode?: unknown; name?: unknown }; invoice?: Record<string, unknown> } | null;
     const invoice = payload?.invoice;
@@ -549,13 +607,8 @@ export async function reconcilePeriod(
           status: r.status,
           statusLabel: r.status_label,
         }));
-  // Rows dated outside the period are still matched, so Ludy's side is read for every date the rows have, and a
-  // month around it (an invoice booked on a slightly different date than the portal shows still counts).
-  const dates = rows.map((r) => r.issueDate).sort();
-  const from = addDays([period.from, dates[0] ?? period.from].sort()[0] ?? period.from, -31);
-  const to = addDays([period.to, dates.at(-1) ?? period.to].sort().at(-1) ?? period.to, 31);
   // Without a list there is nothing to compare: Ludy's invoices are not all reported as "not on the portal".
-  const reconciliation = done.length === 0 ? reconcilePortalList([], [], period) : reconcilePortalList(rows, await ludyInvoices(ctx, from, to, period, legalEntityId, direction), period);
+  const reconciliation = done.length === 0 ? reconcilePortalList([], [], period) : reconcilePortalList(rows, await ludyInvoices(ctx, rows, period, legalEntityId, direction), period);
   return { period, lists, reconciliation };
 }
 
