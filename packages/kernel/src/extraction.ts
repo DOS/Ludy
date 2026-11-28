@@ -138,7 +138,7 @@ export async function refuseWhileReextracting(ctx: CommandContext, fileId: strin
 // is limited to legal entities (its only one; with several, the org's default entity when it is one of them, else the
 // first), so the member sees what it uploaded; otherwise (owners, admins, members with an org-wide role, an emailed
 // file) null, which the fill trigger turns into the org's default entity. The same rule as enter_context's le_scope.
-export async function uploaderEntity(ctx: CommandContext, uploader: string | null): Promise<string | null> {
+export async function uploaderEntity(ctx: QueryContext, uploader: string | null): Promise<string | null> {
   if (!uploader) return null;
   const { rows } = await sql<{ entity: string | null }>`
     SELECT CASE

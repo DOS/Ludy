@@ -328,7 +328,7 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
   };
 
   const xmlOps = (targetOrgId: () => string) => ({
-    proposeXml: async (xml: string, number: string, legalEntityId?: string) => {
+    proposeXml: async (xml: string, number: string, legalEntityId?: string, uploader?: string) => {
       const bytes = new TextEncoder().encode(xml);
       const sha256 = sha256Hex(bytes);
       const storageKey = fileKey(targetOrgId(), sha256);
@@ -336,7 +336,7 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
       const { fileId } = await rt.execute<{ fileId: string }>(
         'kernel.file.ingest',
         { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload', ...(legalEntityId ? { legalEntityId } : {}) },
-        { actor: asUser(users.owner), orgId: targetOrgId() },
+        { actor: asUser(uploader ?? users.owner), orgId: targetOrgId() },
       );
       const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, targetOrgId(), fileId);
       return proposalId as string;
@@ -547,7 +547,7 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
       for (let n = 1; n <= 5; n++) await book(`94${n}0`, `2026-09-0${n}`, BANK);
       // Entity B has no history of this vendor: a new account and the same amount raise nothing, since A's invoices are not B's.
       expect(await check('9460', '2026-09-06', BANK_NEW, entityB)).toEqual([]);
-      // B books its own invoices from its own account, so its history starts (below the 3 invoices the amount rule needs, the bank rule needs one).
+      // B books its own invoices from its own account, so its history starts (below the 5 invoices the amount rule needs; the bank rule needs one).
       await book('9461', '2026-09-07', BANK_B, entityB);
 
       // A new invoice in A from a new account: the sentence names A's account (tail 0000) and never B's (tail 5555).
@@ -571,6 +571,23 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
       // The same invoice in A is far above A's median and is flagged, with A's own count.
       const flags = (await check('9481', '2026-09-09', BANK, undefined, big)).filter((c) => c.id === 'anomaly_amount');
       expect(flags).toMatchObject([{ id: 'anomaly_amount', status: 'warn', params: { direction: 'high', count: '5' } }]);
+    });
+
+    it('uses the uploader own entity when a member limited to B uploads with no entity named, as the proposal lands in B', async () => {
+      const branchOnly = await upsertIdentity(db, { issuer: 'test', subject: 'branch-only-2423', email: 'branch-only@original-attach.test', name: null });
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [entityOrgId, branchOnly]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [entityOrgId, branchOnly, entityB, users.owner]);
+      });
+      const number = '9490';
+      const id = await proposeXml(xmlWith(BASIC_XML, { number, date: '2026-09-10', bank: BANK_NEW }), number, undefined, branchOnly);
+      const stored = await admin(async (c) => (await c.query<{ entity: string }>(`SELECT legal_entity_id AS entity FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [entityOrgId, id])).rows[0]?.entity);
+      expect(stored).toBe(entityB);
+      // The flag compares with B's own account, never with A's, though the upload named no entity.
+      const flags = await anomaliesXml(id);
+      expect(flags.map((c) => [c.id, c.code])).toEqual([['anomaly_bank', 'anomaly_bank.changed']]);
+      expect(flags[0]?.params).toEqual({ previous: '********5555', current: '******4321' });
+      expect(JSON.stringify(flags)).not.toContain('0000');
     });
   });
 });

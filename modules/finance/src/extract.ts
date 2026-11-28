@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { ExtractClient, ExtractFailure } from '@ludy/extract-contract';
 import type { UsageMetric } from '@ludy/db';
 import { PARTY_BANK_ACCOUNT_MAX, zId, zLocalDate, zPurchaseProposal, zRelatedInvoiceRef, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { uploaderEntity } from '@ludy/kernel';
 import { defineQuery, readVerified, sha256Hex, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, AiNotConfiguredError, AmountFormatError, aiCost, withAiScope, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { journalMemo } from './memo.ts';
@@ -49,7 +50,7 @@ export const fileForExtraction = defineQuery({
   handler: async (ctx, input) => {
     const file = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'upload_entity_id', 'original_deleted_at'])
+      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'upload_entity_id', 'original_deleted_at', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.fileId)
       .executeTakeFirst();
@@ -88,9 +89,12 @@ export const fileForExtraction = defineQuery({
       .where(sql<boolean>`retry_at > pg_catalog.now()`)
       .limit(1)
       .executeTakeFirst();
-    // The legal entity the reading is made in (#2502): the one a re-reading was asked for, else the one the upload named; none, the org's default.
-    const { upload_entity_id: uploadEntity, original_deleted_at: _deleted, ...fileRow } = file ?? { upload_entity_id: null, original_deleted_at: null };
-    return file ? { ...fileRow, legalEntityId: extraction?.legal_entity_id ?? uploadEntity ?? null, hasExtraction: Boolean(extraction), due, aiStopped: Boolean(stopped) || global[0]?.on === true, waitingAiBudget: Boolean(waiting) } : null;
+    // The legal entity the reading is made in (#2502): the one a re-reading was asked for, else the one the upload named, else
+    // the uploader's own when that member is limited to entities, as kernel.extraction.record puts the proposal (#2423: the
+    // lookup's history must come from the entity the proposal lands in); none, the org's default.
+    const { upload_entity_id: uploadEntity, original_deleted_at: _deleted, created_by: uploader, ...fileRow } = file ?? { upload_entity_id: null, original_deleted_at: null, created_by: null };
+    const entity = extraction?.legal_entity_id ?? uploadEntity ?? (file ? await uploaderEntity(ctx, uploader) : null);
+    return file ? { ...fileRow, legalEntityId: entity ?? null, hasExtraction: Boolean(extraction), due, aiStopped: Boolean(stopped) || global[0]?.on === true, waitingAiBudget: Boolean(waiting) } : null;
   },
 });
 
