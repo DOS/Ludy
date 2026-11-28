@@ -70,6 +70,15 @@ suite('the pre-filter of the VAT report sales invoices', () => {
   });
 
   it('reads the documents dated from the period on as an index range on the invoice date', async () => {
+    // The tables are empty, so the planner has no statistics to prefer an index on the invoice date over the one on the legal entity: the others are dropped (this database is the test's own), and
+    // what is asked is whether the invoice date can be the condition of an index scan at all.
+    await admin(async (c) => {
+      await c.query(`DO $$ DECLARE r record; BEGIN
+        FOR r IN SELECT i.indexname FROM pg_catalog.pg_indexes i WHERE i.schemaname = 'ludy_finance' AND i.tablename = 'purchase_document'
+                   AND i.indexname NOT IN ('purchase_document_date_idx', 'purchase_document_direction_date_idx')
+                   AND i.indexname NOT IN (SELECT k.conname FROM pg_catalog.pg_constraint k WHERE k.conrelid = 'ludy_finance.purchase_document'::pg_catalog.regclass)
+        LOOP EXECUTE pg_catalog.format('DROP INDEX ludy_finance.%I', r.indexname); END LOOP; END $$`);
+    });
     const plan = await planOf(candidateQuery);
     // An index on the invoice date takes the bound as a condition of the scan, whichever of the two the planner prefers on tables this empty: (org, direction, invoice date) or (org, invoice date).
     expect(plan).toMatch(/purchase_document_(direction_)?date_idx/);
