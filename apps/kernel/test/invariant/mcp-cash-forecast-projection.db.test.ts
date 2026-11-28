@@ -97,8 +97,8 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
         await c.query('BEGIN');
         await c.query(
           `INSERT INTO crove_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-           VALUES ($1, $2, $3, 'SECRETSERIES', 'INV-SECRET-' || $2::text, ${day(-ago)}, 'VND', $4, 0, $4, $5, $6)`,
-          [orgId, doc, party, total, direction, entity],
+           VALUES ($1, $2, $3, 'SECRETSERIES', $7, ${day(-ago)}, 'VND', $4, 0, $4, $5, $6)`,
+          [orgId, doc, party, total, direction, entity, `INV-SECRET-${doc.slice(0, 8)}`],
         );
         const entry = randomUUID();
         await c.query(`INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, ${day(-ago)}, 'secret text', 'finance.purchase_document', $3, $4)`, [orgId, entry, doc, entity]);
