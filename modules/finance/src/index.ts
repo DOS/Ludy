@@ -237,7 +237,7 @@ export * from './domain/portal-reconcile.ts';
 export { foldVietnamese, portalStatus } from './domain/portal-status.ts';
 export { buildJournalWorkbook } from './export.ts';
 export { buildSupplierPaymentBankFileWorkbook } from './supplier-payment-bank-file-xlsx.ts';
-export { buildVatWorkbook, VAT_RATE_LABELS, VAT_WARNING_LABELS } from './vat-export.ts';
+export { buildVatWorkbook, VAT_RATE_LABELS, VAT_WARNING_LABELS, vatReportDocumentCount } from './vat-export.ts';
 export { buildVat01Xml, xmlCarryForward, type Vat01XmlOptions, type XmlCarryForwardSource } from './vat-xml.ts';
 export { buildLedgerWorkbook } from './ledger-export.ts';
 export { buildStatementsWorkbook } from './statements-export.ts';

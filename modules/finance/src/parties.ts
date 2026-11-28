@@ -102,7 +102,9 @@ export const customersList = defineQuery({
 });
 
 // Oldest party without a tax code matching `name` case-insensitively (using `party_name_idx`), shared between extraction
-// suggestion and `upsertParty` so both pick the same party when same-name duplicates exist (#1457).
+// suggestion and `upsertParty` so both pick the same party when same-name duplicates exist (#1457). A party that was merged
+// into another (`duplicate_of` set, #887) is never picked: its documents and balances already count with the kept party,
+// so a new document must not be booked to the duplicate (#5238).
 export async function findPartyByName(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   name: string,
@@ -113,6 +115,7 @@ export async function findPartyByName(
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('tax_code', 'is', null)
+    .where('duplicate_of', 'is', null)
     .where((eb) => eb(eb.fn('lower', ['name']), '=', name.toLowerCase()))
     .orderBy('created_at', 'asc')
     .orderBy('id', 'asc')

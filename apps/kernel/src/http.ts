@@ -116,6 +116,7 @@ import {
   buildSupplierPaymentBankFileWorkbook,
   buildVat01Xml,
   buildVatWorkbook,
+  vatReportDocumentCount,
   xmlCarryForward,
   cashRows,
   goodsPurchaseRows,
@@ -5606,8 +5607,8 @@ export function createHttpApp(deps: HttpDeps) {
         const period = c.req.query('period') ?? '';
         const report = await runtime.query<VatReport>('finance.vat.period', { period, ...entityQuery(c) }, { actor: actorOf(user), orgId });
         const bytes = await buildVatWorkbook(report, orgSlug ?? '', config.BRAND_NAME);
-        // The export's audit row (period and invoice count only). No row, no download.
-        const documents = report.input.documents.length + report.output.documents.length;
+        // The export's audit row (period and invoice count only, the supplementary sales included as the file lists them). No row, no download.
+        const documents = vatReportDocumentCount(report);
         await runtime.execute('finance.vat.export', { period: report.period.period, documents, ...entityQuery(c) }, { actor: actorOf(user), orgId });
         return new Response(body(bytes), {
           headers: {
@@ -5644,7 +5645,7 @@ export function createHttpApp(deps: HttpDeps) {
         });
         // The export's audit row (period, invoice count, format, the [25] choice and where [22] came from; no amount).
         // No row, no download.
-        const documents = declaration.report.input.documents.length + declaration.report.output.documents.length;
+        const documents = vatReportDocumentCount(declaration.report);
         await runtime.execute(
           'finance.vat.export',
           {

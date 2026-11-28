@@ -2,7 +2,7 @@
 // exact (text beyond Excel's 15 digits) and no text read as a formula.
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
-import { buildVatWorkbook, form01Indicators, sideTotals, vatPeriod, type VatInvoiceView, type VatReport } from '../src/index.ts';
+import { buildVatWorkbook, form01Indicators, sideTotals, vatPeriod, vatReportDocumentCount, type VatInvoiceView, type VatReport } from '../src/index.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
 function invoice(id: string, overrides: Partial<VatInvoiceView> = {}): VatInvoiceView {
@@ -214,5 +214,15 @@ describe('buildVatWorkbook', () => {
       'Ngày bán 2026-09-29; Hóa đơn lập sau kỳ của ngày bán (hóa đơn lập muộn): kê khai ở kỳ của ngày bán; Có dòng chưa rõ thuế suất',
     ]);
     expect(suppRows[4]).toEqual([undefined, undefined, undefined, undefined, undefined, 'Tổng cộng', undefined, '1234567890873456', 123456789052346]);
+  });
+});
+
+describe('vatReportDocumentCount', () => {
+  it('counts the supplementary sales with the purchases and the sales, as the export lists them (#5238)', () => {
+    expect(vatReportDocumentCount(report([invoice('p1'), invoice('p2')], [invoice('s1')], [invoice('late1'), invoice('late2'), invoice('late3')]))).toBe(6);
+    expect(vatReportDocumentCount(report([invoice('p1')], [invoice('s1')]))).toBe(2);
+    // An org without a tax code has no sales side: purchases and nothing else.
+    expect(vatReportDocumentCount(report([invoice('p1')], null))).toBe(1);
+    expect(vatReportDocumentCount(report([], [], []))).toBe(0);
   });
 });

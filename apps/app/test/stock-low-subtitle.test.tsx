@@ -13,7 +13,8 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        // retryOnMount false: a query put in the error state stays an error in the server render (by default it would be shown as loading again, and the failed read could not be tested).
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')), retryOnMount: false });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -67,6 +68,21 @@ describe('LowStock subtitle (#2685)', () => {
     cache.current.clear();
     expect(render('en', 1)).toContain('delivery time (1 day)');
     expect(render('vi', 1)).toContain('giao hàng (1 ngày)');
+  });
+
+  it('says so when the lead days setting cannot be read, instead of passing the default 14 off as the org\'s own (#5238)', () => {
+    cache.current.getQueryCache().build(cache.current, { queryKey: ['stock', 'settings', 'get'] }).setState({ status: 'error', error: new Error('settings read failed'), fetchStatus: 'idle' });
+    const en14 = render('en');
+    expect(en14).toContain('delivery time (14 days)');
+    expect(en14).toContain('could not be read from the settings');
+    expect(en14).toContain('assumes 14 days');
+    cache.current.clear();
+    cache.current.getQueryCache().build(cache.current, { queryKey: ['stock', 'settings', 'get'] }).setState({ status: 'error', error: new Error('settings read failed'), fetchStatus: 'idle' });
+    expect(render('vi')).toContain('Chưa đọc được thời gian giao hàng');
+    // A setting that read fine says nothing of the kind.
+    cache.current.clear();
+    expect(render('en', 7)).not.toContain('could not be read');
+    expect(render('vi', 7)).not.toContain('Chưa đọc được thời gian giao hàng');
   });
 
   it('defines vi/en command labels for finance.stock_setting.{get,set}', () => {
