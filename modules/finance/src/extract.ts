@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { ExtractClient, ExtractFailure } from '@ludy/extract-contract';
 import type { UsageMetric } from '@ludy/db';
 import { PARTY_BANK_ACCOUNT_MAX, zId, zLocalDate, zPurchaseProposal, zRelatedInvoiceRef, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { uploaderEntity } from '@ludy/kernel';
 import { defineQuery, readVerified, sha256Hex, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, AiNotConfiguredError, AmountFormatError, aiCost, withAiScope, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { journalMemo } from './memo.ts';
@@ -49,7 +50,7 @@ export const fileForExtraction = defineQuery({
   handler: async (ctx, input) => {
     const file = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'upload_entity_id', 'original_deleted_at'])
+      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'upload_entity_id', 'original_deleted_at', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.fileId)
       .executeTakeFirst();
@@ -88,9 +89,12 @@ export const fileForExtraction = defineQuery({
       .where(sql<boolean>`retry_at > pg_catalog.now()`)
       .limit(1)
       .executeTakeFirst();
-    // The legal entity the reading is made in (#2502): the one a re-reading was asked for, else the one the upload named; none, the org's default.
-    const { upload_entity_id: uploadEntity, original_deleted_at: _deleted, ...fileRow } = file ?? { upload_entity_id: null, original_deleted_at: null };
-    return file ? { ...fileRow, legalEntityId: extraction?.legal_entity_id ?? uploadEntity ?? null, hasExtraction: Boolean(extraction), due, aiStopped: Boolean(stopped) || global[0]?.on === true, waitingAiBudget: Boolean(waiting) } : null;
+    // The legal entity the reading is made in (#2502): the one a re-reading was asked for, else the one the upload named, else
+    // the uploader's own when that member is limited to entities, as kernel.extraction.record puts the proposal (#2423: the
+    // lookup's history must come from the entity the proposal lands in); none, the org's default.
+    const { upload_entity_id: uploadEntity, original_deleted_at: _deleted, created_by: uploader, ...fileRow } = file ?? { upload_entity_id: null, original_deleted_at: null, created_by: null };
+    const entity = extraction?.legal_entity_id ?? uploadEntity ?? (file ? await uploaderEntity(ctx, uploader) : null);
+    return file ? { ...fileRow, legalEntityId: entity ?? null, hasExtraction: Boolean(extraction), due, aiStopped: Boolean(stopped) || global[0]?.on === true, waitingAiBudget: Boolean(waiting) } : null;
   },
 });
 
@@ -130,15 +134,19 @@ const HISTORY_DOCUMENTS = HISTORY_WINDOW;
 // The check a duplicate invoice carries: from the lookup before the record, or from the record's own (#2137).
 const DUPLICATE_CHECK: Readonly<InvoiceCheck> = Object.freeze({ id: 'duplicate', status: 'fail', code: 'duplicate.found', message: 'Hóa đơn này đã có trong Inbox hoặc đã ghi sổ' });
 
-// What the books remember of a vendor (#2380): the totals of its last HISTORY_DOCUMENTS non-correction invoices in force
-// (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS invoices in force, newest first,
-// without the invoice being read (a re-reading of it is not its own history). The bank accounts are those its earlier
-// proposals carried, from an XML or a PDF read but not a photo (#2426).
-async function vendorHistory(ctx: QueryContext, partyId: string, current: { series: string; number: string }): Promise<VendorHistory> {
+// What the books of ONE legal entity remember of a vendor (#2380): the totals of its last HISTORY_DOCUMENTS non-correction
+// invoices in force (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS invoices in force,
+// newest first, without the invoice being read (a re-reading of it is not its own history). The bank accounts are those
+// its earlier proposals carried, from an XML or a PDF read but not a photo (#2426). Only the documents of the entity the
+// invoice is read in count (#2423): the lookup runs as the system, so nothing else narrows it, and a flag's sentence shows
+// the median, the prices and the tail of an account, which must not come from another entity's books (a member limited to
+// one entity sees the flags of its proposals).
+async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: string, current: { series: string; number: string }): Promise<VendorHistory> {
   const historyDocs = (normalOnly: boolean) => {
     const query = ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
       .where('d.party_id', '=', partyId)
       .where('d.direction', '=', 'purchase')
       .where((eb) => eb.not(eb.and([eb('d.invoice_series', '=', current.series), eb('d.invoice_number', '=', current.number)])))
@@ -351,7 +359,7 @@ export const purchaseLookup = defineQuery({
         document.proposal_id === duplicate.id,
       attachDiffers: document !== undefined && input.totals !== undefined ? amountsDiffer(document, input.totals) : false,
       relatedDocumentId: original?.id ?? null,
-      history: !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, { series: input.series, number: input.number }) : null,
+      history: !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, entityId, { series: input.series, number: input.number }) : null,
     };
   },
 });

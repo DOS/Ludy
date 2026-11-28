@@ -328,15 +328,15 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
   };
 
   const xmlOps = (targetOrgId: () => string) => ({
-    proposeXml: async (xml: string, number: string) => {
+    proposeXml: async (xml: string, number: string, legalEntityId?: string, uploader?: string) => {
       const bytes = new TextEncoder().encode(xml);
       const sha256 = sha256Hex(bytes);
       const storageKey = fileKey(targetOrgId(), sha256);
       const generation = await store.put(storageKey, bytes);
       const { fileId } = await rt.execute<{ fileId: string }>(
         'kernel.file.ingest',
-        { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
-        { actor: asUser(users.owner), orgId: targetOrgId() },
+        { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload', ...(legalEntityId ? { legalEntityId } : {}) },
+        { actor: asUser(uploader ?? users.owner), orgId: targetOrgId() },
       );
       const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, targetOrgId(), fileId);
       return proposalId as string;
@@ -518,6 +518,76 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
           { description: 'Văn phòng phẩm Bút bi', qty: 5, unitPrice: 16000 },
         ]),
       ).toEqual([]);
+    });
+  });
+  describe('history stays inside the legal entity (#2423)', () => {
+    let entityOrgId = '';
+    let entityB = '';
+    const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => entityOrgId);
+    const BANK_B = '0077660005555';
+    const BANK_NEW = '0987654321';
+
+    // Books one invoice of the same vendor in the given entity (undefined: the default entity A).
+    const book = async (number: string, date: string, bank: string, entity?: string) => approveXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank }), number, entity));
+    const check = async (number: string, date: string, bank: string, entity?: string, body?: string) =>
+      anomaliesXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank, ...(body ? { body } : {}) }), number, entity));
+
+    beforeAll(async () => {
+      ({ orgId: entityOrgId } = await createOrg(rt, asUser(users.owner), 'Công ty hai pháp nhân'));
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`, [entityOrgId, users.admin, users.approver]);
+        entityB = (
+          await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'company', $2) RETURNING id`, [entityOrgId, users.owner])
+        ).rows[0]?.id as string;
+      });
+    });
+
+    it('judges an invoice only against the documents of its own entity: entity A history never shows in B, and B never shows in A', async () => {
+      // Entity A (default) books five invoices of the vendor from one account, about 1 980 000 each.
+      for (let n = 1; n <= 5; n++) await book(`94${n}0`, `2026-09-0${n}`, BANK);
+      // Entity B has no history of this vendor: a new account and the same amount raise nothing, since A's invoices are not B's.
+      expect(await check('9460', '2026-09-06', BANK_NEW, entityB)).toEqual([]);
+      // B books its own invoices from its own account, so its history starts (below the 5 invoices the amount rule needs; the bank rule needs one).
+      await book('9461', '2026-09-07', BANK_B, entityB);
+
+      // A new invoice in A from a new account: the sentence names A's account (tail 0000) and never B's (tail 5555).
+      const inA = await check('9470', '2026-09-08', BANK_NEW);
+      expect(inA.map((c) => [c.id, c.code])).toEqual([['anomaly_bank', 'anomaly_bank.changed']]);
+      expect(inA[0]?.params).toEqual({ previous: '********0000', current: '******4321' });
+      expect(JSON.stringify(inA)).not.toContain('5555');
+
+      // The same in B: B's own account is the one it is compared with, and A's tail never shows.
+      const inB = await check('9471', '2026-09-08', BANK_NEW, entityB);
+      expect(inB.map((c) => [c.id, c.code])).toEqual([['anomaly_bank', 'anomaly_bank.changed']]);
+      expect(inB[0]?.params).toEqual({ previous: '********5555', current: '******4321' });
+      expect(JSON.stringify(inB)).not.toContain('0000');
+      expect(JSON.stringify(inB)).not.toContain(BANK);
+    });
+
+    it('does not judge an amount in B against the median of A, and still flags it against A own history', async () => {
+      // A big invoice in B: B holds one document only, below the history the amount rule needs, so A's median is not used.
+      const big = `<DSHHDVu><HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>Dịch vụ tư vấn</THHDVu><DVTinh>Lần</DVTinh><SLuong>1</SLuong><DGia>50000000</DGia><ThTien>50000000</ThTien><TSuat>10%</TSuat></HHDVu></DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>50000000</ThTien><TThue>5000000</TThue></LTSuat></THTTLTSuat><TgTCThue>50000000</TgTCThue><TgTThue>5000000</TgTThue><TgTTTBSo>55000000</TgTTTBSo></TToan>`;
+      expect((await check('9480', '2026-09-09', BANK_B, entityB, big)).filter((c) => c.id === 'anomaly_amount')).toEqual([]);
+      // The same invoice in A is far above A's median and is flagged, with A's own count.
+      const flags = (await check('9481', '2026-09-09', BANK, undefined, big)).filter((c) => c.id === 'anomaly_amount');
+      expect(flags).toMatchObject([{ id: 'anomaly_amount', status: 'warn', params: { direction: 'high', count: '5' } }]);
+    });
+
+    it('uses the uploader own entity when a member limited to B uploads with no entity named, as the proposal lands in B', async () => {
+      const branchOnly = await upsertIdentity(db, { issuer: 'test', subject: 'branch-only-2423', email: 'branch-only@original-attach.test', name: null });
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [entityOrgId, branchOnly]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [entityOrgId, branchOnly, entityB, users.owner]);
+      });
+      const number = '9490';
+      const id = await proposeXml(xmlWith(BASIC_XML, { number, date: '2026-09-10', bank: BANK_NEW }), number, undefined, branchOnly);
+      const stored = await admin(async (c) => (await c.query<{ entity: string }>(`SELECT legal_entity_id AS entity FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [entityOrgId, id])).rows[0]?.entity);
+      expect(stored).toBe(entityB);
+      // The flag compares with B's own account, never with A's, though the upload named no entity.
+      const flags = await anomaliesXml(id);
+      expect(flags.map((c) => [c.id, c.code])).toEqual([['anomaly_bank', 'anomaly_bank.changed']]);
+      expect(flags[0]?.params).toEqual({ previous: '********5555', current: '******4321' });
+      expect(JSON.stringify(flags)).not.toContain('0000');
     });
   });
 });
