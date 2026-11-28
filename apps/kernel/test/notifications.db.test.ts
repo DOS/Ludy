@@ -497,4 +497,33 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
     await lock(third as string, null, null);
     expect((await walk()).filter((r) => r.org_id === org.orgId)).toEqual([{ org_id: org.orgId, locked_through: null }]);
   });
+
+  it("files a portal list's notice under the list's own legal entity, so a member limited to another entity is not told about it (#5290)", async () => {
+    // A second entity, and a member whose only assignment is the default entity: the scope that must not see the second entity's notice.
+    const second = await admin(async (c) => (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Bảng kê', 'branch', $2) RETURNING id`, [org.orgId, people.owner])).rows[0]?.id as string);
+    const first = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org.orgId])).rows[0]?.id as string);
+    const scoped = await upsertIdentity(createDb(pool), { issuer: 'test', subject: 'notify-scoped', email: 'scoped@notify.test', name: 'scoped' });
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [org.orgId, scoped]);
+      await c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [org.orgId, scoped, first, people.owner]);
+    });
+    // A list of `entity` that failed to read, imported by the scoped member, recorded and dispatched.
+    const failedListOf = async (entity: string) => {
+      const fileId = await ingest(people.member, new TextEncoder().encode(`list ${randomUUID()}`), 'bang-ke.xlsx');
+      const id = await admin(async (c) => (await c.query<{ id: string }>(`INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, created_by, legal_entity_id) VALUES ($1, '2026-09', $2, 'bang-ke.xlsx', $3, $4) RETURNING id`, [org.orgId, fileId, scoped, entity])).rows[0]?.id as string);
+      await workerRuntime.execute('finance.portal_list.record', { listId: id, status: 'failed', error: 'Không đọc được' }, { actor: SYSTEM, orgId: org.orgId });
+      expect(await dispatch('finance.portal_list.recorded')).toBe(3);
+      return id;
+    };
+    const ofSecond = await failedListOf(second);
+    const ofFirst = await failedListOf(first);
+    // Each notice carries its list's entity.
+    const stored = await admin(async (c) => (await c.query<{ subject_id: string; legal_entity_id: string }>(`SELECT DISTINCT subject_id, legal_entity_id FROM ludy_kernel.notification WHERE org_id = $1 AND subject_id = ANY($2::uuid[])`, [org.orgId, [ofSecond, ofFirst]])).rows);
+    expect(Object.fromEntries(stored.map((r) => [r.subject_id, r.legal_entity_id]))).toEqual({ [ofSecond]: second, [ofFirst]: first });
+    // The owner (the whole org) is told of both; the member limited to the default entity is told of its own entity's list and not of the other's.
+    expect((await list(people.owner)).items.map((i) => i.subjectId)).toEqual(expect.arrayContaining([ofSecond, ofFirst]));
+    const mine = (await list(scoped)).items.map((i) => i.subjectId);
+    expect(mine).toContain(ofFirst);
+    expect(mine).not.toContain(ofSecond);
+  });
 });

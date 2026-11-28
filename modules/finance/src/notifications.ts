@@ -94,6 +94,8 @@ export const notificationDispatch = defineCommand({
           users: [...(list.created_by ? [list.created_by] : []), ...(await ownersAndAdmins(ctx))],
           key: `portal_list:${list.id}`,
           subject: { type: 'finance.portal_list', id: list.id },
+          // The list's own legal entity (#1280, #5290): without it the notice fell back to the org's default entity, so a member limited to the default entity was told about another entity's list, and one limited to the list's entity never was.
+          legalEntityId: list.legal_entity_id,
           detail,
           eventId: event.id,
         });
