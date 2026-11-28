@@ -141,6 +141,8 @@ describe('statementLines', () => {
       10: [null, null, 'Tổng cộng phát sinh', '750.000', '4.750.000,50', null],
       11: ['Tổng cộng', null, null, '750.000', '4.750.000,50', null],
       12: [null, null, 'Total (VND)', '750.000', '4.750.000,50', null],
+      13: [null, null, 'Tổng số tiền phát sinh trong kỳ', '750.000', '4.750.000,50', null],
+      14: [null, null, 'Số dư cuối kỳ ngày 30/09/2026', null, '11.489.000', null],
     });
     const mapping = findColumns(table) as NonNullable<ReturnType<typeof findColumns>>;
     const sheet = readStatementSheet(table, mapping, 100);

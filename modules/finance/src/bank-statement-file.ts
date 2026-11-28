@@ -404,8 +404,9 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
         .map((r) => r.rowNo)
         .join(', ');
       const extra = statement.skippedCount > 10 ? ` và ${vnNumber(statement.skippedCount - 10)} dòng khác` : '';
+      const rowDetails = sampleRows ? ` (dòng ${sampleRows}${extra})` : '';
       await record('failed', {
-        error: `Sao kê không có dòng nào có ngày giao dịch; có ${vnNumber(statement.skippedCount)} dòng có số tiền nhưng ô ngày không có ngày (dòng ${sampleRows}${extra}); hãy điền đủ ngày rồi tải lại hoặc nhập ở màn Ngân hàng`.slice(0, 2000),
+        error: `Sao kê không có dòng nào có ngày giao dịch; có ${vnNumber(statement.skippedCount)} dòng có số tiền nhưng ô ngày không có ngày${rowDetails}; hãy điền đủ ngày rồi tải lại hoặc nhập ở màn Ngân hàng`.slice(0, 2000),
       });
       return { handled: true };
     }

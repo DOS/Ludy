@@ -5,7 +5,7 @@
 // legal entity and the masked account number it is for, the period and totals, a warning for lines whose reference the
 // books already hold with other figures, and the lines themselves, one click away, before Import.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { FileStatus } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -84,6 +84,8 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const f = useFormat();
   // The statement whose lines are open (one at a time keeps the page short).
   const [open, setOpen] = useState<string | null>(null);
+  // Snapshot skippedRowCount when Confirm starts so concurrent SSE refetches cannot clear it before the toast fires.
+  const skippedOnConfirm = useRef(new Map<string, number>());
   // Asked apart from the recent files, which show only the newest: a statement waits however many files came since.
   const listed = useQuery({ ...orpc.files.staged.queryOptions(), refetchInterval: refetchMs });
   const staged = (listed.data ?? []).filter((file): file is FileStatus & { statement: Statement } => file.status === 'staged' && file.statement !== null);
@@ -91,7 +93,8 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const confirm = useMutation(
     orpc.bank.statementConfirm.mutationOptions({
       onSuccess: (result, variables) => {
-        const skippedCount = staged.find((file) => file.id === variables.fileId)?.statement.skippedRowCount ?? 0;
+        const skippedCount = skippedOnConfirm.current.get(variables.fileId) ?? 0;
+        skippedOnConfirm.current.delete(variables.fileId);
         settle();
         const count = result.counts.new + result.counts.ambiguous + result.counts.conflict;
         const base =
@@ -100,7 +103,8 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
             : t('imported', { count });
         toast(skippedCount > 0 ? `${base}${tBank('skippedToastSuffix', { count: skippedCount })}` : base, 'success');
       },
-      onError: (error) => {
+      onError: (error, variables) => {
+        skippedOnConfirm.current.delete(variables.fileId);
         settle();
         toast(errorMessage(error), 'error');
       },
@@ -224,7 +228,14 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
                 )}
                 {canDecide ? (
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button size="sm" disabled={busy} onClick={() => confirm.mutate({ fileId: file.id, idempotencyKey: crypto.randomUUID() })}>
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => {
+                        skippedOnConfirm.current.set(file.id, file.statement.skippedRowCount);
+                        confirm.mutate({ fileId: file.id, idempotencyKey: crypto.randomUUID() });
+                      }}
+                    >
                       {t('import')}
                     </Button>
                     <Button size="sm" variant="outline" disabled={busy} onClick={() => reject.mutate({ fileId: file.id, idempotencyKey: crypto.randomUUID() })}>

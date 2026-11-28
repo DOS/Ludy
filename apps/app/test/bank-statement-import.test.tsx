@@ -164,7 +164,10 @@ describe('StatementImportPreview and StatementImportedNotice (#4223)', () => {
     expect(enHtml).toContain('text-warning');
     expect(enHtml).toContain('Left out 2 rows with an amount and no date (row 5 (₫2,000,000), row 6 (-₫50,000))');
     // Import button stays enabled for the valid dated lines.
-    expect(enHtml).toMatch(/<button(?![^>]*\bdisabled\b)[^>]*>Import 2 lines<\/button>/);
+    const importButton = /<button[^>]*>Import 2 lines<\/button>/.exec(enHtml)?.[0] ?? '';
+    expect(importButton).toContain('Import 2 lines');
+    expect(importButton).not.toMatch(/\sdisabled(?:=|>)/);
+    expect(importButton).not.toContain('data-disabled');
 
     const viHtml = render('vi', <StatementImportPreview data={previewData()} importing={false} onImport={() => undefined} skippedRows={skipped} skippedRowCount={15} />);
     expect(viHtml).toContain('data-testid="bank-skipped-rows"');
