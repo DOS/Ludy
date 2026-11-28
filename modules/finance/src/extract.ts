@@ -130,15 +130,19 @@ const HISTORY_DOCUMENTS = HISTORY_WINDOW;
 // The check a duplicate invoice carries: from the lookup before the record, or from the record's own (#2137).
 const DUPLICATE_CHECK: Readonly<InvoiceCheck> = Object.freeze({ id: 'duplicate', status: 'fail', code: 'duplicate.found', message: 'Hóa đơn này đã có trong Inbox hoặc đã ghi sổ' });
 
-// What the books remember of a vendor (#2380): the totals of its last HISTORY_DOCUMENTS non-correction invoices in force
-// (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS invoices in force, newest first,
-// without the invoice being read (a re-reading of it is not its own history). The bank accounts are those its earlier
-// proposals carried, from an XML or a PDF read but not a photo (#2426).
-async function vendorHistory(ctx: QueryContext, partyId: string, current: { series: string; number: string }): Promise<VendorHistory> {
+// What the books of ONE legal entity remember of a vendor (#2380): the totals of its last HISTORY_DOCUMENTS non-correction
+// invoices in force (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS invoices in force,
+// newest first, without the invoice being read (a re-reading of it is not its own history). The bank accounts are those
+// its earlier proposals carried, from an XML or a PDF read but not a photo (#2426). Only the documents of the entity the
+// invoice is read in count (#2423): the lookup runs as the system, so nothing else narrows it, and a flag's sentence shows
+// the median, the prices and the tail of an account, which must not come from another entity's books (a member limited to
+// one entity sees the flags of its proposals).
+async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: string, current: { series: string; number: string }): Promise<VendorHistory> {
   const historyDocs = (normalOnly: boolean) => {
     const query = ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
       .where('d.party_id', '=', partyId)
       .where('d.direction', '=', 'purchase')
       .where((eb) => eb.not(eb.and([eb('d.invoice_series', '=', current.series), eb('d.invoice_number', '=', current.number)])))
@@ -351,7 +355,7 @@ export const purchaseLookup = defineQuery({
         document.proposal_id === duplicate.id,
       attachDiffers: document !== undefined && input.totals !== undefined ? amountsDiffer(document, input.totals) : false,
       relatedDocumentId: original?.id ?? null,
-      history: !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, { series: input.series, number: input.number }) : null,
+      history: !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, entityId, { series: input.series, number: input.number }) : null,
     };
   },
 });
