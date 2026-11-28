@@ -2179,6 +2179,18 @@ suite('bank statement import (#326)', () => {
       expect(lines.map((l) => [l.reference, Number(l.amount)])).toEqual([['FT26000001', 1_500_000], ['FT26000002', -250_000]]);
       // Pulled again (the last days are read again), nothing is stored twice.
       expect((await tingeeSync(connectionId)).stored).toBe(0);
+      // #5314: the summary counts the conflict lines a page stores, with the new ones (they are stored too, flagged). Its own references (FX26...), so the FT26 lines above stay as they are; the pull is
+      // a stand-in that makes no call the list below counts. In this test, not a test of its own: each connection of an org spends the credential tries the rate-limit test below counts.
+      const syncPage = (transactions: Array<{ date: string; description: string; amount: string; balance: null; reference: string }>, cursor: string) =>
+        runBankFeedSync({ runtime: worker, broker: vault, providers: { bank_tingee: { ...tingeeAdapter, pull: async () => ({ transactions, cursor, more: false }) } } }, { orgId, connectionId });
+      const linesOfRef = async () =>
+        Number((await admin(async (c) => (await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_account = '1121.VCB' AND bank_ref = 'FX26000001'`, [orgId])).rows[0]?.n)));
+      const fx = { date: '2026-01-15', description: 'Thu tien hoa don cu', amount: '100000', balance: null, reference: 'FX26000001' } as const;
+      expect(await syncPage([fx], '20990101000000')).toMatchObject({ pages: 1, stored: 1 });
+      expect(await linesOfRef()).toBe(1);
+      // One reference that came again with another amount (a conflict) and one new transaction: both are stored, and both are counted.
+      expect(await syncPage([{ ...fx, amount: '100001' }, { ...fx, description: 'Khoan moi', amount: '777000', reference: 'FX26000777' }], '20990102000000')).toMatchObject({ pages: 1, stored: 2 });
+      expect(await linesOfRef()).toBe(2);
       expect([...new Set(tingeeCalls)].sort()).toEqual(['accounts', 'check', 'pull']);
 
       // The credential is sealed: no row of the org holds the Secret Token, and no audit row mentions it.
