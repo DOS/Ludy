@@ -1055,4 +1055,35 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     await expect(insert('proposal_id, payout_settlement_id, payout_bank_line_id, settlement_id', [proposalId, randomUUID(), randomUUID(), randomUUID()])).rejects.toMatchObject({ code: '23514' });
     await expect(insert('proposal_id, payout_settlement_id, payout_bank_line_id, closing_year', [proposalId, randomUUID(), randomUUID(), 2025])).rejects.toMatchObject({ code: '23514' });
   });
+
+  it('debits only the live re-posted settlement tax split (ignoring earlier reversed settlement vouchers) when recording a household payout (#3106)', async () => {
+    const o = await org('tt133', true);
+    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', PAID);
+    const first = await post(o, settlement);
+    await approve(o, (await askReversal(o, first.journalEntryId)).proposalId);
+    // While reversed and un-reposted, payout stays refused.
+    const line = await bankLine(o, '2026-10-20', RECEIVED);
+    await expect(ask(o, settlement, line)).rejects.toMatchObject({ code: 'MARKETPLACE_PAYOUT_SETTLEMENT_NOT_POSTED', status: 409 });
+    // Re-post the settlement, then record the payout: the payout entry debits 3331/3335 once (2000/1000, not doubled by the reversed voucher), and the whole ledger nets to zero.
+    await post(o, settlement);
+    const paid = await approve(o, (await ask(o, settlement, line)).proposalId);
+    expect(paid.voucherId).toBeTruthy();
+    const payoutLines = await entryOf(o, paid.journalEntryId);
+    expect(payoutLines.filter((l) => l.account_code === '3331').map((l) => [l.debit, l.credit])).toEqual([['2000', '0']]);
+    expect(payoutLines.filter((l) => l.account_code === '3335').map((l) => [l.debit, l.credit])).toEqual([['1000', '0']]);
+    const taxTotals = await rows<{ account_code: string; debit: string; credit: string }>(
+      `SELECT account_code, sum(debit)::bigint::text AS debit, sum(credit)::bigint::text AS credit
+       FROM ludy_finance.journal_line
+       WHERE org_id = $1 AND account_code IN ('3331', '3335')
+       GROUP BY account_code ORDER BY account_code`,
+      [o.orgId],
+    );
+    expect(taxTotals).toEqual([
+      { account_code: '3331', debit: '4000', credit: '4000' },
+      { account_code: '3335', debit: '2000', credit: '2000' },
+    ]);
+    expect((await balance(o)).rows).toEqual([
+      expect.objectContaining({ platform: 'shopee', salesPosted: '335000', paidOut: '335000', awaitingPayout: '0', feesAwaitingInvoice: '28000' }),
+    ]);
+  });
 });

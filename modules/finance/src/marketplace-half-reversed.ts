@@ -5,7 +5,9 @@
 // reversed. Facts only, read from the books; the row policies keep it to the entities the caller may see.
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
+import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { postingsOf } from './marketplace-settlement-months.ts';
+import { reversedSource } from './source-entry.ts';
 
 export interface HalfReversedSettlement {
   id: string;
@@ -22,7 +24,7 @@ const MAX_HALF_REVERSED = 200;
 
 export async function halfReversedSettlements(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<HalfReversedSettlement[]> {
   const entity = legalEntityId === undefined ? sql`TRUE` : sql`s.legal_entity_id = ${legalEntityId}::uuid`;
-  // Settlements with at least one reversed voucher (an original entry with a reversal)
+  // Settlements with at least one reversed month voucher that has no live replacement (so a settlement re-posted in full after an earlier reversal is not flagged, #3106)
   const candidates = (
     await sql<{ id: string; legal_entity_id: string; platform: string; period_start: string; period_end: string }>`
       SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text
@@ -30,23 +32,29 @@ export async function halfReversedSettlements(ctx: Pick<QueryContext, 'trx' | 'o
       WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND s.reversal_of IS NULL
         AND EXISTS (
           SELECT 1 FROM ludy_finance.journal_voucher v
-          JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id AND e.reverses_entry_id IS NULL
-          JOIN ludy_finance.journal_entry r ON r.org_id = e.org_id AND r.reverses_entry_id = e.id
-          WHERE v.org_id = s.org_id AND v.settlement_id = s.id)
-        -- ... and at least one that still stands (an original entry with no reversal), so a settlement reversed in full never takes a place among the candidates.
+          WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND v.settlement_month IS NOT NULL
+            AND ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.journal_voucher v_live
+              WHERE v_live.org_id = v.org_id AND v_live.settlement_id = v.settlement_id
+                AND v_live.settlement_month = v.settlement_month
+                AND NOT ${reversedSource('v_live', JOURNAL_VOUCHER_SOURCE)}))
+        -- ... and at least one that still stands (not reversed), so a settlement reversed in full never takes a place among the candidates.
         AND EXISTS (
           SELECT 1 FROM ludy_finance.journal_voucher v2
-          JOIN ludy_finance.journal_entry e2 ON e2.org_id = v2.org_id AND e2.source_type = 'finance.journal_voucher' AND e2.source_id = v2.id AND e2.reverses_entry_id IS NULL
           WHERE v2.org_id = s.org_id AND v2.settlement_id = s.id
-            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r2 WHERE r2.org_id = e2.org_id AND r2.reverses_entry_id = e2.id))
+            AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)})
       ORDER BY s.period_end DESC, s.id LIMIT ${MAX_HALF_REVERSED}`.execute(ctx.trx)
   ).rows;
   const postings = await postingsOf(ctx, candidates.map((c) => c.id));
   const out: HalfReversedSettlement[] = [];
   for (const c of candidates) {
     const p = postings.get(c.id) ?? [];
-    const standing = p.filter((x) => !x.reversed).length;
-    const reversed = p.length - standing;
+    const live = p.filter((x) => !x.reversed);
+    const liveMonths = new Set(live.map((x) => x.month));
+    const unreplacedReversed = new Set(p.filter((x) => x.reversed && x.month !== null && !liveMonths.has(x.month)).map((x) => x.month));
+    const standing = live.length;
+    const reversed = unreplacedReversed.size;
     if (standing === 0 || reversed === 0) continue;
     out.push({ id: c.id, legalEntityId: c.legal_entity_id, platform: c.platform, periodFrom: c.period_start, periodTo: c.period_end, standing, reversed });
     if (out.length >= MAX_HALF_REVERSED) break;
