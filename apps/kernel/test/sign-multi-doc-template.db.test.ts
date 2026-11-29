@@ -485,15 +485,23 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     ).rejects.toMatchObject({ code: 'SIGN_PACKET_DOC_LIMIT', status: 422 });
 
     // Non-deduplicated 25 MiB cap check: attaching two 13 MiB copies of the same file fails.
-    const mediumRow = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Medium']]), 'medium-stub.pdf');
-    await withAdmin((c) => c.query(`UPDATE ludy_kernel.file SET size_bytes = $1 WHERE org_id = $2 AND id = $3`, [13 * 1024 * 1024, o.orgId, mediumRow.fileId]));
+    const mediumSha = sha256Hex(buildValidMultiPagePdf([['Medium']]));
+    const mediumKey = fileKey(o.orgId, mediumSha);
+    const mediumFileId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, size_bytes, filename, content_type, source, created_by)
+         VALUES ($1, $2, $3, 'g1', $4, $5, 'medium-stub.pdf', 'application/pdf', 'sign_document', $6)`,
+        [o.orgId, mediumFileId, mediumKey, mediumSha, 13 * 1024 * 1024, o.member],
+      ),
+    );
     const capTpl = await rt.execute<{ templateId: string }>(
       'sign.template.create',
-      { title: 'Cap check', sourceFileId: mediumRow.fileId },
+      { title: 'Cap check', sourceFileId: mediumFileId },
       { actor: asUser(o.member), orgId: o.orgId },
     );
     await expect(
-      rt.execute('sign.template.document.add', { templateId: capTpl.templateId, sourceFileId: mediumRow.fileId }, { actor: asUser(o.member), orgId: o.orgId }),
+      rt.execute('sign.template.document.add', { templateId: capTpl.templateId, sourceFileId: mediumFileId }, { actor: asUser(o.member), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'SIGN_PACKET_SIZE_LIMIT', status: 422 });
 
     // Malicious direct SQL UPDATE at doc_index = 1 cannot swap in non-PDF/non-sign_template_docx or confidential files.
