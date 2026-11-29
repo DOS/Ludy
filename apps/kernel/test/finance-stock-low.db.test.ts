@@ -434,7 +434,9 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
       const supplier = await party(o, 'Nhà cung cấp Phương Nam', 'ncc@phuongnam.example');
       const customer = await party(o, 'Khách lẻ');
       const [r1, m1, p1, z1] = await Promise.all(['R1', 'M1', 'P1', 'Z1'].map((code) => makeItem(o, code)));
-      const [{ today }] = await rows<{ today: string }>("SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today");
+      const todayRow = (await rows<{ today: string }>("SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today"))[0];
+      if (!todayRow) throw new Error('expected database today row');
+      const { today } = todayRow;
 
       // Seed 6,050 out-of-window historical moves across 50 dormant items plus 300 historical out-of-window moves on R1 and M1.
       await admin(async (c) => {
