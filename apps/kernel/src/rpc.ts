@@ -71,7 +71,7 @@ import {
   type IntentSource,
   type OrgSummary,
 } from '@ludy/kernel';
-import type { PartyTaxLookupResult } from '@ludy/kernel-contract';
+import type { OriginalRemedy, PartyTaxLookupResult } from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
@@ -4447,6 +4447,8 @@ export function createRpcHandler(
           return facts === null ? null : explainOriginals(financeOriginalDifferenceAi, orgId, actor.userId, facts, input.lang ?? 'vi');
         }),
       ),
+      // What a person may do about an original that differs or is not verified (#2376 B2): read again here in the caller's own context, from the stored rows, and only a read: each step it names is a command a person presses.
+      remedy: os.originals.remedy.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<OriginalRemedy | null>('finance.original.remedy', { proposalId: input.proposalId }, { actor, orgId }))),
     },
     marketplace: {
       // What the connect card may offer (#2519): the adapters this deployment enabled with the platforms each serves, and every platform with whether an adapter serves it. A platform with

@@ -193,14 +193,14 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     admin(async (c) => Number((await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.purchase_document WHERE org_id = $1 AND invoice_number = $2`, [orgId, number])).rows[0]?.n));
 
   // Reads and approves the PDF of an invoice: the posting an original comes after.
-  async function postPdf(number: string, by = users.owner, legalEntityId?: string, reading = reader(number), exchangeRate?: string) {
+  async function postPdf(number: string, by = users.owner, legalEntityId?: string, reading = reader(number), exchangeRate?: string, postingDate?: string) {
     const { fileId } = await ingest(by, pdfOf(number), `hd-${number}.pdf`, 'application/pdf', legalEntityId);
     const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: reading as never, extract, today: () => '2026-10-13' }, orgId, fileId);
     // A fresh org has no rule for the discount line: the person who uploaded it picks its account, a third person approves.
     const read = await detailOf(users.owner, proposalId as string);
     await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }], ...(exchangeRate ? { exchangeRate } : {}) }, { actor: asUser(by), orgId });
     const detail = await detailOf(users.approver, proposalId as string);
-    await rt.execute('kernel.proposal.approve', { id: proposalId, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true }, { actor: asMfa(users.approver), orgId });
+    await rt.execute('kernel.proposal.approve', { id: proposalId, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true, ...(postingDate ? { postingDate } : {}) }, { actor: asMfa(users.approver), orgId });
     return { fileId, proposalId: proposalId as string };
   }
 
@@ -578,5 +578,157 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
       await c.query('COMMIT');
     });
     expect(await differenceOf(users.owner, pdf.proposalId)).toBeNull();
+  });
+  // What a person may do about a differing original (#2376 B2): reverse the posting, then read the original again.
+  type Remedy =
+    | { state: 'can_reverse'; entryId: string; entryDate: string }
+    | { state: 'reversal_pending'; reversalProposalId: string }
+    | { state: 'locked'; lockedThrough: string }
+    | { state: 'cannot' }
+    | { state: 'voided'; originals: Array<{ fileId: string; filename: string; rereadProposalId: string | null }> };
+  const remedyOf = (userId: string, proposalId: string) => rt.query<Remedy | null>('finance.original.remedy', { proposalId }, { actor: asUser(userId), orgId });
+  // The PDF was read with a smaller discount than the original has, so the original differs from the posting.
+  const differing = (number: string) => ({
+    fromText: async () => {
+      const invoice = { ...structuredClone(PARSED), source: 'ai' as const, number, subtotal: '1900000', vatTotal: '190000', total: '2090000' };
+      const discount = invoice.lines.find((l) => l.nature === 'discount');
+      if (discount) discount.amount = '100000';
+      invoice.taxBreakdown = [{ rate: '10%', taxableAmount: '1900000', vatAmount: '190000' }];
+      return invoice;
+    },
+    fromImage: async () => null,
+  });
+  const entryOf = (number: string) =>
+    admin(async (c) =>
+      (
+        await c.query<{ id: string; entry_date: string }>(
+          `SELECT e.id, e.entry_date::text AS entry_date FROM ludy_finance.journal_entry e JOIN ludy_finance.purchase_document d ON d.org_id = e.org_id AND d.id = e.source_id
+           WHERE e.org_id = $1 AND e.source_type = 'finance.purchase_document' AND d.invoice_number = $2 AND e.reverses_entry_id IS NULL`,
+          [orgId, number],
+        )
+      ).rows[0] as { id: string; entry_date: string },
+    );
+
+  it('offers the reversal while a differing posting stands, then the re-read once the reversal voided it, and the re-read makes a new pending proposal (#2376 B2)', async () => {
+    const pdf = await postPdf('6201', users.owner, undefined, differing('6201'));
+    const xml = await readXml('6201');
+    const entry = await entryOf('6201');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'can_reverse', entryId: entry.id, entryDate: entry.entry_date });
+
+    // A person asks for the reversal (an existing command); while it waits, the screen says so and offers nothing else.
+    const asked = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.journal.reverse', input: { entryId: entry.id, entryDate: entry.entry_date, reason: 'Hóa đơn gốc XML khác chứng từ đã ghi sổ' } },
+      { actor: asUser(users.owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'reversal_pending', reversalProposalId: asked.proposalId });
+
+    // Approved by another person with the second factor: the posting is reversed and the document voided; the re-read of the original is now offered.
+    const detail = await detailOf(users.approver, asked.proposalId);
+    await rt.execute('kernel.proposal.approve', { id: asked.proposalId, revision: detail.revision }, { actor: asMfa(users.approver), orgId });
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'voided', originals: [{ fileId: xml.fileId, filename: 'hd-6201.xml', rereadProposalId: null }] });
+
+    // The re-read (an existing command) makes a new pending proposal from the original, in the posting's entity.
+    const queued = await rt.execute<{ fileId: string; version: number }>('kernel.file.reextract', { fileId: xml.fileId }, { actor: asUser(users.owner), orgId, idempotencyKey: randomUUID() });
+    const again = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, orgId, xml.fileId, queued.version);
+    expect(again.proposalId).not.toBeNull();
+    const all = await proposals('6201');
+    expect(all.find((p) => p.id === again.proposalId)).toMatchObject({ status: 'pending', legal_entity_id: all.find((p) => p.id === pdf.proposalId)?.legal_entity_id });
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'voided', originals: [{ fileId: xml.fileId, filename: 'hd-6201.xml', rereadProposalId: again.proposalId }] });
+  });
+
+  it('says the period is locked, and offers no step, when the invoice date is inside a locked period (#2376 B2)', async () => {
+    const pdf = await postPdf('6202', users.owner, undefined, differing('6202'));
+    await readXml('6202');
+    const entity = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
+    // The fixture invoice is dated 2026-09-15.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id, locked_from, locked_through) VALUES ($1, $2, '2026-09-01', '2026-09-30')
+         ON CONFLICT (org_id, legal_entity_id) DO UPDATE SET locked_from = excluded.locked_from, locked_through = excluded.locked_through`,
+        [orgId, entity],
+      ),
+    );
+    try {
+      expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'locked', lockedThrough: '2026-09-30' });
+    } finally {
+      // Back to no lock, so the invoices the other tests post are not refused.
+      await admin((c) => c.query('UPDATE ludy_finance.period_lock SET locked_from = NULL, locked_through = NULL WHERE org_id = $1 AND legal_entity_id = $2', [orgId, entity]));
+    }
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
+  });
+
+  it('answers null for a posting with no original, offers the reversal for an unverified one, and answers not found to a member limited to another entity (#2376 B2)', async () => {
+    const same = await postPdf('6203');
+    expect(await remedyOf(users.owner, same.proposalId)).toBeNull();
+    // An original that matches the posting still needs a look while its signature is not verified: the fixture's is not.
+    await readXml('6203');
+    expect(await remedyOf(users.owner, same.proposalId)).toMatchObject({ state: 'can_reverse' });
+    const posted = await postPdf('6204', users.owner, branch);
+    await readXml('6204', users.admin, branch);
+    const defaultEntity = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
+    const userId = await upsertIdentity(db, { issuer: 'test', subject: 'default-2376-b2', email: 'default-b2@original-attach.test', name: null });
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, userId]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, userId, defaultEntity, users.owner]);
+    });
+    expect(await remedyOf(users.owner, posted.proposalId)).toMatchObject({ state: 'can_reverse' });
+    await expect(remedyOf(userId, posted.proposalId)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+  });
+  // A VAT return mark as the VAT screen leaves it, written as a fixture row (the audit row the command writes beside it is not the subject here). The marks are append-only: a later one withdraws an earlier one.
+  const markReturn = async (entity: string, period: string, status: 'filed' | 'withdrawn') => {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        status === 'filed'
+          ? `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, $3, 'filed', 'entered', 0, 0, 0, $4::uuid)`
+          : `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, $3, 'withdrawn', NULL, NULL, NULL, NULL, $4::uuid)`,
+        [orgId, entity, period, users.owner],
+      );
+      await c.query('COMMIT');
+    });
+  };
+  const defaultEntityId = async () => (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
+
+  it('says the VAT return is filed, and offers no step, when the period the invoice declares in is marked filed, and offers it again once the mark is withdrawn (#2376 B2)', async () => {
+    const pdf = await postPdf('6205', users.owner, undefined, differing('6205'));
+    await readXml('6205');
+    const entity = await defaultEntityId();
+    // The fixture invoice is dated 2026-09-15 and posted the same day, in the quarter 2026-Q3.
+    await markReturn(entity, '2026-Q3', 'filed');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'declared', period: '2026-Q3' });
+    await markReturn(entity, '2026-Q3', 'withdrawn');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
+  });
+
+  it('puts a purchase posted late in the period of its entry date, not of its invoice date: the filed return of the later month blocks the step (#2376 B2)', async () => {
+    const entity = await defaultEntityId();
+    const lock = (through: string | null) =>
+      admin((c) =>
+        through === null
+          ? c.query('UPDATE ludy_finance.period_lock SET locked_from = NULL, locked_through = NULL WHERE org_id = $1 AND legal_entity_id = $2', [orgId, entity])
+          : c.query(
+              `INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id, locked_from, locked_through) VALUES ($1, $2, '2026-09-01', $3)
+               ON CONFLICT (org_id, legal_entity_id) DO UPDATE SET locked_from = excluded.locked_from, locked_through = excluded.locked_through`,
+              [orgId, entity, through],
+            ),
+      );
+    // The invoice's month (2026-09) is locked when it is approved, so it posts on a later day; then the lock is lifted, as after an unlock.
+    await lock('2026-09-30');
+    let pdf: { fileId: string; proposalId: string };
+    try {
+      pdf = await postPdf('6206', users.owner, undefined, differing('6206'), undefined, '2026-10-05');
+    } finally {
+      await lock(null);
+    }
+    await readXml('6206');
+    expect((await entryOf('6206')).entry_date).toBe('2026-10-05');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
+    // The return of 2026-10 is filed: the invoice is in it by its entry, though its invoice date is in 2026-09.
+    await markReturn(entity, '2026-10', 'filed');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'declared', period: '2026-10' });
+    await markReturn(entity, '2026-10', 'withdrawn');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
   });
 });
