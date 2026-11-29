@@ -45,16 +45,22 @@ import type { RateLimitDecision } from './rate-limit.ts';
 const MAX_MCP_BODY_BYTES = 64 * 1024;
 const MAX_CONSENT_BODY_BYTES = 2 * 1024;
 const MAX_PAIRING_BODY_BYTES = 1024;
+const MAX_BEARER_TOKEN_BYTES = 4096;
+const MAX_COOLDOWN_ENTRIES = 10_000;
+const MAX_NEGATIVE_PAIRING_ENTRIES = 10_000;
+const NEGATIVE_PAIRING_TTL_MS = 15_000;
 const PAIRING_REDEEM_PATH = '/oauth/pairing/redeem';
 
 // --- the pairing code (#4591; ADR-0051 decision 2: the fallback for clients without OAuth) ---
 // A code is 12 symbols of an alphabet with no look-alikes (0 O 1 I L U), about 59 bits, shown as XXXX-XXXX-XXXX. It lives 10 minutes and is traded once. The API makes it and only its SHA-256 reaches the
 // database; the token a redeem gives is 32 random bytes with a fixed prefix, again stored only as its SHA-256 (ludy_kernel.mcp_pairing_redeem).
 export const PAIRING_TOKEN_PREFIX = 'lpt_';
+const PAIRING_TOKEN_RE = /^lpt_[A-Za-z0-9_-]{43}$/;
 const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 const PAIRING_LENGTH = 12;
 // A token lives as long as its grant: 30 days (ludy_kernel.mcp_pairing_redeem); the client pairs again after that.
 const sha256 = (text: string): Buffer => createHash('sha256').update(text, 'utf8').digest();
+const isWellFormedPairingToken = (token: string): boolean => token.length <= 64 && PAIRING_TOKEN_RE.test(token);
 
 // A code and its hash, as the Settings action shows the first and stores the second. randomInt draws uniformly from the alphabet (no modulo bias).
 export function makePairingCode(): { code: string; hashHex: string } {
@@ -87,10 +93,76 @@ export interface McpRateLimiter {
   take(bucket: McpRateBucket, key: string, limit: number, windowSeconds: number): Promise<RateLimitDecision>;
 }
 
+const rateLimitKeyHash = (bucket: McpRateBucket, key: string): string => sha256(`${bucket}:${key}`).toString('hex');
+
+/**
+ * Bounded per-replica TTL cache for 429 cooldowns and negative token lookups.
+ * Keeps memory bounded under key-spray floods by sweeping expired entries at most
+ * once per second and evicting the oldest entry when full.
+ */
+class BoundedTtlCache {
+  private readonly entries = new Map<string, number>();
+  private readonly maxEntries: number;
+  private readonly now: () => number;
+  private nextSweepAt = 0;
+
+  constructor(maxEntries: number, now: () => number = Date.now) {
+    this.maxEntries = maxEntries;
+    this.now = now;
+  }
+
+  remainingMs(key: string): number | null {
+    const until = this.entries.get(key);
+    if (until === undefined) return null;
+    const left = until - this.now();
+    if (left <= 0) {
+      this.entries.delete(key);
+      return null;
+    }
+    return left;
+  }
+
+  set(key: string, ttlMs: number): void {
+    if (ttlMs <= 0) return;
+    const now = this.now();
+    const until = now + ttlMs;
+    this.entries.delete(key);
+    if (this.entries.size >= this.maxEntries) {
+      if (now >= this.nextSweepAt) {
+        this.nextSweepAt = now + 1000;
+        for (const [existingKey, existingUntil] of this.entries) {
+          if (existingUntil <= now) this.entries.delete(existingKey);
+        }
+      }
+      while (this.entries.size >= this.maxEntries) {
+        const oldest = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.entries.delete(oldest);
+      }
+    }
+    this.entries.set(key, until);
+  }
+}
+
+function createBucketCooldowns(buckets: readonly McpRateBucket[], now?: () => number): ReadonlyMap<McpRateBucket, BoundedTtlCache> {
+  return new Map(
+    buckets.map((bucket) => [
+      bucket,
+      new BoundedTtlCache(bucket === 'oauth_register_global' ? 1 : MAX_COOLDOWN_ENTRIES, now),
+    ]),
+  );
+}
+
+function cooldownRetryAfter(cooldown: BoundedTtlCache | undefined, cacheKey: string): number | null {
+  const remainingMs = cooldown?.remainingMs(cacheKey) ?? null;
+  if (remainingMs === null) return null;
+  return Math.max(1, Math.ceil(remainingMs / 1000));
+}
+
 export function createDbMcpRateLimiter(runtime: Pick<Runtime, 'orgless'>): McpRateLimiter {
   return {
     async take(bucket, key, limit, windowSeconds) {
-      const keyHash = sha256(key).toString('hex');
+      const keyHash = rateLimitKeyHash(bucket, key);
       const { rows } = await runtime.orgless((db) =>
         sql<{ allowed: boolean; retry_after_seconds: number | null }>`
           SELECT allowed, retry_after_seconds
@@ -115,9 +187,20 @@ async function takeRateLimit(
   key: string,
   limit: number,
   windowSeconds: number,
+  cooldown?: BoundedTtlCache,
 ): Promise<RateLimitCheck> {
+  const cacheKey = cooldown ? rateLimitKeyHash(bucket, key) : '';
+  const cachedRetryAfter = cooldownRetryAfter(cooldown, cacheKey);
+  if (cachedRetryAfter !== null) {
+    return { ok: true, decision: { allowed: false, retryAfterSeconds: cachedRetryAfter } };
+  }
   try {
-    return { ok: true, decision: await rateLimit.take(bucket, key, limit, windowSeconds) };
+    const decision = await rateLimit.take(bucket, key, limit, windowSeconds);
+    if (!decision.allowed && cooldown) {
+      const ttlSeconds = Math.min(windowSeconds, Math.max(1, decision.retryAfterSeconds));
+      cooldown.set(cacheKey, ttlSeconds * 1000);
+    }
+    return { ok: true, decision };
   } catch (error) {
     logEvent('error', 'mcp rate limit failed', { bucket, error: toDomainError(error).code });
     return { ok: false };
@@ -191,10 +274,26 @@ const MAX_OAUTH_BODY_BYTES = 64 * 1024;
 const CORS_EXPOSED = 'x-request-id, retry-after, www-authenticate';
 const CORS_ALLOWED_REQUEST_HEADERS = 'authorization, content-type';
 
+const OAUTH_ROUTE_METHODS: Record<string, readonly string[]> = {
+  '/oauth/authorize': ['GET', 'HEAD', 'POST'],
+  '/oauth/token': ['POST'],
+  '/oauth/register': ['POST'],
+  '/oauth/revoke': ['POST'],
+  '/oauth/jwks': ['GET', 'HEAD'],
+  '/oauth/pairing/redeem': ['POST'],
+};
+const OAUTH_RESUME_RE = /^\/oauth\/authorize\/[^/]+$/;
+
+function oauthAllowedMethods(path: string): readonly string[] | null {
+  if (OAUTH_RESUME_RE.test(path)) return ['GET', 'HEAD'];
+  return Object.hasOwn(OAUTH_ROUTE_METHODS, path) ? (OAUTH_ROUTE_METHODS[path] ?? null) : null;
+}
+
 // The route pattern an access line names: never the path itself (an interaction id, a code in a resumed URL).
 function routePatternOf(path: string): string {
-  if (path.startsWith('/oauth/authorize/')) return '/oauth/authorize/:uid';
-  return ['/oauth/authorize', '/oauth/token', '/oauth/register', '/oauth/revoke', '/oauth/jwks', '/oauth/pairing/redeem', '/.well-known/oauth-authorization-server', '/.well-known/openid-configuration'].includes(path) ? path : '/oauth/*';
+  if (OAUTH_RESUME_RE.test(path)) return '/oauth/authorize/:uid';
+  if (Object.hasOwn(OAUTH_ROUTE_METHODS, path) || path === '/.well-known/oauth-authorization-server' || path === '/.well-known/openid-configuration') return path;
+  return '/oauth/*';
 }
 
 // The authorization server's own routes: authorize, token, register, revoke, jwks and the two metadata documents, answered by the provider on the Node
@@ -209,6 +308,7 @@ export function mountOauthProvider(
   const callback = deps.oauth.provider.callback();
   // All four OAuth/pairing limiters share DB buckets across API replicas (#3978); tests without Postgres may inject `deps.rateLimit`.
   const rateLimit = deps.rateLimit ?? createDbMcpRateLimiter(deps.runtime);
+  const cooldowns = createBucketCooldowns(['oauth_addr', 'oauth_register_addr', 'oauth_register_global', 'oauth_pairing_addr'], deps.now);
 
   // The headers of every answer of these routes, ours and the provider's, set before either writes.
   const decorate = (c: Context, requestId: string) => {
@@ -221,7 +321,7 @@ export function mountOauthProvider(
       c.header('vary', 'Origin');
     }
   };
-  const refuse = (c: Context, requestId: string, status: 413 | 429 | 503, body: Record<string, string>, retryAfterSeconds?: number) => {
+  const refuse = (c: Context, requestId: string, status: 404 | 405 | 413 | 429 | 503, body: Record<string, string>, retryAfterSeconds?: number) => {
     decorate(c, requestId);
     if (retryAfterSeconds !== undefined) c.header('retry-after', String(retryAfterSeconds));
     return c.json(body, status);
@@ -276,19 +376,37 @@ export function mountOauthProvider(
     const path = new URL(c.req.url).pathname;
     if (path.startsWith('/oauth/interaction/')) return next();
     const requestId = randomUUID();
+    const started = Date.now();
+    const method = c.req.method;
+    const allowedMethods = oauthAllowedMethods(path);
+    if (!allowedMethods) {
+      logRequest(method, path, 404, started);
+      return refuse(c, requestId, 404, { error: 'not_found', error_description: 'Not found' });
+    }
+    if (method === 'OPTIONS') return delegate(c);
+    if (!allowedMethods.includes(method)) {
+      c.header('allow', [...allowedMethods, 'OPTIONS'].join(', '));
+      logRequest(method, path, 405, started);
+      return refuse(c, requestId, 405, { error: 'invalid_request', error_description: 'Method not allowed' });
+    }
+    const declaredLength = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_OAUTH_BODY_BYTES) {
+      logRequest(method, path, 413, started);
+      return refuse(c, requestId, 413, { error: 'invalid_request', error_description: 'Request body too large' });
+    }
     const bucket = deps.clientKey(c);
-    const address = await takeRateLimit(rateLimit, 'oauth_addr', bucket, 300, 60);
+    const address = await takeRateLimit(rateLimit, 'oauth_addr', bucket, 300, 60, cooldowns.get('oauth_addr'));
     if (!address.ok) return refuse(c, requestId, 503, RATE_LIMIT_UNAVAILABLE_BODY, 1);
     if (!address.decision.allowed) return refuse(c, requestId, 429, RATE_LIMIT_REFUSED_BODY, address.decision.retryAfterSeconds);
-    if (path === '/oauth/register' && c.req.method === 'POST') {
-      const mine = await takeRateLimit(rateLimit, 'oauth_register_addr', bucket, deps.registerPerMinute, 60);
+    if (path === '/oauth/register' && method === 'POST') {
+      const mine = await takeRateLimit(rateLimit, 'oauth_register_addr', bucket, deps.registerPerMinute, 60, cooldowns.get('oauth_register_addr'));
       if (!mine.ok) return refuse(c, requestId, 503, RATE_LIMIT_UNAVAILABLE_BODY, 1);
       if (!mine.decision.allowed) return refuse(c, requestId, 429, RATE_LIMIT_REFUSED_BODY, mine.decision.retryAfterSeconds);
-      const all = await takeRateLimit(rateLimit, 'oauth_register_global', 'all', deps.registerGlobalPerMinute, 60);
+      const all = await takeRateLimit(rateLimit, 'oauth_register_global', 'all', deps.registerGlobalPerMinute, 60, cooldowns.get('oauth_register_global'));
       if (!all.ok) return refuse(c, requestId, 503, RATE_LIMIT_UNAVAILABLE_BODY, 1);
       if (!all.decision.allowed) return refuse(c, requestId, 429, RATE_LIMIT_REFUSED_BODY, all.decision.retryAfterSeconds);
     }
-    if (path === PAIRING_REDEEM_PATH && c.req.method === 'POST') return redeemPairing(c, requestId);
+    if (path === PAIRING_REDEEM_PATH && method === 'POST') return redeemPairing(c, requestId);
     return delegate(c);
   });
 
@@ -304,7 +422,7 @@ export function mountOauthProvider(
     };
     // The pairing redeem (#4591): 10 attempts a minute per address, on top of the 300 a minute every /oauth/* route has. No budget is shared between addresses: a shared ceiling would let a caller with a few
     // addresses block pairing for every org. The code is about 59 bits and lives 10 minutes, so 10 guesses a minute per address is nothing against 2^59.
-    const mine = await takeRateLimit(rateLimit, 'oauth_pairing_addr', deps.clientKey(c), 10, 60);
+    const mine = await takeRateLimit(rateLimit, 'oauth_pairing_addr', deps.clientKey(c), 10, 60, cooldowns.get('oauth_pairing_addr'));
     if (!mine.ok) return finish(503, RATE_LIMIT_UNAVAILABLE_BODY, 1);
     if (!mine.decision.allowed) return finish(429, RATE_LIMIT_REFUSED_BODY, mine.decision.retryAfterSeconds);
     const text = await readLimited(c.req.raw, MAX_PAIRING_BODY_BYTES);
@@ -366,6 +484,8 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   const resourceMetadata = wellKnownResource(config);
   // Shared DB-backed rate limits across API replicas (#3978); tests without Postgres may inject `deps.rateLimit`.
   const rateLimit = deps.rateLimit ?? createDbMcpRateLimiter(runtime);
+  const cooldowns = createBucketCooldowns(['mcp_addr', 'mcp_grant', 'mcp_refusal_audit'], deps.now);
+  const negativePairingCache = new BoundedTtlCache(MAX_NEGATIVE_PAIRING_ENTRIES, deps.now);
   const inFlight = new Map<string, number>();
   const draftBudget = deps.draftBudget ?? new DraftBudget(deps.now ? { now: deps.now } : {});
   const writeBudget = deps.writeBudget ?? new McpWriteBudget({ perGrantPerMinute: config.MCP_GRANT_WRITES_PER_MINUTE, ...(deps.now ? { now: deps.now } : {}) });
@@ -505,7 +625,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
 
   // The claims of a pairing token, read from its record (the key is the token's SHA-256), or null: unknown, expired and malformed alike. The grant itself is checked by the caller, as for an OAuth token.
   async function verifyPairingToken(token: string): Promise<AccessTokenClaims | null> {
-    if (token.length > 64 || !/^lpt_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+    if (!isWellFormedPairingToken(token)) return null;
     const { rows } = await runtime.orgless((db) => sql<{ payload: unknown }>`SELECT payload FROM ludy_kernel.oauth_record_find('PairingToken'::text, ${sha256(token)}::bytea)`.execute(db));
     const parsed = zPairingTokenPayload.safeParse(rows[0]?.payload);
     if (!parsed.success || !parsed.data.scopes.includes(MCP_SCOPE)) return null;
@@ -540,24 +660,53 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
     if (origin !== undefined && !allowedOrigins.includes(origin)) {
       return c.json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Origin not allowed' } }, 403);
     }
-    const address = await takeRateLimit(rateLimit, 'mcp_addr', deps.clientKey(c), 300, 60);
-    if (!address.ok) return rateLimitUnavailable(c);
-    if (!address.decision.allowed) return tooMany(c, address.decision.retryAfterSeconds);
     const token = bearerOf(c);
     if (token === null) return challenge(c, null);
-    // An opaque pairing token (#4591) or an access token of the authorization server: either way the same claims, then the same grant checks below.
-    let claims: AccessTokenClaims | null;
-    try {
-      claims = token.startsWith(PAIRING_TOKEN_PREFIX) ? await verifyPairingToken(token) : await oauth.verifyAccessToken(token);
-    } catch (error) {
-      return problem(c, error);
+    if (token.length > MAX_BEARER_TOKEN_BYTES) return challenge(c, 'invalid_token');
+
+    const isPairing = token.startsWith(PAIRING_TOKEN_PREFIX);
+    if (isPairing && !isWellFormedPairingToken(token)) return challenge(c, 'invalid_token');
+    const pairingNegKey = isPairing ? sha256(`pairing_neg:${token}`).toString('hex') : null;
+    if (pairingNegKey && negativePairingCache.remainingMs(pairingNegKey) !== null) return challenge(c, 'invalid_token');
+
+    // Verify JWTs locally (in-memory ES256 JWK check) before taking any DB rate-limit slot so unauthenticated token floods touch zero DB connections.
+    let claims: AccessTokenClaims | null = null;
+    if (!isPairing) {
+      try {
+        claims = await oauth.verifyAccessToken(token);
+      } catch (error) {
+        return problem(c, error);
+      }
+      if (!claims) return challenge(c, 'invalid_token');
+      const grantCooldown = cooldownRetryAfter(cooldowns.get('mcp_grant'), rateLimitKeyHash('mcp_grant', claims.grantId));
+      if (grantCooldown !== null) return tooMany(c, grantCooldown);
+    }
+
+    const address = await takeRateLimit(rateLimit, 'mcp_addr', deps.clientKey(c), 300, 60, cooldowns.get('mcp_addr'));
+    if (!address.ok) return rateLimitUnavailable(c);
+    if (!address.decision.allowed) return tooMany(c, address.decision.retryAfterSeconds);
+
+    if (isPairing) {
+      try {
+        claims = await verifyPairingToken(token);
+      } catch (error) {
+        return problem(c, error);
+      }
+      if (!claims) {
+        if (pairingNegKey) negativePairingCache.set(pairingNegKey, NEGATIVE_PAIRING_TTL_MS);
+        return challenge(c, 'invalid_token');
+      }
+      const grantCooldown = cooldownRetryAfter(cooldowns.get('mcp_grant'), rateLimitKeyHash('mcp_grant', claims.grantId));
+      if (grantCooldown !== null) return tooMany(c, grantCooldown);
     }
     if (!claims) return challenge(c, 'invalid_token');
+    const verifiedClaims = claims;
+
     // With AUTH_ALLOWED_EMAILS set: the email of the person who gave the grant against the list, before mcp_grant_verify, which stamps last_used_at (a refusal writes
     // nothing, not even a call audit row). A grant no row has gives no email and falls through to the 401 below, as before.
     if (accountAccess) {
       try {
-        const { rows } = await runtime.orgless((db) => sql<{ email: string | null }>`SELECT ludy_kernel.mcp_grant_account_email(${claims.grantId}::uuid) AS email`.execute(db));
+        const { rows } = await runtime.orgless((db) => sql<{ email: string | null }>`SELECT ludy_kernel.mcp_grant_account_email(${verifiedClaims.grantId}::uuid) AS email`.execute(db));
         const email = rows[0]?.email;
         if (typeof email === 'string') accountAccess(email);
       } catch (error) {
@@ -569,15 +718,15 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
     try {
       const { rows } = await runtime.orgless((db) =>
         sql<{ org_id: string; user_id: string; scopes: string[]; client_name: string }>`
-          SELECT org_id, user_id, scopes, client_name FROM ludy_kernel.mcp_grant_verify(${claims.grantId}::uuid, ${claims.clientId}::text)`.execute(db),
+          SELECT org_id, user_id, scopes, client_name FROM ludy_kernel.mcp_grant_verify(${verifiedClaims.grantId}::uuid, ${verifiedClaims.clientId}::text)`.execute(db),
       );
       const row = rows[0];
       // The grant's kind, read in the database for a grant in good standing; no answer is a refusal like any other.
       const kindRow = row
-        ? (await runtime.orgless((db) => sql<{ kind: string | null }>`SELECT ludy_kernel.mcp_grant_kind(${claims.grantId}::uuid, ${claims.clientId}::text) AS kind`.execute(db))).rows[0]
+        ? (await runtime.orgless((db) => sql<{ kind: string | null }>`SELECT ludy_kernel.mcp_grant_kind(${verifiedClaims.grantId}::uuid, ${verifiedClaims.clientId}::text) AS kind`.execute(db))).rows[0]
         : undefined;
-      if (row && kindRow && (kindRow.kind === 'company' || kindRow.kind === 'member') && row.org_id === claims.orgId && row.user_id === claims.userId && claims.scopes.every((s) => row.scopes.includes(s))) {
-        grant = { orgId: row.org_id, userId: row.user_id, scopes: claims.scopes, clientName: row.client_name, kind: kindRow.kind };
+      if (row && kindRow && (kindRow.kind === 'company' || kindRow.kind === 'member') && row.org_id === verifiedClaims.orgId && row.user_id === verifiedClaims.userId && verifiedClaims.scopes.every((s) => row.scopes.includes(s))) {
+        grant = { orgId: row.org_id, userId: row.user_id, scopes: verifiedClaims.scopes, clientName: row.client_name, kind: kindRow.kind };
       }
     } catch (error) {
       return problem(c, error);
@@ -586,27 +735,33 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
 
     const writeCallAudit = (tool: string, requestId: string, outcome: 'ok' | 'refused' | 'rate_limited' | 'failed') =>
       runtime.orgless((db) =>
-        sql`SELECT ludy_kernel.mcp_call_audit(${grant.orgId}::uuid, ${claims.grantId}::uuid, ${tool}::text, ${requestId}::text, ${outcome}::text)`.execute(db),
+        sql`SELECT ludy_kernel.mcp_call_audit(${grant.orgId}::uuid, ${verifiedClaims.grantId}::uuid, ${tool}::text, ${requestId}::text, ${outcome}::text)`.execute(db),
       );
     const requestId = randomUUID();
     const chargeRows = async (rows: number): Promise<number> => {
       const { rows: out } = await runtime.orgless((db) =>
-        sql<{ rows_left: number }>`SELECT ludy_kernel.mcp_rows_charge(${claims.grantId}::uuid, ${grant.orgId}::uuid, ${rows}::int, ${config.MCP_GRANT_DAILY_ROWS}::int) AS rows_left`.execute(db),
+        sql<{ rows_left: number }>`SELECT ludy_kernel.mcp_rows_charge(${verifiedClaims.grantId}::uuid, ${grant.orgId}::uuid, ${rows}::int, ${config.MCP_GRANT_DAILY_ROWS}::int) AS rows_left`.execute(db),
       );
       return out[0]?.rows_left ?? 0;
     };
-    // The grant's own budget and concurrency, checked before any query runs.
-    const rate = await takeRateLimit(rateLimit, 'mcp_grant', claims.grantId, config.MCP_GRANT_PER_MINUTE, 60);
-    if (!rate.ok) return rateLimitUnavailable(c);
-    const running = inFlight.get(claims.grantId) ?? 0;
-    if (!rate.decision.allowed || running >= config.MCP_GRANT_CONCURRENCY) {
-      // Refusals audited per grant are bounded in DB across replicas so a flood of 429s does not flood audit_event.
-      const refusalAudit = await takeRateLimit(rateLimit, 'mcp_refusal_audit', claims.grantId, 6, 60);
+    // Check per-replica concurrency saturation before consuming a DB mcp_grant minute slot.
+    const running = inFlight.get(verifiedClaims.grantId) ?? 0;
+    if (running >= config.MCP_GRANT_CONCURRENCY) {
+      const refusalAudit = await takeRateLimit(rateLimit, 'mcp_refusal_audit', verifiedClaims.grantId, 6, 60, cooldowns.get('mcp_refusal_audit'));
       if (refusalAudit.ok && refusalAudit.decision.allowed) await writeCallAudit('-', requestId, 'rate_limited').catch(() => undefined);
-      return tooMany(c, rate.decision.allowed ? 1 : rate.decision.retryAfterSeconds);
+      return tooMany(c, 1);
     }
-    inFlight.set(claims.grantId, running + 1);
+    inFlight.set(verifiedClaims.grantId, running + 1);
     try {
+      // The grant's own budget, checked before any query runs.
+      const rate = await takeRateLimit(rateLimit, 'mcp_grant', verifiedClaims.grantId, config.MCP_GRANT_PER_MINUTE, 60, cooldowns.get('mcp_grant'));
+      if (!rate.ok) return rateLimitUnavailable(c);
+      if (!rate.decision.allowed) {
+        // Refusals audited per grant are bounded in DB across replicas so a flood of 429s does not flood audit_event.
+        const refusalAudit = await takeRateLimit(rateLimit, 'mcp_refusal_audit', verifiedClaims.grantId, 6, 60, cooldowns.get('mcp_refusal_audit'));
+        if (refusalAudit.ok && refusalAudit.decision.allowed) await writeCallAudit('-', requestId, 'rate_limited').catch(() => undefined);
+        return tooMany(c, rate.decision.retryAfterSeconds);
+      }
       const headers: McpHeaders = { protocolVersion: c.req.header('mcp-protocol-version') ?? null, method: c.req.header('mcp-method') ?? null, name: c.req.header('mcp-name') ?? null };
       const body = await c.req.json().catch(() => undefined);
       if (body === undefined) return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
@@ -614,7 +769,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
         type: 'user',
         userId: grant.userId,
         aal: 'aal1',
-        mcp: { grantId: claims.grantId, clientId: claims.clientId, clientName: grant.clientName, scopes: grant.scopes, kind: grant.kind },
+        mcp: { grantId: verifiedClaims.grantId, clientId: verifiedClaims.clientId, clientName: grant.clientName, scopes: grant.scopes, kind: grant.kind },
       };
       const tools = toolsFor(runtime, actor, grant.orgId, draftBudget, writeBudget, { perGrant: config.MCP_GRANT_DAILY_DRAFTS, perOrg: config.MCP_ORG_DAILY_DRAFTS });
       // The tools of an app the org switched off (or does not hold) are not listed; a call into one still runs, and the runtime answers MODULE_OFF (ADR-0053, slice e).
@@ -622,7 +777,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       const effective = await runtime.effectiveModules(grant.orgId).then(
         (list) => new Set(list),
         (error) => {
-          logEvent('error', 'mcp effective modules failed', { grantId: claims.grantId, requestId, error: toDomainError(error).code });
+          logEvent('error', 'mcp effective modules failed', { grantId: verifiedClaims.grantId, requestId, error: toDomainError(error).code });
           return null;
         },
       );
@@ -651,7 +806,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
           // The answer of a read leaves only after its audit row is written; a failure to write it fails the call. The write has committed its draft (and its own audit row in the org's log)
           // by now, so a failure of this call row is logged and does not turn the answer into an error: a retry would make a second draft.
           if (tool.annotations.readOnlyHint) await writeCallAudit(tool.name, requestId, 'ok');
-          else await writeCallAudit(tool.name, requestId, 'ok').catch((error) => logEvent('error', 'mcp call audit failed after a write', { grantId: claims.grantId, requestId, error: toDomainError(error).code }));
+          else await writeCallAudit(tool.name, requestId, 'ok').catch((error) => logEvent('error', 'mcp call audit failed after a write', { grantId: verifiedClaims.grantId, requestId, error: toDomainError(error).code }));
           return value;
         },
         describeError: (error) => {
@@ -676,19 +831,19 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
             return { code: RPC_INTERNAL, message: 'The daily limit of rows this connection may read is used up; it starts again at midnight UTC' };
           }
           if (error instanceof DomainError && error.status < 500) return { code: RPC_INTERNAL, message: error.status === 403 ? 'Not allowed for this connection' : 'The request could not be completed' };
-          logEvent('error', 'mcp tool failed', { grantId: claims.grantId, requestId, error: toDomainError(error).code });
+          logEvent('error', 'mcp tool failed', { grantId: verifiedClaims.grantId, requestId, error: toDomainError(error).code });
           return { code: RPC_INTERNAL, message: 'Internal error' };
         },
       });
       if (reply.kind === 'accepted') return c.body(null, 202);
       return c.json(reply.body as object, reply.status as 200 | 400 | 404);
     } catch (error) {
-      logEvent('error', 'mcp request failed', { grantId: claims.grantId, requestId, error: toDomainError(error).code });
+      logEvent('error', 'mcp request failed', { grantId: verifiedClaims.grantId, requestId, error: toDomainError(error).code });
       return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_INTERNAL, message: 'Internal error' } }, 500);
     } finally {
-      const left = (inFlight.get(claims.grantId) ?? 1) - 1;
-      if (left <= 0) inFlight.delete(claims.grantId);
-      else inFlight.set(claims.grantId, left);
+      const left = (inFlight.get(verifiedClaims.grantId) ?? 1) - 1;
+      if (left <= 0) inFlight.delete(verifiedClaims.grantId);
+      else inFlight.set(verifiedClaims.grantId, left);
     }
   });
 

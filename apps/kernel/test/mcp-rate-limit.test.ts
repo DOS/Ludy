@@ -73,7 +73,7 @@ const minimalConfig = {
 } as unknown as Config;
 
 describe('MCP and OAuth rate limit fail-closed unit behavior (#3978)', () => {
-  it('createDbMcpRateLimiter hashes keys with SHA-256 and fails when DB returns no row', async () => {
+  it('createDbMcpRateLimiter domain-separates hashes by bucket and fails when DB returns no row', async () => {
     const seen: Array<{ sql: string; parameters: readonly unknown[] }> = [];
     let nextRows: unknown[] = [{ allowed: false, retry_after_seconds: 17 }];
     const executor = {
@@ -93,8 +93,17 @@ describe('MCP and OAuth rate limit fail-closed unit behavior (#3978)', () => {
     expect(decision).toEqual({ allowed: false, retryAfterSeconds: 17 });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.sql).toContain('mcp_rate_limit_take');
-    expect(seen[0]!.parameters).toEqual(['oauth_addr', createHash('sha256').update(rawKey, 'utf8').digest('hex'), 300, 60]);
+    const oauthHash = createHash('sha256').update(`oauth_addr:${rawKey}`, 'utf8').digest('hex');
+    expect(seen[0]!.parameters).toEqual(['oauth_addr', oauthHash, 300, 60]);
     expect(seen[0]!.parameters).not.toContain(rawKey);
+    expect(seen[0]!.parameters).not.toContain(createHash('sha256').update(rawKey, 'utf8').digest('hex'));
+
+    nextRows = [{ allowed: true, retry_after_seconds: null }];
+    await limiter.take('mcp_addr', rawKey, 300, 60);
+    expect(seen).toHaveLength(2);
+    const mcpHash = createHash('sha256').update(`mcp_addr:${rawKey}`, 'utf8').digest('hex');
+    expect(seen[1]!.parameters).toEqual(['mcp_addr', mcpHash, 300, 60]);
+    expect(mcpHash).not.toBe(oauthHash);
 
     nextRows = [];
     await expect(limiter.take('oauth_addr', rawKey, 300, 60)).rejects.toThrow('MCP_RATE_LIMIT_EMPTY_RESULT');
@@ -228,5 +237,365 @@ describe('MCP and OAuth rate limit fail-closed unit behavior (#3978)', () => {
     expect(res.status).toBe(429);
     expect(res.headers.get('retry-after')).toBe('12');
     expect(auditCalls).toEqual([]);
+  });
+
+  it('short-circuits /oauth/* OPTIONS, invalid subpaths, unsupported methods, and oversized bodies without touching DB rate limits', async () => {
+    const app = new Hono();
+    const calls = { callback: 0 };
+    const takeCalls: McpRateBucket[] = [];
+    let orglessCalls = 0;
+    const rateLimit: McpRateLimiter = {
+      take: async (bucket) => {
+        takeCalls.push(bucket);
+        return { allowed: true, retryAfterSeconds: 0 };
+      },
+    };
+    mountOauthProvider(app, {
+      oauth: stubOauth(calls),
+      runtime: {
+        orgless: async () => {
+          orglessCalls += 1;
+          return { rows: [] };
+        },
+      } as unknown as Runtime,
+      clientKey: () => '203.0.113.1',
+      registerPerMinute: 10,
+      registerGlobalPerMinute: 120,
+      allowedOrigins: ['https://allowed.example.test'],
+      rateLimit,
+    });
+
+    const preflight = await app.request('https://api.example.test/oauth/token', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://allowed.example.test', 'access-control-request-method': 'POST' },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('https://allowed.example.test');
+    expect(preflight.headers.get('x-content-type-options')).toBe('nosniff');
+
+    const badPath = await app.request('https://api.example.test/oauth/does-not-exist', { method: 'GET' });
+    expect(badPath.status).toBe(404);
+    expect(badPath.headers.get('x-content-type-options')).toBe('nosniff');
+
+    const badResume = await app.request('https://api.example.test/oauth/authorize/a/b', { method: 'GET' });
+    expect(badResume.status).toBe(404);
+
+    const badPreflight = await app.request('https://api.example.test/oauth/does-not-exist', { method: 'OPTIONS' });
+    expect(badPreflight.status).toBe(404);
+
+    const wrongMethod = await app.request('https://api.example.test/oauth/token', { method: 'GET' });
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get('allow')).toContain('POST');
+
+    const tooLarge = await app.request('https://api.example.test/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': String(100_000) },
+      body: '{}',
+    });
+    expect(tooLarge.status).toBe(413);
+
+    expect(takeCalls).toEqual([]);
+    expect(orglessCalls).toBe(0);
+    expect(calls.callback).toBe(0);
+  });
+
+  it('short-circuits POST /mcp without Bearer, malformed tokens, and negative-cached pairing tokens with 0 DB calls', async () => {
+    const app = new Hono();
+    let clock = 1_000_000;
+    let clientIp = '203.0.113.10';
+    const takeCalls: McpRateBucket[] = [];
+    let orglessCalls = 0;
+    const rateLimit: McpRateLimiter = {
+      take: async (bucket) => {
+        takeCalls.push(bucket);
+        return { allowed: true, retryAfterSeconds: 0 };
+      },
+    };
+    const oauth = {
+      ...stubOauth({ callback: 0 }),
+      verifyAccessToken: async (token: string) => (token === 'valid-jwt' ? {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        clientId: 'client-1',
+        orgId: '22222222-2222-4222-8222-222222222222',
+        userId: '33333333-3333-4333-8333-333333333333',
+        scopes: ['ludy.read'],
+      } : null),
+    } as unknown as OauthServer;
+
+    mountMcp(app, {
+      config: minimalConfig,
+      runtime: {
+        orgless: async () => {
+          orglessCalls += 1;
+          return { rows: [] };
+        },
+        effectiveModules: async () => ['core'],
+      } as unknown as Runtime,
+      oauth,
+      authenticate: async () => {
+        throw new Error('unused');
+      },
+      clientKey: () => clientIp,
+      serverVersion: 'test',
+      rateLimit,
+      now: () => clock,
+    });
+
+    for (const headers of [
+      { 'content-type': 'application/json' },
+      { authorization: 'Basic dXNlcjpwYXNz', 'content-type': 'application/json' },
+      { authorization: 'Bearer   ', 'content-type': 'application/json' },
+    ]) {
+      const res = await app.request('https://api.example.test/mcp', { method: 'POST', headers, body: '{}' });
+      expect(res.status).toBe(401);
+      expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
+    }
+
+    for (const badToken of ['not-a-jwt', 'lpt_short', 'x'.repeat(5000)]) {
+      const res = await app.request('https://api.example.test/mcp', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${badToken}`, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(res.status).toBe(401);
+      expect(res.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    }
+    expect(takeCalls).toEqual([]);
+    expect(orglessCalls).toBe(0);
+
+    // Unknown well-formed pairing token hits DB once, then is negatively cached across IPs until TTL expires.
+    const unknownPairing = `lpt_${'A'.repeat(43)}`;
+    const first = await app.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${unknownPairing}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(first.status).toBe(401);
+    expect(takeCalls).toEqual(['mcp_addr']);
+    expect(orglessCalls).toBe(1);
+
+    clientIp = '203.0.113.11';
+    const cached = await app.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${unknownPairing}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(cached.status).toBe(401);
+    expect(takeCalls).toEqual(['mcp_addr']);
+    expect(orglessCalls).toBe(1);
+
+    clock += 16_000;
+    const afterTtl = await app.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${unknownPairing}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(afterTtl.status).toBe(401);
+    expect(takeCalls).toEqual(['mcp_addr', 'mcp_addr']);
+    expect(orglessCalls).toBe(2);
+  });
+
+  it('caches 429 cooldowns per replica, recovers after retryAfterSeconds, and bounds cache memory under floods', async () => {
+    let clock = 5_000_000;
+    let oauthIp = '198.51.100.1';
+    let oauthAllowed = false;
+    const oauthTakes: Array<{ bucket: McpRateBucket; key: string }> = [];
+    const oauthApp = new Hono();
+    mountOauthProvider(oauthApp, {
+      oauth: stubOauth({ callback: 0 }),
+      runtime: stubRuntime([]),
+      clientKey: () => oauthIp,
+      registerPerMinute: 10,
+      registerGlobalPerMinute: 120,
+      allowedOrigins: [],
+      now: () => clock,
+      rateLimit: {
+        take: async (bucket, key) => {
+          oauthTakes.push({ bucket, key });
+          return oauthAllowed ? { allowed: true, retryAfterSeconds: 0 } : { allowed: false, retryAfterSeconds: 12 };
+        },
+      },
+    });
+
+    const o1 = await oauthApp.request('https://api.example.test/oauth/pairing/redeem', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'ABCD-EFGH-JKLM' }),
+    });
+    expect(o1.status).toBe(429);
+    expect(o1.headers.get('retry-after')).toBe('12');
+    expect(oauthTakes).toHaveLength(1);
+
+    clock += 5_000;
+    const o2 = await oauthApp.request('https://api.example.test/oauth/pairing/redeem', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'ABCD-EFGH-JKLM' }),
+    });
+    expect(o2.status).toBe(429);
+    expect(o2.headers.get('retry-after')).toBe('7');
+    expect(oauthTakes).toHaveLength(1);
+
+    clock += 8_000;
+    oauthAllowed = true;
+    const o3 = await oauthApp.request('https://api.example.test/oauth/pairing/redeem', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'ABCD-EFGH-JKLM' }),
+    });
+    expect(o3.status).toBe(400);
+    expect(oauthTakes).toHaveLength(3);
+
+    // Spray > 10,000 unique keys to verify bounded cooldown eviction never throws or grows unbounded.
+    oauthAllowed = false;
+    for (let i = 0; i < 10_050; i += 1) {
+      oauthIp = `10.0.${Math.floor(i / 255)}.${i % 255}`;
+      const res = await oauthApp.request('https://api.example.test/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'grant_type=authorization_code',
+      });
+      expect(res.status).toBe(429);
+    }
+
+    // Grant 429 cooldown on /mcp avoids mcp_addr and DB grant checks across IPs until retryAfterSeconds passes.
+    let mcpIp = '198.51.100.20';
+    let grantAllowed = false;
+    const mcpTakes: McpRateBucket[] = [];
+    let orglessCalls = 0;
+    const mcpApp = new Hono();
+    const baseRuntime = stubRuntime([]);
+    mountMcp(mcpApp, {
+      config: minimalConfig,
+      runtime: {
+        ...baseRuntime,
+        orgless: async (fn: (db: unknown) => Promise<unknown>) => {
+          orglessCalls += 1;
+          return baseRuntime.orgless(fn);
+        },
+        query: async () => ({ orgName: 'Test', clientName: 'Mock', scopes: ['ludy.read'] }),
+      } as unknown as Runtime,
+      oauth: stubOauth({ callback: 0 }),
+      authenticate: async () => {
+        throw new Error('unused');
+      },
+      clientKey: () => mcpIp,
+      serverVersion: 'test',
+      now: () => clock,
+      rateLimit: {
+        take: async (bucket) => {
+          mcpTakes.push(bucket);
+          if (bucket === 'mcp_grant' && !grantAllowed) return { allowed: false, retryAfterSeconds: 15 };
+          return { allowed: true, retryAfterSeconds: 0 };
+        },
+      },
+    });
+
+    const m1 = await mcpApp.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(m1.status).toBe(429);
+    expect(m1.headers.get('retry-after')).toBe('15');
+    const orglessAfterFirst = orglessCalls;
+    const takesAfterFirst = mcpTakes.length;
+
+    clock += 5_000;
+    mcpIp = '198.51.100.21';
+    const m2 = await mcpApp.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(m2.status).toBe(429);
+    expect(m2.headers.get('retry-after')).toBe('10');
+    expect(mcpTakes).toHaveLength(takesAfterFirst);
+    expect(orglessCalls).toBe(orglessAfterFirst);
+
+    clock += 11_000;
+    grantAllowed = true;
+    const m3 = await mcpApp.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
+    });
+    expect(m3.status).toBe(200);
+    expect(mcpTakes.length).toBeGreaterThan(takesAfterFirst);
+  });
+
+  it('rejects saturated inFlight requests with 429 before consuming a DB mcp_grant minute slot', async () => {
+    const app = new Hono();
+    const takeBuckets: McpRateBucket[] = [];
+    let releaseFirst!: () => void;
+    let markFirstPaused!: () => void;
+    const firstPaused = new Promise<void>((resolve) => {
+      markFirstPaused = resolve;
+    });
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let effectiveCalls = 0;
+    const baseRuntime = stubRuntime([]);
+
+    mountMcp(app, {
+      config: { ...minimalConfig, MCP_GRANT_CONCURRENCY: 1 },
+      runtime: {
+        ...baseRuntime,
+        effectiveModules: async () => {
+          effectiveCalls += 1;
+          if (effectiveCalls === 1) {
+            markFirstPaused();
+            await firstGate;
+          }
+          return ['core'];
+        },
+      } as unknown as Runtime,
+      oauth: stubOauth({ callback: 0 }),
+      authenticate: async () => {
+        throw new Error('unused');
+      },
+      clientKey: () => '203.0.113.1',
+      serverVersion: 'test',
+      rateLimit: {
+        take: async (bucket) => {
+          takeBuckets.push(bucket);
+          return { allowed: true, retryAfterSeconds: 0 };
+        },
+      },
+    });
+
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+    });
+    const firstPromise = app.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+      body,
+    });
+    await firstPaused;
+
+    const second = await app.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+      body,
+    });
+    expect(second.status).toBe(429);
+    expect(second.headers.get('retry-after')).toBe('1');
+    expect(takeBuckets.filter((b) => b === 'mcp_grant')).toHaveLength(1);
+
+    releaseFirst();
+    expect((await firstPromise).status).toBe(200);
+
+    const third = await app.request('https://api.example.test/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+      body,
+    });
+    expect(third.status).toBe(200);
+    expect(takeBuckets.filter((b) => b === 'mcp_grant')).toHaveLength(2);
   });
 });
