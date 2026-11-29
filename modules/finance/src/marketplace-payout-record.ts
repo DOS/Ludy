@@ -251,6 +251,30 @@ export function payoutProposalMismatch(stored: MarketplacePayoutProposal, built:
   return null;
 }
 
+// One pending payout proposal per settlement at a time (#3214 note 5): serialized per org and settlement so concurrent requests with different bank lines of the same amount cannot both pass.
+async function refusePendingSettlementPayout(ctx: QueryContext, settlementId: string): Promise<void> {
+  const id = settlementId.toLowerCase();
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${MARKETPLACE_PAYOUT_COMMAND}:prepare:${ctx.orgId}:${id}`}, 0))`.execute(ctx.trx);
+  const open = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('command', '=', MARKETPLACE_PAYOUT_COMMAND)
+    .where('status', '=', 'pending')
+    .where(sql<string>`pg_catalog.lower(payload->>'settlementId')`, '=', id)
+    .orderBy('created_at')
+    .orderBy('id')
+    .executeTakeFirst();
+  if (open) {
+    throw new DomainError(
+      'MARKETPLACE_PAYOUT_PENDING',
+      409,
+      'Khoản sàn trả của kỳ đối soát này đã có đề xuất đang chờ duyệt; hãy duyệt hoặc từ chối đề xuất đó',
+      { proposalId: open.id },
+    );
+  }
+}
+
 // The commands over a set of account maps. A test passes its own with a confirmed map; the shipped set is made from MARKETPLACE_POSTING_MAPS.
 export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
   const maps = options.maps ?? MARKETPLACE_POSTING_MAPS;
@@ -265,6 +289,7 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
     handler: async (ctx, input) => {
       const built = await buildPayout(ctx, maps, input.settlementId, input.bankLineId, false, input.adjustments ?? []);
       await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account));
+      await refusePendingSettlementPayout(ctx, built.settlementId);
       const payload = proposalPayload(built);
       return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_PAYOUT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
     },
