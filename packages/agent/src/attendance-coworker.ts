@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Attendance anomaly coworker ("Ly", COWORKER_BY_MODULE['hr'] === 'finance') narrator (#4447 Stage 5C).
+// Attendance anomaly coworker ("Ly", COWORKER_BY_MODULE['hr'] === 'finance') narrator (#4447 Stage 5C, #5423 Stage 8B).
 //
 // Deterministic code computes every attendance anomaly (missing_checkout, short_day < 4h, long_day > 10h,
-// weekend_work, holiday_work) and rolls days/hours into draft payroll via decimal.js.
+// weekend_work, holiday_work, out_of_zone) and rolls days/hours into draft payroll via decimal.js.
 // The model sees ONLY randomized pseudonymized aliases ("E1", "E2", ...) and aggregate/event counts.
-// Employee names, IDs, and free-text notes never enter the prompt (verified with PayrollPromptLeakError).
-// Any model refusal, budget exhaustion, rate limit, or error degrades cleanly to the deterministic summary.
+// Employee names, IDs, GPS coordinates, WiFi BSSIDs, and free-text notes never enter the prompt
+// (verified with PayrollPromptLeakError). Any model refusal, budget exhaustion, rate limit, or error
+// degrades cleanly to the deterministic summary; humans decide/approve check-in exceptions.
 import { randomInt } from 'node:crypto';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
@@ -18,7 +19,13 @@ import { hasMarkdownNoise } from './project-weekly-status.ts';
 import { hasAddress } from './reminder.ts';
 
 export type AttendanceAnomalyAiReason = 'ok' | 'off' | 'budget' | 'rate_limited' | 'unavailable' | 'refused';
-export type AttendanceAnomalyKind = 'missing_checkout' | 'short_day' | 'long_day' | 'weekend_work' | 'holiday_work';
+export type AttendanceAnomalyKind =
+  | 'missing_checkout'
+  | 'short_day'
+  | 'long_day'
+  | 'weekend_work'
+  | 'holiday_work'
+  | 'out_of_zone';
 
 export interface AttendanceAnomalyItem {
   logId: string;
@@ -27,6 +34,8 @@ export interface AttendanceAnomalyItem {
   workDate: string;
   kind: AttendanceAnomalyKind;
   workedMinutes: number | null;
+  distanceMeters?: number | null | undefined;
+  exceptionStatus?: 'pending' | 'approved' | 'rejected' | null | undefined;
 }
 
 export const ATTENDANCE_SUMMARY_MAX = 360;
@@ -95,6 +104,7 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     long_day: 0,
     weekend_work: 0,
     holiday_work: 0,
+    out_of_zone: 0,
   };
   for (const a of input.anomalies) counts[a.kind] += 1;
 
@@ -103,6 +113,10 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   if (counts.missing_checkout > 0) {
     partsVi.push(`${counts.missing_checkout} lượt thiếu check-out`);
     partsEn.push(`${counts.missing_checkout} missing check-out(s)`);
+  }
+  if (counts.out_of_zone > 0) {
+    partsVi.push(`${counts.out_of_zone} lượt ngoài vùng chấm công quy định chờ duyệt`);
+    partsEn.push(`${counts.out_of_zone} out-of-zone check-in(s) pending review`);
   }
   if (counts.short_day > 0) {
     partsVi.push(`${counts.short_day} ca dưới 4 giờ`);
@@ -128,22 +142,32 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
 
   const highlights: string[] = [];
   for (const a of input.anomalies.slice(0, ATTENDANCE_HIGHLIGHTS_MAX)) {
-    const label =
-      input.language === 'vi'
-        ? {
-            missing_checkout: 'Thiếu check-out',
-            short_day: 'Ca ngắn (< 4h)',
-            long_day: 'Ca dài (> 10h)',
-            weekend_work: 'Làm việc Chủ nhật',
-            holiday_work: 'Làm việc ngày lễ',
-          }[a.kind]
-        : {
-            missing_checkout: 'Missing check-out',
-            short_day: 'Short shift (< 4h)',
-            long_day: 'Long shift (> 10h)',
-            weekend_work: 'Sunday work',
-            holiday_work: 'Holiday work',
-          }[a.kind];
+    let label: string;
+    if (a.kind === 'out_of_zone') {
+      const distSuffixVi = typeof a.distanceMeters === 'number' ? `, cách ${a.distanceMeters}m` : '';
+      const distSuffixEn = typeof a.distanceMeters === 'number' ? `, ${a.distanceMeters}m away` : '';
+      label =
+        input.language === 'vi'
+          ? `Ngoài vùng chấm công quy định (chờ duyệt ngoại lệ${distSuffixVi})`
+          : `Out-of-zone check-in (pending exception approval${distSuffixEn})`;
+    } else {
+      label =
+        input.language === 'vi'
+          ? {
+              missing_checkout: 'Thiếu check-out',
+              short_day: 'Ca ngắn (< 4h)',
+              long_day: 'Ca dài (> 10h)',
+              weekend_work: 'Làm việc Chủ nhật',
+              holiday_work: 'Làm việc ngày lễ',
+            }[a.kind]
+          : {
+              missing_checkout: 'Missing check-out',
+              short_day: 'Short shift (< 4h)',
+              long_day: 'Long shift (> 10h)',
+              weekend_work: 'Sunday work',
+              holiday_work: 'Holiday work',
+            }[a.kind];
+    }
     highlights.push(normalizeSentence(`${a.employeeName} (${a.workDate}): ${label}`, ATTENDANCE_HIGHLIGHT_MAX));
   }
   return { summary: normalizeSentence(summary, ATTENDANCE_SUMMARY_MAX), highlights };
@@ -183,8 +207,8 @@ function containsForbiddenPii(text: string, forbidden: readonly string[]): boole
 
 function attendanceInstructions(lang: 'vi' | 'en'): string {
   return lang === 'vi'
-    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường dựa trên dữ liệu đã ẩn danh (E1, E2...). Không bịa số liệu, không tự động chỉnh công hay duyệt lương, trả về văn bản thuần tiếng Việt.'
-    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance anomalies (E1, E2...). Never invent numbers, never claim to modify attendance or approve payroll, plain text only.';
+    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công và lượt ngoài vùng văn phòng dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
+    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance and out-of-zone anomalies (E1, E2...) for manager/HR human review. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
 }
 
 /** Creates the metered OpenAI-compatible generator for attendance anomaly narration (`hr.attendance_anomaly`). */
@@ -234,6 +258,8 @@ export async function reviewAttendanceAnomalies(
       date: a.workDate,
       kind: a.kind,
       workedMinutes: a.workedMinutes,
+      ...(typeof a.distanceMeters === 'number' ? { distanceMeters: a.distanceMeters } : {}),
+      ...(a.exceptionStatus ? { exceptionStatus: a.exceptionStatus } : {}),
     }));
 
   const prompt = JSON.stringify({ month: input.month, total: input.anomalies.length, items });

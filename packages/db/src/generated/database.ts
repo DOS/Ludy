@@ -150,6 +150,7 @@ export interface LudyHrSchema {
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
 }
 
 export interface LudyKernelSchema {
@@ -2102,6 +2103,16 @@ export interface HrAttendanceLogTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  geofence_id: string | null;
+  geofence_status: Generated<string>;
+  geofence_distance_meters: number | null;
+  wifi_verified: boolean | null;
+  checkout_geofence_status: string | null;
+  checkout_distance_meters: number | null;
+  checkout_wifi_verified: boolean | null;
+  exception_status: string | null;
+  exception_decided_by: string | null;
+  exception_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_hr.attendance_qr_config */
@@ -2671,6 +2682,25 @@ export interface HrShiftTemplateTable {
   grace_early_minutes: Generated<number>;
   crosses_midnight: Generated<boolean>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.workplace_geofence */
+export interface HrWorkplaceGeofenceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  latitude: string | null;
+  longitude: string | null;
+  radius_meters: Generated<number>;
+  wifi_bssid: string | null;
+  wifi_ssid: string | null;
+  enforcement_mode: Generated<string>;
+  require_on_checkout: Generated<boolean>;
+  enabled: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

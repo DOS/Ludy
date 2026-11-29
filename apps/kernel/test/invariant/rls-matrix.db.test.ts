@@ -137,7 +137,6 @@ const PENDING_TABLES = new Set<string>([
   'crove_hr.pulse_response',
   'crove_hr.pulse_survey',
   'crove_hr.recurring_allowance',
-  'crove_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
   // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.

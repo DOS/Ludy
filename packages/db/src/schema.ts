@@ -1345,11 +1345,20 @@ export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
 export const HR_ATTENDANCE_STATUSES = ['present', 'half_day', 'missing_checkout', 'adjusted'] as const;
 export type HrAttendanceStatus = (typeof HR_ATTENDANCE_STATUSES)[number];
+export const HR_GEOFENCE_ENFORCEMENT_MODES = ['advisory', 'strict'] as const;
+export type HrGeofenceEnforcementMode = (typeof HR_GEOFENCE_ENFORCEMENT_MODES)[number];
+export const HR_ATTENDANCE_GEOFENCE_STATUSES = ['not_configured', 'verified', 'out_of_zone', 'unverified'] as const;
+export type HrAttendanceGeofenceStatus = (typeof HR_ATTENDANCE_GEOFENCE_STATUSES)[number];
+export const HR_ATTENDANCE_EXCEPTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type HrAttendanceExceptionStatus = (typeof HR_ATTENDANCE_EXCEPTION_STATUSES)[number];
 export type HrAttendanceLogTable = Refine<
   G.HrAttendanceLogTable,
   {
     check_in_method: Generated<HrAttendanceMethod>;
     status: Generated<HrAttendanceStatus>;
+    geofence_status: Generated<HrAttendanceGeofenceStatus>;
+    checkout_geofence_status: HrAttendanceGeofenceStatus | null;
+    exception_status: HrAttendanceExceptionStatus | null;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -1357,6 +1366,14 @@ export type HrAttendanceLogTable = Refine<
 export type HrAttendanceQrConfigTable = Refine<
   G.HrAttendanceQrConfigTable,
   { legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
+export type HrWorkplaceGeofenceTable = Refine<
+  G.HrWorkplaceGeofenceTable,
+  {
+    enforcement_mode: Generated<HrGeofenceEnforcementMode>;
+    legal_entity_id: LegalEntityColumn;
+  },
   'legal_entity_id'
 >;
 export const HR_ONBOARDING_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
@@ -2052,6 +2069,7 @@ type Refined = Tables<{
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;
   'ludy_meetings.chat_channel': MeetingsChatChannelTable;

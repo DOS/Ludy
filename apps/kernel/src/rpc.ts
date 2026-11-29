@@ -1601,8 +1601,15 @@ export function createRpcHandler(
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
+        decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
+        },
+        geofence: {
+          list: os.hr.attendance.geofence.list.handler(hrQuery('hr.attendance.geofence.list')),
+          create: os.hr.attendance.geofence.create.handler(hrCommand('hr.attendance.geofence.create')),
+          update: os.hr.attendance.geofence.update.handler(hrCommand('hr.attendance.geofence.update')),
+          toggle: os.hr.attendance.geofence.toggle.handler(hrCommand('hr.attendance.geofence.toggle')),
         },
         anomaliesBrief: os.hr.attendance.anomaliesBrief.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>

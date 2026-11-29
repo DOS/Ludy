@@ -11,9 +11,9 @@ export const hrManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_hr: {
-      // Daily attendance check-in/out logs (#4447 Stage 5C): note is optional free-text cleared on employee erasure.
+      // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii' },
       ),
       // Office attendance QR secret hashes per legal entity (#4447 Stage 5C): SHA-256 secret hashes, owner/admin only.
@@ -173,6 +173,10 @@ export const hrManifest = defineModule({
       shift_template: columns(
         ['org_id', 'id', 'legal_entity_id', 'code', 'name', 'start_minute', 'end_minute', 'break_minutes', 'grace_late_minutes', 'grace_early_minutes', 'crosses_midnight', 'archived_at', 'created_by', 'created_at', 'updated_at'],
       ),
+      // Opt-in workplace GPS & WiFi geofence configuration per legal entity (#5423 Stage 8B): office/branch master config, no individual PII.
+      workplace_geofence: columns(
+        ['org_id', 'id', 'legal_entity_id', 'name', 'latitude', 'longitude', 'radius_meters', 'wifi_bssid', 'wifi_ssid', 'enforcement_mode', 'require_on_checkout', 'enabled', 'created_by', 'created_at', 'updated_at'],
+      ),
     },
   },
   // The one permission a command can name. Its risk is that of the highest command that names it: approving a month is R3. Declared with no default role: owners and admins pass by their base role, and the database's owner_admin policy enforces the same, so
@@ -217,6 +221,7 @@ export const hrManifest = defineModule({
     { type: 'hr.shift_assignment', table: 'shift_assignment', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_swap_request', table: 'shift_swap_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_template', table: 'shift_template', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.workplace_geofence', table: 'workplace_geofence', legalEntityScoped: true, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.hr,

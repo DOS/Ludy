@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// HR Stage 8B (#5423): Admin opt-in workplace GPS & office WiFi geofence configuration panel for /o/$slug/hr/attendance.
+// Off by default; zero background GPS polling, zero FaceID/biometric templates (Vietnam PDPL 91/2025/QH15).
+import { useMutation } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useTranslations } from 'use-intl';
+import type { HrGeofenceEnforcementMode, HrWorkplaceGeofenceView } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { requestOneShotBrowserCoords } from './hr-attendance-checkin-card.tsx';
+import { ErrorText } from './ui.tsx';
+import { errorMessage, orpc } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+
+const PHONE_INPUT_TARGET = 'max-md:min-h-11';
+const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+
+export function HrGeofencePanel({
+  legalEntityId,
+  geofences,
+  onChanged,
+}: {
+  legalEntityId: string;
+  geofences: readonly HrWorkplaceGeofenceView[];
+  onChanged: () => Promise<void>;
+}) {
+  const t = useTranslations('hrAttendance.geofence');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [radiusMeters, setRadiusMeters] = useState('100');
+  const [wifiSsid, setWifiSsid] = useState('');
+  const [wifiBssid, setWifiBssid] = useState('');
+  const [enforcementMode, setEnforcementMode] = useState<HrGeofenceEnforcementMode>('advisory');
+  const [requireOnCheckout, setRequireOnCheckout] = useState(false);
+  const [enabled, setEnabled] = useState(true);
+  const [locating, setLocating] = useState(false);
+  const [locateFailed, setLocateFailed] = useState(false);
+
+  const resetForm = () => {
+    setFormOpen(false);
+    setEditingId(null);
+    setName('');
+    setLatitude('');
+    setLongitude('');
+    setRadiusMeters('100');
+    setWifiSsid('');
+    setWifiBssid('');
+    setEnforcementMode('advisory');
+    setRequireOnCheckout(false);
+    setEnabled(true);
+    setLocateFailed(false);
+  };
+
+  const openCreate = () => {
+    if (formOpen && editingId === null) {
+      resetForm();
+      return;
+    }
+    resetForm();
+    setFormOpen(true);
+  };
+
+  const openEdit = (g: HrWorkplaceGeofenceView) => {
+    setEditingId(g.id);
+    setName(g.name);
+    setLatitude(g.latitude ?? '');
+    setLongitude(g.longitude ?? '');
+    setRadiusMeters(String(g.radiusMeters));
+    setWifiSsid(g.wifiSsid ?? '');
+    setWifiBssid(g.wifiBssid ?? '');
+    setEnforcementMode(g.enforcementMode);
+    setRequireOnCheckout(g.requireOnCheckout);
+    setEnabled(g.enabled);
+    setLocateFailed(false);
+    setFormOpen(true);
+  };
+
+  const createMut = useMutation({
+    ...orpc.hr.attendance.geofence.create.mutationOptions(),
+    onSuccess: async () => {
+      resetForm();
+      await onChanged();
+    },
+  });
+
+  const updateMut = useMutation({
+    ...orpc.hr.attendance.geofence.update.mutationOptions(),
+    onSuccess: async () => {
+      resetForm();
+      await onChanged();
+    },
+  });
+
+  const toggleMut = useMutation({
+    ...orpc.hr.attendance.geofence.toggle.mutationOptions(),
+    onSuccess: async () => {
+      await onChanged();
+    },
+  });
+
+  const saving = createMut.isPending || updateMut.isPending;
+
+  const parseOptionalCoord = (raw: string): number | null => {
+    const clean = raw.trim();
+    if (!clean) return null;
+    const n = Number(clean);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const lat = parseOptionalCoord(latitude);
+    const lon = parseOptionalCoord(longitude);
+    const parsedRadius = Math.min(10_000, Math.max(20, Math.round(Number(radiusMeters) || 100)));
+    const cleanSsid = wifiSsid.trim() || null;
+    const cleanBssid = wifiBssid.trim() || null;
+
+    if (editingId) {
+      updateMut.mutate({
+        geofenceId: editingId,
+        name: cleanName,
+        latitude: lat,
+        longitude: lon,
+        radiusMeters: parsedRadius,
+        wifiSsid: cleanSsid,
+        wifiBssid: cleanBssid,
+        enforcementMode,
+        requireOnCheckout,
+        enabled,
+      });
+    } else {
+      createMut.mutate({
+        ...(legalEntityId ? { legalEntityId } : {}),
+        name: cleanName,
+        latitude: lat,
+        longitude: lon,
+        radiusMeters: parsedRadius,
+        wifiSsid: cleanSsid,
+        wifiBssid: cleanBssid,
+        enforcementMode,
+        requireOnCheckout,
+        enabled,
+      });
+    }
+  };
+
+  return (
+    <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-geofence-card">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold">{t('title')}</h2>
+          <p className="text-sm text-muted-foreground">{t('privacyNote')}</p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          className={PHONE_TARGET}
+          onClick={openCreate}
+          data-testid="hr-attendance-geofence-add"
+        >
+          {formOpen && editingId === null ? t('closeFormBtn') : t('addBtn')}
+        </Button>
+      </div>
+
+      {toggleMut.error && <ErrorText>{errorMessage(toggleMut.error)}</ErrorText>}
+
+      {formOpen && (
+        <form
+          onSubmit={handleSubmit}
+          className="rounded-lg border border-border bg-muted/20 p-4 space-y-3"
+          data-testid="hr-attendance-geofence-form"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              {editingId ? t('formEditTitle') : t('formCreateTitle')}
+            </h3>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              loading={locating}
+              className={PHONE_TARGET}
+              onClick={async () => {
+                setLocating(true);
+                setLocateFailed(false);
+                try {
+                  const coords = await requestOneShotBrowserCoords();
+                  if (coords) {
+                    setLatitude(coords.latitude.toFixed(6));
+                    setLongitude(coords.longitude.toFixed(6));
+                  } else {
+                    setLocateFailed(true);
+                  }
+                } finally {
+                  setLocating(false);
+                }
+              }}
+              data-testid="hr-attendance-geofence-locate"
+            >
+              {locating ? t('locatingBtn') : t('useCurrentLocationBtn')}
+            </Button>
+          </div>
+
+          {locateFailed && <p className="text-xs text-muted-foreground">{t('locationError')}</p>}
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="sm:col-span-2">
+              <Label htmlFor="geofence-name" className="text-xs text-muted-foreground">
+                {t('nameLabel')}
+              </Label>
+              <Input
+                id="geofence-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={160}
+                required
+                placeholder={t('namePlaceholder')}
+                className={`mt-1 ${PHONE_INPUT_TARGET}`}
+                data-testid="hr-attendance-geofence-name"
+              />
+            </div>
+            <div>
+              <Label htmlFor="geofence-radius" className="text-xs text-muted-foreground">
+                {t('radiusLabel')}
+              </Label>
+              <Input
+                id="geofence-radius"
+                type="number"
+                min={20}
+                max={10000}
+                value={radiusMeters}
+                onChange={(e) => setRadiusMeters(e.target.value)}
+                className={`mt-1 ${PHONE_INPUT_TARGET}`}
+                data-testid="hr-attendance-geofence-radius"
+              />
+            </div>
+            <div>
+              <Label htmlFor="geofence-mode" className="text-xs text-muted-foreground">
+                {t('enforcementLabel')}
+              </Label>
+              <NativeSelect
+                id="geofence-mode"
+                value={enforcementMode}
+                onChange={(e) => setEnforcementMode(e.target.value as HrGeofenceEnforcementMode)}
+                className={`mt-1 w-full ${PHONE_SELECT_TARGET}`}
+                data-testid="hr-attendance-geofence-mode"
+              >
+                <NativeSelectOption value="advisory">{t('modeAdvisory')}</NativeSelectOption>
+                <NativeSelectOption value="strict">{t('modeStrict')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+            <div>
+              <Label htmlFor="geofence-lat" className="text-xs text-muted-foreground">
+                {t('latitudeLabel')}
+              </Label>
+              <Input
+                id="geofence-lat"
+                inputMode="decimal"
+                value={latitude}
+                onChange={(e) => setLatitude(e.target.value)}
+                placeholder={t('latitudePlaceholder')}
+                className={`mt-1 ${PHONE_INPUT_TARGET}`}
+                data-testid="hr-attendance-geofence-lat"
+              />
+            </div>
+            <div>
+              <Label htmlFor="geofence-lon" className="text-xs text-muted-foreground">
+                {t('longitudeLabel')}
+              </Label>
+              <Input
+                id="geofence-lon"
+                inputMode="decimal"
+                value={longitude}
+                onChange={(e) => setLongitude(e.target.value)}
+                placeholder={t('longitudePlaceholder')}
+                className={`mt-1 ${PHONE_INPUT_TARGET}`}
+                data-testid="hr-attendance-geofence-lon"
+              />
+            </div>
+            <div>
+              <Label htmlFor="geofence-ssid" className="text-xs text-muted-foreground">
+                {t('wifiSsidLabel')}
+              </Label>
+              <Input
+                id="geofence-ssid"
+                value={wifiSsid}
+                onChange={(e) => setWifiSsid(e.target.value)}
+                maxLength={64}
+                placeholder={t('wifiSsidPlaceholder')}
+                className={`mt-1 ${PHONE_INPUT_TARGET}`}
+                data-testid="hr-attendance-geofence-ssid"
+              />
+            </div>
+            <div>
+              <Label htmlFor="geofence-bssid" className="text-xs text-muted-foreground">
+                {t('wifiBssidLabel')}
+              </Label>
+              <Input
+                id="geofence-bssid"
+                value={wifiBssid}
+                onChange={(e) => setWifiBssid(e.target.value)}
+                maxLength={64}
+                placeholder={t('wifiBssidPlaceholder')}
+                className={`mt-1 ${PHONE_INPUT_TARGET}`}
+                data-testid="hr-attendance-geofence-bssid"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-4 pt-1">
+            <label className={`inline-flex items-center gap-2 text-xs cursor-pointer ${PHONE_TARGET}`}>
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                data-testid="hr-attendance-geofence-enabled"
+              />
+              <span>{t('enabledLabel')}</span>
+            </label>
+            <label className={`inline-flex items-center gap-2 text-xs cursor-pointer ${PHONE_TARGET}`}>
+              <input
+                type="checkbox"
+                checked={requireOnCheckout}
+                onChange={(e) => setRequireOnCheckout(e.target.checked)}
+                data-testid="hr-attendance-geofence-checkout"
+              />
+              <span>{t('requireCheckoutLabel')}</span>
+            </label>
+          </div>
+
+          {createMut.error && <ErrorText>{errorMessage(createMut.error)}</ErrorText>}
+          {updateMut.error && <ErrorText>{errorMessage(updateMut.error)}</ErrorText>}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="submit"
+              loading={saving}
+              disabled={!name.trim()}
+              className={PHONE_TARGET}
+              data-testid="hr-attendance-geofence-save"
+            >
+              {t('saveBtn')}
+            </Button>
+            <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={resetForm}>
+              {t('cancelBtn')}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {geofences.length === 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="hr-attendance-geofence-empty">
+          {t('empty')}
+        </p>
+      ) : (
+        <div className="space-y-2" data-testid="hr-attendance-geofence-list">
+          {geofences.map((g) => {
+            const wifiDesc = [g.wifiSsid, g.wifiBssid].filter(Boolean).join(' · ');
+            return (
+              <div
+                key={g.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/10 p-3"
+                data-testid={`hr-attendance-geofence-item-${g.id}`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{g.name}</span>
+                    <Badge variant={g.enabled ? 'brand' : 'secondary'}>
+                      {g.enabled ? t('statusEnabled') : t('statusDisabled')}
+                    </Badge>
+                    <Badge variant="outline">
+                      {g.enforcementMode === 'strict' ? t('modeStrict') : t('modeAdvisory')}
+                    </Badge>
+                    {g.requireOnCheckout && <Badge variant="outline">{t('checkoutCheckedBadge')}</Badge>}
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs text-muted-foreground tabular-nums">
+                    <span>
+                      {g.latitude && g.longitude
+                        ? `${t('coordsSummary', { lat: g.latitude, lon: g.longitude })} · ${t('radiusSummary', { meters: String(g.radiusMeters) })}`
+                        : t('noCoordsSummary')}
+                    </span>
+                    <span>{wifiDesc ? t('wifiSummary', { wifi: wifiDesc }) : t('noWifiSummary')}</span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={toggleMut.isPending}
+                    className={PHONE_TARGET}
+                    onClick={() => toggleMut.mutate({ geofenceId: g.id, enabled: !g.enabled })}
+                    data-testid={`hr-attendance-geofence-toggle-${g.id}`}
+                  >
+                    {g.enabled ? t('disableBtn') : t('enableBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className={PHONE_TARGET}
+                    onClick={() => openEdit(g)}
+                    data-testid={`hr-attendance-geofence-edit-${g.id}`}
+                  >
+                    {t('editBtn')}
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
