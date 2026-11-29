@@ -218,6 +218,7 @@ export function SignTemplatePacketManager({
                       size="sm"
                       variant="outline"
                       className="min-h-11 px-2 text-xs"
+                      aria-label={`${t('moveUp')} ${doc.docIndex}. ${doc.title}`}
                       disabled={busy || idx === 0}
                       onClick={() => handleMove(idx, -1)}
                       data-testid={`sign-tpl-packet-move-up-${doc.docIndex}`}
@@ -229,6 +230,7 @@ export function SignTemplatePacketManager({
                       size="sm"
                       variant="outline"
                       className="min-h-11 px-2 text-xs"
+                      aria-label={`${t('moveDown')} ${doc.docIndex}. ${doc.title}`}
                       disabled={busy || idx === documents.length - 1}
                       onClick={() => handleMove(idx, 1)}
                       data-testid={`sign-tpl-packet-move-down-${doc.docIndex}`}
@@ -240,6 +242,7 @@ export function SignTemplatePacketManager({
                       size="sm"
                       variant="ghost"
                       className="min-h-11 px-2 text-xs text-destructive hover:text-destructive"
+                      aria-label={`${t('removeButton')} ${doc.docIndex}. ${doc.title}`}
                       disabled={busy || !doc.id}
                       onClick={() => setRemoveTarget(doc)}
                       data-testid={`sign-tpl-packet-remove-${doc.docIndex}`}

@@ -787,6 +787,7 @@ export interface SignTemplateInspectJobData {
   pendingDocuments?: Array<{
     id: string;
     docIndex: number;
+    inspectStatus: string;
     sourceStorageKey: string;
     sourceGeneration: string;
     sourceSha256: string;
@@ -829,7 +830,7 @@ export const templateInspectJobData = defineQuery({
 
     const pendingDocs = await ctx.trx
       .selectFrom('ludy_sign.template_document')
-      .select(['id', 'doc_index', 'storage_key', 'generation', 'source_sha256'])
+      .select(['id', 'doc_index', 'inspect_status', 'storage_key', 'generation', 'source_sha256'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', row.id)
       .where('inspect_status', '=', 'pending')
@@ -849,6 +850,7 @@ export const templateInspectJobData = defineQuery({
             pendingDocuments: pendingDocs.map((d) => ({
               id: d.id,
               docIndex: d.doc_index,
+              inspectStatus: d.inspect_status,
               sourceStorageKey: d.storage_key,
               sourceGeneration: d.generation,
               sourceSha256: d.source_sha256,
@@ -3803,6 +3805,14 @@ export const docxMergeComplete = defineCommand({
         await ctx.trx
           .updateTable('ludy_sign.envelope')
           .set({
+            ...(targetDoc.doc_index === 1
+              ? {
+                  source_file_id: input.fileId,
+                  source_storage_key: input.storageKey,
+                  source_generation: input.generation,
+                  source_sha256: input.sha256,
+                }
+              : {}),
             ...(clearPendingMergeValues ? { pending_merge_values_json: null } : {}),
             version: nextVersion,
             updated_at: ctx.now,
