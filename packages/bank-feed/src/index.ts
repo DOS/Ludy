@@ -8,8 +8,9 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, tingeeBankFeed } from './tingee.ts';
 
 export { TINGEE_HOSTS, TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, TingeeError, parseTingeeSecret, signTingeeRequest, tingeeBankFeed, vietnamStamp, minifyJson, type TingeeErrorKind, type TingeeOptions } from './tingee.ts';
+export { SEPAY_HOSTS, SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, SepayError, parseSepaySecret, sepayBankFeed, type SepayErrorKind, type SepayOptions } from './sepay.ts';
 
-export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee'] as const;
+export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee', 'bank_sepay'] as const;
 export type BankFeedProviderId = (typeof BANK_FEED_PROVIDERS)[number];
 
 export function isBankFeedProvider(value: string): value is BankFeedProviderId {
