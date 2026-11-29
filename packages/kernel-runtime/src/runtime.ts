@@ -493,6 +493,9 @@ export interface QueryDef<I = unknown, O = unknown> {
   // row names the actor, the query and the hash of its input, never a value. It runs only through Runtime.query() and
   // Runtime.stream(): ctx.query refuses it (SENSITIVE_ONLY), because a nested read could not be audited first.
   sensitive?: true;
+  // Requires a signed-in person with aal2 and a second factor used within the last 5 minutes (policy P11),
+  // checked after membership and role authorization and BEFORE any sensitive-read before_read audit row is written.
+  stepUp?: boolean;
   // The record a sensitive read is about, named from its parsed input like a command's target (a person's salary is the
   // read of that person's id): the audit row's target. Absent: the row names no record. Ignored without `sensitive`.
   target?: (input: I) => { type: string; id: string } | null;
@@ -818,6 +821,10 @@ export function hasFreshMfa(actor: UserActor, nowMs: number = Date.now()): boole
   if (actor.aal !== 'aal2' || typeof actor.mfaAt !== 'number' || !Number.isFinite(actor.mfaAt)) return false;
   const now = nowMs / 1000;
   return actor.mfaAt <= now + CLOCK_TOLERANCE_S && now - actor.mfaAt <= STEP_UP_MAX_AGE_S;
+}
+
+function stepUpRequiredError(): DomainError {
+  return new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
 }
 
 function sessionDetail(actor: UserActor): Record<string, unknown> {
@@ -2004,12 +2011,21 @@ export class Runtime {
       if (!validAccess(q.access, ['system'])) throw new Error(`query ${q.name}: access is a role list or 'system'`);
       checkAppFlags(`query ${q.name}`, q);
       if ((q as { opensBusyWork?: unknown }).opensBusyWork !== undefined) throw new Error(`query ${q.name}: opensBusyWork is for commands (a read-only transaction takes no row lock)`);
+      if (q.stepUp !== undefined && typeof q.stepUp !== 'boolean') {
+        throw new Error(`query ${q.name}: stepUp must be a boolean when declared`);
+      }
+      if (q.stepUp === true && !Array.isArray(q.access)) {
+        throw new Error(`query ${q.name}: stepUp is declared only on a query with a role list as access`);
+      }
       if (q.agent !== undefined && !validAccess(q.agent.roles, ['any'])) throw new Error(`query ${q.name}: agent access names a role list or 'any'`);
       if (q.memberVy !== undefined && q.stream === true) {
         throw new Error(`query ${q.name}: Vy in member mode reads no streamed query (a stream is not a bounded read of the member's own rows)`);
       }
       if (q.memberVy !== undefined && q.sensitive === true) {
         throw new Error(`query ${q.name}: Vy in member mode reads no sensitive query (sensitive reads are user-only and audited before reading)`);
+      }
+      if (q.memberVy !== undefined && q.stepUp === true) {
+        throw new Error(`query ${q.name}: Vy in member mode reads no step-up query (step-up reads require a user with fresh MFA)`);
       }
       if (q.memberVy !== undefined && !Array.isArray(q.access)) {
         throw new Error(`query ${q.name}: Vy in member mode reads only a query with a role list as access (the member's role must be in it)`);
@@ -2020,6 +2036,9 @@ export class Runtime {
         }
         if (q.sensitive === true) {
           throw new Error(`query ${q.name}: member briefing reads no sensitive query (sensitive reads are user-only and audited before reading)`);
+        }
+        if (q.stepUp === true) {
+          throw new Error(`query ${q.name}: member briefing reads no step-up query (step-up reads require a user with fresh MFA)`);
         }
         if (q.extension !== undefined) {
           throw new Error(`query ${q.name}: member briefing cannot combine extension with memberBriefing`);
@@ -2034,11 +2053,11 @@ export class Runtime {
           throw new Error(`query ${q.name}: memberBriefing.reads lists registered query names`);
         }
       }
-      if (q.mcp !== undefined && (!Array.isArray(q.access) || q.stream === true || q.sensitive === true || q.memberVy !== undefined || q.memberBriefing !== undefined || q.extension !== undefined)) {
-        throw new Error(`query ${q.name}: an MCP grant reaches only a query with a role list as access that is neither streamed, sensitive, nor open to member mode, member briefing, or an extension token (ADR-0051 decision 2)`);
+      if (q.mcp !== undefined && (!Array.isArray(q.access) || q.stream === true || q.sensitive === true || q.stepUp === true || q.memberVy !== undefined || q.memberBriefing !== undefined || q.extension !== undefined)) {
+        throw new Error(`query ${q.name}: an MCP grant reaches only a query with a role list as access that is neither streamed, sensitive, step-up, nor open to member mode, member briefing, or an extension token (ADR-0051 decision 2)`);
       }
-      if (q.extension !== undefined && (!Array.isArray(q.access) || q.stream === true)) {
-        throw new Error(`query ${q.name}: an extension token reaches only a query with a role list as access, and no streamed one (ADR-0047 point 10)`);
+      if (q.extension !== undefined && (!Array.isArray(q.access) || q.stream === true || q.stepUp === true)) {
+        throw new Error(`query ${q.name}: an extension token reaches only a query with a role list as access, and no streamed or step-up one (ADR-0047 point 10)`);
       }
       this.#queries.set(q.name, q as QueryDef<unknown, unknown>);
       this.#installedModules.add(moduleOf(q.name));
@@ -2293,6 +2312,7 @@ export class Runtime {
     this.authorizeQuery(def, actor, entered);
     refuseStreamed(def);
     refuseSensitiveLookup(def);
+    this.requireQueryStepUp(def, actor);
     const nestedBriefingReads = entered.memberBriefing ? new Set<string>(def.memberBriefing?.reads ?? []) : undefined;
     const value = (await def.handler(this.queryContext(trx, orgId, actor, entered, false, nestedBriefingReads), input)) as O;
     return { status: 'ok', value };
@@ -2641,8 +2661,22 @@ export class Runtime {
   private requireStepUp(def: CommandDef<unknown, unknown>, actor: Actor): void {
     if (def.risk !== 'R3' || actor.type !== 'user' || this.stepUp === 'off') return;
     if (!hasFreshMfa(actor)) {
-      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
+      throw stepUpRequiredError();
     }
+  }
+
+  // QueryDef.stepUp: requires a signed-in person with aal2 and a second factor in the last 5 minutes (policy P11).
+  // Checked after membership and role authorization, and before any sensitive-read before_read audit row.
+  private requireQueryStepUp(def: QueryDef<unknown, unknown>, actor: Actor, nowMs: number = Date.now()): void {
+    if (def.stepUp !== true) return;
+    if (actor.type !== 'user' || !hasFreshMfa(actor, nowMs)) {
+      throw stepUpRequiredError();
+    }
+  }
+
+  private shouldNoteQueryRefusal(def: QueryDef<unknown, unknown>, audited: boolean, domain: DomainError): boolean {
+    if (def.sensitive && !audited) return false;
+    return (audited && domain.code === 'FORBIDDEN') || domain.code === 'STEP_UP_REQUIRED';
   }
 
   // ADR-0028 section 5: R3 run by a user is confirmed with Supabase Auth at execution time when the per-request
@@ -3579,7 +3613,7 @@ export class Runtime {
   // leaves no row and gets the refusal; then it writes one row (the query's name, the actor, the hash of its input, no
   // value) and commits. Any failure propagates: the handler never runs without its row.
   // `onEntered` runs once the context is entered, so a refusal after it is not counted as a pre-membership one (as in query()).
-  private async auditSensitiveRead(def: QueryDef<unknown, unknown>, input: unknown, options: { actor: Actor; orgId: string }, onEntered: () => void): Promise<void> {
+  private async auditSensitiveRead(def: QueryDef<unknown, unknown>, input: unknown, options: { actor: Actor; orgId: string }, onEntered: () => void, nowMs: number = Date.now()): Promise<void> {
     // Only a signed-in person reads sensitive data: an agent or the system never does (the Vy of an org reads no payroll). The
     // refusal is noted as a security event (system actors are not), and writes no audit row.
     if (options.actor.type !== 'user') {
@@ -3605,6 +3639,7 @@ export class Runtime {
         await this.refuseIfAppOff(trx, options.orgId, entered, options.actor, def);
         try {
           this.authorizeQuery(def, options.actor, entered);
+          this.requireQueryStepUp(def, options.actor, nowMs);
         } catch (error) {
           // Kept to be noted once the transaction is rolled back (below): noting needs a second connection, and a single-cell deployment
           // shares one pool between the cell and the control plane, so a refused caller would hold one while waiting for another.
@@ -3723,6 +3758,7 @@ export class Runtime {
     const def = this.#queries.get(name);
     if (!def) throw new DomainError('QUERY_NOT_FOUND', 404, `Không có truy vấn ${name}`);
     const input = parseInput(def.input, rawInput);
+    const nowMs = Date.now();
     let reached = false;
     // Whether the audit row of a sensitive read committed: a refusal the read itself then meets is noted too.
     let audited = false;
@@ -3732,7 +3768,7 @@ export class Runtime {
         refuseStreamed(def);
         await this.auditSensitiveRead(def, input, options, () => {
           reached = true;
-        });
+        }, nowMs);
         audited = true;
         reached = false;
       }
@@ -3749,12 +3785,13 @@ export class Runtime {
         await this.refuseIfAppOff(trx, options.orgId, entered, options.actor, def);
         this.authorizeQuery(def, options.actor, entered);
         refuseStreamed(def);
+        this.requireQueryStepUp(def, options.actor, nowMs);
         return (await def.handler(this.queryContext(trx.withPlugin(refuseTransactionControl(name)), options.orgId, options.actor, entered, def.sensitive === true), input)) as O;
       });
     } catch (error) {
       const domain = toDomainError(error);
       if (!reached && isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
-      else if (audited && domain.code === 'FORBIDDEN') await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      else if (this.shouldNoteQueryRefusal(def, audited, domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
       if (domain.code === 'INTERNAL') logInternal(`query ${name}`, error, options);
       throw domain;
     }
@@ -3826,6 +3863,7 @@ export class Runtime {
           await this.refuseIfAppOff(trx, options.orgId, entered, briefingActor, def);
           this.authorizeQuery(def, briefingActor, entered);
           refuseStreamed(def);
+          this.requireQueryStepUp(def, briefingActor);
           const allowedReads = new Set<string>(def.memberBriefing?.reads ?? []);
           return (await def.handler(
             this.queryContext(trx.withPlugin(refuseTransactionControl(name)), options.orgId, briefingActor, entered, false, allowedReads),
@@ -3851,6 +3889,7 @@ export class Runtime {
     if (!def) throw new DomainError('QUERY_NOT_FOUND', 404, `Không có truy vấn ${name}`);
     if (!def.stream) throw new DomainError('NOT_STREAMED', 400, `Truy vấn ${name} không đọc theo luồng`);
     const input = parseInput(def.input, rawInput);
+    const nowMs = Date.now();
     let reached = false;
     let audited = false;
     try {
@@ -3858,7 +3897,7 @@ export class Runtime {
       if (def.sensitive) {
         await this.auditSensitiveRead(def, input, options, () => {
           reached = true;
-        });
+        }, nowMs);
         audited = true;
         reached = false;
       }
@@ -3875,12 +3914,13 @@ export class Runtime {
           reached = true;
           await this.refuseIfAppOff(trx, options.orgId, entered, options.actor, def);
           this.authorizeQuery(def, options.actor, entered);
+          this.requireQueryStepUp(def, options.actor, nowMs);
           return (await def.handler(this.queryContext(trx.withPlugin(refuseTransactionControl(name)), options.orgId, options.actor, entered, def.sensitive === true), input, sink)) as O;
         });
     } catch (error) {
       const domain = toDomainError(error);
       if (!reached && isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
-      else if (audited && domain.code === 'FORBIDDEN') await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      else if (this.shouldNoteQueryRefusal(def, audited, domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
       if (domain.code === 'INTERNAL') logInternal(`stream ${name}`, error, options);
       throw domain;
     }
