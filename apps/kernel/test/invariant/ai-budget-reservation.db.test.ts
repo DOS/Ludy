@@ -13,6 +13,7 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, lockAiBudgetOrg, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
@@ -86,7 +87,10 @@ suite('AI budget reservation authorization and isolation invariants (#4897)', ()
     pools.push(appPool, workerPool);
 
     db = createDb(appPool);
-    const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] };
+    const registry = {
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
+    };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
   }, 120_000);
