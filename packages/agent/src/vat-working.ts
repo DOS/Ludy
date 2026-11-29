@@ -173,6 +173,21 @@ const FORM_CODE_RE = /(?<![\p{L}\p{N}])01\/GTGT(?![\p{L}\p{N}])/giu;
 const EXTRA_FIGURES = /%|[₫$€£]|(?<![\p{L}])(?:phần\s+trăm|percent|percentage|vnd|vnđ|usd)(?![\p{L}])/iu;
 const ROMAN_NUMERAL = /(?<![\p{L}])(?:II|III|IV|VI|VII|VIII|IX|XI|XII)(?![\p{L}])/u;
 
+// A Vietnamese number said in words, for THIS note only (NOTE_CHECKS.VI_NUMBER, which the month-close and ask-books notes keep, also refuses the plain words "một", "năm" and "tư"): this note is given no
+// count, so every exact number is refused, but "một" ("a", "an": "một hóa đơn"), "năm" ("year": "cả năm") and "tư" ("tư vấn") are ordinary words and pass unless a number is plainly meant, that is "năm" or
+// "tư" outside the year and "tư vấn" ("năm hóa đơn", "hai mươi tư", "quý tư"). A ten or a pair is a number ("chục", "đôi") but "đôi khi" ("sometimes") is not.
+const VI_NUMBER_WORDS = new RegExp(
+  [
+    '(?<![\\p{L}])(?:hai|ba|bốn|sáu|bảy|tám|chín|mười|mốt|lăm|chục|đôi(?!\\s+khi)|tỷ(?!\\s+lệ))(?![\\p{L}])',
+    'mươi|muời|trăm|nghìn|ngàn|triệu',
+    // "năm" and "tư" are numbers unless they are plainly the year ("cả năm", "năm nay") or part of "tư vấn", "tư nhân"; a quarter, a turn or a fraction said "một" or "tư" is a number too.
+    '(?<!(?:cả|mỗi|trong|đầu|cuối|của|hết|mọi|từng)\\s)(?<![\\p{L}])(?:năm|tư)(?![\\p{L}])(?!\\s+(?:nay|ngoái|trước|sau|tài\\s+chính|vấn|nhân|duy))',
+    '(?<![\\p{L}])(?:quý|kỳ|thứ|phần)\\s+(?:một|tư)(?![\\p{L}])',
+    '(?<![\\p{L}])(?:chỉ|đúng|duy\\s+nhất)\\s+(?:có\\s+)?một(?![\\p{L}])',
+  ].join('|'),
+  'iu',
+);
+
 // A verdict on whether something is deductible, valid or correct: only the person and the accountant decide it, and the screen already shows what it holds.
 const VERDICT_WORDS = [
   /(?<![\p{L}])(?:được\s+khấu\s+trừ|khấu\s+trừ\s+được|đủ\s+điều\s+kiện|hợp\s+lệ|hợp\s+pháp|hợp\s+quy|chính\s+xác|đúng\s+(?:luật|quy\s+định|pháp\s+luật|số)|sai\s+(?:sót|quy\s+định|số)|đạt\s+yêu\s+cầu)(?![\p{L}])/iu,
@@ -194,7 +209,7 @@ const FILED_CLAIM = /(?<!chưa\s)(?<!không\s)(?<!not\s)(?<!never\s)(?<![\p{L}])
 // A sentence about the return of the previous period (the carry-forward) may say it is marked as filed; only a claim about this period's own return needs the facts.
 const PREVIOUS_RETURN = /kỳ\s+trước|previous|\[22\]|\[43\]/iu;
 const CARRY_FROM_PREVIOUS = /\[22\][^.!?]{0,160}?(?:từ|lấy\s+từ|chuyển\s+từ|from|taken\s+from|carried\s+(?:over\s+)?from|comes\s+from)[^.!?]{0,80}?(?:\[43\]|kỳ\s+trước|previous)/iu;
-const CARRY_NONE = /(?:chưa\s+có|không\s+có|chưa\s+đánh\s+dấu|no\s+return|not\s+marked|none\s+(?:is\s+)?marked)[^.!?]{0,80}?(?:kỳ\s+trước|previous)|(?:kỳ\s+trước|previous\s+(?:period|return))[^.!?]{0,80}?(?:chưa\s+(?:được\s+)?đánh\s+dấu|chưa\s+có|không\s+có|is\s+not\s+marked|has\s+no\s+return)/iu;
+const CARRY_NONE = /(?:chưa|không)\s+có\s+(?:(?:tờ\s+khai|số\s+liệu|dữ\s+liệu|kết\s+quả|return)\s+)?(?:nào\s+)?(?:của\s+)?(?:kỳ\s+trước|previous)|(?:chưa\s+có|không\s+có)\s+(?:tờ\s+khai|return)[^.!?,;]{0,40}?(?:kỳ\s+trước|previous)|(?:chưa\s+đánh\s+dấu|no\s+return|not\s+marked|none\s+(?:is\s+)?marked)[^.!?,;]{0,60}?(?:kỳ\s+trước|previous)|(?:kỳ\s+trước|previous\s+(?:period|return))[^.!?]{0,80}?(?:chưa\s+(?:được\s+)?đánh\s+dấu|chưa\s+có|không\s+có|is\s+not\s+marked|has\s+no\s+return)/iu;
 const WARNING_WORDS: Record<VatWorkingWarning, RegExp> = {
   rate_unknown: /(?:chưa|không)\s+rõ\s+thuế\s+suất|thuế\s+suất\s+(?:chưa|không)\s+(?:rõ|xác\s+định|biết)|unknown\s+(?:VAT\s+)?rate|rate\s+(?:is\s+)?(?:not\s+known|unknown)|no\s+known\s+(?:VAT\s+)?rate/iu,
   rate_split: /chia\s+(?:theo|giữa|ra)\s+(?:các\s+)?(?:mức\s+)?thuế\s+suất|ước\s+tính|split\s+across\s+rates|estimate/iu,
@@ -206,8 +221,44 @@ const WARNING_WORDS: Record<VatWorkingWarning, RegExp> = {
   late_sale: /lập\s+muộn|xuất\s+muộn|hóa\s+đơn\s+(?:lập|xuất)\s+sau|invoiced\s+after|issued\s+late|invoiced\s+late|late\s+sale/iu,
 };
 
+// Which side of the working has invoices: a sentence that says there are none when there are, or speaks of them (without saying there are none) when there are not.
+const PURCHASE_WORDS = /hóa\s+đơn\s+mua(?:\s+vào)?|purchase\s+invoices?|purchases/iu;
+const NO_PURCHASE = /(?:không|chưa)\s+(?:có|phát\s+sinh)\s+(?:nguồn\s+)?(?:hóa\s+đơn\s+(?:mua|đầu\s+vào)|chứng\s+từ\s+mua|khoản\s+mua|đầu\s+vào)|(?:phần|mục)\s+mua\s+vào\s+(?:còn\s+)?trống|no\s+(?:source\s+of\s+)?purchase|no\s+invoices\s+for\s+purchases|purchase\s+(?:lines|invoices)\s+(?:are|is)\s+empty|without\s+(?:any\s+)?purchase/iu;
+const SALES_WORDS = /hóa\s+đơn\s+bán(?:\s+ra)?|sales\s+invoices?|sales/iu;
+const NO_SALES = /(?:không|chưa)\s+(?:có|phát\s+sinh)\s+(?:nguồn\s+)?(?:hóa\s+đơn\s+(?:bán|đầu\s+ra)|chứng\s+từ\s+bán|khoản\s+bán|đầu\s+ra|doanh\s+thu)|(?:phần|mục)\s+bán\s+ra\s+(?:còn\s+)?trống|no\s+(?:source\s+of\s+)?sales|no\s+invoices\s+for\s+sales|sales\s+(?:lines|invoices)\s+(?:are|is)\s+empty|without\s+(?:any\s+)?sales/iu;
+// A rate said by its place in the form, never by a percent: only a rate present on the sales may be named.
+const RATE_WORDS: ReadonlyArray<{ words: RegExp; rates: readonly VatWorkingRate[] }> = [
+  { words: /thuế\s+suất\s+(?:thấp|ưu\s+đãi)|mức\s+thuế\s+thấp|low(?:er)?\s+(?:VAT\s+)?rate/iu, rates: ['5'] },
+  { words: /thuế\s+suất\s+(?:phổ\s+thông|tiêu\s+chuẩn|thông\s+thường|chuẩn|cao)|(?:standard|normal|regular)\s+(?:VAT\s+)?rate/iu, rates: ['10', '8'] },
+  { words: /thuế\s+suất\s+không(?!\s+(?:rõ|xác|biết|được|khớp|đúng|có|phải|thể|đổi|ghi|thấy|hợp|trùng|phù))|zero\s+rate|rate\s+that\s+charges\s+no\s+VAT/iu, rates: ['0'] },
+  { words: /giảm\s+tạm\s+thời|(?:temporary|reduced)\s+(?:reduced\s+)?rate/iu, rates: ['8', '10'] },
+  { words: /không\s+chịu\s+thuế|not\s+subject\s+to\s+VAT/iu, rates: ['KCT'] },
+  { words: /không\s+phải\s+kê\s+khai|no\s+VAT\s+(?:is\s+)?declared/iu, rates: ['KKKNT'] },
+  { words: /hiện\s+riêng|(?:shown|shows)\s+apart|no\s+line\s+of\s+the\s+form/iu, rates: ['other'] },
+];
+// The person's choice for [25] and whether they typed another amount in [22]: said only as the facts hold them.
+const DEDUCT_ALL = /toàn\s+bộ\s+\[24\]|all\s+of\s+\[24\]/iu;
+const DEDUCT_EMPTY = /\[25\][^.!?]{0,80}?(?:để\s+trống|bỏ\s+trống|chưa\s+điền|left\s+empty|unfilled|empty|blank)|(?:để\s+trống|left\s+empty)[^.!?]{0,40}?\[25\]|nothing\s+in\s+\[25\]/iu;
+const DEDUCT_LESS = /\[24\]\s+(?:trừ\s+đi|đã\s+trừ|sau\s+khi\s+trừ)|less\s+the\s+VAT|set\s+aside|\[2[45]\][^.!?]{0,80}?tách\s+riêng|tách\s+riêng[^.!?]{0,60}?\[2[45]\]/iu;
+const CARRY_EDITED = /\[22\][^.!?]{0,100}?(?:typed\s+another|another\s+amount|edited|changed|overr(?:ode|idden)|differs|nhập\s+số\s+khác|số\s+khác|đã\s+sửa|đã\s+chỉnh)|(?:typed|nhập|gõ)\s+(?:another|số\s+khác)[^.!?]{0,60}?\[22\]/iu;
+
+function worksheetClaimProblem(read: string, facts: VatWorkingFacts): boolean {
+  const sentences = read.split(/(?<=[.!?…])\s+/u);
+  // Said to be empty while it has invoices: refused. Described while it has none: refused too, unless the facts speak of that side some other way (a supplementary block or a late sale for the sales, a payment check or a late purchase for the purchases).
+  const purchasesSpokenOf = facts.unchecked || facts.setAside || facts.warnings.includes('declared_late') || facts.warnings.includes('check_payment');
+  const salesSpokenOf = facts.supplementary || facts.lateSalesHere || facts.warnings.includes('late_sale');
+  if (facts.hasInput ? NO_PURCHASE.test(read) : !purchasesSpokenOf && sentences.some((sentence) => PURCHASE_WORDS.test(sentence) && !NO_PURCHASE.test(sentence))) return true;
+  if (facts.hasOutput ? NO_SALES.test(read) : !salesSpokenOf && sentences.some((sentence) => SALES_WORDS.test(sentence) && !NO_SALES.test(sentence))) return true;
+  if (RATE_WORDS.some(({ words, rates }) => words.test(read) && !rates.some((rate) => facts.rates.includes(rate)) && !(rates.includes('8') && facts.warnings.includes('reduced_rate_outside_period')))) return true;
+  if (facts.deduct !== 'all' && DEDUCT_ALL.test(read)) return true;
+  if (facts.deduct !== 'none' && DEDUCT_EMPTY.test(read)) return true;
+  if (facts.deduct !== 'suggested' && !facts.setAside && DEDUCT_LESS.test(read)) return true;
+  return !facts.carryEdited && CARRY_EDITED.test(read);
+}
+
 /** Whether a read text speaks of what the facts do not hold. */
 function groundingProblem(read: string, facts: VatWorkingFacts): boolean {
+  if (worksheetClaimProblem(read, facts)) return true;
   if (!facts.supplementary && !facts.lateSalesHere && SUPPLEMENTARY_WORDS.test(read)) return true;
   if (facts.filed === 'none' && read.split(/(?<=[.!?…])\s+/u).some((sentence) => !PREVIOUS_RETURN.test(sentence) && FILED_CLAIM.test(sentence))) return true;
   if (facts.carry === 'missing' && CARRY_FROM_PREVIOUS.test(read)) return true;
@@ -238,7 +289,7 @@ export function checkVatWorkingNote(facts: VatWorkingFacts, output: { note?: str
   if (NOTE_CHECKS.FORMATTED.test(masked) || /[\u2013\u2014]/u.test(read) || NOTE_CHECKS.FOREIGN_SCRIPT.test(read) || NOTE_CHECKS.HIDDEN.test(read)) return { kind: 'none', code: 'FORMAT' };
   const problem = statedFiguresProblem(masked, []);
   if (problem) return { kind: 'none', code: problem };
-  if (/\d/u.test(masked) || EXTRA_FIGURES.test(masked) || ROMAN_NUMERAL.test(masked) || NOTE_CHECKS.VI_NUMBER.test(masked) || NOTE_CHECKS.EN_NUMBER.some((word) => word.test(masked))) return { kind: 'none', code: 'FIGURES' };
+  if (/\d/u.test(masked) || EXTRA_FIGURES.test(masked) || ROMAN_NUMERAL.test(masked) || VI_NUMBER_WORDS.test(masked) || NOTE_CHECKS.EN_NUMBER.some((word) => word.test(masked))) return { kind: 'none', code: 'FIGURES' };
   if (NOTE_CHECKS.DATE_WORDS.some((word) => word.test(masked))) return { kind: 'none', code: 'DATE' };
 
   const tainted = taxNoteTextProblem(read);
