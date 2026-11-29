@@ -1322,8 +1322,6 @@ export const vi = {
     detail: {
       regionLabel: 'Chi tiết thông báo',
       selectPrompt: 'Chọn một thông báo ở danh sách bên trái để xem chi tiết.',
-      receivedAt: 'Thời gian',
-      appLabel: 'Ứng dụng',
       groupSummary: '{count, plural, other {#{plus}}} mục liên tiếp chưa đọc trong nhóm này',
       summaryAttribution: 'Bản nháp biên bản do đồng nghiệp AI chuẩn bị để bạn kiểm tra',
       aiTaskAttribution: 'Tiêu đề công việc do đồng nghiệp AI viết (đã đánh dấu ký tự ẩn nếu có)',

@@ -1323,8 +1323,6 @@ export const en = {
     detail: {
       regionLabel: 'Notification details',
       selectPrompt: 'Select a notification from the feed to view details.',
-      receivedAt: 'Received',
-      appLabel: 'App',
       groupSummary: '{count, plural, one {#{plus} consecutive unread item} other {#{plus} consecutive unread items}} in this group',
       summaryAttribution: 'Minutes draft prepared by your AI coworker for review',
       aiTaskAttribution: 'Task title written by an AI coworker (invisible characters marked if present)',
