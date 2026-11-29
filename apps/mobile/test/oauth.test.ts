@@ -268,10 +268,14 @@ describe('jwtClaims', () => {
     const bOtherSub = jwtAccountBinding(jwt({ sub: 'user-2', iss: 'https://id.example.test', email: 'a@example.com' }));
     const bOtherEmail = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://id.example.test', email: 'b@example.com' }));
     const bOtherIss = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://other.example', email: 'a@example.com' }));
+    const bMissingIss = jwtAccountBinding(jwt({ sub: 'user-1', email: 'a@example.com' }));
+    const bMissingEmail = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://id.example.test' }));
     expect(isSameAccountBinding(b1, bSame)).toBe(true);
     expect(isSameAccountBinding(b1, bOtherSub)).toBe(false);
     expect(isSameAccountBinding(b1, bOtherEmail)).toBe(false);
     expect(isSameAccountBinding(b1, bOtherIss)).toBe(false);
+    expect(isSameAccountBinding(b1, bMissingIss)).toBe(false);
+    expect(isSameAccountBinding(b1, bMissingEmail)).toBe(false);
     expect(isSameAccountBinding(null, b1)).toBe(false);
     expect(jwtAccountBinding(jwt({ client_id: CLIENT_ID }))).toBeNull();
   });

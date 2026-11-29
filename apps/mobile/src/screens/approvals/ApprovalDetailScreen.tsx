@@ -149,13 +149,13 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const journalQuery = useQuery({
     queryKey: ['approvals', 'journal', serverUrl, orgSlug, reversalEntryId],
     queryFn: () => client.journal.get({ id: reversalEntryId as string }),
-    enabled: Boolean(reversalEntryId),
+    enabled: !isOffline && Boolean(reversalEntryId),
   });
 
   const accountsQuery = useQuery({
     queryKey: ['approvals', 'accounts', serverUrl, orgSlug],
     queryFn: () => client.accounts.list(),
-    enabled: editingAccounts && summary.source === 'inbox',
+    enabled: !isOffline && editingAccounts && summary.source === 'inbox',
   });
 
   const socialRefused = Boolean(

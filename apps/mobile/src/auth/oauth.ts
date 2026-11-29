@@ -156,8 +156,8 @@ export function jwtAccountBinding(token: string): AccountBinding | null {
 export function isSameAccountBinding(expected: AccountBinding | null, actual: AccountBinding | null): boolean {
   if (!expected || !actual) return false;
   if (!constantTimeEqual(expected.sub, actual.sub)) return false;
-  if (expected.iss !== null && actual.iss !== null && !constantTimeEqual(expected.iss, actual.iss)) return false;
-  if (expected.email !== null && actual.email !== null && !constantTimeEqual(expected.email, actual.email)) return false;
+  if (expected.iss !== null && (actual.iss === null || !constantTimeEqual(expected.iss, actual.iss))) return false;
+  if (expected.email !== null && (actual.email === null || !constantTimeEqual(expected.email, actual.email))) return false;
   return true;
 }
 

@@ -364,6 +364,53 @@ describe('in-session OAuth MFA step-up', () => {
     expect(await pending).toEqual({ ok: false, reason: 'inactive' });
     expect(ctx.manager.state().status).toBe('locked');
   });
+
+  it('bumps epoch and clears in-flight refresh when stepUpMfa succeeds so a stale refresh cannot clobber or sign out', async () => {
+    let resolveStaleRefresh: (res: Response) => void = () => undefined;
+    let resolveBrowser: (v: { type: 'success'; url: string } | { type: 'cancel' }) => void = () => undefined;
+    let tokenCalls = 0;
+    const stepUpToken = jwt({ sub: 'u1', client_id: CLIENT_ID, exp: exp(3600) + 7200, aal: 'aal2' });
+    const ctx = build({
+      script: {
+        [CONFIG_URL]: [config()],
+        [ENDPOINTS.tokenUrl]: [
+          () => later('refresh-1')(),
+          () =>
+            new Promise((resolve) => {
+              tokenCalls += 1;
+              resolveStaleRefresh = resolve;
+            }),
+          () => tokenResponse({ access: stepUpToken, refresh: 'refresh-mfa' }),
+        ],
+      },
+      browserResult: (url) => {
+        if (new URL(url).searchParams.get('prompt') === 'login') {
+          return new Promise((resolve) => (resolveBrowser = resolve));
+        }
+        return Promise.resolve({ type: 'success', url: callbackFor(url) });
+      },
+    });
+    await ctx.manager.start();
+    expect(await ctx.manager.signIn(SERVER)).toEqual({ ok: true });
+
+    // Advance clock near expiry so accessToken() starts an in-flight refreshNow().
+    clock += 3600 * 1000 - REFRESH_MARGIN_MS + 1000;
+    const staleRefreshCall = ctx.manager.accessToken();
+    await vi.waitFor(() => expect(tokenCalls).toBe(1));
+
+    // Complete stepUpMfa() before the stale refresh returns.
+    const stepUpCall = ctx.manager.stepUpMfa();
+    await vi.waitFor(() => expect(ctx.browser.opened).toHaveLength(2));
+    resolveBrowser({ type: 'success', url: callbackFor(ctx.browser.opened[1] ?? '') });
+    expect(await stepUpCall).toEqual({ ok: true });
+
+    // Now the stale refresh returns invalid_grant: epoch bump must keep the fresh MFA session intact.
+    resolveStaleRefresh(jsonResponse(400, { error: 'invalid_grant' }));
+    expect(await staleRefreshCall).toBeNull();
+    expect(ctx.manager.state()).toEqual({ status: 'active', serverUrl: SERVER, orgSlug: null });
+    expect(await ctx.manager.accessToken()).toBe(stepUpToken);
+    expect(stored(ctx.store)?.refreshToken).toBe('refresh-mfa');
+  });
 });
 
 describe('narrow offline read-only unlock and online reconnect', () => {

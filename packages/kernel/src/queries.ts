@@ -518,7 +518,8 @@ export const inboxGet = defineQuery({
         : [];
     const engage = (ctx.role === 'owner' || ctx.role === 'admin') && isEngageProposalKind(row.kind) ? engageViewOf(row.kind, row.command, row.payload, await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload)) : null;
     const journalVoucher = parseJournalVoucher(row.kind, row.command, row.payload);
-    const parsedSupplierPayment = parseSupplierPayment(row.kind, row.payload);
+    // Supplier bank account metadata is strictly owner/admin only (matching engage), never exposed to member or viewer roles.
+    const parsedSupplierPayment = ctx.role === 'owner' || ctx.role === 'admin' ? parseSupplierPayment(row.kind, row.payload) : null;
     const supplierParty = parsedSupplierPayment
       ? await ctx.trx
           .selectFrom('ludy_kernel.party')

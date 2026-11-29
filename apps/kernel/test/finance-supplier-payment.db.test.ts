@@ -500,6 +500,10 @@ suite('payments to a supplier (#3113 S2)', () => {
     expect(serialized).not.toContain('0123 4567 8901');
     expect(serialized).not.toContain(HOLDER);
 
+    // Non-manager org members cannot read supplierPayment bank preview metadata via kernel.inbox.get.
+    const memberDetail = await query<{ supplierPayment: unknown }>(o1, 'kernel.inbox.get', { id: proposalId }, o1.member);
+    expect(memberDetail.supplierPayment).toBeNull();
+
     // Another org cannot read o1's proposal via kernel.inbox.get.
     expect(await refusal(query(o2, 'kernel.inbox.get', { id: proposalId }, o2.owner))).toBe('NOT_FOUND');
 

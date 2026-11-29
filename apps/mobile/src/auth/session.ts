@@ -354,6 +354,8 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
         if (epoch !== startedIn || afterSave.status !== 'active' || afterSave.readOnly) {
           return { ok: false, reason: 'inactive' };
         }
+        epoch += 1;
+        refreshing = null;
         held = nextSession;
         access = done.tokens;
         lastBinding = nextBinding;
