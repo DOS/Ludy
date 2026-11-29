@@ -144,11 +144,112 @@ export const MARKETPLACE_PROFILES: readonly MarketplaceProfile[] = [
 
 const cellText = (cell: StatementCell | undefined): string => (cell?.value ?? '').trim();
 
+// A header whose text names the buyer or the recipient. Denied during header matching (defence in depth on top of the allow-list) and blanked by the column-mapping sheet so buyer columns can
+// never be claimed or exposed. Matched on the header key (no marks, lower case), so "Tên người mua" and "Buyer Name" both fall here.
+const BUYER_WORDS = [
+  // Vietnamese: the buyer, the recipient, contact, address and its parts, tax code, free text a buyer writes.
+  'nguoi mua',
+  'nguoi nhan',
+  'nguoi dat',
+  'khach hang',
+  'khach',
+  'kh',
+  'ho ten',
+  'ho va ten',
+  'ten dang nhap',
+  'so dien thoai',
+  'dien thoai',
+  'so dt',
+  'sdt',
+  'lien he',
+  'dia chi',
+  'tinh thanh',
+  'thanh pho',
+  'quan huyen',
+  'huyen',
+  'phuong xa',
+  'phuong',
+  'quoc gia',
+  'ma so thue',
+  'ghi chu',
+  'loi nhan',
+  'nhan xet',
+  // English and the export field names.
+  'buyer',
+  'customer',
+  'recipient',
+  'receiver',
+  'consignee',
+  'username',
+  'user name',
+  'nickname',
+  'phone',
+  'tel',
+  'mobile',
+  'e mail',
+  'email',
+  'contact',
+  'ship to',
+  'address',
+  'ward',
+  'district',
+  'regency',
+  'province',
+  'city',
+  'country',
+  'village',
+  'postal',
+  'postcode',
+  'post code',
+  'zip',
+  'zipcode',
+  'tax code',
+  'taxcode',
+  'national',
+  'cccd',
+  'cmnd',
+  'shipping name',
+  'delivery name',
+  'billing',
+  'message',
+  'note',
+  'remark',
+  'comment',
+];
+
+// Vietnamese words of five or six letters that are substrings of unrelated shipping or payment terms ("vanchuyen", "khuyenmai", "phuongthuc") stay word-boundary-only.
+const WORD_BOUNDARY_ONLY = new Set(['huyen', 'phuong']);
+// A header is buyer-looking when one of the words is a word of the header (so "ward" is not found inside "reward" and "kh" not inside another word), or, for a safe word of five letters or more,
+// when it is found in the header with its spaces and marks removed ("BUYERNAME", "shippingcity", "nguoimua").
+const JOINED = BUYER_WORDS.filter((word) => !WORD_BOUNDARY_ONLY.has(word)).map((word) => word.replace(/ /g, '')).filter((word) => word.length >= 5);
+// Strips combining marks and maps Đ/đ to D/d while preserving letter case so Vietnamese camelCase headers ("SĐTNhanHang", "tênNgườiNhận") split cleanly before lowercasing.
+const asciiCase = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd');
+
+export function isBuyerHeader(text: string): boolean {
+  // headerKey does not split camelCase ("buyerName", "SDTNhanHang" would stay one word), so boundaries are split first.
+  const split = asciiCase(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  const key = headerKey(split);
+  const padded = ` ${key} `;
+  if (BUYER_WORDS.some((word) => padded.includes(` ${word} `) || padded.includes(` ${word}s `))) return true;
+  const joined = headerKey(text).replace(/ /g, '');
+  return JOINED.some((word) => joined.includes(word));
+}
+
 // The 0-based column of each field of a profile (null when the file has none). A column is claimed once, fields in the order of ORDER_FIELDS minus the ones that share words, with the
-// most specific words first inside a field.
-function claim(profile: MarketplaceProfile, headers: Map<number, string>): Record<OrderField, number | null> {
+// most specific words first inside a field. Buyer headers are pre-marked taken so no synonym (even a substring match) can claim them.
+function claim(profile: MarketplaceProfile, headers: Map<number, string>, rawHeaders?: ReadonlyMap<number, string>): Record<OrderField, number | null> {
   const columns = Object.fromEntries(ORDER_FIELDS.map((f) => [f, null])) as Record<OrderField, number | null>;
   const taken = new Set<number>();
+  for (const [col, key] of headers) {
+    if (isBuyerHeader(rawHeaders?.get(col) ?? key)) taken.add(col);
+  }
   // The specific fields before the ones whose words are short ("sku", "status", "quantity") so a longer header is not taken by a shorter word.
   const order: OrderField[] = ['orderNo', 'lineKey', 'returnStatus', 'orderedAt', 'shippedAt', 'deliveredAt', 'status', 'itemName', 'variation', 'sku', 'quantity', 'unitPrice', 'amount'];
   for (const field of order) {
@@ -189,17 +290,19 @@ export function findOrderColumns(rows: StatementGrid): OrderMapping | null {
     const headers = new Map<number, string>();
     const labels = new Map<number, string>();
     for (const [col, cell] of rows.get(n) ?? []) {
-      const key = headerKey(cellText(cell));
+      const text = cellText(cell);
+      const key = headerKey(text);
       if (key) {
         headers.set(col, key);
-        labels.set(col, cellText(cell));
+        labels.set(col, text);
       }
     }
     if (headers.size < 3) continue;
+    const nonBuyerKeys = [...headers].flatMap(([col, key]) => (isBuyerHeader(labels.get(col) ?? key) ? [] : [key]));
     const fits: Array<{ profile: MarketplaceProfile; columns: Record<OrderField, number | null>; score: number }> = [];
     for (const profile of MARKETPLACE_PROFILES) {
-      if (!profile.markers.some((marker) => [...headers.values()].some((key) => key === marker || key.includes(marker)))) continue;
-      const columns = claim(profile, headers);
+      if (!profile.markers.some((marker) => nonBuyerKeys.some((key) => key === marker || key.includes(marker)))) continue;
+      const columns = claim(profile, headers, labels);
       const hasLine = profile.rowPerUnit ? columns.lineKey !== null : columns.quantity !== null;
       if (columns.orderNo === null || !hasLine) continue;
       fits.push({ profile, columns, score: ORDER_FIELDS.filter((f) => columns[f] !== null).length });

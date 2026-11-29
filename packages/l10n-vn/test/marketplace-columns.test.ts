@@ -41,10 +41,10 @@ describe('what a model may see', () => {
   });
 
   it('knows a buyer header in Vietnamese, English and camelCase, and not a word that only contains one', () => {
-    for (const h of ['Người Mua', 'Tên người nhận', 'Số điện thoại', 'Địa chỉ nhận hàng', 'Buyer Name', 'buyerName', 'Recipient Phone', 'Email', 'Khách đặt', 'Ward', 'Postal Code', 'Tên KH', 'Người đặt', 'Họ và tên', 'Số ĐT', 'Liên hệ', 'Tỉnh/Thành phố', 'Phường/Xã', 'Mã số thuế', 'Ghi chú', 'Lời nhắn', 'E-mail', 'Tel', 'Ship to', 'Nickname', 'shippingCity', 'taxCode', 'BUYERNAME', 'Zipcode', 'Message to seller']) {
+    for (const h of ['Người Mua', 'Tên người nhận', 'Số điện thoại', 'Địa chỉ nhận hàng', 'Buyer Name', 'buyerName', 'Recipient Phone', 'Email', 'Khách đặt', 'Ward', 'Postal Code', 'Tên KH', 'Người đặt', 'Họ và tên', 'Số ĐT', 'Liên hệ', 'Tỉnh/Thành phố', 'Quận/Huyện', 'Phường/Xã', 'Mã số thuế', 'Ghi chú', 'Lời nhắn', 'E-mail', 'Tel', 'Ship to', 'Nickname', 'shippingCity', 'taxCode', 'BUYERNAME', 'Zipcode', 'Message to seller', 'SDTNhanHang', 'SĐTNhanHang']) {
       expect(isBuyerHeader(h), h).toBe(true);
     }
-    for (const h of ['Mã đơn hàng', 'Reward points', 'Order Status', 'Tổng tiền', 'Seller SKU', 'Wardrobe', 'Tình trạng', 'Trạng thái đơn']) {
+    for (const h of ['Mã đơn hàng', 'Reward points', 'Order Status', 'Tổng tiền', 'Seller SKU', 'Wardrobe', 'Tình trạng', 'Trạng thái đơn', 'Thời gian giao hàng cho đơn vị vận chuyển', 'Thời gian giao cho vận chuyển', 'Đơn vị vận chuyển', 'Khuyến mãi của shop']) {
       expect(isBuyerHeader(h), h).toBe(false);
     }
   });

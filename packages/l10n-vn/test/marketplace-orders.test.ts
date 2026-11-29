@@ -48,6 +48,67 @@ describe('telling a platform by its headers', () => {
     expect(findOrderColumns(grid([['Order ID', 'Order Status', 'SKU', 'Quantity']]))).toBeNull();
   });
 
+  it('denies buyer columns in claim even when their header contains a profile word as a substring (#2635 L3)', () => {
+    // Buyer-prefixed headers placed ahead of real columns must never be claimed, so the real column wins (or null when absent).
+    const withReal = grid([
+      [
+        'Mã đơn hàng',
+        'Buyer SKU',
+        'Customer Order Status',
+        'Recipient Quantity',
+        'Tên người nhận',
+        'SĐT nhận hàng',
+        'Địa chỉ giao hàng',
+        'Email khách hàng',
+        'Ghi chú đơn hàng',
+        'SKU phân loại hàng',
+        'Trạng Thái Đơn Hàng',
+        'Số lượng',
+        'Tên sản phẩm',
+        'Thời gian giao hàng cho đơn vị vận chuyển',
+      ],
+      ['2611A1', BUYER[0] ?? '', BUYER[0] ?? '', BUYER[0] ?? '', BUYER[0] ?? '', BUYER[1] ?? '', BUYER[3] ?? '', BUYER[2] ?? '', BUYER[0] ?? '', 'SKU-1', 'Hoàn thành', '2', 'Áo thun', '2026-11-01'],
+    ]);
+    const mapped = findOrderColumns(withReal);
+    expect(mapped?.profile.platform).toBe('shopee');
+    expect(mapped?.columns.sku).toBe(9);
+    expect(mapped?.columns.status).toBe(10);
+    expect(mapped?.columns.quantity).toBe(11);
+    expect(mapped?.columns.itemName).toBe(12);
+    expect(mapped?.columns.shippedAt).toBe(13);
+
+    // When no genuine SKU/variation column exists, buyer headers containing "sku" or "variation" stay unclaimed (null).
+    const withoutRealSku = grid([
+      ['Mã đơn hàng', 'Trạng Thái Đơn Hàng', 'Số lượng', 'Buyer SKU', 'Buyer Variation', 'Customer Name', 'customerEmail', 'SĐTNhanHang', 'Shipping Name', 'Buyer Note', 'Buyer Message', 'Mã khách hàng'],
+      ['2611A2', 'Hoàn thành', '1', 'secret-buyer-sku', 'secret-var', BUYER[0] ?? '', BUYER[2] ?? '', BUYER[1] ?? '', BUYER[0] ?? '', 'giao gap', 'goi truoc', 'KH001'],
+    ]);
+    const stripped = findOrderColumns(withoutRealSku);
+    expect(stripped?.profile.platform).toBe('shopee');
+    expect(stripped?.columns.sku).toBeNull();
+    expect(stripped?.columns.variation).toBeNull();
+    expect(stripped?.columns.itemName).toBeNull();
+    const read = stripped && orderLines(withoutRealSku, stripped, 100);
+    expect(read?.lines).toHaveLength(1);
+    expect(read?.lines[0]?.sku).toBeNull();
+    expect(JSON.stringify(read)).not.toContain('secret-buyer-sku');
+    expect(JSON.stringify(read)).not.toContain('secret-var');
+    expect(JSON.stringify(read)).not.toContain('giao gap');
+    expect(JSON.stringify(read)).not.toContain('goi truoc');
+    expect(JSON.stringify(read)).not.toContain('KH001');
+    for (const buyer of BUYER) expect(JSON.stringify(read)).not.toContain(buyer);
+
+    // Seller-side and shipping headers containing substrings like "van chuyen" ("huyen") or "nguoi ban" remain claimed on TikTok Shop too.
+    const tiktok = grid([
+      ['Order ID', 'Order Status', 'Order Substatus', 'Buyer SKU', 'Seller SKU', 'Product Name', 'Quantity', 'Buyer Variation', 'Thời gian giao cho vận chuyển'],
+      ['TT-1', 'Completed', 'Completed', 'BUYER-VAL', 'SELLER-1', 'Mũ', '1', 'RED-BUYER', '2026-11-02'],
+    ]);
+    const tiktokMap = findOrderColumns(tiktok);
+    expect(tiktokMap?.profile.platform).toBe('tiktok_shop');
+    expect(tiktokMap?.columns.sku).toBe(4);
+    expect(tiktokMap?.columns.variation).toBeNull();
+    expect(tiktokMap?.columns.shippedAt).toBe(8);
+  });
+
   it('keeps every profile unconfirmed and versioned until a real file confirms it (#2521)', () => {
     expect(MARKETPLACE_PROFILES.map((p) => p.confirmed)).toEqual([false, false, false]);
     expect(MARKETPLACE_PROFILES.every((p) => /-\d{4}-\d{2}-[a-z]$/.test(p.version))).toBe(true);
