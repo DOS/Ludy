@@ -306,7 +306,7 @@ async function resealDkimKeys(deps: ResealDeps, db: Db, current: string, outcome
 }
 
 // The sealed key and the domain name the broker binds it to come from the worker-only definer, and the new envelope is stored by another that checks the
-// stored one is still the one read. No command: see the migration 20270406120000 for why.
+// stored one is still the one read. No command: see the migration 20270406150000 for why.
 async function resealDkimKey(deps: ResealDeps, row: { org_id: string; sender_domain_id: string }): Promise<boolean> {
   const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${row.org_id}::uuid, ${row.sender_domain_id}::uuid)`.execute(deps.workerDb);
   const sealed = rows[0];
