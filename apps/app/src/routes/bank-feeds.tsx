@@ -24,6 +24,8 @@ import type { Role } from '../lib/members.ts';
 
 const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.accounts.key() });
 const refreshConnections = () => queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.connections.key() });
+const refreshListed = () => queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.listed.key() });
+const refreshHook = () => queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.hook.key() });
 
 type ConnectionStatus = 'active' | 'expired' | 'revoked' | 'error';
 interface Connection {
@@ -515,6 +517,37 @@ function ConnectionItem({
   entities: readonly LegalEntity[];
 }) {
   const t = useTranslations('bankFeeds');
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
+  const disconnectConfirmId = useId();
+  const disconnectTriggerRef = useRef<HTMLButtonElement>(null);
+  const confirmDisconnectRef = useRef<HTMLButtonElement>(null);
+  const returnDisconnectFocus = useRef(false);
+  const disconnect = useMutation(
+    orpc.bankFeeds.disconnect.mutationOptions({
+      onSuccess: async () => {
+        returnDisconnectFocus.current = false;
+        setConfirmingDisconnect(false);
+        await Promise.all([refreshConnections(), refreshAccounts(), refreshListed(), refreshHook()]);
+      },
+    }),
+  );
+  useEffect(() => {
+    if (confirmingDisconnect) {
+      confirmDisconnectRef.current?.focus();
+    } else if (returnDisconnectFocus.current) {
+      returnDisconnectFocus.current = false;
+      disconnectTriggerRef.current?.focus();
+    }
+  }, [confirmingDisconnect]);
+  const askDisconnect = () => {
+    disconnect.reset();
+    setConfirmingDisconnect(true);
+  };
+  const cancelDisconnect = () => {
+    returnDisconnectFocus.current = true;
+    disconnect.reset();
+    setConfirmingDisconnect(false);
+  };
   // The accounts the worker listed: none right after connecting, until the first sync, so ask again while it is empty.
   const listed = useQuery({
     ...orpc.bankFeeds.listed.queryOptions({ input: { connectionId: connection.id } }),
@@ -527,8 +560,57 @@ function ConnectionItem({
     <li className="py-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="truncate font-medium text-foreground">{connection.displayName}</span>
-        <Badge variant={connection.status === 'active' ? 'brand' : 'secondary'}>{t(`status.${connection.status}`)}</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={connection.status === 'active' ? 'brand' : 'secondary'}>{t(`status.${connection.status}`)}</Badge>
+          {connection.status !== 'revoked' && !confirmingDisconnect && (
+            <Button
+              ref={disconnectTriggerRef}
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11"
+              aria-label={t('disconnectOf', { name: connection.displayName })}
+              onClick={askDisconnect}
+            >
+              {t('disconnect')}
+            </Button>
+          )}
+        </div>
       </div>
+      {connection.status !== 'revoked' && confirmingDisconnect && (
+        <div
+          className="mt-2 space-y-2 rounded-md border p-3"
+          role="alertdialog"
+          aria-label={t('disconnectOf', { name: connection.displayName })}
+          aria-describedby={disconnectConfirmId}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !disconnect.isPending) cancelDisconnect();
+          }}
+        >
+          <div id={disconnectConfirmId} className="space-y-1 text-xs text-muted-foreground">
+            <p>{t('disconnectConfirm', { name: connection.displayName })}</p>
+            {connection.provider === 'bank_tingee' && <p>{t('disconnectConfirmHook')}</p>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              ref={confirmDisconnectRef}
+              loading={disconnect.isPending}
+              disabled={disconnect.isPending}
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="min-h-11"
+              onClick={() => disconnect.mutate({ connectionId: connection.id, idempotencyKey: crypto.randomUUID() })}
+            >
+              {t('disconnectYes')}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" className="min-h-11" disabled={disconnect.isPending} onClick={cancelDisconnect}>
+              {t('disconnectCancel')}
+            </Button>
+          </div>
+          {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
+        </div>
+      )}
       {connection.status === 'expired' && (
         <p className="mt-1 text-xs text-warning" role="status">
           {t('expiredHint')}
