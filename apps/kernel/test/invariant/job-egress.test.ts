@@ -661,4 +661,57 @@ describe('job egress (#1653)', () => {
       'apps/kernel/src/stream.ts: gate.run is no longer in the sources (NOT_RUNS)',
     ]);
   }, 30_000);
+
+  it('catches computed string-literal runs, computed destructuring, taken-as-a-value reads, and non-literal computed context accesses (#2181)', () => {
+    const planted = new Sources({
+      'modules/planted/src/computed.ts': [
+        "import type { CommandContext, Runtime } from '@ludy/kernel-runtime';",
+        "export const emitter = defineCommand({ name: 'planted.emit', risk: 'R2', sideEffect: 'external', handler: async (ctx) => ctx['emit']('planted.fed', {}) });",
+        "export const computedRun = defineCommand({ sideEffect: 'none', name: 'planted.computed_run', risk: 'R1', handler: async (ctx) => ctx['run']('planted.emit', {}) });",
+        "export const computedTry = defineCommand({ sideEffect: 'none', name: 'planted.computed_try', risk: 'R1', handler: async (ctx) => ctx[`tryRun`]('planted.computed_run', {}, { recover: () => true }) });",
+        "export const computedTemplate = defineCommand({ sideEffect: 'none', name: 'planted.computed_tpl', risk: 'R1', handler: async (ctx) => ctx[`run`]('planted.emit', {}) });",
+        "export const unknownReceiver = defineCommand({ sideEffect: 'none', name: 'planted.unknown_recv', risk: 'R1', handler: async () => getRunner()['run']('planted.emit', {}) });",
+        "export const takenValue = defineCommand({ sideEffect: 'none', name: 'planted.taken', risk: 'R1', handler: async (ctx) => { const go = ctx['run']; return go('planted.emit', {}); } });",
+        "export const destructuredLiteral = defineCommand({ sideEffect: 'none', name: 'planted.destr_lit', risk: 'R1', handler: async (ctx) => { const { ['run']: r, [`tryRun`]: tr } = ctx; return [r, tr]; } });",
+        "export const dynamicAccess = defineCommand({ sideEffect: 'none', name: 'planted.dyn_ctx', risk: 'R1', handler: async (ctx) => { const m = 'run'; const alias = ctx; return [ctx[m]('planted.emit', {}), alias[m]('planted.emit', {})]; } });",
+        "export const dynamicDestr = defineCommand({ sideEffect: 'none', name: 'planted.dyn_destr', risk: 'R1', handler: async (ctx) => { const m = 'run'; const { [m]: go } = ctx; return go('planted.emit', {}); } });",
+        "export const paramDestr = defineCommand({ sideEffect: 'none', name: 'planted.param_destr', risk: 'R1', handler: async ({ [keyName]: go }) => go('planted.emit', {}) });",
+        "function typedHelper(c: CommandContext, m: string) { return c[m]('planted.emit', {}); }",
+        "export const viaTypedHelper = defineCommand({ sideEffect: 'none', name: 'planted.typed_helper', risk: 'R1', handler: async (ctx) => typedHelper(ctx, 'run') });",
+        "function untypedHelper(c, m) { return c[m]('planted.emit', {}); }",
+        "export const viaUntypedHelper = defineCommand({ sideEffect: 'none', name: 'planted.untyped_helper', risk: 'R1', handler: async (ctx) => untypedHelper(ctx, 'run') });",
+        "export async function workerLike(deps: WorkerDeps, r: Runtime, m: string) { const { runtime } = deps; return [deps.runtime[m]('x', {}), runtime[m]('x', {}), r[m]('x', {})]; }",
+        '// Safe non-runtime computed accesses and non-run context reads must not trigger false positives.',
+        "const table: Record<string, string> = { a: '1' };",
+        "export const safe = defineCommand({ sideEffect: 'none', name: 'planted.safe', risk: 'R1', handler: async (ctx, input: { k: string }) => [ctx['trx'], table[input.k]] });",
+      ].join('\n'),
+    });
+    const external = (name: string) => name === 'planted.emit';
+    const fed = (event: string) => [`${event} -> planted-queue (provider:planted)`];
+    const route = ['planted.fed -> planted-queue (provider:planted)'];
+    const result = emittersOf(['planted.fed'], planted, known, ['modules/planted']);
+    const at = (line: number) => `modules/planted/src/computed.ts:${line}`;
+    expect(result.problems).toEqual([
+      `${at(7)}: ctx['run'] is taken as a value; call it on the context`,
+      `${at(8)}: run destructured from its context; call it on the context`,
+      `${at(8)}: tryRun destructured from its context; call it on the context`,
+      `${at(9)}: computed member access ctx[m] on a command or runtime context`,
+      `${at(9)}: computed member access alias[m] on a command or runtime context`,
+      `${at(10)}: computed destructuring [m]: go on a command or runtime context`,
+      `${at(11)}: computed destructuring [keyName]: go on a command or runtime context`,
+      `${at(12)}: computed member access c[m] on a command or runtime context`,
+      `${at(14)}: computed member access c[m] on a command or runtime context`,
+      `${at(16)}: computed member access deps.runtime[m] on a command or runtime context`,
+      `${at(16)}: computed member access runtime[m] on a command or runtime context`,
+      `${at(16)}: computed member access r[m] on a command or runtime context`,
+    ]);
+    expect(belowR2(result.commands, external, fed)).toEqual(
+      Object.fromEntries(['planted.computed_run', 'planted.computed_tpl', 'planted.computed_try', 'planted.unknown_recv'].map((name) => [name, route])),
+    );
+    // Both store.run (Step 1b) and store['run'] (current base) pass NOT_RUNS, while removing the call fails.
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'store.run({}, () => {});' }), known, ['apps/kernel/src']).problems).toEqual([]);
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'export {};' }), known, ['apps/kernel/src']).problems).toEqual([
+      'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
+    ]);
+  }, 30_000);
 });

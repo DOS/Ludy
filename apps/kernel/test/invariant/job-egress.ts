@@ -906,11 +906,95 @@ const RUNS: ReadonlySet<string> = new Set(['run', 'tryRun']);
 const NOT_RUNS: ReadonlySet<string> = new Set([
   // The stream's admission gate runs the bounded read.
   'apps/kernel/src/stream.ts: gate.run',
+  // AsyncLocalStorage.run in the structured logger (#2181).
+  'apps/kernel/src/log.ts: store.run',
 ]);
-const memberName = (n: N): string | null => (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' ? n.property.name : null);
+// Temporary tolerance until Step 1b (#2181) switches apps/kernel/src/log.ts from store['run'] to store.run.
+const NOT_RUN_ALIASES: Readonly<Record<string, string>> = {
+  "apps/kernel/src/log.ts: store['run']": 'apps/kernel/src/log.ts: store.run',
+};
+// Non-call `.run` property reads that are not command contexts, by '<file>: <member>'.
+const NOT_RUN_VALUES: ReadonlySet<string> = new Set([
+  // HrRunSheet['run'] header object in the payroll coworker read (#2534).
+  "apps/kernel/src/payroll-coworker-ai.ts: sheet['run']",
+]);
 
-// A call of .run() or .tryRun(), whatever the context is called.
-const isNestedRun = (node: N): boolean => node.type === 'CallExpression' && RUNS.has(memberName(node.callee) ?? '');
+const CONTEXT_TYPE_NAMES: ReadonlySet<string> = new Set(['CommandContext', 'Runtime']);
+const TYPE_WRAPPERS: ReadonlySet<string> = new Set(['Pick', 'Omit', 'Readonly', 'Partial']);
+
+const unwrapCallee = (e: N): N =>
+  e.type === 'ChainExpression' || e.type === 'ParenthesizedExpression' || VALUE_TS.has(e.type) ? unwrapCallee(e.expression) : e;
+
+// Static property name of a MemberExpression or ObjectPattern Property, or null when dynamic.
+function staticKeyName(key: N, computed: boolean): string | null {
+  if (!computed) {
+    if (key.type === 'Identifier') return key.name;
+    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+    return null;
+  }
+  const k = strip(key);
+  if (k.type === 'Literal' && typeof k.value === 'string') return k.value;
+  if (k.type === 'TemplateLiteral' && k.expressions.length === 0) return k.quasis[0]?.value?.cooked ?? null;
+  return null;
+}
+
+const memberName = (n: N): string | null => (n.type === 'MemberExpression' ? staticKeyName(n.property, n.computed) : null);
+
+// A call of .run() or .tryRun(), including computed string-literal forms like ['run'] or [`run`].
+const isNestedRun = (node: N): boolean => node.type === 'CallExpression' && RUNS.has(memberName(unwrapCallee(node.callee)) ?? '');
+
+function isCallee(node: N): boolean {
+  let cur = node;
+  for (let p = parentOf(cur); p; cur = p, p = parentOf(cur)) {
+    if (p.type === 'CallExpression' && p.callee === cur) return true;
+    if (p.type === 'ParenthesizedExpression' || p.type === 'ChainExpression' || VALUE_TS.has(p.type)) continue;
+    return false;
+  }
+  return false;
+}
+
+function typeReferencesContext(typeNode: N | undefined): boolean {
+  if (!typeNode) return false;
+  if (typeNode.type === 'TSTypeAnnotation' || typeNode.type === 'TSParenthesizedType') return typeReferencesContext(typeNode.typeAnnotation);
+  // CommandContext['trx'] and CommandContext['actor'] are field types, not CommandContext itself.
+  if (typeNode.type === 'TSIndexedAccessType') return false;
+  if (typeNode.type === 'TSUnionType' || typeNode.type === 'TSIntersectionType') return (typeNode.types as N[]).some(typeReferencesContext);
+  if (typeNode.type === 'TSTypeReference' && typeNode.typeName?.type === 'Identifier') {
+    if (CONTEXT_TYPE_NAMES.has(typeNode.typeName.name)) return true;
+    if (TYPE_WRAPPERS.has(typeNode.typeName.name)) return typeReferencesContext(typeNode.typeArguments?.params?.[0]);
+  }
+  return false;
+}
+
+const isCommandDef = (obj: N): boolean => {
+  if (obj.type !== 'ObjectExpression') return false;
+  const keys = new Set(
+    (obj.properties as N[])
+      .filter((p) => p.type === 'Property')
+      .map((p) => staticKeyName(p.key, p.computed))
+      .filter((k): k is string => k !== null),
+  );
+  return keys.has('name') && keys.has('handler') && keys.has('risk');
+};
+
+function topParamOf(node: N): { fn: N; index: number } | null {
+  let cur = node;
+  let p = parentOf(cur);
+  if (p?.type === 'AssignmentPattern' && p.left === cur) {
+    cur = p;
+    p = parentOf(cur);
+  }
+  if (!p || !isFunction(p)) return null;
+  const index = (p.params as N[]).indexOf(cur);
+  return index >= 0 ? { fn: p, index } : null;
+}
+
+function functionHolder(fn: N): Declaration | null {
+  if (fn.type === 'FunctionDeclaration' && fn.id) return fn;
+  const p = parentOf(fn);
+  if ((fn.type === 'ArrowFunctionExpression' || fn.type === 'FunctionExpression') && p?.type === 'VariableDeclarator' && p.init === fn && p.id.type === 'Identifier') return p;
+  return null;
+}
 
 // The commands that emit each of the events, with the emit sites under the directories, and every command that runs
 // one of those as a nested command, transitively.
@@ -1018,27 +1102,123 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
       runs.set(caller, to);
     }
   };
+  const isCommandHandler = (fn: N): boolean => {
+    if (!isFunction(fn)) return false;
+    const p = parentOf(fn);
+    if (p?.type === 'Property' && p.value === fn && staticKeyName(p.key, p.computed) === 'handler') {
+      const obj = parentOf(p);
+      if (obj && isCommandDef(obj)) return true;
+    }
+    const holder = functionHolder(fn);
+    if (!holder) return false;
+    let found = false;
+    eachReference(sources.get(fileOf(holder)).program, (id) => {
+      if (found || id.name !== holder.id.name || declarationOf(id) !== holder) return;
+      const prop = parentOf(id);
+      if (prop?.type === 'Property' && prop.value === id && staticKeyName(prop.key, prop.computed) === 'handler') {
+        const obj = parentOf(prop);
+        if (obj && isCommandDef(obj)) found = true;
+      }
+    });
+    return found;
+  };
+  const isContextParam = (decl: N, seen: Set<N>): boolean => {
+    if (typeReferencesContext(decl.typeAnnotation)) return true;
+    const owned = topParamOf(decl);
+    if (!owned) return false;
+    if (owned.index === 0 && isCommandHandler(owned.fn)) return true;
+    // Explicit non-context annotations (like PageContext or QueryContext) are not command/runtime contexts.
+    if (decl.typeAnnotation) return false;
+    if (decl.type === 'Identifier' && (decl.name === 'ctx' || decl.name === 'runtime')) return true;
+    const holder = functionHolder(owned.fn);
+    if (!holder) return false;
+    const defined = fileOf(holder);
+    const searchFiles = isExported(holder, sources) ? files : [defined];
+    for (const searchFile of searchFiles) {
+      const source = sources.get(searchFile);
+      if (searchFile !== defined && !source.text.includes(holder.id.name)) continue;
+      let passed = false;
+      eachReference(source.program, (id) => {
+        if (passed) return;
+        const target = declarationOf(id);
+        const matches =
+          target === holder ||
+          (target?.type === 'ImportSpecifier' && importTarget(target).name === holder.id.name && importTarget(target).path === defined);
+        if (!matches) return;
+        const call = parentOf(id);
+        const arg = call?.type === 'CallExpression' && call.callee === id ? (call.arguments[owned.index] as N | undefined) : undefined;
+        if (arg && isContextExpr(arg, seen)) passed = true;
+      });
+      if (passed) return true;
+    }
+    return false;
+  };
+  const isContextExpr = (expr: N, seen: Set<N> = new Set()): boolean => {
+    const e = unwrapCallee(expr);
+    if (e.type === 'MemberExpression') return memberName(e) === 'runtime';
+    if (e.type !== 'Identifier') return false;
+    const decl = declarationOf(e);
+    if (!decl || seen.has(decl)) return false;
+    seen.add(decl);
+    if (decl.type === 'VariableDeclarator') {
+      if (typeReferencesContext(decl.id.typeAnnotation)) return true;
+      if (decl.id.type === 'Identifier' && decl.init) return isContextExpr(decl.init, seen);
+      if (decl.id.type === 'ObjectPattern' && decl.init && (isContextExpr(decl.init, seen) || depsPath(decl.init)?.length === 0)) {
+        for (const prop of decl.id.properties as N[]) {
+          if (prop.type !== 'Property') continue;
+          const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+          if (val.type === 'Identifier' && val.name === e.name && staticKeyName(prop.key, prop.computed) === 'runtime') return true;
+        }
+      }
+      return false;
+    }
+    return isContextParam(decl, seen);
+  };
+  const isContextPattern = (pattern: N): boolean => {
+    if (typeReferencesContext(pattern.typeAnnotation)) return true;
+    const p = parentOf(pattern);
+    if (p?.type === 'AssignmentPattern' && p.left === pattern && typeReferencesContext(p.typeAnnotation)) return true;
+    if (p?.type === 'VariableDeclarator' && p.id === pattern && p.init) return isContextExpr(p.init);
+    if (p?.type === 'AssignmentExpression' && p.left === pattern) return isContextExpr(p.right);
+    const owned = topParamOf(pattern);
+    return owned !== null && owned.index === 0 && isCommandHandler(owned.fn);
+  };
   const usedNotRuns = new Set<string>();
+  const usedNotRunValues = new Set<string>();
   for (const file of files) {
     each(sources.get(file).program, (node) => {
       if (isNestedRun(node)) {
-        const site = `${file}: ${textOf(node.callee)}`;
-        if (NOT_RUNS.has(site)) usedNotRuns.add(site);
+        const site = `${file}: ${textOf(unwrapCallee(node.callee))}`;
+        const allowlisted = NOT_RUNS.has(site) ? site : NOT_RUN_ALIASES[site];
+        if (allowlisted) usedNotRuns.add(allowlisted);
         else nested(node);
         return;
       }
-      // A run taken off its context (`const { run } = ctx`, `const go = ctx.run`) is called out of sight.
-      if (node.type === 'Property' && parentOf(node)?.type === 'ObjectPattern' && !node.computed && RUNS.has(node.key.name ?? '')) {
-        problems.push(`${at(node)}: ${node.key.name} destructured from its context; call it on the context`);
+      // A run taken off its context (`const { run } = ctx`, `const { ['run']: r } = ctx`, `const go = ctx['run']`) is called out of sight.
+      if (node.type === 'Property' && parentOf(node)?.type === 'ObjectPattern') {
+        const pattern = parentOf(node) as N;
+        const key = staticKeyName(node.key, node.computed);
+        if (key !== null && RUNS.has(key)) {
+          problems.push(`${at(node)}: ${key} destructured from its context; call it on the context`);
+          return;
+        }
+        if (node.computed && key === null && isContextPattern(pattern)) {
+          problems.push(`${at(node)}: computed destructuring ${textOf(node)} on a command or runtime context`);
+          return;
+        }
+      }
+      if (node.type === 'MemberExpression' && node.computed && staticKeyName(node.property, true) === null && isContextExpr(node.object)) {
+        problems.push(`${at(node)}: computed member access ${textOf(node)} on a command or runtime context`);
         return;
       }
       const member = memberName(node);
-      const called = parentOf(node)?.type === 'CallExpression' && parentOf(node)?.callee === node;
-      if (member && RUNS.has(member) && !called) {
-        problems.push(`${at(node)}: ${textOf(node)} is taken as a value; call it on the context`);
+      if (member && RUNS.has(member) && !isCallee(node)) {
+        const site = `${file}: ${textOf(node)}`;
+        if (NOT_RUN_VALUES.has(site)) usedNotRunValues.add(site);
+        else problems.push(`${at(node)}: ${textOf(node)} is taken as a value; call it on the context`);
         return;
       }
-      if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.computed || node.callee.property.name !== 'emit' || node.arguments.length < 2) return;
+      if (node.type !== 'CallExpression' || memberName(unwrapCallee(node.callee)) !== 'emit' || node.arguments.length < 2) return;
       const type = node.arguments[0] as N;
       const types = typesOf(type);
       if (types === null) {
@@ -1059,6 +1239,7 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
   // An entry under the scanned directories that matched nothing, its file moved or deleted included.
   const scanned = (file: string) => dirs.some((dir) => file.startsWith(`${dir}/`));
   for (const site of NOT_RUNS) if (scanned(site.slice(0, site.indexOf(': '))) && !usedNotRuns.has(site)) problems.push(`${site} is no longer in the sources (NOT_RUNS)`);
+  for (const site of NOT_RUN_VALUES) if (scanned(site.slice(0, site.indexOf(': '))) && !usedNotRunValues.has(site)) problems.push(`${site} is no longer in the sources (NOT_RUN_VALUES)`);
   // A command that runs an emitter, or a command that runs one, emits what it emits.
   for (const by of commands.values()) {
     for (let grown = true; grown; ) {
