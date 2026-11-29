@@ -728,6 +728,7 @@ export const marketplaceConnectionList = defineQuery({
         'c.authorize_state',
         'c.authorize_pending_at',
         'c.reauthorize_by',
+        'c.app_key',
         'ch.display_name',
         'ch.status',
         'ch.refresh_last_error',
@@ -775,6 +776,7 @@ export const marketplaceConnectionList = defineQuery({
       refreshError: r.refresh_last_error,
       refreshFailures: r.refresh_failures,
       refreshNextAt: iso(r.refresh_next_at),
+      appKey: r.app_key,
     }));
   },
 });

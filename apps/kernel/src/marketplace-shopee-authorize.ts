@@ -16,7 +16,7 @@
 //   `shop_id` AS ASSUMED IS NOT CONFIRMED BY AN OFFICIAL PAGE (live check #2522); the return page reads the address tolerantly.
 // - Only a Vietnam shop in good standing is kept (the region and status of `get_shop_info`), and the end of the seller's authorization that call gives is kept in the sealed secret and as the connection's
 //   `reauthorize_by` (a refresh never moves it).
-import type { MarketplaceAuthorizeResult, MarketplaceProvider, MarketplaceTestResult } from '@ludy/mod-finance';
+import type { MarketplaceAuthorizeResult, MarketplaceAuthorizeReturned, MarketplaceProvider, MarketplaceTestResult } from '@ludy/mod-finance';
 import { pickAllowed, type Fetch } from './marketplace-adapter-kit.ts';
 import { parseShopeeSecret, shopeeShopInfo, SHOPEE_API_HOST, type ShopeeCaller } from './marketplace-shopee.ts';
 import { createShopeeToken } from './marketplace-shopee-token.ts';
@@ -35,15 +35,27 @@ export function shopeeAuthorizeUrl(input: { appKey: string; redirectUri: string;
   return `https://${SHOPEE_AUTHORIZE_HOST}${SHOPEE_AUTHORIZE_PATH}?${query.toString()}`;
 }
 
+// Ludy's OWN partner app (#5491, slice 3) uses Shopee's newer consent page, `https://open.shopee.com/auth` (Open Platform guide "Authorization and Authentication", updated 2026-07-23, read 2026-11-29): the parameters
+// are `partner_id`, `auth_type=seller`, `redirect_uri`, `response_type=code` and an optional `state` that Shopee returns as it is. THE OFFICIAL PARAMETER TABLE HAS NO `sign`: an address built here is complete and the
+// browser adds nothing, so no key is needed and the deployment's partner key never leaves the worker. NOT confirmed by a live check (#2522): if Shopee turns out to need the signed legacy address for this app, the
+// legacy path above stays the fallback. The return carries `code` (valid 10 minutes) and `shop_id` (or `main_account_id` when the seller authorizes from the main account, which this slice refuses in words).
+export const SHOPEE_PARTNER_AUTHORIZE_HOST = 'open.shopee.com';
+export const SHOPEE_PARTNER_AUTHORIZE_PATH = '/auth';
+export function shopeePartnerAuthorizeUrl(input: { appKey: string; redirectUri: string; state: string }): string {
+  const query = new URLSearchParams({ partner_id: input.appKey, auth_type: 'seller', redirect_uri: input.redirectUri, response_type: 'code', state: input.state });
+  return `https://${SHOPEE_PARTNER_AUTHORIZE_HOST}${SHOPEE_PARTNER_AUTHORIZE_PATH}?${query.toString()}`;
+}
+
 const partnerIdText = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,11}$/.test(v);
 const shopIdText = (v: unknown): v is string => typeof v === 'string' && /^[1-9]\d{0,14}$/.test(v);
 const keyText = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 400 && v === v.trim() && /^[\x21-\x7e]+$/.test(v);
 
-// Whether a sealed secret holds the partner id, the partner key and the shop id and NO access token yet: the connection the seller typed and has not authorized.
+// Whether a sealed secret holds the partner id and the partner key (and the shop id, when the seller typed one) and NO access token yet: the connection the seller typed, or a connection on Ludy's own partner
+// app (whose secret, once the deployment's key is filled in, has no shop id until the return names it), that has not been authorized.
 export function isShopeeAwaitingAuthorization(secret: string): boolean {
   try {
     const picked = pickAllowed(JSON.parse(secret), ['partnerId', 'partnerKey', 'shopId', 'accessToken'] as const);
-    return picked !== null && picked.accessToken === undefined && partnerIdText(picked.partnerId) && keyText(picked.partnerKey) && shopIdText(picked.shopId);
+    return picked !== null && picked.accessToken === undefined && partnerIdText(picked.partnerId) && keyText(picked.partnerKey) && (picked.shopId === undefined || shopIdText(picked.shopId));
   } catch {
     return false;
   }
@@ -70,15 +82,22 @@ export function withShopeeAuthorize(provider: MarketplaceProvider, options: Shop
       if (isShopeeAwaitingAuthorization(secret)) return 'api_not_enabled';
       return provider.testConnection(secret);
     },
-    async authorize(secret: string, code: string): Promise<MarketplaceAuthorizeResult> {
+    async authorize(secret: string, code: string, returned?: MarketplaceAuthorizeReturned): Promise<MarketplaceAuthorizeResult> {
       let typed: { partnerId?: unknown; partnerKey?: unknown; shopId?: unknown } | null;
       try {
         typed = pickAllowed(JSON.parse(secret), ['partnerId', 'partnerKey', 'shopId'] as const);
       } catch {
         return { refused: 'BAD_SECRET' };
       }
-      if (!typed || !partnerIdText(typed.partnerId) || !keyText(typed.partnerKey) || !shopIdText(typed.shopId)) return { refused: 'BAD_SECRET' };
-      const granted = await createShopeeToken({ fetch: options.tokenFetch, now }, { partnerId: typed.partnerId, partnerKey: typed.partnerKey, shopId: typed.shopId, code });
+      if (!typed || !partnerIdText(typed.partnerId) || !keyText(typed.partnerKey)) return { refused: 'BAD_SECRET' };
+      // The shop: the one Shopee's return named when it named one (a number), else the one in the secret (typed at connect for the own app, or sealed by an earlier authorization of a partner connection). The return's
+      // wins because it is the shop that authorized NOW: the code is bound to it, and the finance command then refuses it when it is not the connection's shop (#4285), where trading the code for the sealed shop would
+      // only fail at Shopee. A shop id in the secret that is not a shop id is a bad secret.
+      if (typed.shopId !== undefined && !shopIdText(typed.shopId)) return { refused: 'BAD_SECRET' };
+      const shopId = returned?.shopId !== undefined && shopIdText(returned.shopId) ? returned.shopId : typed.shopId;
+      // Neither: Shopee's return did not name the shop (or the seller authorized from the main account). Nothing is traded, so the code is not spent on a guess; the seller authorizes again.
+      if (shopId === undefined || !shopIdText(shopId)) return { failed: 'NO_SHOP_ID' };
+      const granted = await createShopeeToken({ fetch: options.tokenFetch, now }, { partnerId: typed.partnerId, partnerKey: typed.partnerKey, shopId, code });
       if ('refused' in granted || 'failed' in granted) return granted;
       // The shop: read with the new token, before anything is stored. Only a Vietnam shop in good standing is kept.
       let info;
@@ -90,7 +109,7 @@ export function withShopeeAuthorize(provider: MarketplaceProvider, options: Shop
       if (info.region !== 'VN' || info.status !== 'NORMAL') return { failed: 'NOT_LOCAL_SHOP' };
       // The end of the seller's authorization goes into the sealed secret (the refresher stops asking past it) and is the date the card tells the seller to authorize again by.
       const sealed = { ...(JSON.parse(granted.secret) as Record<string, unknown>), ...(info.authorizationEndsAt ? { authorizationEndsAt: info.authorizationEndsAt.toISOString() } : {}) };
-      return { granted: { secret: JSON.stringify(sealed), accessExpiresAt: granted.accessExpiresAt, refreshExpiresAt: info.authorizationEndsAt, sellerRef: typed.shopId } };
+      return { granted: { secret: JSON.stringify(sealed), accessExpiresAt: granted.accessExpiresAt, refreshExpiresAt: info.authorizationEndsAt, sellerRef: shopId } };
     },
   };
 }

@@ -32,6 +32,7 @@ import {
   zBulkApproveItems,
   SOCIAL_REVIEW_CHECKS_MAX,
   zAccount,
+  zBankAccountRule,
   zBankPartyRule,
   zCategorizationRule,
   zDocumentDirection,
@@ -1079,7 +1080,7 @@ import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStates
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
 import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
 import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttExplainAsk, zHouseholdQttExplanation, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
-import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
+import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectSepay, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
 import { zTimeline } from './timeline.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 import { zAuditCursor, zAuditExport, zAuditFilter, zAuditPage } from './audit.ts';
@@ -3481,6 +3482,13 @@ export const contract = {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankPartyRule)),
     remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
   },
+  // The learned rules that point a bank line's words with no party at a chart account (#5427): list (every role) and
+  // remove (owners and admins, R1, audited; RULE_NOT_FOUND 404). Approving a voucher from a bank line with no party
+  // writes the rule.
+  bankAccountRules: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankAccountRule)),
+    remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+  },
   // Customer payment reminders (#2488, "nhắc thu nợ"). list (every role): the customers with a sales invoice past its due date and an amount
   // left, in the entity the caller names or sees, longest overdue first. draft (every role): one customer's overdue invoices as the books
   // stand, the fixed words for its notice level and the bank accounts it may ask to be paid into; NOTHING_OVERDUE (409). send (owners,
@@ -4115,6 +4123,9 @@ export const contract = {
     // A Tingee account, when the deployment enables it (BANK_FEED_TINGEE): the org's own Client ID and Secret Token, tested with one read call, then sealed. Owners and admins. The worker lists the
     // accounts it reaches (listed), to map. Read-only: Tingee's payment endpoints are never called.
     connectTingee: oc.input(zBankFeedConnectTingee).output(z.object({ connectionId: zId })),
+    // A SePay account, when the deployment enables it (BANK_FEED_SEPAY): the API token the org made in its own SePay dashboard (and optionally its webhook's Secret Key), tested with one read call, then sealed. Owners and admins.
+    // The worker lists the accounts it reaches (listed), to map. Read-only: only SePay's two read endpoints are ever called.
+    connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))

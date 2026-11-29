@@ -164,7 +164,7 @@ import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
 import { partnerAppRefresher, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from './marketplace-shopee.ts';
-import { withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
+import { shopeeAuthorizeUrl, shopeePartnerAuthorizeUrl, withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
 import { shopeeFinance } from './marketplace-shopee-finance.ts';
 import { shopeeMarketplace } from './marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS, ShopeeRefresher } from './marketplace-shopee-token.ts';
@@ -481,7 +481,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -558,9 +558,14 @@ export function metaConversationSecrets(config: Pick<Config, 'CHANNEL_META_APP_I
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
 // `misa` (#2503) is built but off: naming it is refused until the issues in MISA_GATES are done and written in the issue (misaBlockers), here and in loadConfig. An id this build
 // does not know is left out, so a typo offers nothing.
-// The real bank feed adapters this deployment offers (ADR-0039, #2045): Tingee when BANK_FEED_TINGEE is on, at its UAT host for the UAT run. The sandbox is not here (bankFeedProviders).
-export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT'>): Readonly<Record<string, BankFeedProvider>> {
-  return bankFeedHostedProviders({ tingee: config.BANK_FEED_TINGEE === 'true', uat: config.BANK_FEED_TINGEE_UAT === 'true' });
+// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on and SePay when BANK_FEED_SEPAY is on, each at its test host for the UAT run. The sandbox is not here (bankFeedProviders).
+export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT' | 'BANK_FEED_SEPAY' | 'BANK_FEED_SEPAY_SANDBOX'>): Readonly<Record<string, BankFeedProvider>> {
+  return bankFeedHostedProviders({
+    tingee: config.BANK_FEED_TINGEE === 'true',
+    uat: config.BANK_FEED_TINGEE_UAT === 'true',
+    sepay: config.BANK_FEED_SEPAY === 'true',
+    sepaySandbox: config.BANK_FEED_SEPAY_SANDBOX === 'true',
+  });
 }
 
 export function einvoiceProvidersOf(config: Pick<Config, 'EINVOICE_SANDBOX' | 'EINVOICE_PROVIDERS'>, transport = misaTransport()): Readonly<Record<string, EInvoiceProvider>> {
@@ -611,8 +616,16 @@ export function tiktokPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_TIKTO
   return key && secret && serviceId ? { publicField: 'serviceId', publicId: serviceId, fill: { appKey: key, appSecret: secret, serviceId } } : null;
 }
 
+// Ludy's own Shopee partner app (#5491, slice 3): the deployment's partner id and key, both or neither (config.ts refuses one without the other). The partner id is the public id (the consent page's `partner_id`, kept in the
+// clear beside the connection); the key is filled in by the worker's wrapper for each call and stripped from everything that is sealed. The API never signs anything with it: the newer consent address needs no signature.
+export function shopeePartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>): PartnerApp | null {
+  const id = config.MARKETPLACE_SHOPEE_PARTNER_ID;
+  const key = config.MARKETPLACE_SHOPEE_PARTNER_KEY;
+  return id && key ? { publicField: 'partnerId', publicId: id, fill: { partnerId: id, partnerKey: key } } : null;
+}
+
 export function marketplaceProvidersOf(
-  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID'>>,
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>,
 ): Readonly<Record<string, MarketplaceProvider>> {
   const incomeEnabled = new Set(
     (config.MARKETPLACE_INCOME_PROVIDERS ?? '')
@@ -642,7 +655,15 @@ export function marketplaceProvidersOf(
       const caller = shopeeCaller(options);
       const base = shopeeMarketplace(options, caller);
       const provider = incomeEnabled.has(id) ? withShopeeIncome(base, options, shopeeFinance(options, caller)) : base;
-      out[id] = withShopeeAuthorize(provider, { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS), caller });
+      const authorized = withShopeeAuthorize(provider, { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS), caller });
+      // Ludy's own partner app (#5491, slice 3): with the deployment's partner id and key set, the seller types nothing and signs nothing in the browser (the key never reaches it), the connection seals a mark and the
+      // partner id, and the worker fills the key in for each call. The consent address is Shopee's newer one, which needs no signature; the shop comes from the return.
+      const partner = shopeePartnerApp(config);
+      // The consent address is chosen PER CONNECTION by the public id it keeps in the clear (`appKey`): a connection on the deployment's app gets the newer unsigned address; one the seller made with their own app (before the
+      // deployment set its app) keeps the legacy address that their browser signs (#5491 follow-up).
+      out[id] = partner
+        ? { ...withPartnerApp(authorized, partner), authorizeUrl: (input) => (input.appKey === partner.publicId ? shopeePartnerAuthorizeUrl(input) : shopeeAuthorizeUrl(input)) }
+        : authorized;
     }
     // Lazada (#2524, S2 = #4238): named by the deployment, never on its own. Its calls are bound to the hosts the adapter names; the seller's own App Key and Secret are sealed per connection.
     // The income leg (#4302, #4306) is gated behind MARKETPLACE_INCOME_PROVIDERS until the live settlement check passes on a real Lazada shop (#2522).
@@ -851,7 +872,12 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   }
   // A Shopee connection's tokens (#2524, S1 = #4274): the same, for `marketplace_shopee`. The partner id and key are in each connection's sealed secret; the fetch reaches only the one API host, and the refresh
   // token rotates and works once, so the sweep's `ifVersion` re-seal is what keeps the pair.
-  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'shopee')) refreshers.marketplace_shopee = new ShopeeRefresher({ fetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS) });
+  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'shopee')) {
+    const shopee = new ShopeeRefresher({ fetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS) });
+    // On Ludy's own partner app (#5491, slice 3) the connection holds no partner key: the wrapper fills the deployment's in for the call and strips it from the renewed secret before it is sealed.
+    const partner = shopeePartnerApp(config);
+    refreshers.marketplace_shopee = partner ? partnerAppRefresher(shopee, partner) : shopee;
+  }
   return refreshers;
 }
 

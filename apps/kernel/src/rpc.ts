@@ -4,7 +4,8 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
-import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
@@ -159,6 +160,7 @@ import {
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
 import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
+import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
 import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
@@ -213,6 +215,19 @@ function tingeeConnectError(error: unknown): DomainError {
       return new DomainError('BANK_FEED_RATE_LIMITED', 429, 'Tingee báo gọi quá nhanh; hãy thử lại sau ít phút');
     default:
       return new DomainError('BANK_FEED_UPSTREAM', 503, 'Không gọi được Tingee lúc này; hãy thử lại sau');
+  }
+}
+
+// What a refused SePay test call says to the owner (S2 of #5492): a fixed sentence per kind, never SePay's own text or the API token.
+function sepayConnectError(error: unknown): DomainError {
+  if (!(error instanceof SepayError)) return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
+  switch (error.kind) {
+    case 'credentials':
+      return new DomainError('BANK_FEED_SEPAY_CREDENTIALS', 422, 'SePay không chấp nhận mã API này; hãy kiểm tra lại trong trang quản trị SePay');
+    case 'rate_limited':
+      return new DomainError('BANK_FEED_SEPAY_RATE_LIMITED', 429, 'SePay báo gọi quá nhanh; hãy thử lại sau ít phút');
+    default:
+      return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
   }
 }
 
@@ -590,6 +605,9 @@ export function createRpcHandler(
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
   const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5 });
   const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
+  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5 });
+  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = new DraftBudget();
@@ -4269,6 +4287,14 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank_party_rule.remove', input, { actor, orgId })),
       ),
     },
+    bankAccountRules: {
+      list: os.bankAccountRules.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank_account_rules.list', input ?? {}, { actor, orgId })),
+      ),
+      remove: os.bankAccountRules.remove.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.bank_account_rule.remove', input, { actor, orgId })),
+      ),
+    },
     financeCashForecast: {
       get: os.financeCashForecast.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<CashForecast>('finance.cash_forecast', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from the forecast read in the member's own one (their legal entities only).
@@ -4608,7 +4634,16 @@ export function createRpcHandler(
       ),
       // The org's own seller account at a marketplace (ADR-0045 point 7). The fields it types are sealed here, once; the command gets the envelope, never the secret, and only the worker opens it.
       connections: {
-        list: os.marketplace.connections.list.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_connection.list', {}, { actor, orgId }))),
+        list: os.marketplace.connections.list.handler(({ context }) =>
+          inFinance(context, async (orgId, actor) => {
+            const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            // A connection on Ludy's own partner app (#5491) is the one whose public id is the deployment's (the card draws the flow by connection, not by adapter).
+            return rows.map((row) => {
+              const app = marketplaceProviderOf(row.provider.slice('marketplace_'.length))?.partnerApp;
+              return app !== undefined && row.appKey === app.publicId ? { ...row, partnerApp: true } : row;
+            });
+          }),
+        ),
         connect: os.marketplace.connections.connect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được sàn thương mại điện tử');
@@ -4731,7 +4766,8 @@ export function createRpcHandler(
             const found = await runtime.query<{ id: string; provider: string; externalAccountId: string }>('finance.marketplace_connection.authorize_lookup', { stateHash }, { actor, orgId });
             if (!marketplaceProviderOf(found.provider.slice('marketplace_'.length))?.authorizeUrl) throw new DomainError('MARKETPLACE_AUTHORIZE_UNSUPPORTED', 422, 'Kết nối này không cần cấp quyền trên sàn');
             // The code is sealed under a binding of its own and never opened here; the worker opens it.
-            const sealed = channels.broker.seal(input.code, { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
+            // With the shop id Shopee's return names (#5491, slice 3), when it did: sealed with the code, so only the worker reads it. Without one the text is the bare code, as for every other platform.
+            const sealed = channels.broker.seal(authorizeReturnText(input.code, input.shopId), { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
             return runtime.execute<{ id: string }>('finance.marketplace_connection.authorize_finish', { stateHash, codeKeyId: sealed.keyId, codeEnvelope: sealed.envelope.toString('base64') }, { actor, orgId });
           }),
         ),
@@ -5373,6 +5409,39 @@ export function createRpcHandler(
             provider: provider.id,
             externalAccountId: input.clientId,
             displayName: input.displayName ?? 'Tingee',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      connectSepay: os.bankFeeds.connectSepay.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const provider = hosted.bank_sepay as BankFeedProvider;
+          // The org's own credential, as the one value the worker opens (the adapter reads it back). The account list tests it before anything is sealed, and names the connection (see bank-feed-sepay-key.ts).
+          const secret = JSON.stringify({ apiToken: input.apiToken, ...(input.webhookSecret === undefined ? {} : { webhookSecret: input.webhookSecret }) });
+          // The org's ticket first: a refused org must not spend the deployment's. Both limits are per process.
+          const own = sepayConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [sepayConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối SePay nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const listed = await provider.accounts(secret).catch((error: unknown) => {
+            throw sepayConnectError(error);
+          });
+          // SePay gives a token no id of its own: the connection is keyed by the lowest id of the active bank accounts the token lists, nothing derived from the token (a rotated token for the same accounts is the same connection).
+          const externalAccountId = sepayConnectionKey(listed);
+          if (!externalAccountId) throw new DomainError('BANK_FEED_SEPAY_NO_ACCOUNT', 422, 'Mã API này chưa có tài khoản ngân hàng nào đang hoạt động trong SePay; hãy liên kết tài khoản ngân hàng ở SePay rồi thử lại');
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'SePay',
             scopes: [],
             expiresAt: null,
             credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },

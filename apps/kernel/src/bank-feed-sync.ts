@@ -11,7 +11,7 @@
 // When a call or a page is refused, the sync first records why (finance.bank_feed.record_outcome, #4244): a closed kind and, for a page with a line it cannot read, that line's position, never a provider's text
 // or a line; then it raises the same error as before, so the job retries as it did. A refusal of the credential, the clock or the saved connection concerns every account of the connection and is recorded on all
 // of them; a refused page is recorded on its own account. Recording never replaces the error it reports: a failure of the record is swallowed.
-import { TingeeError, type BankFeedProvider } from '@ludy/bank-feed';
+import { SepayError, TingeeError, type BankFeedProvider } from '@ludy/bank-feed';
 import { BANK_FEED_MAX_ACCOUNTS, BANK_FEED_MAX_LINES, type BankFeedPullOutcome } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
@@ -32,6 +32,8 @@ export interface BankFeedFailure {
 // was not understood. Only the kind and the position leave this function, never the error's message.
 export function classifyBankFeedFailure(error: unknown): BankFeedFailure {
   if (error instanceof TingeeError) return error.kind === 'bad_page' && error.itemIndex !== null ? { kind: 'bad_page', item: error.itemIndex } : { kind: error.kind };
+  // SePay's kinds are a subset of the closed kinds (a refused token is `credentials`, 429 is `rate_limited`, a page it cannot read is `bad_page` with its position).
+  if (error instanceof SepayError) return error.kind === 'bad_page' && error.itemIndex !== null ? { kind: 'bad_page', item: error.itemIndex } : { kind: error.kind };
   if (error instanceof DomainError && REFUSED_PAGE.has(error.code)) return { kind: 'bad_page' };
   return { kind: 'upstream' };
 }

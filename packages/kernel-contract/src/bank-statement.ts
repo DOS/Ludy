@@ -352,7 +352,7 @@ const BANK_FEED_PROVIDER_ID = /^bank_[a-z0-9_]{1,27}$/;
 // How many days back a provider's first pull reaches (the adapters' own windows: packages/bank-feed tingee.ts FIRST_PULL_DAYS, the
 // sandbox's SANDBOX_FIRST_DAYS). A cut-over day (#4218) earlier than that would skip file lines the feed never fetches, so the
 // earliest day an owner may name is today (Vietnam) minus these days.
-export const BANK_FEED_FIRST_PULL_DAYS: Readonly<Record<string, number>> = { bank_sandbox: 7, bank_tingee: 31 };
+export const BANK_FEED_FIRST_PULL_DAYS: Readonly<Record<string, number>> = { bank_sandbox: 7, bank_tingee: 31, bank_sepay: 31 };
 
 export const isBankFeedProviderId = (provider: string): boolean => BANK_FEED_PROVIDER_ID.test(provider);
 
@@ -365,6 +365,15 @@ export const zBankFeedConnectTingee = z.strictObject({
   displayName: z.string().trim().min(1).max(200).optional(),
 });
 export type BankFeedConnectTingee = z.infer<typeof zBankFeedConnectTingee>;
+
+// Connects a SePay account (S2 of #5492): the API token the org made in its own SePay dashboard (Company Settings, API Access), and optionally the Secret Key of the webhook it set there. Both are sealed by the API and
+// opened only by the worker; they are never returned, logged or put in an error. The token is printable ASCII (it goes into a header); a control character in either value is refused.
+export const zBankFeedConnectSepay = z.strictObject({
+  apiToken: z.string().trim().min(1).max(200).regex(/^[\x21-\x7e]+$/),
+  webhookSecret: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u).optional(),
+  displayName: z.string().trim().min(1).max(200).optional(),
+});
+export type BankFeedConnectSepay = z.infer<typeof zBankFeedConnectSepay>;
 
 // The webhook hook key of a bank feed connection (#4203, Tingee S3, ADR-0039 as amended): a provider that signs its notices with each customer's own secret posts them to an address that carries a key of the connection's
 // own. `hookSet` makes the hook or replaces its key (the old address stops at once) and answers the key ONCE: 128 random bits, 22 characters, the path to paste is /api/bank-feed/<provider>/webhook/<key>. Only its SHA-256
@@ -516,16 +525,17 @@ export const zBankAccountSuggestRead = z.strictObject({
   direction: z.enum(['in', 'out']),
   description: z.string(),
   options: z.array(z.strictObject({ code: zAccountCode, name: z.string() })).max(12),
+  learned: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
   keyword: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
 });
 export type BankAccountSuggestRead = z.infer<typeof zBankAccountSuggestRead>;
-// What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (the built-in keyword list, or the finance coworker's pick from the options), or none.
-// `ai` names the state of the model call: used (its pick was accepted), none (no call was needed), off, busy, budget, failed (an unusable answer or an error); a keyword suggestion is shown whatever `ai` says.
+// What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (a learned rule, the built-in keyword list, or the finance coworker's pick from the options), or none.
+// `ai` names the state of the model call: used (its pick was accepted), none (no call was needed), off, busy, budget, failed (an unusable answer or an error); a learned or keyword suggestion is shown whatever `ai` says.
 export const zBankAccountSuggestionAsk = z.strictObject({ bankLineId: zId });
 export type BankAccountSuggestionAsk = z.infer<typeof zBankAccountSuggestionAsk>;
 export const zBankAccountSuggestion = z.strictObject({
   ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']),
-  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['keyword', 'ai']) }).nullable(),
+  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['learned', 'keyword', 'ai']) }).nullable(),
 });
 export type BankAccountSuggestion = z.infer<typeof zBankAccountSuggestion>;
 

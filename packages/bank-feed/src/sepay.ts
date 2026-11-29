@@ -6,8 +6,9 @@
 // Every call goes through the fetch it is given, which the caller binds to the hosts below (allowlistedFetch(SEPAY_HOSTS)).
 // The shape of an answer (a `data` list and `meta.pagination`) is the one the pages show in their examples; the sandbox run (S5) settles what the pages leave open. To confirm there: the `data` and `meta.pagination` (`total`, `has_more`) shape,
 // the names of the filters (`active`, `bank_account_id`, `transaction_date_from`, `transaction_date_to`, `transaction_date_sort`), the date format of the filters and whether the end second is inclusive, that an account's and a transaction's `id`
-// are strings, that `reference_number` is the bank's own reference and never empty, and that `va_only` accounts read nothing on their main number.
-import type { BankFeedAccount, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
+// are strings, that `reference_number` is the bank's own reference and never empty, and that `va_only` accounts read nothing on their main number, and that the `id` of a bank account is stable (the connection is keyed by the lowest active one: apps/kernel/src/bank-feed-sepay-key.ts), including that a rotated token lists the same ids.
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import type { BankFeedAccount, BankFeedHookAck, BankFeedHookHeaders, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 import { vietnamStamp } from './tingee.ts';
 
 export const SEPAY_PRODUCTION_HOST = 'userapi.sepay.vn';
@@ -98,6 +99,19 @@ export function parseSepaySecret(secret: string): Credential {
 }
 
 const pad = (n: number, width: number) => String(n).padStart(width, '0');
+
+// The webhook (S3 of #5492), as SePay's public documentation describes it (https://developer.sepay.vn/en/sepay-webhooks/xac-thuc, read 2026-11-29): the seller makes the webhook in its own dashboard with the HMAC-SHA256 authentication and
+// a Secret Key of its own, which it gives to Ludy with the token (the optional `webhookSecret`). SePay signs `<timestamp>.<raw body>` with that key, sends the hex as `X-SePay-Signature: sha256=<hex>` and the Unix seconds
+// as `X-SePay-Timestamp`, and reads `{"success": true}` with 200 or 201 as delivered. A notice is only a hint to pull (ADR-0039): nothing in its body is stored as a transaction. To confirm in the sandbox run (S5): the
+// signed string, the window, that SePay re-signs a retry with a fresh timestamp, and that the answer below is the one it reads.
+const HOOK_WINDOW_MS = 5 * 60_000;
+const SEPAY_HOOK_ACK: BankFeedHookAck = { status: 200, body: { success: true } };
+
+// The header value SePay puts in X-SePay-Signature for a notice: `sha256=` and the hex HMAC-SHA256 of `<timestamp>.<body>` keyed by the webhook's Secret Key.
+export function signSepayWebhook(secret: string, timestamp: string, body: Uint8Array | string): string {
+  const mac = createHmac('sha256', secret).update(`${timestamp}.`, 'utf8');
+  return `sha256=${(typeof body === 'string' ? mac.update(body, 'utf8') : mac.update(body)).digest('hex')}`;
+}
 
 // The instant of yyyyMMddHHmmss in Vietnam time, or null when it is not a real calendar time. This is the cursor's form (the same as Tingee's, so the cut-over reader of the finance module reads both).
 function parseStamp(text: string): number | null {
@@ -259,6 +273,42 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
   return {
     id: 'bank_sepay',
     hosts: SEPAY_HOSTS,
+
+    // Where a SePay notice carries its timestamp and signature (x-sepay-timestamp, x-sepay-signature). It has no request id, so the id a waiting notice is deduplicated by is made from the two (a repeat of the same signed notice is a
+    // no-op; a retry SePay signs again is a notice of its own, and the worker coalesces them into one pull). It has no address check, and the answer it reads as delivered is {"success": true}.
+    hookHeaders(headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders {
+      const timestamp = headers['x-sepay-timestamp'];
+      const signature = headers['x-sepay-signature'];
+      const requestId = timestamp !== undefined && signature !== undefined ? createHash('sha256').update(`${timestamp}.${signature}`, 'utf8').digest('hex') : undefined;
+      return { requestId, timestamp, signature };
+    },
+    hookIsValidation(): boolean {
+      return false;
+    },
+    hookAck: SEPAY_HOOK_ACK,
+
+    // The timestamp of a notice, checked by the API before it stores anything (no secret needed): Unix seconds, at most 5 minutes from this clock either way.
+    hookTimestampFresh(timestamp: string, nowMs: number): boolean {
+      if (!/^\d{10}$/.test(timestamp)) return false;
+      return Math.abs(nowMs - Number(timestamp) * 1000) <= HOOK_WINDOW_MS;
+    },
+
+    // The worker's check of a stored notice: HMAC-SHA256 over `<timestamp>.<raw body>` with the connection's webhook Secret Key, in constant time, then that the body is a JSON object (SePay's body names no client, so a good
+    // signature of the seller's own key is what ties the notice to the connection). It throws when the stored credential cannot be read, or holds no webhook secret (the worker then drops the notice and counts nothing against the hook).
+    verifyHook(secret: string, notice: BankFeedHookNotice): BankFeedHookVerdict {
+      const credential = parseSepaySecret(secret);
+      if (credential.webhookSecret === null) throw new SepayError('config', 'sepay: the connection has no webhook secret');
+      const given = /^sha256=([0-9a-fA-F]{64})$/.exec(notice.signature);
+      if (!given) return 'signature';
+      const expected = createHmac('sha256', credential.webhookSecret).update(`${notice.timestamp}.`, 'utf8').update(notice.body).digest();
+      if (!timingSafeEqual(expected, Buffer.from(given[1] as string, 'hex'))) return 'signature';
+      try {
+        // A byte order mark is skipped by the decoder: the signature was checked on the raw bytes above.
+        return isRecord(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(notice.body))) ? 'ok' : 'malformed';
+      } catch {
+        return 'malformed';
+      }
+    },
 
     // One call: a page of one account. It proves the token is accepted and the answer has the shape the adapter reads, and nothing more.
     async check(secret: string): Promise<void> {
