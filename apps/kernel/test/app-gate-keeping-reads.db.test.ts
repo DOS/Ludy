@@ -377,7 +377,7 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
     const o = await makeOrg(true);
     const other = await makeOrg();
 
-    const seedAdAccount = async (orgId: string, ownerId: string, name: string, writeEnabled = true) => {
+    const seedAdAccount = async (orgId: string, ownerId: string, name: string) => {
       const readConn = randomUUID();
       const writeConn = randomUUID();
       const acctId = randomUUID();
@@ -391,8 +391,8 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
           [orgId, writeConn, `sbx-write-${writeConn.slice(0, 8)}`, name, ownerId],
         );
         await c.query(
-          "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, write_connection_id, write_enabled, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, $4, $5, 'sandbox_ads', $6, $7, '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh')",
-          [orgId, acctId, readConn, writeConn, writeEnabled, `sbx-${acctId.slice(0, 8)}`, name],
+          "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, write_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, $6, '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh')",
+          [orgId, acctId, readConn, writeConn, `sbx-${acctId.slice(0, 8)}`, name],
         );
       });
       return acctId;
@@ -480,7 +480,7 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
           id: acctId,
           provider: 'sandbox_ads',
           connectionStatus: 'active',
-          writeEnabled: true,
+          writeEnabled: false,
           writeConnectionStatus: 'active',
           canRunAds: true,
         },
@@ -549,10 +549,11 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
       );
       // Seed one live_chunk so meetings.live.start opens a live_notes Vy run.
       const fileId = randomUUID();
+      const sha = 'a'.repeat(64);
       await c.query(
         `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
          VALUES ($1, $2, $3, $4, 'chunk-0.bin', 'application/octet-stream', 100, 'meeting_audio')`,
-        [o.orgId, fileId, 'a'.repeat(64), `org/${o.orgId}/chunk-0`],
+        [o.orgId, fileId, sha, `org/${o.orgId}/${sha}`],
       );
       await c.query(
         `INSERT INTO ludy_meetings.live_chunk (org_id, id, meeting_id, seq, file_id, size_bytes, length_seconds)
