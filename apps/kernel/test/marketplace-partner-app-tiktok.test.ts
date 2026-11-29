@@ -92,7 +92,10 @@ describe('the TikTok Shop provider on the deployment\'s app', () => {
     expect(await provider.testConnection(result.granted.secret)).toBe('works');
     const page = await provider.listOrders(result.granted.secret, 'tiktok_shop', null);
     expect(page.orders).toEqual([]);
-    expect(JSON.stringify(fake.calls)).not.toContain(DEPLOYMENT.appSecret);
+    // TikTok's token call carries the app secret in its query (its documented shape, built only in the token module), so the check is on the calls to the API host: signed with it, carrying none.
+    const apiCalls = fake.calls.filter((c) => c.host === 'open-api.tiktokglobalshop.com');
+    expect(apiCalls.length).toBeGreaterThan(0);
+    expect(JSON.stringify(apiCalls)).not.toContain(DEPLOYMENT.appSecret);
   });
 
   it('refuses a stored Service ID that is not the deployment\'s, with no call to TikTok, on every call that takes a secret', async () => {
