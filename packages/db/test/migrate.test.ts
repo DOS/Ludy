@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { applyConcurrentIndexes, classifyCoreCutoverState, CONCURRENT_INDEX_MARKER, concurrentIndexes, readMigrations, readSharedVariants, sharedDatabaseSetting, takeMigrateLock } from '../src/migrate.ts';
+import { applyConcurrentIndexes, applyRolePasswords, classifyCoreCutoverState, CONCURRENT_INDEX_MARKER, concurrentIndexes, readMigrations, readSharedVariants, scramSha256Password, sharedDatabaseSetting, takeMigrateLock } from '../src/migrate.ts';
 
 describe('migration files', () => {
   it('hash the same with CRLF and LF line endings', async () => {
@@ -192,7 +192,10 @@ describe('shared-database mode (#2284)', () => {
   it('reads a variant for each migration that has one, and none from a missing directory', async () => {
     const files = await readMigrations(migrations);
     const found = await readSharedVariants(variants, files);
-    expect([...found.keys()]).toEqual(['20261015120000_crove_kernel_revoke_temp.sql']);
+    expect([...found.keys()]).toEqual([
+      '20261015120000_crove_kernel_revoke_temp.sql',
+      '20270406200000_ludy_stats_pg_stat_statements.sql',
+    ]);
     expect(found.get('20261015120000_crove_kernel_revoke_temp.sql')?.sql).not.toContain('REVOKE TEMPORARY');
     expect(found.get('20261015120000_crove_kernel_revoke_temp.sql')?.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect((await readSharedVariants(join(tmpdir(), 'crove-no-such-variants'), files)).size).toBe(0);
@@ -301,5 +304,49 @@ describe('classifyCoreCutoverState (#3972 Stage 7 replay guard)', () => {
         allLegacyLoginsExpired: true,
       }),
     ).toBe('wiped-marker');
+  });
+});
+
+describe('setRolePasswords SCRAM-SHA-256 and utility tracking (#2181)', () => {
+  it('computes RFC 7677 SCRAM-SHA-256 verifiers without keeping plaintext', () => {
+    const salt = Buffer.from('W22ZaJ0SNY7soEsUEjb6gQ==', 'base64');
+    expect(scramSha256Password('pencil', salt)).toBe(
+      'SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=',
+    );
+    const randomA = scramSha256Password('s3cr3t-passphrase');
+    const randomB = scramSha256Password('s3cr3t-passphrase');
+    expect(randomA).toMatch(/^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$/);
+    expect(randomA).not.toBe(randomB);
+    expect(() => scramSha256Password('')).toThrow(/password must not be empty/);
+  });
+
+  it('turns off pg_stat_statements.track_utility where permitted and never sends plaintext passwords in SQL', async () => {
+    const queries: string[] = [];
+    const secret = 'plaintext-secret-2181!';
+    const fakeClient = {
+      async query(sql: string) {
+        queries.push(sql);
+        if (sql === "SET LOCAL pg_stat_statements.track_utility = 'off'") {
+          throw new Error('permission denied to set parameter "pg_stat_statements.track_utility"');
+        }
+        return { rows: [] };
+      },
+    };
+    await applyRolePasswords(fakeClient as never, [
+      ['ludy_app', secret],
+      ['ludy_worker', 'another-secret-2181!'],
+    ]);
+    expect(queries[0]).toBe('BEGIN');
+    expect(queries).toContain("SET LOCAL pg_stat_statements.track_utility = 'off'");
+    expect(queries).toContain('ROLLBACK TO SAVEPOINT quiet');
+    expect(queries.at(-1)).toBe('COMMIT');
+    const alterStatements = queries.filter((q) => q.startsWith('ALTER ROLE '));
+    expect(alterStatements).toHaveLength(2);
+    expect(alterStatements[0]).toMatch(/^ALTER ROLE "ludy_app" PASSWORD 'SCRAM-SHA-256\$4096:/);
+    expect(alterStatements[1]).toMatch(/^ALTER ROLE "ludy_worker" PASSWORD 'SCRAM-SHA-256\$4096:/);
+    for (const q of queries) {
+      expect(q).not.toContain(secret);
+      expect(q).not.toContain('another-secret-2181!');
+    }
   });
 });

@@ -198,6 +198,26 @@ describe('disableNativePushForOrg & unregisterNativePushOnSignOut', () => {
     expect(seen).toEqual(['acme', 'broken-org', 'beta']);
     expect(removed).toBe(2);
   });
+
+  it('normalizes mixed-case and whitespace org slugs before deduplicating', async () => {
+    const seen: string[] = [];
+    const removed = await unregisterNativePushOnSignOut({
+      serverUrl: 'https://app.example.test',
+      accessToken: 'token-1',
+      orgSlugs: [' Acme ', 'ACME', ' aCmE ', '  Beta-Co\t', 'beta-co'],
+      makeClient: (_serverUrl, _token, orgSlug) => {
+        seen.push(orgSlug);
+        return {
+          status: async () => ({ enabled: true, registered: true, devices: [] }),
+          register: async () => ({ id: SAMPLE_ID }),
+          unregister: async () => ({ removed: 1 }),
+        };
+      },
+    });
+
+    expect(seen).toEqual(['acme', 'beta-co']);
+    expect(removed).toBe(2);
+  });
 });
 
 describe('parseNativePushRoute', () => {

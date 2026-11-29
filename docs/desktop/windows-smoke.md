@@ -17,18 +17,20 @@ Job: `windows-install-smoke` in [desktop-build.yml](../../.github/workflows/desk
 | `first-start-reports-version-a` | the installed app starts, says it is packaged and Squirrel-installed (`squirrelInstalled`), checks the feed without finding a newer version, and (with `--expect-signed`) verifies Authenticode on `Update.exe`, `ludy-desktop.exe`, and `ludy-wasapi-loopback.exe` |
 | `tray-process-and-menu` | the tray was created with the signed-out menu; exactly one main process |
 | `single-instance-lock` | a second launch hands over to the first and exits; the first sees it |
+| `sign-in-wrong-state-rejected` | a loopback callback with a mismatched `state` gets HTTP `400`, leaves the app signed out (`cancel-sign-in`), writes no `session.bin`, and keeps `fake.exchanges === 0` |
+| `sign-in-reused-code-rejected` | a loopback callback with an already-used `code` is refused at `/api/extension/token` (`400`), returns the app to `signed-out` with an error notice, writes no `session.bin`, and keeps `fake.exchanges === 0` |
 | `sign-in-through-the-system-browser` | the tray's sign-in opens the default browser (`shell.openExternal`) at the fake sign-in page; PKCE S256; the loopback callback; one token exchange |
 | `token-stored-with-dpapi-never-plain` | `session.bin` is a Chromium `os_crypt` blob (`v10`), the token is not in it, and `Local State` holds a DPAPI-wrapped key |
 | `quit-then-restart-reads-token-back` | after a restart the app is signed in from the stored token without the sign-in page, and the server saw it |
 | `corrupt-update-leaves-the-running-version-untouched` | a feed whose package fails its SHA-1/SHA-256 checksum during verification gives "update failed" on the package checksum; the same process and version keep running, still signed in |
 | `update-a-to-b-and-restart` | downloads and verifies B from the `127.0.0.1` feed into local staging (`RELEASES` + `release-manifest.json`), hands Squirrel the verified local feed, offers the restart, restarts into B (`running-version.txt`), stays signed in, and (with `--expect-signed`) verifies Authenticode on B's binaries |
-| `uninstall` | `Update.exe --uninstall` removes the "Apps and features" entry and the shortcuts (the `--squirrel-uninstall` hook); no Ludy process is left |
+| `uninstall` | `Update.exe --uninstall` removes the "Apps and features" entry and the shortcuts (the `--squirrel-uninstall` hook), leaves no Ludy process running, and keeps DPAPI-encrypted `session.bin` and `Local State` under `%APPDATA%\ludy-desktop` |
 | `no-token-in-logs-or-artifacts` | none of the tokens the fake issued, nor a `crx_` marker, is in the logs that are uploaded |
 
 ### How the automated smoke is driven
 
 - **Fake Ludy** (`apps/desktop/test/support/fake-ludy.ts`, unit-tested in `test/fake-ludy.test.ts`): `/api/config`, `/-/extension/connect`, `/api/extension/token`, `/api/extension/me`, and `/feed/<file>` on `127.0.0.1`.
-- **Smoke channel** (`apps/desktop/src/smoke.ts`): active only when `LUDY_DESKTOP_SMOKE_DIR` is set **and** `LUDY_URL` is a literal loopback host.
+- **Smoke channel** (`apps/desktop/src/smoke.ts`): kept in packaged builds for single signed-binary parity and active only when `LUDY_DESKTOP_SMOKE_DIR` is a local non-UNC absolute path **and** `LUDY_URL` is a literal loopback host (`localhost`, `127.0.0.1`, or `[::1]`).
 - **No secrets, no internet:** `desktop-build.yml` builds unsigned installers, strips secret-shaped runner environment variables before starting the app, and uses loopback networking only.
 
 ## 2. Signed release verification (CI + clean Windows machine)
