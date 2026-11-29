@@ -22,7 +22,7 @@
 --                          voucher date (ludy_finance.chart_account when not TT133 2026.1, else ludy_finance.account),
 --                          refusing custom sub-accounts even on TT133.
 --
--- ludy_kernel.org_purge()  restated from 20270405000000_ludy_kernel_org_purge_stage7e_payslip_policy.sql with
+-- ludy_kernel.org_purge()  restated from 20270405080000_ludy_social_drop_push_subscription.sql with
 --                          'ludy_finance.bank_account_rule' added to v_kernel_first alongside bank_party_rule.
 SET LOCAL lock_timeout = '2s';
 
@@ -252,7 +252,7 @@ DECLARE
     'ludy_social.post_comment', 'ludy_social.post_media', 'ludy_social.post_version', 'ludy_social.publish_hold', 'ludy_social.report_link',
     'ludy_social.report_schedule_run', 'ludy_social.report_schedule', 'ludy_social.review_feedback',
     'ludy_social.review_link_post', 'ludy_social.review_link', 'ludy_social.short_link_click',
-    'ludy_social.short_link', 'ludy_social.snippet', 'ludy_social.watermark', 'ludy_social.report_branding', 'ludy_social.goal', 'ludy_social.banned_word', 'ludy_social.external_import', 'ludy_social.external_post', 'ludy_social.review_check', 'ludy_social.digest_week', 'ludy_social.channel_option', 'ludy_social.media_attribution', 'ludy_social.push_subscription', 'ludy_social.saved_view', 'ludy_social.media_archive'];
+    'ludy_social.short_link', 'ludy_social.snippet', 'ludy_social.watermark', 'ludy_social.report_branding', 'ludy_social.goal', 'ludy_social.banned_word', 'ludy_social.external_import', 'ludy_social.external_post', 'ludy_social.review_check', 'ludy_social.digest_week', 'ludy_social.channel_option', 'ludy_social.media_attribution', 'ludy_social.saved_view', 'ludy_social.media_archive'];
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'ORG_PURGE_WORKER_ONLY' USING ERRCODE = '42501';
