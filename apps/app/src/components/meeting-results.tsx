@@ -806,10 +806,10 @@ export function MeetingResults({
           <MeetingZalo meetingId={meetingId} title={title} summary={published?.summary ?? null} decisions={published?.decisions ?? []} items={items.filter((i) => i.stage === 'published')} />
         )}
         {isRecorder && (published || items.some((i) => i.stage === 'published')) && <MeetingChatPost meetingId={meetingId} />}
-        {/* "Chia sẻ biên bản" (#4822): a read-only link to the published minutes for people outside the org, only for the recorder and only once something is published. */}
-        {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MinutesLinkPanel key={`link-${meetingId}`} meetingId={meetingId} slug={slug} />}
+        {/* "Chia sẻ biên bản" (#4822): a read-only link to the published minutes for people outside the org, only for the recorder and only when minutes (meeting_result) are published (published action items alone cannot be shared; server requires stage='published' on meeting_result). */}
+        {isRecorder && published !== null && <MinutesLinkPanel key={`link-${meetingId}`} meetingId={meetingId} slug={slug} />}
         {/* #4947: an owner or admin who is not the recorder sees the links of this meeting and can end one (the recorder may be away); no create button, and nothing is drawn for them when there is no link. */}
-        {!isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MinutesLinkPanel key={`link-manage-${meetingId}`} meetingId={meetingId} slug={slug} manager />}
+        {!isRecorder && published !== null && <MinutesLinkPanel key={`link-manage-${meetingId}`} meetingId={meetingId} slug={slug} manager />}
         {isRecorder && <TemplatePicker meetingId={meetingId} template={template} copy={minutesTemplate} />}
         {/* Cues spoken to Vy in the meeting (#4807): the recorder's click drafts a marked item for each, found by code */}
         {isRecorder && <MeetingVoiceCues key={`cues-${meetingId}`} meetingId={meetingId} />}
