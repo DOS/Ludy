@@ -247,20 +247,39 @@ export async function computeTeammateOverlaps(
   const out = new Map<string, HrAbsenceOverlap[]>();
   if (pending.length === 0) return out;
 
-  let minStart = pending[0]!.startOn;
-  let maxEnd = pending[0]!.endOn;
-  const entityIds = new Set<string>();
-  const deptIds = new Set<string>();
+  const groups = new Map<
+    string,
+    { legalEntityId: string; departmentId: string; minStart: string; maxEnd: string }
+  >();
   for (const r of pending) {
-    if (r.startOn < minStart) minStart = r.startOn;
-    if (r.endOn > maxEnd) maxEnd = r.endOn;
-    entityIds.add(r.legalEntityId);
-    if (r.departmentId) deptIds.add(r.departmentId);
+    const deptId = r.departmentId!;
+    const key = `${r.legalEntityId}:${deptId}`;
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, {
+        legalEntityId: r.legalEntityId,
+        departmentId: deptId,
+        minStart: r.startOn,
+        maxEnd: r.endOn,
+      });
+    } else {
+      if (r.startOn < existing.minStart) existing.minStart = r.startOn;
+      if (r.endOn > existing.maxEnd) existing.maxEnd = r.endOn;
+    }
   }
 
-  const scopedEntityId = entityIds.size === 1 ? [...entityIds][0]! : null;
-  const scopedDeptId = deptIds.size === 1 ? [...deptIds][0]! : null;
-  const approved = await loadApprovedAbsencesInRange(trx, orgId, minStart, maxEnd, scopedEntityId, scopedDeptId);
+  const approved: HrTeamAbsenceItem[] = [];
+  for (const g of groups.values()) {
+    const chunk = await loadApprovedAbsencesInRange(
+      trx,
+      orgId,
+      g.minStart,
+      g.maxEnd,
+      g.legalEntityId,
+      g.departmentId,
+    );
+    approved.push(...chunk);
+  }
   if (approved.length === 0) return out;
 
   for (const r of pending) {
@@ -516,10 +535,26 @@ export const teamAbsenceCoverageRead = defineQuery({
     const legalEntityId = parsed.legalEntityId ?? null;
     await assertTeamVisibility(ctx.trx, ctx.orgId, legalEntityId);
 
-    const [deptRows, approvedItems] = await Promise.all([
-      loadOrgChartDeptRows(ctx.trx, ctx.orgId, legalEntityId),
-      loadApprovedAbsencesInRange(ctx.trx, ctx.orgId, startOn, endOn, legalEntityId, parsed.departmentId ?? null),
-    ]);
+    const deptRows = await loadOrgChartDeptRows(ctx.trx, ctx.orgId, legalEntityId);
+    const approvedItems: HrTeamAbsenceItem[] = [];
+    if (parsed.departmentId || isAdmin) {
+      approvedItems.push(
+        ...(await loadApprovedAbsencesInRange(
+          ctx.trx,
+          ctx.orgId,
+          startOn,
+          endOn,
+          legalEntityId,
+          parsed.departmentId ?? null,
+        )),
+      );
+    } else {
+      for (const deptId of managedDeptIds) {
+        approvedItems.push(
+          ...(await loadApprovedAbsencesInRange(ctx.trx, ctx.orgId, startOn, endOn, legalEntityId, deptId)),
+        );
+      }
+    }
 
     const scopedDepts = deptRows.filter((d) => {
       if (parsed.departmentId) return d.id === parsed.departmentId;
