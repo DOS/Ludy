@@ -3,13 +3,13 @@
 // re-applicable. Set CROVE_TEST_ADMIN_URL to a superuser URL; the test creates and drops its own database.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
 import { createHash } from 'node:crypto';
-import { cp, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { applyConcurrentIndexes, CONCURRENT_INDEX_MARKER, concurrentIndexes, hardeningViolations, migrate, readMigrations } from '../../src/migrate.ts';
+import { applyConcurrentIndexes, CONCURRENT_INDEX_MARKER, concurrentIndexes, hardeningViolations, migrate, readMigrations, setRolePasswords } from '../../src/migrate.ts';
 import { resolveDbIdentifiers, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -927,5 +927,105 @@ suite('migrations with a runner that is not a superuser', () => {
     } finally {
       await holder.end();
     }
+  });
+
+  it('isolates pg_stat_statements in ludy_stats, revokes PUBLIC, and grants read access only to pg_read_all_stats (#2181)', async () => {
+    const resolved = await getIds();
+    const statsDb = `${dbName}_stats`;
+    const statsReader = `${tag}_stats_reader`;
+    const sql = await readFile(join(MIGRATIONS, '20270406200000_ludy_stats_pg_stat_statements.sql'), 'utf8');
+    await withClient(ADMIN as string, async (admin) => {
+      await admin.query(`CREATE DATABASE ${statsDb} OWNER ${RUNNER}`);
+      await admin.query(`CREATE ROLE ${statsReader} NOLOGIN IN ROLE pg_read_all_stats`);
+    });
+    try {
+      await withClient(adminUrlFor(statsDb), async (statsAdmin) => {
+        await statsAdmin.query(sql);
+        // Re-apply idempotently.
+        await statsAdmin.query(sql);
+
+        const ext = await statsAdmin.query<{ schema: string }>(
+          `SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements'`,
+        );
+        expect(ext.rows).toEqual([{ schema: 'ludy_stats' }]);
+
+        const appRole = resolved.role('app');
+        const workerRole = resolved.role('worker');
+        const { rows: privs } = await statsAdmin.query<{
+          public_view: boolean;
+          public_info_view: boolean;
+          public_fn: boolean;
+          public_info_fn: boolean;
+          public_reset_fn: boolean;
+          app_schema: boolean;
+          app_view: boolean;
+          worker_view: boolean;
+          reader_schema: boolean;
+          reader_view: boolean;
+          reader_info_view: boolean;
+          reader_fn: boolean;
+          reader_info_fn: boolean;
+          reader_reset_fn: boolean;
+        }>(
+          `SELECT
+             has_table_privilege('public', 'ludy_stats.pg_stat_statements', 'SELECT') AS public_view,
+             has_table_privilege('public', 'ludy_stats.pg_stat_statements_info', 'SELECT') AS public_info_view,
+             has_function_privilege('public', 'ludy_stats.pg_stat_statements(boolean)', 'EXECUTE') AS public_fn,
+             has_function_privilege('public', 'ludy_stats.pg_stat_statements_info()', 'EXECUTE') AS public_info_fn,
+             has_function_privilege('public', 'ludy_stats.pg_stat_statements_reset(oid, oid, bigint, boolean)', 'EXECUTE') AS public_reset_fn,
+             has_schema_privilege($1, 'ludy_stats', 'USAGE') AS app_schema,
+             has_table_privilege($1, 'ludy_stats.pg_stat_statements', 'SELECT') AS app_view,
+             has_table_privilege($2, 'ludy_stats.pg_stat_statements', 'SELECT') AS worker_view,
+             has_schema_privilege($3, 'ludy_stats', 'USAGE') AS reader_schema,
+             has_table_privilege($3, 'ludy_stats.pg_stat_statements', 'SELECT') AS reader_view,
+             has_table_privilege($3, 'ludy_stats.pg_stat_statements_info', 'SELECT') AS reader_info_view,
+             has_function_privilege($3, 'ludy_stats.pg_stat_statements(boolean)', 'EXECUTE') AS reader_fn,
+             has_function_privilege($3, 'ludy_stats.pg_stat_statements_info()', 'EXECUTE') AS reader_info_fn,
+             has_function_privilege($3, 'ludy_stats.pg_stat_statements_reset(oid, oid, bigint, boolean)', 'EXECUTE') AS reader_reset_fn`,
+          [appRole, workerRole, statsReader],
+        );
+        expect(privs).toEqual([
+          {
+            public_view: false,
+            public_info_view: false,
+            public_fn: false,
+            public_info_fn: false,
+            public_reset_fn: false,
+            app_schema: false,
+            app_view: false,
+            worker_view: false,
+            reader_schema: true,
+            reader_view: true,
+            reader_info_view: true,
+            reader_fn: true,
+            reader_info_fn: true,
+            reader_reset_fn: false,
+          },
+        ]);
+      });
+    } finally {
+      await withClient(ADMIN as string, (admin) => admin.query(`DROP DATABASE IF EXISTS ${statsDb} WITH (FORCE)`));
+    }
+  });
+
+  it('stores SCRAM-SHA-256 verifiers via setRolePasswords and authenticates with the original secret (#2181)', async () => {
+    const scramRole = `${tag}_scram`;
+    const secret = 'Scram-Test-Passphrase-2181!';
+    await withClient(ADMIN as string, async (admin) => {
+      await admin.query(`CREATE ROLE ${scramRole} LOGIN NOSUPERUSER`);
+    });
+    await setRolePasswords(ADMIN as string, { [scramRole]: secret }, { sharedDatabase: false });
+    await withClient(ADMIN as string, async (admin) => {
+      const { rows } = await admin.query<{ rolpassword: string }>('SELECT rolpassword FROM pg_authid WHERE rolname = $1', [scramRole]);
+      expect(rows[0]?.rolpassword).toMatch(/^SCRAM-SHA-256\$4096:/);
+      expect(rows[0]?.rolpassword).not.toContain(secret);
+    });
+    const loginUrl = new URL(adminUrlFor(dbName));
+    loginUrl.username = scramRole;
+    loginUrl.password = secret;
+    await withClient(loginUrl.toString(), async (client) => {
+      const { rows } = await client.query<{ who: string }>('SELECT current_user AS who');
+      expect(rows).toEqual([{ who: scramRole }]);
+    });
   });
 });

@@ -161,6 +161,12 @@ const BRIEFING_SEALED_CLOSED_POLICIES = [
   { t: "crove_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "crove_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ] as const;
+const MEMBER_VY_SEALED_CLOSED_POLICIES = [
+  { t: "crove_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+] as const;
 const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
   "crove_meetings.action_item",
   "crove_meetings.calendar_agenda",
@@ -219,6 +225,8 @@ const MCP_PREFIX_CLOSED =
   /"?left"?\(\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\)\s*->>\s*'kind'::text\),\s*4\)\s+IS\s+DISTINCT\s+FROM\s+'mcp_'::text/g;
 const BRIEFING_SEALED_CLOSED =
   /(?:\(\s*SELECT\s*\(\s*(?:crove|ludy)_kernel\.ctx_verified\(\)\s*->>\s*'kind'::text\s*\)\s*\)|\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\s*\)\s*->>\s*'kind'::text\))\s+IS\s+DISTINCT\s+FROM\s+'member_briefing'::text/g;
+const MEMBER_VY_SEALED_CLOSED =
+  /(?:\(\s*SELECT\s*\(\s*(?:crove|ludy)_kernel\.ctx_verified\(\)\s*->>\s*'kind'::text\s*\)\s*\)|\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\s*\)\s*->>\s*'kind'::text\))\s+IS\s+DISTINCT\s+FROM\s+'member_vy'::text/g;
 const CONVERSATION_REPLY_PRED = /source\s*=\s*'kernel\.conversation\.reply'::text/g;
 const ROLE_LIST = /ARRAY\['owner'::text, 'admin'::text, 'member'::text\]/g;
 const ACTING_USER_RE = /\bctx_acting_user_id\b/i;
@@ -625,6 +633,8 @@ function readsSealedMember(
       if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
       const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
+      const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
       const fnHit = (p.taintedFnDeps ?? []).some((fn) => !(briefingOk && fn === "crove_kernel.ctx_briefing_user_id()"));
       return (
         viewHit ||
@@ -674,6 +684,8 @@ function hasForbiddenSealedRead(
   if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
   const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
+  const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
   const extraFnHit = (p.taintedFnDeps ?? []).some(
     (fn) =>
       !(isMemberPolicy && canonicalizeRelName(fn) === "crove_kernel.ctx_acting_user_id()") &&
@@ -1942,6 +1954,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       `(?:\\(\\s*SELECT\\s*\\(\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)\\s*->>\\s*'kind'::text\\s*\\)\\s*\\)|\\(\\(\\s*SELECT\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)(?:\\s+AS\\s+ctx_verified)?\\s*\\)\\s*->>\\s*'kind'::text\\))\\s+IS\\s+DISTINCT\\s+FROM\\s+'member_briefing'::text`,
       "g",
     );
+    const activeMemberVySealedClosed = new RegExp(
+      `(?:\\(\\s*SELECT\\s*\\(\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)\\s*->>\\s*'kind'::text\\s*\\)\\s*\\)|\\(\\(\\s*SELECT\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)(?:\\s+AS\\s+ctx_verified)?\\s*\\)\\s*->>\\s*'kind'::text\\))\\s+IS\\s+DISTINCT\\s+FROM\\s+'member_vy'::text`,
+      "g",
+    );
     expect(
       found.readers,
       "functions that call ctx_acting_user_id (a wrapper, or a definer that gates on it)",
@@ -2017,6 +2033,26 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
       expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
     }
+    // Step 1 (#5540): accept either 0 (pre-Step 2) or all 4 member_vy_sealed_closed policies on the org mail tables, never a partial subset.
+    const memberVyClosedPolicies = found.policies.filter((x) =>
+      MEMBER_VY_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+    );
+    if (memberVyClosedPolicies.length > 0) {
+      expect(
+        memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
+        "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed once mail closure lands",
+      ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+    }
+    for (const p of memberVyClosedPolicies) {
+      const entry = MEMBER_VY_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      expect([...p.text.matchAll(MEMBER_VY_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected member_vy_sealed_closed checks`).toBe(entry.expectedCount);
+      expect([...p.rawText.matchAll(activeMemberVySealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
+        entry.expectedCount,
+      );
+      expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
+      expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
+      expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
+    }
     const byTablePolicy = (a: readonly (string | boolean)[], b: readonly (string | boolean)[]) => {
       const ta = String(a[0]);
       const tb = String(b[0]);
@@ -2052,6 +2088,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const briefingClosedDirectLudy = "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_briefing'::text)";
     const briefingClosedSubsel = "((( SELECT crove_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_briefing'::text)";
     const briefingClosedSubselLudy = "((( SELECT ludy_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_briefing'::text)";
+    const memberVyClosedDirect = "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedDirectLudy = "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedSubsel = "((( SELECT crove_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedSubselLudy = "((( SELECT ludy_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_vy'::text)";
     const roles = "m.role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])";
     const meeting = { t: "crove_meetings.meeting", n: "meeting_read" };
     // The real shape is set aside for each allowlisted policy (in both crove_* and ludy_* spellings).
@@ -2143,6 +2183,76 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     for (const { label, p } of tamperedBriefingClosed) {
       expect(readsSealedMember([p]), `readsSealedMember:${label}`).toHaveLength(1);
       expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead:${label}`).toBe(true);
+    }
+    for (const entry of MEMBER_VY_SEALED_CLOSED_POLICIES) {
+      for (const [label, pred] of [
+        ["crove-direct", `${memberVyClosedDirect} ${memberVyClosedDirect}`],
+        ["crove-subselect", `${memberVyClosedSubsel} ${memberVyClosedSubsel}`],
+      ] as const) {
+        const policy = {
+          t: entry.t,
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["crove_tenant"],
+          text: pred,
+          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+        };
+        expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
+        expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
+      }
+      for (const [label, pred] of [
+        ["ludy-direct", `${memberVyClosedDirectLudy} ${memberVyClosedDirectLudy}`],
+        ["ludy-subselect", `${memberVyClosedSubselLudy} ${memberVyClosedSubselLudy}`],
+      ] as const) {
+        const policy = {
+          t: canonicalizeRelName(entry.t).replace("crove_", "ludy_"),
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["ludy_tenant"],
+          text: pred,
+          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+        };
+        expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
+        expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
+      }
+    }
+    const tamperedMemberVyClosed = [
+      { label: "missing WITH CHECK", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: memberVyClosedDirect } },
+      { label: "extra OR true", p: { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${memberVyClosedDirect} (${memberVyClosedDirect} OR true)` } },
+      {
+        label: "wrong kind literal",
+        p: {
+          t: "crove_kernel.mail_suppression",
+          n: "member_vy_sealed_closed",
+          cmd: "*",
+          perm: false,
+          roles: ["crove_tenant"],
+          text: "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'mcp_member'::text) ".repeat(2),
+        },
+      },
+      { label: "wrong cmd", p: { t: "crove_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "r", perm: false, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "permissive true", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: true, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "wrong polroles (public)", p: { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "wrong polroles (ludy_worker)", p: { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      {
+        label: "mixed ctx_acting_user_id",
+        p: {
+          t: "crove_kernel.inbound_message",
+          n: "member_vy_sealed_closed",
+          cmd: "*",
+          perm: false,
+          roles: ["crove_tenant"],
+          text: `${memberVyClosedDirect} ${memberVyClosedDirect}`,
+          taintedFnDeps: ["crove_kernel.ctx_verified()", "crove_kernel.ctx_acting_user_id()"],
+        },
+      },
+      { label: "unlisted table", p: { t: "crove_finance.journal_entry", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+    ] as const;
+    for (const { label, p } of tamperedMemberVyClosed) {
+      expect(readsSealedMember([p]), `readsSealedMember(member_vy_sealed_closed):${label}`).toHaveLength(1);
+      expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead(member_vy_sealed_closed):${label}`).toBe(true);
     }
     // Conditional ctx_briefing_user_id() admission on allowlisted Meetings tables (and one narrow cataloged lookup) with cmd = 'r' and perm = false only.
     const briefingAllowed = new Set([...BRIEFING_ALLOWLISTED_TABLES, "crove_kernel.member_briefing_directory"]);
