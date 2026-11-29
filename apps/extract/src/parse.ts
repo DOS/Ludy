@@ -3,11 +3,11 @@
 // leaves, so the worker never sees a shape it does not expect.
 import PostalMime from 'postal-mime';
 import type { Address } from 'postal-mime';
-import { EXTRACT_LIMITS, MarketplaceColumnsInputError, PdfEmbedCmsInputError, PdfSealInputError, zExtractSuccess, type ExtractFailure, type ExtractKind, type ExtractResponse, type ExtractSuccess } from '@ludy/extract-contract';
+import { DocxMergeToPdfInputError, EXTRACT_LIMITS, MarketplaceColumnsInputError, PdfEmbedCmsInputError, PdfSealInputError, zExtractSuccess, type ExtractFailure, type ExtractKind, type ExtractResponse, type ExtractSuccess } from '@ludy/extract-contract';
 import { embedPdfCms } from './cms.ts';
 import { DsnError, readDsn } from './dsn.ts';
 import { DocxError, readDocxText } from './docx-text.ts';
-import { convertDocxToPdf } from './docx-to-pdf.ts';
+import { convertDocxToPdf, mergeDocxToPdf } from './docx-to-pdf.ts';
 import { EInvoiceParseError, parseEInvoiceXml } from './einvoice-xml.ts';
 import { HtmlMetaError, htmlText, readHtmlMeta } from './html-meta.ts';
 import { FeedError, readFeed } from './feed.ts';
@@ -188,6 +188,8 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
       return { ok: true, kind, text: readDocxText(bytes) };
     case 'docx_to_pdf':
       return convertDocxToPdf(bytes);
+    case 'docx_merge_to_pdf':
+      return mergeDocxToPdf(bytes);
     case 'pdf_inspect':
       return inspectPdf(bytes);
     case 'pdf_seal':
@@ -233,6 +235,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   pdf_text: 'Không đọc được tệp PDF',
   docx_text: 'Không đọc được tệp Word (.docx)',
   docx_to_pdf: 'Không chuyển được tệp Word (.docx) sang PDF',
+  docx_merge_to_pdf: 'Không trộn biến và chuyển tệp Word (.docx) sang PDF',
   pdf_inspect: 'Không kiểm tra được tệp PDF',
   pdf_seal: 'Không đóng dấu được tệp PDF',
   pdf_embed_cms: 'Không nhúng được chữ ký số CMS vào tệp PDF',
@@ -268,6 +271,7 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof PdfSignError ||
       error instanceof PdfSealInputError ||
       error instanceof PdfEmbedCmsInputError ||
+      error instanceof DocxMergeToPdfInputError ||
       error instanceof MarketplaceColumnsInputError ||
       error instanceof HrIdOcrError
     ) {
