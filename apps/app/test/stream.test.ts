@@ -114,8 +114,9 @@ describe('invalidateHint', () => {
       const qc = new QueryClient();
       const paged = orpc.files.staged.queryKey({ input: { limit: STAGED_STATEMENTS_LIMIT } });
       const me = orpc.me.get.queryKey();
-      qc.setQueryData(paged, { items: [], nextCursor: null, totalCount: 0 });
-      qc.setQueryData(me, {});
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(paged, { items: [], nextCursor: null, totalCount: 0 });
+      seed(me);
       await invalidateHint(qc, { type, id: FILE });
       expect(qc.getQueryState(paged)?.isInvalidated).toBe(true);
       expect(qc.getQueryState(me)?.isInvalidated).toBe(false);
