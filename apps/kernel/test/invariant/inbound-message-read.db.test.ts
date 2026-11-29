@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Database read guard on ludy_kernel.inbound_message (#2302): viewers and legal-entity-limited members
+// (in user or member_vy context), entity-limited org-chart agents, orphaned member_vy contexts, sealed
+// MCP/briefing contexts, unauthenticated connections, and foreign orgs read no row (and no body_text);
+// owners, admins, whole-org members, their member_vy runs, whole-org org-chart agents, and the system
+// context keep reading their org's rows, and kernel.inbound.text / kernel.inbound.recent behave identically.
+// Self-contained inside test/invariant/ (imports only packages under test and local fixtures).
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { contextToken } from './fixtures/context-token.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+interface MailRow {
+  id: string;
+  from_address: string | null;
+  subject: string | null;
+  body_text: string | null;
+}
+
+suite('ludy_kernel.inbound_message read guard (#2302)', () => {
+  const dbName = `ludy_test_inbound_read_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appUrl = '';
+  let workerUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let db: Db;
+  let rt: Runtime;
+  let workerRt: Runtime;
+
+  let orgA = '';
+  let orgB = '';
+  let branchId = '';
+  let mailAId = '';
+  let mailBId = '';
+
+  const SECRET_FROM_A = 'seller-a@vendor.example';
+  const SECRET_SUBJECT_A = 'Hoa don dien tu A';
+  const SECRET_BODY_A = 'Ma tra cuu bi mat INV-2302-ALPHA';
+  const SECRET_BODY_B = 'Ma tra cuu bi mat INV-2302-BETA';
+
+  const users = {
+    owner: '',
+    admin: '',
+    member: '',
+    limited: '',
+    viewer: '',
+    orphanMember: '',
+    foreignOwner: '',
+  };
+
+  const vyActors = {
+    owner: { agentId: '', runId: '' },
+    member: { agentId: '', runId: '' },
+    limited: { agentId: '', runId: '' },
+    viewer: { agentId: '', runId: '' },
+    orphan: { agentId: '', runId: '' },
+  };
+
+  let orgChartAgent = { agentId: '', positionId: '', runId: '' };
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+  const systemActor = { type: 'system' as const, component: 'inbound-read-inv' };
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: url }, dbIds);
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await enter(c);
+      return await fn(c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => undefined);
+      await c.end();
+    }
+  }
+
+  async function asSealed<T>(ctx: Record<string, unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctx)]);
+      const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
+      await c.query(`SET LOCAL ROLE ${tenantRole}`);
+      return await fn(c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => undefined);
+      await c.end();
+    }
+  }
+
+  const readMails = (c: pg.Client) =>
+    c
+      .query<MailRow>('SELECT id, from_address, subject, body_text FROM ludy_kernel.inbound_message ORDER BY id')
+      .then((r) => r.rows);
+
+  const readBodies = (c: pg.Client) =>
+    c
+      .query<{ body_text: string | null }>('SELECT body_text FROM ludy_kernel.inbound_message ORDER BY id')
+      .then((r) => r.rows);
+
+  const enterMember = (orgId: string, userId: string) => (c: pg.Client) =>
+    c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+
+  const enterSystem = (orgId: string) => (c: pg.Client) =>
+    c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+
+  const enterMemberVy = (orgId: string, agentId: string, runId: string) => (c: pg.Client) =>
+    c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agentId, runId]);
+
+  const enterOrgAgent = (orgId: string, agentId: string, runId: string) => (c: pg.Client) =>
+    c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agentId, runId]);
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+
+    const login = (username: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = dbIds ? dbIds.roleName(username) : username;
+      url.password = password;
+      return url.toString();
+    };
+    appUrl = login('crove_app', 'test-app-pw');
+    workerUrl = login('crove_worker', 'test-worker-pw');
+
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    pools.push(appPool, workerPool);
+    db = createDb(appPool);
+
+    const registry = {
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
+    };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
+
+    const tag = randomUUID().slice(0, 8);
+    for (const key of Object.keys(users) as Array<keyof typeof users>) {
+      users[key] = await upsertIdentity(db, {
+        issuer: 'inbound-read-inv',
+        subject: `${key}-${tag}`,
+        email: `${key}-${tag}@inbound-read.test`,
+        name: null,
+      });
+    }
+
+    orgA = (await createOrg(rt, asUser(users.owner), `Inbound Guard A ${tag}`)).orgId;
+    orgB = (await createOrg(rt, asUser(users.foreignOwner), `Inbound Guard B ${tag}`)).orgId;
+
+    await admin(async (c) => {
+      branchId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Branch Guard', 'branch', $2) RETURNING id`,
+          [orgA, users.owner],
+        )
+      ).rows[0]?.id as string;
+
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer'), ($1, $6, 'member')`,
+        [orgA, users.admin, users.member, users.limited, users.viewer, users.orphanMember],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgA, users.limited, branchId, users.owner],
+      );
+      // Grant vy.use to the viewer so we prove member_vy inherits the viewer denial on inbound_message.
+      await c.query(
+        `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by, set_by_owner)
+         VALUES ($1, $2, 'vy.use', true, $3, true)`,
+        [orgA, users.viewer, users.owner],
+      );
+
+      mailAId = randomUUID();
+      mailBId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.inbound_message (org_id, id, message_id, from_address, subject, body_text)
+         VALUES ($1, $2, $3, $4, $5, $6), ($7, $8, $9, 'foreign@vendor.example', 'Foreign', $10)`,
+        [
+          orgA,
+          mailAId,
+          `<${mailAId}@inbound-read.test>`,
+          SECRET_FROM_A,
+          SECRET_SUBJECT_A,
+          SECRET_BODY_A,
+          orgB,
+          mailBId,
+          `<${mailBId}@inbound-read.test>`,
+          SECRET_BODY_B,
+        ],
+      );
+    });
+
+    const startVyRun = async (userId: string) => {
+      const started = await rt.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.todo_plan', subjectType: 'member', subjectId: randomUUID() },
+        { actor: asUser(userId), orgId: orgA },
+      );
+      const agentId = await admin((c) =>
+        c
+          .query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.agent WHERE org_id = $1 AND kind = 'member_vy' AND member_user_id = $2`,
+            [orgA, userId],
+          )
+          .then((r) => r.rows[0]?.id as string),
+      );
+      return { agentId, runId: started.runId };
+    };
+
+    vyActors.owner = await startVyRun(users.owner);
+    vyActors.member = await startVyRun(users.member);
+    vyActors.limited = await startVyRun(users.limited);
+    vyActors.viewer = await startVyRun(users.viewer);
+    vyActors.orphan = await startVyRun(users.orphanMember);
+
+    // Delete orphanMember from tenant_member so vyActors.orphan tests the fail-closed NOT EXISTS / JOIN branch.
+    await admin((c) =>
+      c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, users.orphanMember]),
+    );
+
+    const installed = await rt.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(users.owner), orgId: orgA },
+    );
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.position SET le_scope = ARRAY['*']::text[] WHERE org_id = $1 AND id = $2`, [orgA, installed.positionId]),
+    );
+    await rt.execute(
+      'kernel.task.create',
+      { title: 'Inbound guard check', assigneePositionId: installed.positionId },
+      { actor: asUser(users.owner), orgId: orgA },
+    );
+    const startedAgent = await workerRt.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installed.agentId },
+      { actor: systemActor, orgId: orgA },
+    );
+    orgChartAgent = {
+      agentId: installed.agentId,
+      positionId: installed.positionId,
+      runId: startedAgent.runId as string,
+    };
+  }, 300_000);
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('registers inbound_message_read as a restrictive SELECT policy for ludy_tenant', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ name: string; permissive: boolean; cmd: string; roles: string[] }>(
+        `SELECT p.polname AS name, p.polpermissive AS permissive, p.polcmd::text AS cmd,
+                ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_catalog.pg_get_userbyid(o) END
+                      FROM pg_catalog.unnest(p.polroles) o ORDER BY 1)::text[] AS roles
+         FROM pg_catalog.pg_policy p
+         WHERE p.polrelid = 'ludy_kernel.inbound_message'::regclass AND p.polname = 'inbound_message_read'`,
+      ),
+    );
+    const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
+    expect(rows).toEqual([{ name: 'inbound_message_read', permissive: false, cmd: 'r', roles: [tenantRole] }]);
+  });
+
+  it('blocks raw DB reads by viewers, entity-limited members, sealed contexts, unauthenticated roles, and foreign orgs', async () => {
+    // Viewer and legal-entity-limited member read zero rows (and zero body_text) in user context.
+    expect(await inContext(appUrl, enterMember(orgA, users.viewer), readMails)).toEqual([]);
+    expect(await inContext(appUrl, enterMember(orgA, users.viewer), readBodies)).toEqual([]);
+    expect(await inContext(appUrl, enterMember(orgA, users.limited), readMails)).toEqual([]);
+    expect(await inContext(appUrl, enterMember(orgA, users.limited), readBodies)).toEqual([]);
+
+    // Viewer and entity-limited member in member_vy context also read zero rows.
+    expect(
+      await inContext(workerUrl, enterMemberVy(orgA, vyActors.viewer.agentId, vyActors.viewer.runId), readMails),
+    ).toEqual([]);
+    expect(
+      await inContext(workerUrl, enterMemberVy(orgA, vyActors.limited.agentId, vyActors.limited.runId), readMails),
+    ).toEqual([]);
+
+    // Orphaned member_vy (whose tenant_member row was removed) fails closed both on entry and under a sealed context.
+    await expect(
+      inContext(workerUrl, enterMemberVy(orgA, vyActors.orphan.agentId, vyActors.orphan.runId), readMails),
+    ).rejects.toThrow(/MEMBER_NOT_ACTIVE/);
+    expect(
+      await asSealed(
+        {
+          v: 1,
+          org: orgA,
+          actor: 'agent',
+          user: null,
+          role: 'member',
+          agent: vyActors.orphan.agentId,
+          run: vyActors.orphan.runId,
+          position: null,
+          module: 'notes',
+          max_risk: 'R0',
+          tainted: true,
+          le_scope: ['*'],
+          flags: [],
+          kind: 'member_vy',
+          member: users.orphanMember,
+        },
+        readMails,
+      ),
+    ).toEqual([]);
+
+    // Sealed MCP and member_briefing contexts read zero rows.
+    expect(
+      await asSealed(
+        {
+          v: 1,
+          org: orgA,
+          actor: 'agent',
+          user: null,
+          role: 'owner',
+          agent: randomUUID(),
+          run: randomUUID(),
+          position: null,
+          module: 'kernel',
+          max_risk: 'R0',
+          tainted: true,
+          le_scope: ['*'],
+          flags: [],
+          kind: 'mcp_company',
+        },
+        readMails,
+      ),
+    ).toEqual([]);
+    expect(
+      await asSealed(
+        {
+          v: 1,
+          org: orgA,
+          actor: 'agent',
+          user: null,
+          role: 'owner',
+          agent: randomUUID(),
+          run: randomUUID(),
+          position: null,
+          module: 'meetings',
+          max_risk: 'R0',
+          tainted: true,
+          le_scope: ['*'],
+          flags: [],
+          kind: 'member_briefing',
+          member: users.owner,
+        },
+        readMails,
+      ),
+    ).toEqual([]);
+
+    // Unauthenticated app and worker connections read zero rows.
+    expect(await inContext(appUrl, async () => undefined, readMails)).toEqual([]);
+    expect(await inContext(workerUrl, async () => undefined, readMails)).toEqual([]);
+
+    // Foreign org owner reads only org B, never org A.
+    const foreignRows = await inContext(appUrl, enterMember(orgB, users.foreignOwner), readMails);
+    expect(foreignRows.map((r) => ({ id: r.id, body_text: r.body_text }))).toEqual([{ id: mailBId, body_text: SECRET_BODY_B }]);
+  });
+
+  it('allows owners, admins, whole-org members, their member_vy runs, whole-org org-chart agents, and system context; blocks entity-limited org-chart agents', async () => {
+    const expectedOrgA: MailRow[] = [
+      { id: mailAId, from_address: SECRET_FROM_A, subject: SECRET_SUBJECT_A, body_text: SECRET_BODY_A },
+    ];
+
+    for (const userId of [users.owner, users.admin, users.member]) {
+      expect(await inContext(appUrl, enterMember(orgA, userId), readMails)).toEqual(expectedOrgA);
+    }
+    expect(await inContext(workerUrl, enterSystem(orgA), readMails)).toEqual(expectedOrgA);
+
+    for (const vy of [vyActors.owner, vyActors.member]) {
+      expect(await inContext(workerUrl, enterMemberVy(orgA, vy.agentId, vy.runId), readMails)).toEqual(expectedOrgA);
+    }
+
+    // Whole-org org-chart agent keeps its read (mcp-mail-closed); scoping the position to one entity blocks it.
+    expect(
+      await inContext(workerUrl, enterOrgAgent(orgA, orgChartAgent.agentId, orgChartAgent.runId), readMails),
+    ).toEqual(expectedOrgA);
+
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.position SET le_scope = ARRAY[$3]::text[] WHERE org_id = $1 AND id = $2`, [
+        orgA,
+        orgChartAgent.positionId,
+        branchId,
+      ]),
+    );
+    expect(
+      await inContext(workerUrl, enterOrgAgent(orgA, orgChartAgent.agentId, orgChartAgent.runId), readMails),
+    ).toEqual([]);
+  });
+
+  it('keeps kernel.inbound.recent and kernel.inbound.text working for whole-org readers and closed for viewers and limited members', async () => {
+    for (const userId of [users.owner, users.admin, users.member]) {
+      const recent = await rt.query<Array<{ id: string; from: string | null; subject: string | null; hasText: boolean }>>(
+        'kernel.inbound.recent',
+        {},
+        { actor: asUser(userId), orgId: orgA },
+      );
+      expect(recent).toEqual([
+        expect.objectContaining({ id: mailAId, from: SECRET_FROM_A, subject: SECRET_SUBJECT_A, hasText: true }),
+      ]);
+
+      const text = await rt.query<{ subject: string | null; text: string | null }>(
+        'kernel.inbound.text',
+        { id: mailAId },
+        { actor: asUser(userId), orgId: orgA },
+      );
+      expect(text).toEqual({ subject: SECRET_SUBJECT_A, text: SECRET_BODY_A });
+    }
+
+    await expect(
+      rt.query('kernel.inbound.recent', {}, { actor: asUser(users.viewer), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      rt.query('kernel.inbound.text', { id: mailAId }, { actor: asUser(users.viewer), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const limitedRecent = await rt.query<Array<{ id: string }>>(
+      'kernel.inbound.recent',
+      {},
+      { actor: asUser(users.limited), orgId: orgA },
+    );
+    expect(limitedRecent).toEqual([]);
+
+    const limitedText = await rt
+      .query<{ subject: string | null; text: string | null }>('kernel.inbound.text', { id: mailAId }, { actor: asUser(users.limited), orgId: orgA })
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error: { code?: string }) => ({ ok: false as const, code: error.code ?? 'UNKNOWN' }),
+      );
+    expect(limitedText.ok ? limitedText.value : { code: limitedText.code }).not.toMatchObject({
+      text: SECRET_BODY_A,
+    });
+    if (limitedText.ok) {
+      expect(limitedText.value).toEqual({ subject: null, text: null });
+    } else {
+      expect(['NOT_FOUND', 'FORBIDDEN']).toContain(limitedText.code);
+    }
+  });
+});
