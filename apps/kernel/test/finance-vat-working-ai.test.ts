@@ -3,8 +3,8 @@
 // code, invoice number or amount of the working, every AI state without usable text returns null text (the worksheet works identically), notes and refusals are kept by org, entity, language and facts, and a
 // failure never quotes the working or the model's text in the log.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, vatWorkingFactsText, type VatWorkingFacts, type VatWorkingNoteResult } from '@ludy/agent';
-import type { VatWorkingSource } from '@ludy/kernel-contract';
+import { AiBudgetExhaustedError, VAT_WORKING_RATES, VAT_WORKING_WARNINGS, vatWorkingFactsText, type VatWorkingFacts, type VatWorkingNoteResult } from '@ludy/agent';
+import { VAT_RATES, VAT_WARNINGS, type VatWorkingSource } from '@ludy/kernel-contract';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { VAT_WORKING_KEEP_MS, VAT_WORKING_REFUSED_KEEP_MS, explainVatWorking, vatWorkingAi, vatWorkingFacts, type VatWorkingAi } from '../src/finance-vat-working-ai.ts';
 
@@ -73,6 +73,16 @@ const SAID: VatWorkingNoteResult = { kind: 'note', text: 'Chỉ tiêu [22] lấy
 afterEach(() => vi.restoreAllMocks());
 
 describe('vatWorkingFacts', () => {
+  it('keeps every rate and invoice warning of the working (the facts name these lists, so a new one must be added there)', () => {
+    expect([...VAT_WORKING_RATES]).toEqual([...VAT_RATES]);
+    expect([...VAT_WORKING_WARNINGS]).toEqual([...VAT_WARNINGS]);
+  });
+
+  it('takes the rates from the sales and the flags from every invoice', () => {
+    const purchasesOnly: VatWorkingSource = { ...SOURCE, output: EMPTY_SIDE, supplementary: { documents: [], totals: { byRate: [] } } };
+    expect(vatWorkingFacts(purchasesOnly, CHOICE, 'vi')).toMatchObject({ rates: [], hasOutput: false, warnings: ['rate_split', 'check_payment'] });
+  });
+
   it('derives closed facts from the working and carries no name, tax code, invoice number or amount', () => {
     const facts = vatWorkingFacts(SOURCE, CHOICE, 'vi');
     expect(facts).toEqual({
@@ -81,7 +91,7 @@ describe('vatWorkingFacts', () => {
       hasInput: true,
       hasOutput: true,
       outputAvailable: true,
-      rates: ['5', '10', 'KCT'],
+      rates: ['5', '10'],
       warnings: ['rate_split', 'check_payment', 'late_sale'],
       carry: 'computed',
       carryEdited: false,

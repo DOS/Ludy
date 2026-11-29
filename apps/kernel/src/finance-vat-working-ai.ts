@@ -31,13 +31,11 @@ export type VatWorkingChoice = Pick<VatWorkingExplainAsk, 'deduct' | 'carryEdite
 
 /** The closed facts a note is written from: booleans and enums derived from the working, with no amount, count, date, invoice number, name or typed text. */
 export function vatWorkingFacts(report: VatWorkingSource, choice: VatWorkingChoice, language: 'vi' | 'en'): VatWorkingFacts {
-  const sides = [report.input, report.output, report.supplementary];
+  // The rates are those of the SALES (the sales lines of the form follow them; the purchase lines are always shown); the flags are those of any invoice.
   const rates = new Set<string>();
   const warnings = new Set<string>();
-  for (const side of sides) {
-    for (const row of side.totals.byRate) rates.add(row.rate);
-    for (const document of side.documents) for (const warning of document.warnings) warnings.add(warning);
-  }
+  for (const side of [report.output, report.supplementary]) for (const row of side.totals.byRate) rates.add(row.rate);
+  for (const side of [report.input, report.output, report.supplementary]) for (const document of side.documents) for (const warning of document.warnings) warnings.add(warning);
   return {
     language,
     kind: report.period.kind,

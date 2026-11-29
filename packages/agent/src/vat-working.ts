@@ -16,7 +16,7 @@ import { hasLinkOrContact, taxNoteTextProblem } from './tax-note-guards.ts';
 export const VAT_WORKING_NOTE_MAX = 700;
 export const VAT_WORKING_SENTENCES_MAX = 5;
 
-// The VAT rates and invoice warnings of the working (the same lists as kernel-contract schemas.ts; the kernel's facts builder assigns one to the other, so the compiler keeps them equal).
+// The VAT rates and invoice warnings of the working (the same lists as kernel-contract schemas.ts; a test in apps/kernel pins them equal, since the facts builder only keeps what these lists name).
 export const VAT_WORKING_RATES = ['0', '5', '8', '10', 'KCT', 'KKKNT', 'other'] as const;
 export const VAT_WORKING_WARNINGS = ['rate_unknown', 'rate_split', 'reduced_rate_outside_period', 'lines_mismatch', 'vat_mismatch', 'declared_late', 'check_payment', 'late_sale'] as const;
 export type VatWorkingRate = (typeof VAT_WORKING_RATES)[number];
@@ -29,7 +29,7 @@ export interface VatWorkingFacts {
   hasInput: boolean;
   hasOutput: boolean;
   outputAvailable: boolean;
-  // The rates present on any invoice of the period (main, supplementary), in VAT_WORKING_RATES order, and the invoice warnings present on any of them, in VAT_WORKING_WARNINGS order.
+  // The rates present on the sales invoices of the period (main and supplementary), in VAT_WORKING_RATES order, and the invoice warnings present on any of them, in VAT_WORKING_WARNINGS order.
   rates: readonly VatWorkingRate[];
   warnings: readonly VatWorkingWarning[];
   // [22]: the previous return marked as filed with figures the person typed, or from Ludy's own working, or none; and whether the person typed another amount than the prefill.
@@ -62,7 +62,7 @@ const LINE_MEANING: Record<string, string> = {
   '26': 'sales not subject to VAT',
   '27': 'sales subject to VAT',
   '28': 'the VAT on sales',
-  '29': 'sales at the zero rate',
+  '29': 'sales at the rate that charges no VAT',
   '30': 'sales at the low rate',
   '31': 'the VAT on sales at the low rate',
   '32': 'sales at the standard rate (a temporary reduced rate is counted here too)',
@@ -70,12 +70,12 @@ const LINE_MEANING: Record<string, string> = {
   '32a': 'sales that need no VAT declared or paid',
   '34': 'total sales',
   '35': 'the total VAT on sales',
-  '40': 'the VAT payable for the period, when the form works one out',
+  '40': 'the VAT payable for the period, when the form works out a payable amount',
   '43': 'the VAT carried to the next period, when none is payable',
 };
 
 const RATE_MEANING: Record<VatWorkingRate, string> = {
-  '0': 'the zero rate',
+  '0': 'the rate that charges no VAT',
   '5': 'the low rate',
   '8': 'the temporary reduced rate',
   '10': 'the standard rate',
@@ -111,7 +111,7 @@ export function vatWorkingLines(facts: VatWorkingFacts): string[] {
 }
 
 const CARRY_FACT: Record<VatWorkingFacts['carry'], string> = {
-  missing: 'no return of the previous period is marked as filed, so [22] is zero unless the person typed an amount',
+  missing: 'no return of the previous period is marked as filed, so [22] is left empty unless the person typed an amount',
   entered: '[22] is taken from [43] of the return of the previous period, which is marked as filed with figures the person entered',
   computed: '[22] is taken from [43] of the return of the previous period, which is marked as filed from the working of Ludy itself (the person did not type its figures)',
 };
@@ -123,7 +123,7 @@ const FILED_FACT: Record<VatWorkingFacts['filed'], string> = {
 };
 
 const DEDUCT_FACT: Record<VatWorkingFacts['deduct'], string> = {
-  none: 'the exported file leaves [25] at zero for the person to fill in',
+  none: 'the exported file leaves [25] empty for the person to fill in',
   all: 'the exported file puts all of [24] in [25]',
   suggested: 'the exported file puts [24] less the VAT the person set aside for want of proof of non-cash payment in [25]',
 };
@@ -135,12 +135,12 @@ export function vatWorkingFactsText(facts: VatWorkingFacts): string {
     `Purchase invoices in the period: ${facts.hasInput ? 'yes' : 'none'}`,
     `Sales invoices in the period: ${facts.hasOutput ? 'yes' : 'none'}${facts.outputAvailable ? '' : ' (Ludy has no source of sales invoices yet)'}`,
     'Form lines shown:',
-    ...vatWorkingLines(facts).map((code) => `- [${code}] ${LINE_MEANING[code] ?? ''}`),
-    `Rates on the invoices: ${facts.rates.length === 0 ? 'none' : facts.rates.map((r) => RATE_MEANING[r]).join('; ')}`,
+    ...vatWorkingLines(facts).map((code) => `- [${code}] ${code === '22' && facts.carry === 'missing' ? 'the amount carried over into this return (no previous return is marked, so it is empty unless typed)' : (LINE_MEANING[code] ?? '')}`),
+    `Rates on the sales invoices: ${facts.rates.length === 0 ? 'none' : facts.rates.map((r) => RATE_MEANING[r]).join('; ')}`,
     `Flags on invoices: ${facts.warnings.length === 0 ? 'none' : facts.warnings.map((w) => WARNING_MEANING[w]).join('; ')}`,
     `Carry-forward [22]: ${CARRY_FACT[facts.carry]}${facts.carryEdited ? '; the person typed another amount in [22] than the one filled in' : ''}`,
     `Return of this period: ${FILED_FACT[facts.filed]}`,
-    `Supplementary block: ${facts.supplementary ? 'it lists sales of this period invoiced after the period closed or its return was filed, and they are outside the line totals' : 'none'}`,
+    `Supplementary block: ${facts.supplementary ? 'it lists sales of this period invoiced after the period was closed, and they are outside the line totals' : 'none'}`,
     `Sales invoiced here for an earlier period: ${facts.lateSalesHere ? 'some, counted in that earlier period and not in these lines' : 'none'}`,
     `Proof of non-cash payment: ${facts.unchecked ? 'some purchase invoices have no checked proof yet' : 'nothing waits to be checked'}${facts.setAside ? '; the person set aside the VAT of some purchase invoices for want of it' : ''}`,
     `Choice for [25]: ${DEDUCT_FACT[facts.deduct]}`,
@@ -176,13 +176,17 @@ const ROMAN_NUMERAL = /(?<![\p{L}])(?:II|III|IV|VI|VII|VIII|IX|XI|XII)(?![\p{L}]
 // A verdict on whether something is deductible, valid or correct: only the person and the accountant decide it, and the screen already shows what it holds.
 const VERDICT_WORDS = [
   /(?<![\p{L}])(?:được\s+khấu\s+trừ|khấu\s+trừ\s+được|đủ\s+điều\s+kiện|hợp\s+lệ|hợp\s+pháp|hợp\s+quy|chính\s+xác|đúng\s+(?:luật|quy\s+định|pháp\s+luật|số)|sai\s+(?:sót|quy\s+định|số)|đạt\s+yêu\s+cầu)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:sai|đúng\s+đắn|hợp\s+lý|chấp\s+nhận\s+được)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:deductible|(?:in)?valid|(?:in)?correct(?:ly)?|(?:in)?accurate(?:ly)?|eligible|legal(?:ly)?|lawful|compliant|compliance|proper(?:ly)?|wrong|right|error|errors|mistake|mistakes)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:sai|đúng|ổn|đúng\s+đắn|hợp\s+lý|chấp\s+nhận(?:\s+được)?|được\s+phép|bắt\s+buộc|có\s+thể\s+khấu\s+trừ|hoàn\s+tất|hoàn\s+thành)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:deductible|(?:in)?valid|(?:in)?correct(?:ly)?|(?:in)?accurate(?:ly)?|eligible|legal(?:ly)?|lawful|compliant|compliance|proper(?:ly)?|wrong|(?:is|are)\s+right|error|errors|mistake|mistakes|can\s+be\s+(?:deducted|claimed)|claimable|acceptable|allowed|permitted|qualif(?:y|ies)|required|mandatory)(?![\p{L}])/iu,
 ];
 // An instruction or a duty, said to the owner: the shared advice guard catches the money and filing verbs, these catch the bare "should", "must" or "cần".
-const DIRECTIVE_WORDS = /(?<![\p{L}])(?:hãy|cần|vui\s+lòng|should|must|please|recommend|recommends|recommended|advise|advises|advised|ought)(?![\p{L}])/iu;
+const DIRECTIVE_WORDS = /(?<![\p{L}])(?:hãy|cần|vui\s+lòng|should|must|please|recommend|recommends|recommended|advise|advises|advised|ought|have\s+to|has\s+to|need\s+to)(?![\p{L}])|(?<!không\s)(?<!thuế\s)(?<![\p{L}])phải\s+(?:được|kiểm|xem|làm|chọn|sửa|có)(?![\p{L}])/iu;
 // "nên" is also the conjunction "so" ("..., nên được hiện"), so only the advising use counts: at the start of a sentence or after the person it is said to.
-const NEN_DIRECTIVE = /(?:^|[.!?]\s+)nên(?![\p{L}])|(?<![\p{L}])(?:bạn|anh|chị|quý\s+vị|hộ)\s+nên(?![\p{L}])/iu;
+const NEN_DIRECTIVE = /(?:^|[.!?]\s+)nên(?![\p{L}])|(?<![\p{L}])(?:bạn|anh|chị|quý\s+vị|hộ|kế\s+toán|người\s+lập|chủ\s+doanh\s+nghiệp)\s+nên(?![\p{L}])/iu;
+// A sentence that opens with a verb that tells the reader to check or look something up is an instruction, whatever follows.
+const CHECK_IMPERATIVE = /(?:^|[.!?]\s+)(?:check|verify|review|look|see|confirm|make\s+sure|kiểm\s+tra|xem|xác\s+nhận|đối\s+chiếu|rà\s+soát)(?![\p{L}])/iu;
+// A check said to be done, which Ludy does not do for the person (the shared guard only covers "checked validity").
+const CHECK_DONE = /(?<![\p{L}])(?:đã|vừa)\s+(?:được\s+)?(?:kiểm\s+tra|xem\s+xét|rà\s+soát|đối\s+chiếu)(?![\p{L}])|(?<![\p{L}])(?:has|have|had|was|were|been|is|are)\s+(?:been\s+)?(?:checked|verified|reviewed|confirmed|completed)(?![\p{L}])/iu;
 
 // What a claim about the working needs from the facts: a text that speaks of the thing the facts do not hold is refused (the screen shows what is there; the model says only that).
 const SUPPLEMENTARY_WORDS = /bổ\s+sung|supplementary|additional\s+declaration/iu;
@@ -196,7 +200,7 @@ const WARNING_WORDS: Record<VatWorkingWarning, RegExp> = {
   rate_split: /chia\s+(?:theo|giữa|ra)\s+(?:các\s+)?(?:mức\s+)?thuế\s+suất|ước\s+tính|split\s+across\s+rates|estimate/iu,
   reduced_rate_outside_period: /ngoài\s+(?:thời\s+gian|kỳ|giai\s+đoạn)\s+(?:áp\s+dụng\s+)?(?:giảm|mức\s+giảm)|thời\s+gian\s+giảm|outside\s+the\s+(?:reduction|reduced)|reduction\s+period/iu,
   lines_mismatch: /(?:dòng|các\s+dòng)\s+(?:hàng\s+)?(?:không|chưa)\s+khớp|không\s+khớp\s+với\s+(?:số\s+)?(?:tiền|giá\s+trị)\s+(?:trước|chưa)\s+thuế|lines?\s+(?:do\s+not|don't|does\s+not)\s+add\s+up|not\s+add\s+up/iu,
-  vat_mismatch: /thuế\s+(?:GTGT\s+)?(?:không\s+bằng|khác\s+với|lệch)|VAT\s+(?:is\s+not|differs|does\s+not\s+equal|doesn't\s+equal)/iu,
+  vat_mismatch: /thuế\s+(?:suất\s+)?(?:GTGT\s+)?(?:bị\s+)?(?:không\s+bằng|khác|lệch)|VAT\s+(?:is\s+not|differs|does\s+not\s+equal|doesn't\s+equal)/iu,
   declared_late: /tháng\s+(?:của\s+hóa\s+đơn\s+|đó\s+)?(?:đã\s+)?(?:bị\s+)?khóa|month\s+was\s+locked|own\s+month|ghi\s+nhận\s+muộn|recorded\s+late|posted\s+late/iu,
   check_payment: /thanh\s+toán\s+không\s+dùng\s+tiền\s+mặt|chứng\s+từ\s+thanh\s+toán|non-?cash|proof\s+of\s+payment/iu,
   late_sale: /lập\s+muộn|xuất\s+muộn|hóa\s+đơn\s+(?:lập|xuất)\s+sau|invoiced\s+after|issued\s+late|invoiced\s+late|late\s+sale/iu,
@@ -231,7 +235,7 @@ export function checkVatWorkingNote(facts: VatWorkingFacts, output: { note?: str
   const named = new Set(vatWorkingFactsText(facts).match(LINE_CODE_RE)?.map((m) => m.slice(1, -1)) ?? []);
   const masked = read.replace(FORM_CODE_RE, ' ⟦FORM⟧ ').replace(LINE_CODE_RE, (whole, code: string) => (named.has(code) ? ' ⟦LINE⟧ ' : whole));
   if (/\[\s*\d[^\]]*\]/u.test(masked)) return { kind: 'none', code: 'FIGURES' };
-  if (NOTE_CHECKS.FORMATTED.test(masked) || NOTE_CHECKS.FOREIGN_SCRIPT.test(read) || NOTE_CHECKS.HIDDEN.test(read)) return { kind: 'none', code: 'FORMAT' };
+  if (NOTE_CHECKS.FORMATTED.test(masked) || /[\u2013\u2014]/u.test(read) || NOTE_CHECKS.FOREIGN_SCRIPT.test(read) || NOTE_CHECKS.HIDDEN.test(read)) return { kind: 'none', code: 'FORMAT' };
   const problem = statedFiguresProblem(masked, []);
   if (problem) return { kind: 'none', code: problem };
   if (/\d/u.test(masked) || EXTRA_FIGURES.test(masked) || ROMAN_NUMERAL.test(masked) || NOTE_CHECKS.VI_NUMBER.test(masked) || NOTE_CHECKS.EN_NUMBER.some((word) => word.test(masked))) return { kind: 'none', code: 'FIGURES' };
@@ -240,7 +244,8 @@ export function checkVatWorkingNote(facts: VatWorkingFacts, output: { note?: str
   const tainted = taxNoteTextProblem(read);
   if (tainted) return { kind: 'none', code: tainted };
   if (VERDICT_WORDS.some((word) => word.test(read))) return { kind: 'none', code: 'VERDICT' };
-  if (DIRECTIVE_WORDS.test(read) || NEN_DIRECTIVE.test(read)) return { kind: 'none', code: 'ADVICE' };
+  if (CHECK_DONE.test(read)) return { kind: 'none', code: 'CLAIM' };
+  if (DIRECTIVE_WORDS.test(read) || NEN_DIRECTIVE.test(read) || CHECK_IMPERATIVE.test(read)) return { kind: 'none', code: 'ADVICE' };
   if (groundingProblem(read, facts)) return { kind: 'none', code: 'GROUNDING' };
   return { kind: 'note', text };
 }

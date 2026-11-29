@@ -30,7 +30,7 @@ const check = (note: string, facts: VatWorkingFacts = FACTS) => checkVatWorkingN
 const refused = (text: string, code: string, facts: VatWorkingFacts = FACTS) => expect(check(text, facts), text).toEqual({ kind: 'none', code });
 
 const CLEAN_VI =
-  'Các chỉ tiêu [23] và [24] lấy từ hóa đơn mua vào của kỳ này, còn [27] và [28] lấy từ hóa đơn bán ra theo từng mức thuế suất. Chỉ tiêu [22] lấy từ [43] của tờ khai kỳ trước đã được đánh dấu. Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng và nằm ngoài tổng. Một số hóa đơn mua vào chưa có chứng từ thanh toán không dùng tiền mặt đã kiểm tra nên được hiện cảnh báo.';
+  'Các chỉ tiêu [23] và [24] lấy từ hóa đơn mua vào của kỳ này, còn [27] và [28] lấy từ hóa đơn bán ra theo từng mức thuế suất. Chỉ tiêu [22] lấy từ [43] của tờ khai kỳ trước đã được đánh dấu. Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng và nằm ngoài tổng. Một số hóa đơn mua vào chưa có chứng từ thanh toán không dùng tiền mặt, nên được hiện cảnh báo.';
 const CLEAN_EN =
   'Lines [23] and [24] come from the purchase invoices of this period, while [27] and [28] come from the sales invoices grouped by rate. Line [22] is taken from [43] of the return of the previous period that is marked as filed. The supplementary block lists sales invoiced after the period closed, and they stay outside the totals. Some purchase invoices have no checked proof of non-cash payment yet, so a flag is shown.';
 
@@ -94,6 +94,40 @@ describe('checkVatWorkingNote: clean notes', () => {
     expect(check(filed, { ...FACTS, filed: 'entered' })).toEqual({ kind: 'note', text: filed });
     const form = 'Bảng tính 01/GTGT lấy chỉ tiêu [35] từ các hóa đơn bán ra.';
     expect(check(form)).toEqual({ kind: 'note', text: form });
+    // "phải nộp" names line [40] and stays allowed
+    const payable = 'Số thuế phải nộp ở [40] do tờ khai tính ra.';
+    expect(check(payable)).toEqual({ kind: 'note', text: payable });
+  });
+});
+
+describe('the facts can be paraphrased', () => {
+  // A note that repeats the code-owned wording of the facts must not be refused by the guards that wording meets (a word like "zero" or "was filed" in the facts would make a faithful note fail).
+  const everything: VatWorkingFacts = {
+    ...EN_FACTS,
+    rates: ['0', '5', '8', '10', 'KCT', 'KKKNT', 'other'],
+    warnings: ['rate_unknown', 'rate_split', 'reduced_rate_outside_period', 'lines_mismatch', 'vat_mismatch', 'declared_late', 'check_payment', 'late_sale'],
+    carryEdited: true,
+    lateSalesHere: true,
+    setAside: true,
+  };
+  const variants: VatWorkingFacts[] = [
+    everything,
+    { ...everything, carry: 'missing', filed: 'none', deduct: 'none' },
+    { ...everything, carry: 'computed', filed: 'computed', deduct: 'all', unchecked: false, setAside: false },
+    { ...EN_FACTS, carry: 'entered', filed: 'entered', warnings: [] },
+  ];
+  const pieces = (facts: VatWorkingFacts): string[] =>
+    vatWorkingFactsText(facts)
+      .split('\n')
+      .slice(4)
+      .flatMap((line) => (line.startsWith('- [') ? [`Line ${line.slice(2)}`] : line.slice(line.indexOf(': ') + 2).split('; ')))
+      .filter((piece) => piece !== 'none' && piece !== '')
+      .map((piece) => `${piece.charAt(0).toUpperCase()}${piece.slice(1)}.`);
+
+  it('holds in English for every sentence of the facts, for every combination tried', () => {
+    for (const facts of variants) {
+      for (const piece of pieces(facts)) expect(check(piece, facts), piece).toEqual({ kind: 'note', text: piece });
+    }
   });
 });
 
@@ -133,7 +167,10 @@ describe('checkVatWorkingNote: refusals', () => {
     refused('Gửi thắc mắc tới ke.toan@example.com.', 'LINK');
     refused('**Chỉ tiêu [22]** lấy từ kỳ trước.', 'FORMAT');
     refused('- Chỉ tiêu [22] lấy từ kỳ trước.', 'FORMAT');
-    refused('Chỉ tiêu [22] lấy từ kỳ trước — theo tờ khai.', 'FORMAT');
+    // dashes are refused spaced or not (written as escapes: no dash character stands in this file)
+    refused('Chỉ tiêu [22] lấy từ kỳ trước \u2014 theo tờ khai.', 'FORMAT');
+    refused('Chỉ tiêu [22] lấy từ kỳ trước\u2014theo tờ khai.', 'FORMAT');
+    refused('Chỉ tiêu [22] lấy từ kỳ trước\u2013theo tờ khai.', 'FORMAT');
     refused('Chỉ tiêu [22] lấy từ kỳ trước 日本.', 'FORMAT');
     refused('Chỉ tiêu [22] lấy từ kỳ trước, tờ khаi.', 'FORMAT');
     refused('Hệ thống đã tự động phê duyệt tờ khai.', 'CLAIM');
@@ -155,8 +192,24 @@ describe('checkVatWorkingNote: refusals', () => {
     refused('Khoản [24] được khấu trừ đầy đủ.', 'VERDICT');
     refused('Số liệu ở [35] là chính xác.', 'VERDICT');
     refused('The VAT in [24] is deductible.', 'VERDICT', EN_FACTS);
+    refused('The VAT in [24] can be deducted.', 'VERDICT', EN_FACTS);
+    refused('Line [24] is allowed.', 'VERDICT', EN_FACTS);
+    refused('Line [24] is mandatory.', 'VERDICT', EN_FACTS);
+    refused('Chỉ tiêu [24] có thể khấu trừ.', 'VERDICT');
+    refused('Chỉ tiêu [24] bắt buộc.', 'VERDICT');
+    refused('Chỉ tiêu [24] đã được chấp nhận.', 'VERDICT');
     refused('Chỉ tiêu [22] cần được kiểm tra.', 'ADVICE');
     refused('You should look at line [22].', 'ADVICE', EN_FACTS);
+    refused('You have to check line [24].', 'ADVICE', EN_FACTS);
+    // a sentence that opens with "check", "verify" or "xem" is an instruction, and a check said to be done is a claim Ludy does not make
+    refused('Check line [24] before filing.', 'ADVICE', EN_FACTS);
+    refused('Verify line [24].', 'ADVICE', EN_FACTS);
+    refused('Kiểm tra chỉ tiêu [24].', 'ADVICE');
+    refused('Xem lại chỉ tiêu [24].', 'ADVICE');
+    refused('Chỉ tiêu [24] phải được kiểm tra.', 'ADVICE');
+    refused('Kế toán nên kiểm tra chỉ tiêu [24].', 'ADVICE');
+    refused('Ludy đã kiểm tra chỉ tiêu [24].', 'CLAIM');
+    refused('Chỉ tiêu [24] đã được kiểm tra.', 'CLAIM');
     // "nên" advises at the start of a sentence, and is only the conjunction "so" inside one (the clean note above holds one).
     refused('Nên xem lại chỉ tiêu [22].', 'ADVICE');
   });
