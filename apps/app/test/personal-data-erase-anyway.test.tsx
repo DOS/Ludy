@@ -37,7 +37,6 @@ const testState = vi.hoisted(() => ({
   } as PersonalDataResult,
   findCalls: [] as string[],
   eraseResult: {
-    kind: 'email',
     erased: [{ column: 'ludy_projects.roadmap_signal.quote_excerpt', rows: 1 }],
     kept: [],
     meetingNotes: [],
@@ -200,7 +199,6 @@ describe('PersonalDataPage owner-only erase-anyway flow (#4632)', () => {
     testState.findResult = { ...EMPTY_FIND };
     testState.findCalls = [];
     testState.eraseResult = {
-      kind: 'email',
       erased: [{ column: 'ludy_projects.roadmap_signal.quote_excerpt', rows: 1 }],
       kept: [],
       meetingNotes: [],
@@ -347,7 +345,7 @@ describe('PersonalDataPage owner-only erase-anyway flow (#4632)', () => {
 
   it('renders English erase-anyway copy and empty-erasure notice when 0 hidden records match', async () => {
     testState.requireStepUp = false;
-    testState.eraseResult = { kind: 'email', erased: [], kept: [], meetingNotes: [] };
+    testState.eraseResult = { erased: [], kept: [], meetingNotes: [] };
     const container = await mountPage('en');
     await submitSearch(container, 'absent@example.com');
 
