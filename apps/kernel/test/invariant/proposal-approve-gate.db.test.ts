@@ -652,22 +652,39 @@ suite('the approval gate in the database (#1793)', () => {
       },
     });
 
-    // A single-statement multi-row INSERT referencing the same source is blocked by proposal_resubmitted_from_uq (23505).
-    const multiRowDup = await asMember(owner, async (c) => {
+    // A single-statement multi-row INSERT referencing the same source is blocked by proposal_status_guard (23514) for
+    // non-staff writers (PL/pgSQL sees Row 1 on Row 2's BEFORE INSERT check) and by proposal_resubmitted_from_uq (23505)
+    // when the trigger yields (staff multi-row insert or concurrent transactions).
+    const multiRowSql = `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+       VALUES ($1, 't1793', $2, 'pending', 'T2746 multi A', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid),
+              ($1, 't1793', $2, 'pending', 'T2746 multi B', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid)`;
+    const multiRowMember = await asMember(owner, async (c) => {
       try {
-        await c.query(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
-           VALUES ($1, 't1793', $2, 'pending', 'T2746 multi A', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid),
-                  ($1, 't1793', $2, 'pending', 'T2746 multi B', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid)`,
-          [orgId, LEDGER_COMMAND, owner, JSON.stringify([user(owner)]), sameCmdExpired],
-        );
+        await c.query(multiRowSql, [orgId, LEDGER_COMMAND, owner, JSON.stringify([user(owner)]), sameCmdExpired]);
+        return { inserted: true };
+      } catch (err) {
+        const e = err as { code?: string; message?: string };
+        return { inserted: false, code: e.code, message: e.message };
+      }
+    });
+    expect(multiRowMember).toEqual({
+      ok: true,
+      value: { inserted: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' },
+    });
+
+    const multiRowUq = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(multiRowSql, [orgId, LEDGER_COMMAND, owner, JSON.stringify([user(owner)]), sameCmdExpired]);
         return { inserted: true };
       } catch (err) {
         const e = err as { code?: string; constraint?: string };
         return { inserted: false, code: e.code, constraint: e.constraint };
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
       }
     });
-    expect(multiRowDup).toEqual({ ok: true, value: { inserted: false, code: '23505', constraint: 'proposal_resubmitted_from_uq' } });
+    expect(multiRowUq).toEqual({ inserted: false, code: '23505', constraint: 'proposal_resubmitted_from_uq' });
 
     // When every eligible approver genuinely authored the expired same-command proposal, resubmit keeps owner_override;
     // a system-authored expired file proposal (requested_by_agent IS NULL, zero user entries in r.authors) also passes
