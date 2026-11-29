@@ -43,7 +43,7 @@ Integrating GitHub Issues and PRs into `modules/projects` introduces six archite
 
 Keep `ludy_kernel.task` completely unchanged (`ADR-0048`), using `ludy_projects` and `ludy_kernel` schema identifiers (`ADR-0054`):
 
-1. **`ludy_projects.project_task.task_number`:** Nullable `integer` (`UNIQUE (org_id, project_id, task_number) WHERE task_number IS NOT NULL`). Remains `NULL` unless the project configures an opt-in `task_key_prefix` (`^[A-Z][A-Z0-9]{1,9}$`, e.g., `WEB`, unique per org). Backfilled monotonically in `(created_at, id)` order when enabled and incremented atomically under project lock thereafter.
+1. **`ludy_projects.project_task.task_number`:** Nullable `integer` (`UNIQUE (org_id, project_id, task_number) WHERE task_number IS NOT NULL`). Remains `NULL` unless the project configures an opt-in `task_key_prefix` (`^[A-Z][A-Z0-9]{1,7}$`, 2-8 chars, e.g., `WEB`, unique per org). Backfilled monotonically in `(created_at, id)` order when enabled and incremented atomically under project lock thereafter.
 2. **Tenant tables (all with `apply_tenant_rls`, `#285` `agent_write_guard`, and `RESTRICTIVE project_visibility` RLS):**
    - `ludy_projects.github_project_binding`: 1 row per bound project (`project_id` FK, `channel_connection_id` composite FK to `ludy_kernel.channel_connection`, `enabled`, `task_key_prefix`, `next_task_number`, `auto_link_mentions`, `inbound_in_progress_on_pr`, `inbound_done_on_merge`, `outbound_close_issue_on_done DEFAULT false`, `in_progress_column_id`, `done_column_id`).
    - `ludy_projects.github_project_repo`: up to 5 bound repositories per project (`github_repo_id`, `repo_full_name` `pii`, `default_branch`).
