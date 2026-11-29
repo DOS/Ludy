@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The consent address of a Shopee connection, signed in the seller's browser (#5471; PO decision of 2026-11-29: option B). Shopee's consent page needs a signature made with the partner key (HMAC-SHA256 over
+// partner id + path + timestamp, the lower-case hex of the digest, valid five minutes), and the API opens no credential (ADR-0025), so the API answers the address WITHOUT the signature and the seller types the
+// partner key again at "Authorize"; this adds `timestamp` and `sign`.
+//
+// THE PARTNER KEY: it is a parameter of one call, read by WebCrypto and gone. It is never stored (no storage, no query or mutation cache, no log), never put in an address, and never sent to the API: the API
+// request of "Authorize" carries the connection's id and nothing else. The signature is a one-way digest of it; it travels in the address, as Shopee expects. Ludy's own partner apps (whose key must never reach a
+// browser) are a separate slice that signs on the server with a deployment secret.
+const CONSENT_HOST = 'partner.shopeemobile.com';
+const CONSENT_PATH = '/api/v2/shop/auth_partner';
+
+// The address is the API's: a Shopee consent address with a partner id and a redirect, and no signature yet. Anything else is refused, so a page can never be made to sign another address.
+function checkedAddress(address: string): URL {
+  const url = new URL(address);
+  const partnerId = url.searchParams.get('partner_id') ?? '';
+  if (url.protocol !== 'https:' || url.host !== CONSENT_HOST || url.pathname !== CONSENT_PATH || !/^[1-9]\d{0,11}$/.test(partnerId)) throw new Error('SHOPEE_CONSENT_ADDRESS');
+  if (!url.searchParams.get('redirect') || url.searchParams.has('sign') || url.searchParams.has('timestamp')) throw new Error('SHOPEE_CONSENT_ADDRESS');
+  return url;
+}
+
+const hex = (bytes: ArrayBuffer): string => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** The signature of a consent address: HMAC-SHA256, keyed with the partner key, over partner id + path + timestamp (seconds), as lower-case hex. */
+export async function shopeeConsentSignature(partnerKey: string, partnerId: string, timestamp: number): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(partnerKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(`${partnerId}${CONSENT_PATH}${timestamp}`)));
+}
+
+/** The address with `timestamp` and `sign` added. `nowSeconds` is whole seconds since the epoch. */
+export async function signShopeeConsentUrl(input: { address: string; partnerKey: string; nowSeconds: number }): Promise<string> {
+  const url = checkedAddress(input.address);
+  const timestamp = Math.floor(input.nowSeconds);
+  if (input.partnerKey === '' || !Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('SHOPEE_CONSENT_INPUT');
+  url.searchParams.set('timestamp', String(timestamp));
+  url.searchParams.set('sign', await shopeeConsentSignature(input.partnerKey, url.searchParams.get('partner_id') ?? '', timestamp));
+  return url.toString();
+}
+
+/** The state the API put inside the redirect address, or null: the page that Shopee returns the seller to has no org in its address, so the card remembers the org under this state before leaving. */
+export function shopeeConsentState(address: string): string | null {
+  try {
+    const redirect = checkedAddress(address).searchParams.get('redirect') ?? '';
+    return new URL(redirect).searchParams.get('state');
+  } catch {
+    return null;
+  }
+}

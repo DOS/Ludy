@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Authorize" of a Shopee connection (#5471; PO decision of 2026-11-29: option B). Shopee's consent address has to be signed with the seller's partner key, and the API opens no credential, so the seller types the
+// partner key again here and THIS BROWSER signs the address the API answered (apps/app lib/shopee-consent.ts). The key lives only in this component's state for the length of one click: it is never put in a
+// request (the API call carries the connection's id and nothing else), a cache, a storage, a log or an address, and the field is cleared as soon as the address is signed, or has failed to be.
+import { useMutation } from '@tanstack/react-query';
+import { useId, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { ErrorText } from './ui.tsx';
+import { errorMessage, orpc } from '../lib/api.ts';
+import { rememberOAuthAttempt } from '../lib/oauth.ts';
+import { shopeeConsentState, signShopeeConsentUrl } from '../lib/shopee-consent.ts';
+
+export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { connectionId: string; orgSlug: string; again: boolean; highlight: boolean }) {
+  const t = useTranslations('marketplaceConnections');
+  const keyId = useId();
+  const noteId = useId();
+  const [open, setOpen] = useState(false);
+  // The partner key as typed: state of this component only, cleared right after the address is signed.
+  const [partnerKey, setPartnerKey] = useState('');
+  const [failure, setFailure] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The mutation's variables stay in its cache: they hold the connection's id only.
+  const start = useMutation(orpc.marketplace.connections.authorizeStart.mutationOptions());
+
+  async function go(event: FormEvent) {
+    event.preventDefault();
+    const typed = partnerKey;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const { authorizeUrl } = await start.mutateAsync({ id: connectionId });
+      const state = shopeeConsentState(authorizeUrl);
+      if (!state) throw new Error('SHOPEE_CONSENT_ADDRESS');
+      const signed = await signShopeeConsentUrl({ address: authorizeUrl, partnerKey: typed, nowSeconds: Math.floor(Date.now() / 1000) });
+      // The org is remembered under the state (the page Shopee returns to has no org in its address), then the browser goes to Shopee.
+      rememberOAuthAttempt(state, orgSlug);
+      window.location.assign(signed);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setPartnerKey('');
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <Button size="sm" variant={highlight ? 'default' : 'outline'} onClick={() => setOpen(true)}>
+        {t(again ? 'authorizeAgain' : 'authorize')}
+      </Button>
+    );
+  }
+  return (
+    <form onSubmit={(event) => void go(event)} className="flex w-full flex-wrap items-end gap-2" data-testid="shopee-authorize">
+      <div className="flex flex-col gap-1">
+        <Label htmlFor={keyId} className="text-xs font-normal text-muted-foreground">
+          {t('shopeeKeyLabel')}
+        </Label>
+        <Input
+          id={keyId}
+          className="min-w-48"
+          maxLength={500}
+          autoComplete="off"
+          type="password"
+          required
+          aria-describedby={noteId}
+          value={partnerKey}
+          onChange={(event) => setPartnerKey(event.target.value)}
+        />
+      </div>
+      <Button type="submit" size="sm" loading={busy} disabled={partnerKey === ''}>
+        {t('shopeeContinue')}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          setPartnerKey('');
+          setFailure(null);
+          setOpen(false);
+        }}
+      >
+        {t('shopeeCancel')}
+      </Button>
+      <p id={noteId} className="w-full text-xs text-subtle-foreground">
+        {t('shopeeKeyNote')}
+      </p>
+      {failure && <ErrorText>{failure}</ErrorText>}
+    </form>
+  );
+}

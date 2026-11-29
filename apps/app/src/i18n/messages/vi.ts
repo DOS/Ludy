@@ -9179,7 +9179,7 @@ export const vi = {
     polledAt: 'Lấy đơn lần cuối {when}',
     incomePolledAt: 'Lấy thu nhập lần cuối {when}',
     ordersWaiting: 'Có {count, plural, other {# đơn}} đang chờ xác nhận ở Hộp thư.',
-    fieldLabels: { user: 'Tên đăng nhập', username: 'Tên đăng nhập', account: 'Tài khoản', email: 'Email', login: 'Tên đăng nhập', password: 'Mật khẩu', apiKey: 'Khóa API', apiSecret: 'Mã bí mật API', appKey: 'Khóa ứng dụng (App Key)', serviceId: 'Mã dịch vụ của ứng dụng (Service ID)', appSecret: 'Mã bí mật ứng dụng (App Secret)', appId: 'Mã ứng dụng', clientId: 'Mã khách hàng', clientSecret: 'Mật khẩu khách hàng', shopId: 'Mã gian hàng', token: 'Mã truy cập' },
+    fieldLabels: { user: 'Tên đăng nhập', username: 'Tên đăng nhập', account: 'Tài khoản', email: 'Email', login: 'Tên đăng nhập', password: 'Mật khẩu', apiKey: 'Khóa API', apiSecret: 'Mã bí mật API', appKey: 'Khóa ứng dụng (App Key)', serviceId: 'Mã dịch vụ của ứng dụng (Service ID)', partnerId: 'Mã đối tác (Partner ID)', partnerKey: 'Khóa đối tác (Partner Key)', appSecret: 'Mã bí mật ứng dụng (App Secret)', appId: 'Mã ứng dụng', clientId: 'Mã khách hàng', clientSecret: 'Mật khẩu khách hàng', shopId: 'Mã gian hàng', token: 'Mã truy cập' },
     status: {
       active: 'Đang kết nối',
       expired: 'Đã hết hạn, hãy kết nối lại',
@@ -9206,6 +9206,18 @@ export const vi = {
       failed: 'Chưa hoàn tất được việc cấp quyền. Có thể do TikTok đang trục trặc nhất thời, hãy bấm Cấp quyền lại; nếu vẫn lỗi, kiểm tra ứng dụng có gắn với đúng một gian hàng tại Việt Nam của người bán trong nước không (không có, nhiều gian hàng hoặc gian hàng xuyên biên giới thì không nhận). Nếu vẫn lỗi, báo người quản trị hệ thống.',
     },
     pollStatesLazada: { not_authorized: 'Chưa cấp quyền cho ứng dụng trên Lazada nên chưa lấy được đơn' },
+    testStatesShopee: {
+      wrong_credentials: 'Shopee từ chối khóa đối tác, gian hàng hoặc mã truy cập. Hãy kiểm tra Partner ID, Partner Key và Shop ID rồi kết nối lại.',
+      api_not_enabled: 'Chưa cấp quyền cho ứng dụng trên Shopee nên chưa lấy được đơn. Hãy bấm Cấp quyền, nhập Partner Key và đăng nhập tài khoản người bán trên Shopee.',
+    },
+    pollStatesShopee: { not_authorized: 'Chưa cấp quyền cho ứng dụng trên Shopee nên chưa lấy được đơn' },
+    authorizeStatesShopee: {
+      failed: 'Chưa hoàn tất được việc cấp quyền. Có thể do Shopee đang trục trặc nhất thời, hãy bấm Cấp quyền lại; nếu vẫn lỗi, kiểm tra Shop ID có đúng là gian hàng bạn đã đăng nhập không và đó có phải gian hàng tại Việt Nam đang hoạt động bình thường không. Nếu vẫn lỗi, báo người quản trị hệ thống.',
+    },
+    shopeeKeyLabel: 'Khóa đối tác (Partner Key)',
+    shopeeKeyNote: 'Hãy nhập lại Partner Key, chỉ cho bước này. Khóa dùng để ký địa chỉ trang Shopee ngay trong trình duyệt này: không gửi lên máy chủ, không lưu lại và được xóa ngay sau đó.',
+    shopeeContinue: 'Tiếp tục sang Shopee',
+    shopeeCancel: 'Hủy',
     pollStates: {
       ok: 'Lấy đơn thành công',
       unreachable: 'Không kết nối được tới sàn',

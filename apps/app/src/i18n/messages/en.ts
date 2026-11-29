@@ -9181,7 +9181,7 @@ export const en = {
     polledAt: 'Orders last pulled {when}',
     incomePolledAt: 'Income last pulled {when}',
     ordersWaiting: '{count, plural, one {# order} other {# orders}} waiting in the Inbox to confirm.',
-    fieldLabels: { user: 'Username', username: 'Username', account: 'Account', email: 'Email', login: 'Login', password: 'Password', apiKey: 'API key', apiSecret: 'API secret', appKey: 'App Key', serviceId: 'App Service ID', appSecret: 'App Secret', appId: 'App ID', clientId: 'Client ID', clientSecret: 'Client secret', shopId: 'Shop ID', token: 'Access token' },
+    fieldLabels: { user: 'Username', username: 'Username', account: 'Account', email: 'Email', login: 'Login', password: 'Password', apiKey: 'API key', apiSecret: 'API secret', appKey: 'App Key', serviceId: 'App Service ID', partnerId: 'Partner ID', partnerKey: 'Partner Key', appSecret: 'App Secret', appId: 'App ID', clientId: 'Client ID', clientSecret: 'Client secret', shopId: 'Shop ID', token: 'Access token' },
     status: {
       active: 'Connected',
       expired: 'Expired, connect again',
@@ -9208,6 +9208,18 @@ export const en = {
       failed: 'The authorization could not be completed. It can be a passing TikTok problem, so try Authorize again; if it fails again, check that the app is bound to exactly one shop, a Vietnam shop with a local seller (none, several, or a cross-border shop is not accepted). If it keeps failing, tell the system administrator.',
     },
     pollStatesLazada: { not_authorized: 'The app is not authorized on Lazada yet, so no orders can be read' },
+    testStatesShopee: {
+      wrong_credentials: 'Shopee refused the partner key, the shop or the access token. Check the Partner ID, Partner Key and Shop ID, then connect again.',
+      api_not_enabled: 'The app is not authorized on Shopee yet, so no orders can be read. Press Authorize, type the Partner Key and sign in to the seller account on Shopee.',
+    },
+    pollStatesShopee: { not_authorized: 'The app is not authorized on Shopee yet, so no orders can be read' },
+    authorizeStatesShopee: {
+      failed: 'The authorization could not be completed. It can be a passing Shopee problem, so try Authorize again; if it fails again, check that the Shop ID is the shop you signed in to and that it is a Vietnam shop in good standing. If it still fails, tell the system administrator.',
+    },
+    shopeeKeyLabel: 'Partner Key',
+    shopeeKeyNote: 'Type the Partner Key again for this step only. It signs the address of the Shopee page in this browser: it is not sent to the server, not saved, and cleared right after.',
+    shopeeContinue: 'Continue to Shopee',
+    shopeeCancel: 'Cancel',
     pollStates: {
       ok: 'Orders pulled',
       unreachable: 'Could not reach the marketplace',
