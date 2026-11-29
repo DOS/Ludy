@@ -1049,9 +1049,9 @@ suite('marketplace connections (#2519)', () => {
 
   it('connects Lazada on Ludy\'s own partner app (#5491): no key typed, a mark and the public id sealed, the seller authorizes, the worker trades with the deployment\'s secret and seals NO app secret, no push address', async () => {
     const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Lazada', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
-    // The providers answer: no key to type, the partner app flag, and no push address offered (one app has one callback address; these connections are read on the schedule).
+    // The providers answer: no key to type, the partner app flag, and push offered (the app's one callback address takes its pushes, #5491 slice 4; no address to paste, the pushHookSet below is refused for a partner connection).
     const providers = await call('providers', owner, undefined, lazadaPartnerApp);
-    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'lazada', connectFields: [], partnerApp: true, push: false })]);
+    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'lazada', connectFields: [], partnerApp: true, push: true })]);
     expect(providers.text).not.toContain(lazadaDeployment.secret);
     const input = connectInput({ adapter: 'lazada', platform: 'lazada', legalEntityId: entity, fields: {} });
     // A member cannot connect; typing a key of their own is refused (the form has none on this deployment); the owner connects with nothing to type.
