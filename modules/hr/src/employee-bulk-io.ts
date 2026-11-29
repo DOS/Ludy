@@ -6,7 +6,6 @@
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { sql } from 'kysely';
-import { z } from 'zod';
 import { memberProfiles } from '@ludy/kernel';
 import {
   HR_BULK_IMPORT_MAX_ROWS,
@@ -22,10 +21,13 @@ import {
   zHrBulkExportInput,
   zHrBulkImportCommitInput,
   zHrBulkImportPreviewInput,
+  zHrBulkMemberEmail,
   zHrBulkTemplateAsk,
   zHrIdentityNumber,
   zHrInsuranceNumber,
   zHrJobTitle,
+  zHrOcrAuditInput,
+  zHrOcrAuthorizeAsk,
   zHrTaxCode,
   zHrWage,
   zHrWorkPermitNumber,
@@ -45,7 +47,7 @@ import {
   type HrRegion,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { isBankCode, money } from '@ludy/l10n-vn';
+import { Decimal, isBankCode, money } from '@ludy/l10n-vn';
 import { amountCell } from './declaration-xlsx.ts';
 import {
   ACCOUNT_PLACE,
@@ -654,7 +656,12 @@ export const employeeBulkPreview = defineQuery({
       const rowNumber = row.rowNumber ?? idx + 2;
       const rowErrors: HrBulkImportRowError[] = [];
       const addErr = (field: string, code: string, message: string) => {
-        rowErrors.push({ rowNumber, field, code, message });
+        rowErrors.push({
+          rowNumber,
+          field: field.slice(0, 60),
+          code: code.slice(0, 80),
+          message: message.slice(0, 300),
+        });
       };
 
       const displayName = (row.displayName ?? '').trim();
@@ -719,7 +726,7 @@ export const employeeBulkPreview = defineQuery({
       const emailRaw = (row.memberEmail ?? '').trim().toLowerCase();
       let linkUserId: string | undefined;
       if (emailRaw) {
-        if (!z.string().email().safeParse(emailRaw).success) {
+        if (!zHrBulkMemberEmail.safeParse(emailRaw).success) {
           addErr('memberEmail', 'invalid_email', 'Email thành viên không đúng định dạng');
         } else {
           const matchedMember = memberByEmail.get(emailRaw);
@@ -755,8 +762,8 @@ export const employeeBulkPreview = defineQuery({
       }
 
       const addressRaw = (row.address ?? '').trim();
-      if (addressRaw && addressRaw.length > 500) {
-        addErr('address', 'invalid_address', 'Địa chỉ tối đa 500 ký tự');
+      if (addressRaw && (addressRaw.length > 500 || addressRaw.includes('\u0000'))) {
+        addErr('address', 'invalid_address', 'Địa chỉ tối đa 500 ký tự và không chứa ký tự rỗng');
       }
 
       const idRaw = (row.identityNumber ?? '').trim();
@@ -1035,24 +1042,35 @@ export const employeeBulkPreview = defineQuery({
       }
 
       errors.push(...rowErrors);
+      const rawLegalEntityName = resolvedEntity?.name ?? (entityInput || null);
+      const rawDepartmentName = resolvedDept?.name ?? (deptInput || null);
+      const rawJobTitle = jobTitle ?? (jobTitleRaw || null);
+      const rawContractType =
+        contractType && contractType !== 'invalid' ? contractType : ((row.contractType ?? '').trim() || null);
+      const rawEffectiveFrom = effectiveFrom ?? ((row.effectiveFrom ?? '').trim() || null);
+      const rawPayBasis = payBasis !== 'invalid' ? payBasis : ((row.payBasis ?? '').trim() || null);
+      const rawDisplayWage =
+        payBasis === 'hourly'
+          ? (hourlyRate && hourlyRate !== 'invalid' ? hourlyRate : (row.hourlyRate ?? '').trim() || null)
+          : payBasis === 'piece_rate'
+            ? (pieceRate && pieceRate !== 'invalid' ? pieceRate : (row.pieceRate ?? '').trim() || null)
+            : (baseWage && baseWage !== 'invalid' ? baseWage : (row.baseWage ?? '').trim() || null);
+      const rawIdentityMasked = maskIdentityTail(identityNumber ?? (idRaw || undefined));
+      const rawLinkedEmail = linkUserId && emailRaw ? emailRaw : null;
+
       previewRows.push({
         rowNumber,
         valid: rowErrors.length === 0,
-        displayName,
-        legalEntityName: resolvedEntity?.name ?? (entityInput || null),
-        departmentName: resolvedDept?.name ?? (deptInput || null),
-        jobTitle: jobTitle ?? (jobTitleRaw || null),
-        contractType: contractType && contractType !== 'invalid' ? contractType : ((row.contractType ?? '').trim() || null),
-        effectiveFrom: effectiveFrom ?? ((row.effectiveFrom ?? '').trim() || null),
-        payBasis: payBasis !== 'invalid' ? payBasis : ((row.payBasis ?? '').trim() || null),
-        baseWage:
-          payBasis === 'hourly'
-            ? (hourlyRate && hourlyRate !== 'invalid' ? hourlyRate : (row.hourlyRate ?? '').trim() || null)
-            : payBasis === 'piece_rate'
-              ? (pieceRate && pieceRate !== 'invalid' ? pieceRate : (row.pieceRate ?? '').trim() || null)
-              : (baseWage && baseWage !== 'invalid' ? baseWage : (row.baseWage ?? '').trim() || null),
-        identityMasked: maskIdentityTail(identityNumber ?? (idRaw || undefined)),
-        linkedMemberEmail: linkUserId && emailRaw ? emailRaw : null,
+        displayName: displayName.slice(0, 200),
+        legalEntityName: rawLegalEntityName ? rawLegalEntityName.slice(0, 200) : null,
+        departmentName: rawDepartmentName ? rawDepartmentName.slice(0, 200) : null,
+        jobTitle: rawJobTitle ? rawJobTitle.slice(0, 160) : null,
+        contractType: rawContractType ? rawContractType.slice(0, 30) : null,
+        effectiveFrom: rawEffectiveFrom ? rawEffectiveFrom.slice(0, 20) : null,
+        payBasis: rawPayBasis ? rawPayBasis.slice(0, 30) : null,
+        baseWage: rawDisplayWage ? rawDisplayWage.slice(0, 40) : null,
+        identityMasked: rawIdentityMasked ? rawIdentityMasked.slice(0, 40) : null,
+        linkedMemberEmail: rawLinkedEmail ? rawLinkedEmail.slice(0, 254) : null,
         errors: rowErrors,
       });
     }
@@ -1083,7 +1101,7 @@ export const employeeBulkCommit = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', [...EMPLOYEE_COLUMNS, 'user_id']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
   ],
   handler: async (ctx, input): Promise<HrBulkImportCommitResult> => {
@@ -1525,15 +1543,9 @@ export const employeeBulkExport = defineQuery({
   },
 });
 
-const zHrOcrAuditInput = z.strictObject({
-  docKind: z.enum(['cccd', 'bhxh', 'unknown']),
-  format: z.enum(['pdf', 'png', 'jpeg', 'webp']),
-  detectedFieldCount: z.number().int().min(0).max(5),
-});
-
 export const selfOnboardingOcrAuthorize = defineQuery({
   name: 'hr.self.onboarding.ocr_authorize',
-  input: z.strictObject({}),
+  input: zHrOcrAuthorizeAsk,
   access: STAFF_ROLES,
   handler: async (ctx): Promise<{ employeeId: string }> => {
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, userOf(ctx.actor));
@@ -1550,6 +1562,8 @@ export const selfOnboardingOcrAudit = defineCommand({
   access: STAFF_ROLES,
   writes: [],
   handler: async (ctx, input): Promise<{ ok: true }> => {
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, userOf(ctx.actor));
+    if (!emp) throw selfNotLinked();
     ctx.audit({
       docKind: input.docKind,
       ocrFormat: input.format,
@@ -1562,7 +1576,7 @@ export const selfOnboardingOcrAudit = defineCommand({
 
 export const employeeOcrAuthorize = defineQuery({
   name: 'hr.payroll.employee.ocr_authorize',
-  input: z.strictObject({}),
+  input: zHrOcrAuthorizeAsk,
   access: MANAGERS,
   handler: async (ctx): Promise<{ ok: true }> => {
     if (!(await hasPayrollRunPermission(ctx))) {

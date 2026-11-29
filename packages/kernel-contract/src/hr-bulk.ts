@@ -243,6 +243,17 @@ export const zHrBulkExportInput = z.strictObject({
 });
 export type HrBulkExportInput = z.input<typeof zHrBulkExportInput>;
 
+export const zHrBulkMemberEmail = z.string().email();
+
+export const zHrOcrAuthorizeAsk = z.strictObject({});
+
+export const zHrOcrAuditInput = z.strictObject({
+  docKind: z.enum(['cccd', 'bhxh', 'unknown']),
+  format: z.enum(['pdf', 'png', 'jpeg', 'webp']),
+  detectedFieldCount: z.number().int().min(0).max(5),
+});
+export type HrOcrAuditInput = z.infer<typeof zHrOcrAuditInput>;
+
 export const zHrIdOcrAutofillInput = z.strictObject({
   mimeType: z.enum(HR_ID_OCR_ALLOWED_MIMES),
   fileBase64: z.string().min(1).max(HR_ID_OCR_MAX_BASE64_CHARS),

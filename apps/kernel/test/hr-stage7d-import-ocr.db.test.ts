@@ -8,7 +8,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ExcelJS from 'exceljs';
+import { inflateRawSync } from 'node:zlib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
@@ -44,6 +44,29 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+// Inspect an .xlsx ZIP entry via node:zlib without importing exceljs in apps/kernel tests.
+function zipEntry(zip: Uint8Array, name: string): string | null {
+  const buf = Buffer.from(zip);
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (eocd < 0) return null;
+  let at = buf.readUInt32LE(eocd + 16);
+  for (let n = buf.readUInt16LE(eocd + 10); n > 0; n -= 1) {
+    const method = buf.readUInt16LE(at + 10);
+    const size = buf.readUInt32LE(at + 20);
+    const nameLen = buf.readUInt16LE(at + 28);
+    const extraLen = buf.readUInt16LE(at + 30);
+    const commentLen = buf.readUInt16LE(at + 32);
+    const local = buf.readUInt32LE(at + 42);
+    if (buf.toString('utf8', at + 46, at + 46 + nameLen) === name) {
+      const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+      const data = buf.subarray(start, start + size);
+      return (method === 8 ? inflateRawSync(data) : data).toString('utf8');
+    }
+    at += 46 + nameLen + extraLen + commentLen;
+  }
+  return null;
+}
 
 function buildMinimalPdf(lines: readonly string[]): Uint8Array {
   const escaped = lines.map((line) => line.replace(/([()\\])/g, '\\$1'));
@@ -311,9 +334,10 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
     // 1. Template download (.xlsx and .csv)
     const tplXlsx = await o.query<HrBulkFileExportResult>(o.admin, 'hr.employee.bulk_import.template', { format: 'xlsx' });
     expect(tplXlsx.fileName).toContain('.xlsx');
-    const tplWb = new ExcelJS.Workbook();
-    await tplWb.xlsx.load(Buffer.from(tplXlsx.contentBase64, 'base64'));
-    expect(tplWb.getWorksheet('NhanVien')?.getRow(1).getCell(1).value).toBe('Họ và tên *');
+    const tplBuf = Buffer.from(tplXlsx.contentBase64, 'base64');
+    const tplStrings = zipEntry(tplBuf, 'xl/sharedStrings.xml') ?? '';
+    const tplSheet = zipEntry(tplBuf, 'xl/worksheets/sheet1.xml') ?? '';
+    expect(`${tplStrings}\n${tplSheet}`).toContain('Họ và tên *');
 
     // 2. Preview catches invalid rows cleanly with 0 DB mutations
     const badCsv = [
@@ -338,6 +362,52 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
 
     const beforeCommitCount = await o.query<HrEmployeeSummary[]>(o.owner, 'hr.payroll.employee.list', {});
     expect(beforeCommitCount).toHaveLength(0);
+
+    // 2b. Preview via oRPC covers hourly / piece_rate / scheduledHoursPerDay, NUL address rejection, and output truncation on oversized cells (never 500)
+    const { postRpc } = makeHttp(o, rt);
+    const edgePreviewRes = await postRpc<HrBulkImportPreviewResult>(o.admin, 'hr/payroll/employees/bulkPreview', {
+      fileType: 'xlsx',
+      defaultLegalEntityId: defaultEntityId,
+      rows: [
+        {
+          rowNumber: 2,
+          displayName: 'Nhân viên theo giờ',
+          contractType: 'none',
+          effectiveFrom: '2026-03-01',
+          payBasis: 'hourly',
+          hourlyRate: '120000',
+          scheduledHoursPerDay: '4.5',
+        },
+        {
+          rowNumber: 3,
+          displayName: 'Nhân viên khoán sản phẩm',
+          contractType: 'fixed_term',
+          effectiveFrom: '2026-03-01',
+          payBasis: 'piece_rate',
+          pieceRate: '35000',
+          scheduledHoursPerDay: '8',
+        },
+        {
+          rowNumber: 4,
+          displayName: 'A'.repeat(260),
+          legalEntity: 'X'.repeat(190),
+          jobTitle: 'T'.repeat(190),
+          address: '123\u0000Street',
+          contractType: 'unknown_contract_type_exceeding_30_chars',
+          effectiveFrom: 'invalid-effective-date-exceeding-20',
+          payBasis: 'hourly',
+          hourlyRate: '0',
+          scheduledHoursPerDay: '25',
+        },
+      ],
+    });
+    expect(edgePreviewRes.status).toBe(200);
+    expect(edgePreviewRes.body.validCount).toBe(2);
+    expect(edgePreviewRes.body.errorCount).toBe(1);
+    expect(edgePreviewRes.body.previewRows[2]?.displayName.length).toBe(200);
+    expect(edgePreviewRes.body.errors.some((e) => e.rowNumber === 4 && e.field === 'address')).toBe(true);
+    expect(edgePreviewRes.body.errors.some((e) => e.rowNumber === 4 && e.field === 'hourlyRate')).toBe(true);
+    expect(edgePreviewRes.body.errors.some((e) => e.rowNumber === 4 && e.field === 'scheduledHoursPerDay')).toBe(true);
 
     // 3. Atomic commit rollback check: if row 2 fails inside commit (unknown department), row 1 is rolled back completely
     const validCsv = [
@@ -431,12 +501,11 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
       format: 'xlsx',
       columns: ['displayName', 'baseWage', 'identityNumber'],
     });
-    const expWb = new ExcelJS.Workbook();
-    await expWb.xlsx.load(Buffer.from(exportXlsxRes.contentBase64, 'base64'));
-    const expSheet = expWb.getWorksheet('NhanVien')!;
-    const exportedCell = expSheet.getRow(2).getCell(1);
-    expect(exportedCell.formula).toBeUndefined();
-    expect(String(exportedCell.value)).toBe("'=Nguyễn Công Thức");
+    const expBuf = Buffer.from(exportXlsxRes.contentBase64, 'base64');
+    const expStrings = zipEntry(expBuf, 'xl/sharedStrings.xml') ?? '';
+    const expSheet = zipEntry(expBuf, 'xl/worksheets/sheet1.xml') ?? '';
+    expect(expSheet).not.toMatch(/<f[\s>]/);
+    expect(`${expStrings}\n${expSheet}`).toContain("'=Nguyễn Công Thức");
 
     // 7. RBAC: revoking hr.payroll.run blocks sensitive wage/ID export for admin while allowing non-sensitive columns
     await withAdmin((c) =>

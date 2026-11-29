@@ -60,7 +60,8 @@ function parseVnDateToIso(raw: string): string | null {
     }
   }
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
-  if (year < 1920 || year > 2020 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const maxYear = new Date().getUTCFullYear();
+  if (year < 1900 || year > maxYear || month < 1 || month > 12 || day < 1 || day > 31) return null;
   const dt = new Date(Date.UTC(year, month - 1, day));
   if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
     return null;
@@ -137,7 +138,7 @@ function matchLabeledValue(
 }
 
 export function extractVietnameseIdDocumentFields(rawText: string): ExtractedVietnameseIdFields {
-  const cleaned = cleanControlChars(rawText).slice(0, 64 * 1024);
+  const cleaned = cleanControlChars(rawText).normalize('NFC').slice(0, 64 * 1024);
   const rawLines = cleaned
     .split(/\r?\n/)
     .map((line) => normalizeWhitespace(line).slice(0, MAX_LINE_LEN))

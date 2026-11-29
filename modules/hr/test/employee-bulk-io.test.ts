@@ -29,9 +29,10 @@ describe('employee bulk import/export CSV & formula neutralization', () => {
 
   it('parses RFC 4180 CSV with Vietnamese/English headers and rejects oversized batches', () => {
     const csv = [
-      '\uFEFF"Họ và tên *",Loại hợp đồng *,Ngày hiệu lực *,Lương cơ bản,Số CCCD/CMND',
-      '"Nguyễn Văn An",indefinite,01/03/2026,"15,000,000",079095000001',
-      '"Trần Thị Bình",fixed_term,2026-04-01,12000000,001200123456',
+      '\uFEFF"Họ và tên *",Loại hợp đồng *,Ngày hiệu lực *,Hình thức trả lương,Lương cơ bản,Đơn giá giờ,Đơn giá sản phẩm,Giờ chuẩn/ngày,Số CCCD/CMND',
+      '"Nguyễn Văn An",indefinite,01/03/2026,monthly,"15,000,000",,,,079095000001',
+      '"Trần Thị Bình",fixed_term,2026-04-01,hourly,,120000,,4.5,001200123456',
+      '"Lê Văn Cường",none,2026-04-15,piece_rate,,,35000,8,079092000002',
     ].join('\r\n');
 
     const { rows, unknownHeaders } = parseBulkCsvToSourceRows(csv);
@@ -42,6 +43,7 @@ describe('employee bulk import/export CSV & formula neutralization', () => {
         displayName: 'Nguyễn Văn An',
         contractType: 'indefinite',
         effectiveFrom: '01/03/2026',
+        payBasis: 'monthly',
         baseWage: '15,000,000',
         identityNumber: '079095000001',
       },
@@ -50,8 +52,20 @@ describe('employee bulk import/export CSV & formula neutralization', () => {
         displayName: 'Trần Thị Bình',
         contractType: 'fixed_term',
         effectiveFrom: '2026-04-01',
-        baseWage: '12000000',
+        payBasis: 'hourly',
+        hourlyRate: '120000',
+        scheduledHoursPerDay: '4.5',
         identityNumber: '001200123456',
+      },
+      {
+        rowNumber: 4,
+        displayName: 'Lê Văn Cường',
+        contractType: 'none',
+        effectiveFrom: '2026-04-15',
+        payBasis: 'piece_rate',
+        pieceRate: '35000',
+        scheduledHoursPerDay: '8',
+        identityNumber: '079092000002',
       },
     ]);
 

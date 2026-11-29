@@ -61,6 +61,22 @@ describe('extractVietnameseIdDocumentFields', () => {
     });
   });
 
+  it('normalizes NFD Vietnamese text to NFC and accepts birth years in 1900..currentYear', () => {
+    const nfdText = [
+      'CĂN CƯỚC CÔNG DÂN',
+      'Số: 079005000008',
+      'Họ và tên: Nguyễn Thị Hoa',
+      'Ngày sinh: 01/05/1919',
+    ]
+      .join('\n')
+      .normalize('NFD');
+
+    const parsed = extractVietnameseIdDocumentFields(nfdText);
+    expect(parsed.documentKind).toBe('cccd');
+    expect(parsed.displayName).toBe('Nguyễn Thị Hoa'.normalize('NFC'));
+    expect(parsed.birthDate).toBe('1919-05-01');
+  });
+
   it('returns empty unknown result for noise or empty text without throwing', () => {
     expect(extractVietnameseIdDocumentFields('   \n  \x00 ')).toEqual({
       documentKind: 'unknown',

@@ -337,6 +337,7 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
           type="button"
           size="sm"
           variant={tab === 'import' ? 'default' : 'outline'}
+          aria-pressed={tab === 'import'}
           className={PHONE_TARGET}
           onClick={() => setTab('import')}
           data-testid="hr-bulk-tab-import"
@@ -347,6 +348,7 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
           type="button"
           size="sm"
           variant={tab === 'export' ? 'default' : 'outline'}
+          aria-pressed={tab === 'export'}
           className={PHONE_TARGET}
           onClick={() => setTab('export')}
           data-testid="hr-bulk-tab-export"
@@ -548,9 +550,9 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2" role="group" aria-labelledby="hr-bulk-export-cols-label">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label>{t('columnsLabel')}</Label>
+              <Label id="hr-bulk-export-cols-label">{t('columnsLabel')}</Label>
               <div className="flex gap-2">
                 <Button
                   type="button"
