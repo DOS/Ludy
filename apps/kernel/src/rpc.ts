@@ -5406,21 +5406,18 @@ export function createRpcHandler(
           if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
           if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
           const provider = hosted.bank_sepay as BankFeedProvider;
-          // The org's own credential, as the one value the worker opens (the adapter reads it back). One read call tests it before anything is sealed; its answer is dropped, the worker lists the accounts.
+          // The org's own credential, as the one value the worker opens (the adapter reads it back). The account list tests it before anything is sealed, and names the connection (see bank-feed-sepay-key.ts).
           const secret = JSON.stringify({ apiToken: input.apiToken, ...(input.webhookSecret === undefined ? {} : { webhookSecret: input.webhookSecret }) });
           // The org's ticket first: a refused org must not spend the deployment's. Both limits are per process.
           const own = sepayConnectsPerOrg.take(orgId);
           const ticket = own.allowed ? [sepayConnectsAll.take('all')].find((t) => !t.allowed) : own;
           if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối SePay nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
-          try {
-            // One cheap read call (a page of one account) when the adapter has one, else its account list.
-            await (provider.check ? provider.check(secret) : provider.accounts(secret));
-          } catch (error) {
+          const listed = await provider.accounts(secret).catch((error: unknown) => {
             throw sepayConnectError(error);
-          }
-          // SePay gives a token no id of its own: the connection is keyed by a keyed fingerprint of the token (the same token connects the same login; see bank-feed-sepay-key.ts).
-          const externalAccountId = sepayConnectionKey(channels.broker, orgId, input.apiToken);
-          if (!externalAccountId) throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          });
+          // SePay gives a token no id of its own: the connection is keyed by the lowest id of the active bank accounts the token lists, nothing derived from the token (a rotated token for the same accounts is the same connection).
+          const externalAccountId = sepayConnectionKey(listed);
+          if (!externalAccountId) throw new DomainError('BANK_FEED_SEPAY_NO_ACCOUNT', 422, 'Mã API này chưa có tài khoản ngân hàng nào đang hoạt động trong SePay; hãy liên kết tài khoản ngân hàng ở SePay rồi thử lại');
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,
