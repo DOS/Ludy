@@ -90,7 +90,7 @@ export async function runSignHookSweep(
         await deps.runtime.execute('sign.hook.record', { id: row.id, outcome: 'expired' }, ctx);
         done.expired += 1;
       } else {
-        if (!(await deps.runtime.appOn(row.org_id, 'sign', { fresh: true }))) continue;
+        if (!(await deps.runtime.appOn(row.org_id, 'sign'))) continue;
         await deps.send({ orgId: row.org_id, id: row.id });
         await deps.runtime.execute('sign.hook.queued', { id: row.id }, ctx);
         done.handedOver += 1;
