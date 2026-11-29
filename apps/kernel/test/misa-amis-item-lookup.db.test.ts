@@ -393,6 +393,23 @@ suite('MISA AMIS item lookup (#4153)', () => {
     expect(await call('itemLookups/close', owner, { id: connectionId })).toMatchObject({ body: { closed: true } });
   });
 
+  it('empties a list that is past its time while Finance is switched off (the expire command runs whenever its app is off)', async () => {
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await record({ state: 'ready', failure: null, list: LIST })).toEqual({ recorded: true });
+    await rows("UPDATE ludy_finance.misa_amis_connection SET item_lookup_expires_at = now() - interval '1 second' WHERE org_id = $1 AND id = $2", [orgId, connectionId]);
+    const setApp = (enabled: boolean) => api.execute('kernel.org.set_app', { module: 'finance', enabled }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    await setApp(false);
+    try {
+      // The gate is on: a finance definition without a reason to run while the app is off is refused.
+      await expect(worker.query('finance.misa_amis_item_lookup.target', { id: connectionId }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'MODULE_OFF' });
+      // The delayed expiry still runs and empties the list.
+      expect(await worker.execute('finance.misa_amis_item_lookup.expire', {}, { actor: SYSTEM, orgId })).toEqual({ expired: 1 });
+      expect(await columnsEmpty()).toBe(true);
+    } finally {
+      await setApp(true);
+    }
+  });
+
   it('keeps a planted catalogue name out of every audit row, event, idempotency key and job, and leaves no column holding it once the list is closed (the key test)', async () => {
     expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
     expect(await record({ state: 'ready', failure: null, list: LIST })).toEqual({ recorded: true });

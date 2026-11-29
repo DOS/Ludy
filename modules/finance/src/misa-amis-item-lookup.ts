@@ -258,6 +258,8 @@ export const misaAmisItemLookupClose = defineCommand({
 
 export const misaAmisItemLookupExpire = defineCommand({
   name: 'finance.misa_amis_item_lookup.expire',
+  // It empties a list of the firm's catalogue item names that a person asked for and that is past its 10 minutes: it must run while Finance is switched off too, or the names would stay in the database (a reviewed addition to the app gate's list).
+  runsWhenOff: 'empties lists of MISA catalogue item names past their 10 minutes while the app is off',
   input: z.strictObject({}),
   // The delayed job queued with each request: empties the lists of the org that are past their time. No voucher, no money, nothing sent.
   risk: 'R1',
