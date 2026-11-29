@@ -221,11 +221,28 @@ suite('the recorder\'s Vy summary route (#2580, M6 part B2)', () => {
     expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId: b, runId: done.runId }))).toBe('SUMMARY_RESULT_NOT_FOUND');
   });
 
-  it('leaves the run failed with a fixed code when the model never answers, and stores nothing to copy', async () => {
+  it('leaves the run failed with a fixed code when the model never answers, aborts its signal at the deadline, and stores nothing to copy', async () => {
     const meetingId = await seedMeeting('recorder');
     const started = Date.now();
-    const out = await runMeetingSummary(deps({ model: model(() => new Promise<string>(() => undefined)), timeoutMs: 150 }), orgId, asUser('recorder'), meetingId);
+    let receivedSignal: AbortSignal | undefined;
+    let abortedAtCall = true;
+    let abortFired = false;
+    const customModel: ModelPort = {
+      generate: async (_who, _prompt, options) => {
+        receivedSignal = options?.signal;
+        abortedAtCall = receivedSignal?.aborted ?? true;
+        receivedSignal?.addEventListener('abort', () => {
+          abortFired = true;
+        });
+        return new Promise<never>(() => undefined);
+      },
+    };
+    const out = await runMeetingSummary(deps({ model: customModel, timeoutMs: 150 }), orgId, asUser('recorder'), meetingId);
     expect(Date.now() - started).toBeLessThan(2000);
+    expect(receivedSignal).toBeInstanceOf(AbortSignal);
+    expect(abortedAtCall).toBe(false);
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(abortFired).toBe(true);
     expect(out).toMatchObject({ state: 'failed', errorCode: 'SUMMARY_TIMEOUT' });
     expect(await runs(meetingId)).toEqual([{ status: 'failed', error_code: 'SUMMARY_TIMEOUT', subject_type: 'meeting', subject_id: meetingId, feature: 'meetings.summary' }]);
     expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: out.runId }))).toBe('SUMMARY_RESULT_NOT_READY');
@@ -254,6 +271,25 @@ suite('the recorder\'s Vy summary route (#2580, M6 part B2)', () => {
     for (let i = 0; i < 3; i += 1) expect(await refuses(runMeetingSummary(deps({ budget }), orgId, asUser('attendee'), meetingId))).toBe('FORBIDDEN');
     expect((await runMeetingSummary(deps({ budget }), orgId, asUser('recorder'), meetingId)).state).toBe('ready');
     expect(modelCalls).toBe(1);
+  });
+
+  it('writes no refusal audit row on repeated status probes or refused summary calls (#2907)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users.attendee]);
+    const countAudits = async () =>
+      Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.summary.status', 'meetings.summary.start')`, [orgId])).rows[0]?.n ?? '0');
+    const before = await countAudits();
+    for (let i = 0; i < 3; i += 1) {
+      expect(await runtime.query('meetings.summary.status', { meetingId }, { actor: asUser('attendee'), orgId })).toEqual({ meetingId, enabled: false, reason: 'not_recorder' });
+      expect(await refuses(runMeetingSummary(deps(), orgId, asUser('attendee'), meetingId))).toBe('FORBIDDEN');
+      expect(await refuses(runMeetingSummary(deps(), orgId, asUser('viewer'), meetingId))).toBe('FORBIDDEN');
+    }
+    setSummaryEnabled(false);
+    for (let i = 0; i < 2; i += 1) {
+      expect(await runtime.query('meetings.summary.status', { meetingId }, { actor: asUser('recorder'), orgId })).toEqual({ meetingId, enabled: false, reason: 'off' });
+      expect(await refuses(runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId))).toBe('SUMMARY_OFF');
+    }
+    expect(await countAudits()).toBe(before);
   });
 
   it('does not copy a result past its expiry', async () => {
