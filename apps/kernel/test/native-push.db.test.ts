@@ -21,6 +21,8 @@ import {
   type NativePushTargetsResult,
 } from '@ludy/kernel';
 import { BlobNotFoundError, Runtime, sha256Hex, type BlobStore, type CredentialBroker } from '@ludy/kernel-runtime';
+import { adsCommands, adsQueries } from '@ludy/mod-ads';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -267,8 +269,8 @@ suite('native push end-to-end on PostgreSQL 17 (#4883)', () => {
     workerDb = createDb(workerPool);
 
     const defs = {
-      commands: [...kernelCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+      commands: [...kernelCommands, ...meetingsCommands, ...adsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...adsQueries],
     };
     rt = new Runtime(db, {
       manifests: TEST_MANIFESTS,
@@ -413,6 +415,14 @@ suite('native push end-to-end on PostgreSQL 17 (#4883)', () => {
     expect(
       await rpc(onApp, 'notifications/nativePush/register', extToken, { platform: 'fcm', token: `ext-${randomUUID()}-0123456` }, null),
     ).toMatchObject({ status: 403 });
+    expect(
+      await rpc(offApp, 'notifications/nativePush/register', extToken, { platform: 'fcm', token: `ext-${randomUUID()}-0123456` }, null),
+    ).toMatchObject({ status: 403 });
+    const outsider = await person('outsider');
+    const outsiderJwt = await jwt(outsider, randomUUID());
+    expect(
+      await rpc(offApp, 'notifications/nativePush/register', outsiderJwt, { platform: 'apns', token: `apns-out-${randomUUID()}` }, o.slug),
+    ).toMatchObject({ status: 403, body: { code: 'NOT_A_MEMBER' } });
 
     // When nativePush is unset (offApp), status reports disabled without exposing registered devices, while unregister still cleans up.
     expect(await rpc(offApp, 'notifications/nativePush/status', memberJwt, {}, o.slug)).toEqual({
@@ -542,15 +552,27 @@ suite('native push end-to-end on PostgreSQL 17 (#4883)', () => {
       await rows('SELECT 1 FROM ludy_kernel.native_push_device WHERE org_id = $1 AND user_id = $2 AND session_id = $3', [orgB.orgId, orgA.member.userId, s2]),
     ).toHaveLength(1);
 
-    // Next request on orgA with org-revoked session s2 fails SESSION_REVOKED_IN_ORG (401), including HTTP status on offApp (B1).
+    // Next request on orgA with org-revoked session s2 fails SESSION_REVOKED_IN_ORG (401), including HTTP status and register on offApp (B1, #5154).
     const s2Jwt = await jwt(orgA.member, s2);
     expect(await rpc(offApp, 'notifications/nativePush/status', s2Jwt, {}, orgA.slug)).toMatchObject({
+      status: 401,
+      body: { code: 'SESSION_REVOKED_IN_ORG' },
+    });
+    expect(
+      await rpc(offApp, 'notifications/nativePush/register', s2Jwt, { platform: 'apns', token: `apns-s2-off-${randomUUID()}` }, orgA.slug),
+    ).toMatchObject({
       status: 401,
       body: { code: 'SESSION_REVOKED_IN_ORG' },
     });
     expect(await rpc(offApp, 'notifications/nativePush/status', s2Jwt, {}, orgB.slug)).toEqual({
       status: 200,
       body: { enabled: false, registered: false, devices: [] },
+    });
+    expect(
+      await rpc(offApp, 'notifications/nativePush/register', s2Jwt, { platform: 'apns', token: `apns-s2-off-b-${randomUUID()}` }, orgB.slug),
+    ).toMatchObject({
+      status: 404,
+      body: { code: 'NATIVE_PUSH_DISABLED' },
     });
     await expect(registerDevice(orgA.orgId, orgA.member.userId, s2, { token: `apns-s2-retry-${randomUUID()}` })).rejects.toMatchObject({
       status: 401,
@@ -1019,5 +1041,30 @@ suite('native push end-to-end on PostgreSQL 17 (#4883)', () => {
 
     await rt.execute('kernel.org.set_app', { module: 'ads', enabled: false }, { actor: asUser(o.owner.userId, randomUUID(), true), orgId: o.orgId });
     expect(await targetsOf(o.orgId, adsNoticeId)).toBeNull();
+
+    // Uninstalled deployment app (finance not registered on `worker`) suppresses pending approval notices even when org has it enabled.
+    const financeProposalId = (
+      await rows<{ id: string }>(
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, legal_entity_id, eligible_approvers, authors)
+         VALUES ($1, 'finance.einvoice.issue', 'finance.einvoice.issue', 'pending', 'Finance Deployment Check', '{}'::jsonb, $2, $3::uuid[], $4::jsonb)
+         RETURNING id`,
+        [o.orgId, defaultLe, [o.owner.userId], JSON.stringify([{ type: 'user', id: o.admin.userId }])],
+      )
+    )[0]?.id as string;
+    const financeNoticeId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, legal_entity_id, created_at)
+       VALUES ($1, $2, $3, 'kernel.approval_waiting', $4, 'kernel.proposal', $5, $6, (SELECT created_at + interval '1 second' FROM ludy_kernel.native_push_device WHERE id = $7))`,
+      [o.orgId, financeNoticeId, o.owner.userId, `fin-uninstalled:${financeNoticeId}`, financeProposalId, defaultLe, ownerDev.id],
+    );
+    expect(await targetsOf(o.orgId, financeNoticeId)).toBeNull();
+
+    const financeWorker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    expect(
+      await financeWorker.query<NativePushTargetsResult | null>('kernel.native_push.targets', { notificationId: financeNoticeId }, { actor: SYSTEM, orgId: o.orgId }),
+    ).toMatchObject({ kind: 'kernel.approval_waiting', targets: [{ deviceId: ownerDev.id }] });
   });
 });

@@ -156,6 +156,9 @@ describe('the webhook notice', () => {
     expect(headers?.requestId).toMatch(/^[0-9a-f]{64}$/);
     expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600', 'x-sepay-signature': signature })?.requestId).toBe(headers?.requestId);
     expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607601', 'x-sepay-signature': signature })?.requestId).not.toBe(headers?.requestId);
+    // Two spellings of one signature (the hex in capitals) are one notice: the same id, so the second is not pulled for again; the signature itself is kept as it came.
+    const shouting = `sha256=${signature.slice('sha256='.length).toUpperCase()}`;
+    expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600', 'x-sepay-signature': shouting })).toMatchObject({ requestId: headers?.requestId, signature: shouting });
     expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600' })).toEqual({ requestId: undefined, timestamp: '1763607600', signature: undefined });
     expect(adapter.hookHeaders?.({})).toEqual({ requestId: undefined, timestamp: undefined, signature: undefined });
     // Another provider's headers mean nothing here.
@@ -199,8 +202,8 @@ describe('the webhook notice', () => {
     expect(adapter.verifyHook?.(hookCredential, notice({ signature: `sha256=${bomMac}`, body: new Uint8Array(bom) }))).toBe('ok');
   });
 
-  it('throws, rather than refuse the notice, when the credential cannot be read or holds no webhook secret', () => {
-    for (const secret of [credential(), 'not json', JSON.stringify({ apiToken: TOKEN, webhookSecret: '' })]) {
+  it('throws, rather than refuse the notice, when the credential cannot be read', () => {
+    for (const secret of ['not json', JSON.stringify({ apiToken: TOKEN, webhookSecret: '' })]) {
       let error: unknown;
       try {
         adapter.verifyHook?.(secret, notice());
@@ -210,6 +213,12 @@ describe('the webhook notice', () => {
       expect(error, secret).toBeInstanceOf(SepayError);
       expect(String((error as Error).message)).not.toContain(TOKEN);
     }
+  });
+
+  it('refuses, and so counts against the hook, a notice of a connection that holds no webhook secret yet', () => {
+    expect(adapter.verifyHook?.(credential(), notice())).toBe('signature');
+    // Whatever the notice says: nothing can be checked, so a well-signed one (under some key) is refused too.
+    expect(adapter.verifyHook?.(credential(), notice({ signature: sign(String(NOW_S), body) }))).toBe('signature');
   });
 });
 
@@ -247,12 +256,19 @@ describe('listing the accounts', () => {
       accounts: [account(), account({ id: 'b0000000-0000-4000-8000-000000000002', account_number: '0011223355', bank_short_name: 'MBBank', va_only: true }), account({ id: 'c0000000-0000-4000-8000-000000000003', active: 0 })],
     });
     const listed = await adapter.accounts(credential());
+    // The number the account reports travels apart from its opaque id, so the books never read digits out of the id (#2183).
     expect(listed).toEqual([
-      { externalAccountId: ACCOUNT_ID, displayName: 'BIDV 0011223344 - CONG TY ABC' },
-      { externalAccountId: 'b0000000-0000-4000-8000-000000000002', displayName: 'MBBank 0011223355 - CONG TY ABC (VA only)' },
+      { externalAccountId: ACCOUNT_ID, displayName: 'BIDV 0011223344 - CONG TY ABC', accountNumber: '0011223344' },
+      { externalAccountId: 'b0000000-0000-4000-8000-000000000002', displayName: 'MBBank 0011223355 - CONG TY ABC (VA only)', accountNumber: '0011223355' },
     ]);
     expect(fake.requests.map((r) => r.path)).toEqual(['/v2/bank-accounts']);
     expect(fake.requests[0]?.query).toMatchObject({ active: '1', per_page: '100', page: '1' });
+  });
+
+  it('passes the account number on with its grouping removed, and an empty one when SePay gives none', async () => {
+    const { adapter } = setup({ accounts: [account({ account_number: '0011 223-344.55' }), account({ id: 'e0000000-0000-4000-8000-000000000005', account_number: '' })] });
+    const listed = await adapter.accounts(credential());
+    expect(listed.map((a) => a.accountNumber)).toEqual(['001122334455', '']);
   });
 
   it('skips an account that is off even when the answer holds it, and follows the pages', async () => {

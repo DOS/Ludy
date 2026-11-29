@@ -33,7 +33,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -441,6 +441,8 @@ export interface RpcChannels {
   sandbox: boolean;
   // Tests only: how the wake-up receiver's name is looked up before it is accepted (the system resolver by default; the egress guard checks every send again).
   wakeResolve?: WakeResolve;
+  // Tests only: the clock of the bank feed connect limits (Tingee, SePay), so a test that spends the whole budget does not depend on how fast the machine is. Left out: the real clock.
+  connectClock?: () => number;
   // The offline sandbox bank feed is enabled (BANK_FEED_SANDBOX, ADR-0039).
   bankFeedSandbox?: boolean;
   // The real bank feed adapters this deployment offers, by provider id (BANK_FEED_TINGEE, #2045): the connect call tests a credential once through the adapter, then seals it; the worker alone opens it.
@@ -569,6 +571,21 @@ function connectorFailure(error: unknown): DomainError {
   return new DomainError('OAUTH_PROVIDER_FAILED', 503, 'Nền tảng không phản hồi đúng, hãy thử lại sau');
 }
 
+// A CalDAV connect that did not work, as the answer the member sees (C6d, #2126). A fixed text for each reason the member can act on; never the server's own words, which can hold the account's
+// address, and never the password.
+function caldavFailure(error: unknown): DomainError {
+  const code = error instanceof ConnectorError ? error.code : undefined;
+  console.warn(`[calendar] CalDAV connect refused: ${error instanceof ConnectorError ? `${error.kind}${code ? ` (${code})` : ''}` : error instanceof Error ? error.name : typeof error}`);
+  if (code === 'UNAUTHORIZED') return new DomainError('CALDAV_UNAUTHORIZED', 422, 'Máy chủ lịch từ chối tên đăng nhập hoặc mật khẩu ứng dụng này, hãy kiểm tra và thử lại');
+  if (code === 'NO_CALENDAR') return new DomainError('CALDAV_NO_CALENDAR', 422, 'Không tìm thấy lịch nào ở địa chỉ này, hãy dán đúng địa chỉ CalDAV của một lịch');
+  if (code === 'NO_FREEBUSY') return new DomainError('CALDAV_NO_FREEBUSY', 422, 'Địa chỉ này chưa phải là một lịch cho xem giờ bận, hãy dán địa chỉ CalDAV của một lịch (không phải trang chủ của dịch vụ)');
+  if (code === 'NOT_HTTPS' || code === 'BAD_URL') return new DomainError('CALDAV_BAD_URL', 422, 'Địa chỉ máy chủ phải bắt đầu bằng https://, dùng cổng mặc định và không kèm tên đăng nhập');
+  if (code === 'REDIRECT' || code === 'OFF_ORIGIN') return new DomainError('CALDAV_REDIRECT', 422, 'Máy chủ chuyển sang một địa chỉ khác; Ludy không đi theo, hãy dán địa chỉ cuối cùng của lịch');
+  if (code === 'blocked' || code === 'invalid_url' || code === 'dns') return new DomainError('CALDAV_UNREACHABLE', 422, 'Không kết nối được tới địa chỉ này (chỉ nhận máy chủ công khai trên internet)');
+  if (code === 'NO_CREDENTIAL') return new DomainError('CALDAV_NO_CREDENTIAL', 422, 'Cần nhập tên đăng nhập và mật khẩu ứng dụng');
+  return new DomainError('CALDAV_PROVIDER_FAILED', 503, 'Máy chủ lịch không phản hồi đúng, hãy thử lại sau');
+}
+
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
 // connected through the API (the list and disconnect still work).
 // taxLookup unset: the public tax registry lookup is off (issue #324, TAX_CODE_LOOKUP_URL).
@@ -603,11 +620,14 @@ export function createRpcHandler(
   const os = implement(contract).$context<RpcContext>();
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
-  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5 });
-  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
+  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126): a few tries a minute for a member, so it cannot be used to knock on a host.
+  const caldavConnects = new RateLimiter({ perMinute: 5 });
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
-  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5 });
-  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = new DraftBudget();
@@ -3626,6 +3646,40 @@ export function createRpcHandler(
           return { ...done, displayName: account.displayName };
         }),
       ),
+      // CalDAV has no OAuth app: it is offered whenever the server can seal a credential (a key is set).
+      caldavAvailable: os.calendar.caldavAvailable.handler(({ context }) =>
+        guard(async () => {
+          await resolveMembership(runtime, context.user, context.orgSlug);
+          return Boolean(channels && channels.broker.id !== 'none' && channels.calendars?.caldav instanceof CalDavAdapter);
+        }),
+      ),
+      // The address, the user name and the app password come in here: the adapter checks them against the server (through the egress guard) and finds the calendar, the password is sealed at once and
+      // dropped, and only the envelope reaches the command. The password is in no log, error or audit row.
+      connectCaldav: os.calendar.connectCaldav.handler(({ context, input }) =>
+        guard(async () => {
+          const { orgId, actor, adapter, broker } = await calendarAdapter(context, 'caldav');
+          if (!(adapter instanceof CalDavAdapter)) throw new DomainError('CALENDAR_PROVIDER_DISABLED', 404, 'Loại lịch này chưa được cấu hình trên máy chủ');
+          const decision = caldavConnects.take(`${orgId}:${actor.userId}`);
+          if (!decision.allowed) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: decision.retryAfterSeconds });
+          const account = await adapter.connect(input).catch((error: unknown) => {
+            throw caldavFailure(error);
+          });
+          const sealed = broker.seal(account.secret, calendarBinding(orgId, adapter.provider, account.externalAccount));
+          const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+            'kernel.calendar.connect',
+            {
+              provider: adapter.provider,
+              externalAccount: account.externalAccount,
+              displayName: account.displayName,
+              scopes: account.scopes,
+              expiresAt: account.expiresAt.toISOString(),
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+            },
+            { actor, orgId },
+          );
+          return { ...done, displayName: account.displayName };
+        }),
+      ),
       setWriteBack: os.calendar.setWriteBack.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back.set', input, { actor, orgId }))),
       // The cached meetings of the connection go at once, not when the worker finishes the revoke (the list hides them meanwhile, as the connection is no longer active).
       disconnect: os.calendar.disconnect.handler(({ context, input }) =>
@@ -4070,8 +4124,12 @@ export function createRpcHandler(
           }),
         ),
         register: os.notifications.nativePush.register.handler(({ context, input }) =>
-          inOrg(context, (orgId, actor) => {
-            if (!channels?.nativePush) throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+          inOrg(context, async (orgId, actor) => {
+            if (!channels?.nativePush) {
+              // Run a kernel query first so org-scoped session_check, membership, and extension-scope refusals fire before 404 NATIVE_PUSH_DISABLED.
+              await runtime.query('kernel.native_push.devices', {}, { actor, orgId });
+              throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+            }
             return runtime.execute<{ id: string }>('kernel.native_push.register', input, { actor, orgId });
           }),
         ),

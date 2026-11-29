@@ -201,7 +201,13 @@ export interface DesktopMeetingCreateInput {
   joinUrl?: string;
 }
 
-export async function createDesktopMeeting(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMeetingCreateInput): Promise<{ meetingId: string }> {
+export async function createDesktopMeeting(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: DesktopMeetingCreateInput,
+  options?: { signal?: AbortSignal },
+): Promise<{ meetingId: string }> {
   const capture: { agendaId?: string; joinUrl?: string } = {};
   if (input.agendaId) capture.agendaId = input.agendaId;
   if (input.joinUrl) capture.joinUrl = input.joinUrl;
@@ -217,12 +223,14 @@ export async function createDesktopMeeting(fetchImpl: FetchLike, ludyUrl: string
       ...(capture.agendaId || capture.joinUrl ? { capture } : {}),
     },
   };
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = options?.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
   const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/create`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify(payload),
     redirect: 'error',
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   });
   if (!response.ok) throw await readFailure(response);
   const out = (await response.json().catch(() => null)) as { json?: { meetingId?: unknown } } | null;

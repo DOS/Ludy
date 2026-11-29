@@ -92,7 +92,8 @@ export type CalendarRefreshResult = { secret: string; expiresAt: Date | null } |
 export interface CalendarAdapter {
   readonly provider: 'google' | 'microsoft' | 'caldav';
   // The OAuth provider id of the connect dialog (the oauth_state row and the redirect URI carry it).
-  readonly oauthProvider: 'google_calendar' | 'microsoft_calendar';
+  // 'caldav' has no connect dialog: its adapter carries the name only because this shape does (its address is `connectCaldav`, never an authorize URL).
+  readonly oauthProvider: 'google_calendar' | 'microsoft_calendar' | 'caldav';
   readonly pkce: boolean;
   authorizeUrl(input: CalendarAuthorizeInput): string;
   // Throws ConnectorError for a provider answer; never puts a token or the code in the error.
