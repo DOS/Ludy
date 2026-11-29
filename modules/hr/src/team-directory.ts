@@ -490,6 +490,9 @@ async function resolveCoverageScope(
     .where('org_id', '=', ctx.orgId)
     .where('manager_user_id', '=', callerUserId)
     .where('archived_at', 'is', null)
+    .where(
+      sql<boolean>`('*' = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])) OR legal_entity_id::text = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])))`,
+    )
     .$if(legalEntityId !== undefined, (qb) => qb.where('legal_entity_id', '=', legalEntityId!))
     .execute();
   const managedDeptIds = new Set(managedRows.map((d) => d.id));
@@ -579,7 +582,10 @@ export const teamAbsenceCoverageRead = defineQuery({
       .where('r.org_id', '=', ctx.orgId)
       .where('r.status', 'in', isAdmin ? ['pending_l1', 'pending_final'] : ['pending_l1'])
       .where('r.start_on', '<=', endOn)
-      .where('r.end_on', '>=', startOn);
+      .where('r.end_on', '>=', startOn)
+      .where(
+        sql<boolean>`('*' = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])) OR r.legal_entity_id::text = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])))`,
+      );
 
     let pendingTripQ = ctx.trx
       .selectFrom('ludy_hr.business_trip_request as r')
@@ -597,7 +603,10 @@ export const teamAbsenceCoverageRead = defineQuery({
       .where('r.org_id', '=', ctx.orgId)
       .where('r.status', 'in', isAdmin ? ['pending_l1', 'pending_final'] : ['pending_l1'])
       .where('r.start_on', '<=', endOn)
-      .where('r.end_on', '>=', startOn);
+      .where('r.end_on', '>=', startOn)
+      .where(
+        sql<boolean>`('*' = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])) OR r.legal_entity_id::text = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])))`,
+      );
 
     if (legalEntityId) {
       pendingLeaveQ = pendingLeaveQ.where('r.legal_entity_id', '=', legalEntityId);
