@@ -4899,7 +4899,7 @@ export interface SignTemplatePrefillSalesOrderContext {
   subtotal: string;
   vatAmount: string;
   total: string;
-  lines: readonly { description: string; quantity: string; unit: string | null; amount: string }[];
+  lines: readonly { description: string; quantity: string | null; unit: string | null; amount: string }[];
 }
 
 export interface SignTemplatePrefillRequest {
@@ -5082,7 +5082,7 @@ function collectPrefillSourceChunks(request: SignTemplatePrefillRequest): string
       o.total,
     );
     for (const line of o.lines.slice(0, 30)) {
-      chunks.push(line.description, line.quantity, line.unit ?? '', line.amount);
+      chunks.push(line.description, line.quantity ?? '', line.unit ?? '', line.amount);
     }
   }
   if (request.notes) {
@@ -5140,7 +5140,7 @@ export function signTemplatePrefillPrompt(request: SignTemplatePrefillRequest): 
       .slice(0, 30)
       .map(
         (line, idx) =>
-          `  ${idx + 1}. description=<<<${oneLine(line.description, 200)}>>>, qty=${oneLine(line.quantity, 40)}, unit=<<<${oneLine(line.unit ?? '', 40)}>>>, amount=${oneLine(line.amount, 40)}`,
+          `  ${idx + 1}. description=<<<${oneLine(line.description, 200)}>>>, qty=${oneLine(line.quantity ?? '', 40)}, unit=<<<${oneLine(line.unit ?? '', 40)}>>>, amount=${oneLine(line.amount, 40)}`,
       )
       .join('\n');
     parts.push(

@@ -1285,7 +1285,7 @@ export function SignTemplatesPage() {
         }
       : {
           queryKey: ['org', 'apps', 'noop'],
-          queryFn: async () => ({ apps: [] as { id: string; effective: boolean }[] }),
+          queryFn: async () => null,
           enabled: false,
         },
   );
@@ -1304,7 +1304,7 @@ export function SignTemplatesPage() {
         }
       : {
           queryKey: ['crm', 'contacts', 'list', 'noop'],
-          queryFn: async () => ({ items: [] as { id: string; name: string; kind: string; taxCode: string | null }[] }),
+          queryFn: async () => null,
           enabled: false,
         },
   );
@@ -1321,9 +1321,7 @@ export function SignTemplatesPage() {
         }
       : {
           queryKey: ['crm', 'salesOrders', 'list', 'noop'],
-          queryFn: async () => ({
-            items: [] as { id: string; number: string; buyerName: string; total: string }[],
-          }),
+          queryFn: async () => null,
           enabled: false,
         },
   );

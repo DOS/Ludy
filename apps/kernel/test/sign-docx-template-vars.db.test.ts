@@ -307,7 +307,7 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     expect(detail.template.mergeVariables).toEqual(['company_name', 'tax_code']);
 
     // Mark template inspected & configure 1 non-CC role + signature field, then activate.
-    await rt.execute(
+    await workerRt.execute(
       'sign.template.inspect_complete',
       {
         templateId: created.templateId,
@@ -443,7 +443,7 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     );
     expect(recRows.rows.some((r) => r.envelope_id === inst.envelopeId)).toBe(false);
 
-    const earlyInspect = await rt.execute<{ inspectStatus: string }>(
+    const earlyInspect = await workerRt.execute<{ inspectStatus: string }>(
       'sign.envelope.inspect_complete',
       {
         envelopeId: inst.envelopeId,
