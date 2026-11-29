@@ -80,12 +80,14 @@ catalog:
   '@types/oidc-provider': 9.13.1
   '@modelcontextprotocol/sdk': 1.32.2
 
-# Require every npm version to be at least 24 hours (1440 minutes) old before install (SEC-03, #3976). Setting
-# minimumReleaseAge explicitly enables strict mode by default in pnpm >= 12.3.0 (pnpm/pnpm#14409), so a too-new
-# version fails instead of being quietly appended to minimumReleaseAgeExclude. Keep minimumReleaseAgeExclude empty
-# unless an urgent patch needs a documented reason; minimumReleaseAgeExcludePrune drops entries once the lockfile
-# moves past them.
+# Require every npm version to be at least 24 hours (1440 minutes) old before install (SEC-03, #3976, #4595).
+# Set minimumReleaseAgeStrict: true explicitly as defense in depth (even though explicit minimumReleaseAge defaults
+# strict mode on in pnpm >= 12.3.0, pnpm/pnpm#14409) so a too-new version fails instead of being quietly appended
+# to minimumReleaseAgeExclude, and project config overrides any local user config. Keep minimumReleaseAgeExclude
+# empty unless an urgent patch needs a documented reason; minimumReleaseAgeExcludePrune drops entries once the
+# lockfile moves past them.
 minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
 minimumReleaseAgeExcludePrune: true
 
 allowBuilds:
