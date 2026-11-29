@@ -1192,45 +1192,54 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
       return false;
     }
     state.seen.add(decl);
-    let result = false;
-    if (decl.type === 'VariableDeclarator') {
-      if (typeReferencesContext(decl.id.typeAnnotation)) {
-        result = true;
-      } else if (decl.id.type === 'Identifier') {
-        if (decl.init && isContextExpr(decl.init, state)) {
-          result = true;
-        } else if (parentOf(decl)?.kind !== 'const') {
-          let scope = parentOf(decl) as N;
-          while (!['Program', 'BlockStatement', 'StaticBlock', 'SwitchCase'].includes(scope.type)) scope = parentOf(scope) as N;
-          each(scope, (n) => {
-            if (!result && n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'Identifier' && declarationOf(n.left) === decl && isContextExpr(n.right, state)) {
-              result = true;
+    try {
+      let result = false;
+      if (decl.type === 'VariableDeclarator') {
+        if (decl.id.type === 'Identifier') {
+          if (typeReferencesContext(decl.id.typeAnnotation) || (decl.init && isContextExpr(decl.init, state))) {
+            result = true;
+          } else if (parentOf(decl)?.kind !== 'const') {
+            let scope = parentOf(decl) as N;
+            while (!['Program', 'BlockStatement', 'StaticBlock', 'SwitchCase'].includes(scope.type)) scope = parentOf(scope) as N;
+            each(scope, (n) => {
+              if (
+                !result &&
+                n.type === 'AssignmentExpression' &&
+                ['=', '??=', '||=', '&&='].includes(n.operator) &&
+                n.left.type === 'Identifier' &&
+                declarationOf(n.left) === decl &&
+                isContextExpr(n.right, state)
+              ) {
+                result = true;
+              }
+            });
+          }
+        } else if (decl.id.type === 'ObjectPattern' && decl.init) {
+          const initIsContext = typeReferencesContext(decl.id.typeAnnotation) || isContextExpr(decl.init, state);
+          const initIsRuntimeHolder = initIsContext || depsPath(decl.init)?.length === 0;
+          for (const prop of decl.id.properties as N[]) {
+            if (prop.type === 'RestElement') {
+              if (initIsContext && prop.argument.type === 'Identifier' && prop.argument.name === e.name) {
+                result = true;
+                break;
+              }
+              continue;
             }
-          });
-        }
-      } else if (decl.id.type === 'ObjectPattern' && decl.init) {
-        const initIsContext = isContextExpr(decl.init, state);
-        const initIsRuntimeHolder = initIsContext || depsPath(decl.init)?.length === 0;
-        for (const prop of decl.id.properties as N[]) {
-          if (prop.type === 'RestElement') {
-            if (initIsContext && prop.argument.type === 'Identifier' && prop.argument.name === e.name) {
+            if (prop.type !== 'Property' || !initIsRuntimeHolder) continue;
+            const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+            if (val.type === 'Identifier' && val.name === e.name && staticKeyName(prop.key, prop.computed) === 'runtime') {
               result = true;
               break;
             }
-            continue;
-          }
-          if (prop.type !== 'Property' || !initIsRuntimeHolder) continue;
-          const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
-          if (val.type === 'Identifier' && val.name === e.name && staticKeyName(prop.key, prop.computed) === 'runtime') {
-            result = true;
-            break;
           }
         }
+        if (decl.id.type === 'Identifier' && (result || !state.cycled)) contextDeclCache.set(decl, result);
+        return result;
       }
-      if (decl.id.type === 'Identifier' && (result || !state.cycled)) contextDeclCache.set(decl, result);
-      return result;
+      return isContextParam(decl, state);
+    } finally {
+      state.seen.delete(decl);
     }
-    return isContextParam(decl, state);
   };
   const isContextPattern = (pattern: N): boolean => {
     const p = parentOf(pattern);

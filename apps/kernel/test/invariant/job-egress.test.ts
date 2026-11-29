@@ -753,4 +753,26 @@ describe('job egress (#1653)', () => {
     ]);
     expect(belowR2(result.commands, external, fed)).toEqual(Object.fromEntries(['planted.seq_emit', 'planted.seq_run'].map((name) => [name, route])));
   }, 30_000);
+
+  it('handles multi-binding destructuring sibling order, typed destructuring, and logical assignments (#2181)', () => {
+    const planted = new Sources({
+      'modules/planted/src/siblings.ts': [
+        "import type { CommandContext } from '@ludy/kernel-runtime';",
+        "export const emitter = defineCommand({ name: 'planted.emit', risk: 'R2', sideEffect: 'external', handler: async (ctx) => ctx.emit('planted.fed', {}) });",
+        "function unknownHelper(c: unknown, m: string) { return (c as any)[m]('planted.emit', {}); }",
+        "export const siblingRest = defineCommand({ sideEffect: 'none', name: 'planted.sibling_rest', risk: 'R1', handler: async (ctx) => { const { trx, ...copy } = ctx; return [unknownHelper(trx, 'a'), unknownHelper(copy, 'run')]; } });",
+        "export const siblingAlias = defineCommand({ sideEffect: 'none', name: 'planted.sibling_alias', risk: 'R1', handler: async (ctx) => { const { trx, ...copy } = ctx; let alias: unknown = trx; alias = copy; const k = 'run'; return (alias as any)[k]('planted.emit', {}); } });",
+        "export const logicalAssign = defineCommand({ sideEffect: 'none', name: 'planted.logical_assign', risk: 'R1', handler: async (ctx) => { let alias: unknown; alias ??= ctx; const k = 'run'; return (alias as any)[k]('planted.emit', {}); } });",
+        '// Typed destructuring of a non-context property must not false-positive.',
+        "export const typedDestrSafe = defineCommand({ sideEffect: 'none', name: 'planted.typed_destr_safe', risk: 'R1', handler: async (ctx) => { const { trx }: CommandContext = ctx; const k = 'x'; return (trx as any)[k]; } });",
+      ].join('\n'),
+    });
+    const result = emittersOf(['planted.fed'], planted, known, ['modules/planted']);
+    const at = (line: number) => `modules/planted/src/siblings.ts:${line}`;
+    expect(result.problems).toEqual([
+      `${at(3)}: computed member access (c as any)[m] on a command or runtime context`,
+      `${at(5)}: computed member access (alias as any)[k] on a command or runtime context`,
+      `${at(6)}: computed member access (alias as any)[k] on a command or runtime context`,
+    ]);
+  }, 30_000);
 });
