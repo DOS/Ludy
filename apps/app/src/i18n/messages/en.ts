@@ -9217,7 +9217,7 @@ export const en = {
       failed: 'The authorization could not be completed. It can be a passing Shopee problem, so try Authorize again; if it fails again, check that the Shop ID is the shop you signed in to and that it is a Vietnam shop in good standing. If it still fails, tell the system administrator.',
     },
     shopeeKeyLabel: 'Partner Key',
-    shopeeKeyNote: 'Type the Partner Key again for this step only. It signs the address of the Shopee page in this browser: it is not sent to the server, not saved, and cleared right after.',
+    shopeeKeyNote: 'Type the Partner Key again for this step only. It signs the address of the Shopee page in this browser: it is not sent anywhere, not saved, and cleared right after.',
     shopeeContinue: 'Continue to Shopee',
     shopeeCancel: 'Cancel',
     shopeeConsentFailed: 'The Shopee address could not be signed. Press Cancel, then Authorize, and try again; if it fails again, tell the system administrator.',

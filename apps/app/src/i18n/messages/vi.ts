@@ -9215,7 +9215,7 @@ export const vi = {
       failed: 'Chưa hoàn tất được việc cấp quyền. Có thể do Shopee đang trục trặc nhất thời, hãy bấm Cấp quyền lại; nếu vẫn lỗi, kiểm tra Shop ID có đúng là gian hàng bạn đã đăng nhập không và đó có phải gian hàng tại Việt Nam đang hoạt động bình thường không. Nếu vẫn lỗi, báo người quản trị hệ thống.',
     },
     shopeeKeyLabel: 'Khóa đối tác (Partner Key)',
-    shopeeKeyNote: 'Hãy nhập lại Partner Key, chỉ cho bước này. Khóa dùng để ký địa chỉ trang Shopee ngay trong trình duyệt này: không gửi lên máy chủ, không lưu lại và được xóa ngay sau đó.',
+    shopeeKeyNote: 'Hãy nhập lại Partner Key, chỉ cho bước này. Khóa dùng để ký địa chỉ trang Shopee ngay trong trình duyệt này: không gửi đi đâu, không lưu lại và được xóa ngay sau đó.',
     shopeeContinue: 'Tiếp tục sang Shopee',
     shopeeCancel: 'Hủy',
     shopeeConsentFailed: 'Không ký được địa chỉ của Shopee. Hãy bấm Hủy, rồi bấm Cấp quyền và thử lại; nếu vẫn lỗi, hãy báo quản trị hệ thống.',
