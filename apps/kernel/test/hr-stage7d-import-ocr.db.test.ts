@@ -233,13 +233,14 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
       }),
       runtime: targetRuntime,
       store,
-      authenticate: async (req) => {
-        const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+      authenticate: async (header) => {
+        const token = String(header ?? '').replace(/^Bearer\s+/i, '');
         const user = users.get(token);
         if (!user) throw new DomainError('UNAUTHENTICATED', 401, 'unauthenticated');
         return user;
       },
       pool,
+      aiEnabled: false,
     });
 
     const postRpc = async <T>(token: string, path: string, input: unknown) => {
