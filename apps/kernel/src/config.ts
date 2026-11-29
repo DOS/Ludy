@@ -468,6 +468,11 @@ const schema = z.object({
   BANK_FEED_TINGEE: z.enum(['true', 'false']).default('false'),
   // Points the Tingee adapter at Tingee's UAT host instead of production, for the UAT run (S5): only with BANK_FEED_TINGEE=true, never on a public deployment.
   BANK_FEED_TINGEE_UAT: z.enum(['true', 'false']).default('false'),
+  // The SePay bank feed (ADR-0039, S2 of #5492): off unless asked for, so a deployment reaches no bank service and shows no SePay connect until it has one. Each org makes its own API token in its own SePay
+  // dashboard and gives it (sealed per org, never in this configuration); this switch only turns the adapter on. It needs the credential key (CREDENTIAL_KEY).
+  BANK_FEED_SEPAY: z.enum(['true', 'false']).default('false'),
+  // Points the SePay adapter at SePay's sandbox host instead of production, for the UAT run (S5): only with BANK_FEED_SEPAY=true, never on a public deployment.
+  BANK_FEED_SEPAY_SANDBOX: z.enum(['true', 'false']).default('false'),
   // The offline sandbox ad platform (ADR-0040, #2217): connect a test ad account and read made-up daily figures without any
   // platform account. Left out, it is on for a local PUBLIC_URL and off for a public one (compose passes it through empty). Its figures
   // reach no books: the ads screen only shows them beside the ledger's total.
@@ -1204,6 +1209,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.BANK_FEED_TINGEE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
     throw new Error('BANK_FEED_TINGEE=true seals each org\'s Tingee credential: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
   }
+  if (config.BANK_FEED_SEPAY_SANDBOX === 'true' && config.BANK_FEED_SEPAY !== 'true') throw new Error('BANK_FEED_SEPAY_SANDBOX=true is set without BANK_FEED_SEPAY=true');
+  if (config.BANK_FEED_SEPAY === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_SEPAY=true seals each org\'s SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
   if (Boolean(config.CHANNEL_ZALO_APP_ID) !== Boolean(config.CHANNEL_ZALO_APP_SECRET)) throw new Error('set both CHANNEL_ZALO_APP_ID and CHANNEL_ZALO_APP_SECRET, or neither');
   if (config.CHANNEL_ZALO_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_ZALO_APP_ID)) throw new Error('CHANNEL_ZALO_APP_ID is the numeric id of the Zalo app');
   if (config.CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS !== undefined) {
@@ -1328,6 +1337,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The Tingee UAT host answers with test data, so a public deployment keeps to production.
     if (config.BANK_FEED_TINGEE_UAT === 'true') {
       throw new Error('BANK_FEED_TINGEE_UAT=true reads Tingee\'s test environment; it is for the UAT run only');
+    }
+    // SePay's sandbox host answers with test data, so a public deployment keeps to production.
+    if (config.BANK_FEED_SEPAY_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_SEPAY_SANDBOX=true reads SePay\'s test environment; it is for the UAT run only');
     }
     // ADR-0039 point 3: the sandbox feed writes made-up bank lines, so it stays on development deployments.
     if (config.BANK_FEED_SANDBOX === 'true') {

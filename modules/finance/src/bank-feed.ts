@@ -56,7 +56,8 @@ function firstDayStillFetched(provider: string, cursor: string): string | null {
     const day = iso ? calendarDay(iso[1] as string, iso[2] as string, iso[3] as string) : null;
     return day === null ? null : addDay(day);
   }
-  if (provider === 'bank_tingee') {
+  // Tingee's cursor and SePay's are the same form: a Vietnam time stamp yyyyMMddHHmmss.
+  if (provider === 'bank_tingee' || provider === 'bank_sepay') {
     const stamp = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(cursor);
     if (!stamp) return null;
     const [, y, mo, d, h, mi, sec] = stamp as unknown as [string, string, string, string, string, string, string];
@@ -112,7 +113,8 @@ export const bankFeedMap = defineCommand({
     // such as SBX-7770001111 counts as the number 7770001111. The lock is the recording's own (bank-account-number.ts), so
     // the two cannot race. Owners and admins, the only callers, always hold the org-wide entity scope (enter_context seals
     // '*' for them), so no recorded number of another entity is hidden from this lookup.
-    const feedDigits = accountNumberDigits(feedAccountDigits(input.externalAccountId));
+    // SePay names an account by an opaque id of its own (a UUID), not by the bank's number, so its digits mean nothing here.
+    const feedDigits = connection.provider === 'bank_sepay' ? null : accountNumberDigits(feedAccountDigits(input.externalAccountId));
     if (feedDigits !== null) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}:${feedDigits}`}, 0))`.execute(ctx.trx);
       const recorded = await ctx.trx

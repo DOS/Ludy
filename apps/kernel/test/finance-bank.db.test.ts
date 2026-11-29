@@ -22,7 +22,7 @@ import { MAX_BANK_FEED_WEBHOOK_FANOUT } from '../src/bank-feed-webhook.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { pruneBankFeedListings, runBankFeedSync } from '../src/bank-feed-sync.ts';
-import { TINGEE_HOSTS, TingeeError, bankFeedProviders, parseTingeeSecret, signSandboxWebhook, vietnamStamp, type BankFeedProvider, type BankFeedTransaction } from '@ludy/bank-feed';
+import { SEPAY_HOSTS, SepayError, TINGEE_HOSTS, TingeeError, bankFeedProviders, parseSepaySecret, parseTingeeSecret, signSandboxWebhook, vietnamStamp, type BankFeedProvider, type BankFeedTransaction } from '@ludy/bank-feed';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -60,6 +60,11 @@ const WEBHOOK_SECRET = 'bank-feed-webhook-secret-0123456789-abcdef';
 const TINGEE_CLIENT = 'tingee-client-id-for-the-test';
 const TINGEE_SECRET = 'tingee-secret-token-for-the-test-0123456789';
 const TINGEE_VA = '8888000001';
+const SEPAY_TOKEN = 'sepay-api-token-for-the-test-0123456789abcdef0123456789abcdef';
+const SEPAY_ACCOUNT = '5d3c8a1e-0000-4000-8000-0000000000aa';
+// A token SePay issued after the first was revoked (same accounts), and one of a SePay account with no active bank account.
+const SEPAY_TOKEN_ROTATED = 'sepay-rotated-token-for-the-test-0123456789abcdef0123456789abcdef';
+const SEPAY_TOKEN_EMPTY = 'sepay-empty-token-for-the-test-0123456789abcdef0123456789abcdef';
 
 suite('bank statement import (#326)', () => {
   const dbName = `ludy_test_bank_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -75,6 +80,10 @@ suite('bank statement import (#326)', () => {
   // behaviour against a fake Tingee is tested in packages/bank-feed), the calls it was asked for, and an app that offers it.
   let tingeeApp: ReturnType<typeof createHttpApp>;
   let tingeeAdapter: BankFeedProvider;
+  // The SePay bank feed (S2 of #5492): the same kind of stand-in, reading the sealed credential the way the adapter does (parseSepaySecret).
+  let sepayApp: ReturnType<typeof createHttpApp>;
+  let sepayAdapter: BankFeedProvider;
+  const sepayCalls: string[] = [];
   const tingeeCalls: string[] = [];
   // The API's runtime, and the worker's, which runs feed jobs as the system.
   let api: Runtime;
@@ -219,6 +228,30 @@ suite('bank statement import (#326)', () => {
       },
     };
     tingeeApp = createHttpApp({ ...feedDeps, channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_tingee: tingeeAdapter } } });
+    const sepayLines = (): BankFeedTransaction[] => [
+      { date: `${day(3).slice(0, 4)}-${day(3).slice(4, 6)}-${day(3).slice(6, 8)}`, description: 'HD 0000456 thanh toan', amount: '2500000', balance: null, reference: 'SP26000001' },
+      { date: `${day(2).slice(0, 4)}-${day(2).slice(4, 6)}-${day(2).slice(6, 8)}`, description: 'Phi dich vu', amount: '-30000', balance: null, reference: 'SP26000002' },
+    ];
+    const sepayKnown = (secret: string, call: string) => {
+      if (![SEPAY_TOKEN, SEPAY_TOKEN_ROTATED, SEPAY_TOKEN_EMPTY].includes(parseSepaySecret(secret).apiToken)) throw new SepayError('credentials', 'sepay refused the credential (HTTP 401)');
+      sepayCalls.push(call);
+    };
+    sepayAdapter = {
+      id: 'bank_sepay',
+      hosts: SEPAY_HOSTS,
+      async accounts(secret) {
+        sepayKnown(secret, 'accounts');
+        if (parseSepaySecret(secret).apiToken === SEPAY_TOKEN_EMPTY) return [];
+        return [{ externalAccountId: SEPAY_ACCOUNT, displayName: 'BIDV 0011223344 - CONG TY ABC' }];
+      },
+      // The same lines every time (an overlapping pull), at a cursor that does not move.
+      async pull(secret, externalAccountId) {
+        sepayKnown(secret, 'pull');
+        if (externalAccountId !== SEPAY_ACCOUNT) throw new SepayError('config', 'sepay: unknown account');
+        return { transactions: sepayLines(), cursor: `${day(2)}000000`, more: false };
+      },
+    };
+    sepayApp = createHttpApp({ ...feedDeps, channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_sepay: sepayAdapter } } });
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
@@ -485,9 +518,10 @@ suite('bank statement import (#326)', () => {
     runBankFeedSync({ runtime: worker, broker: vault, providers: bankFeedProviders({ sandbox: true, now: SYNC_NOW }) }, { orgId: org, connectionId });
 
   it('offers the sandbox bank feed only where the deployment turns it on', async () => {
-    expect(((await (await feedApp.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: true, tingee: false });
-    expect(((await (await app.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: false, tingee: false });
-    expect(((await (await tingeeApp.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: false, tingee: true });
+    expect(((await (await feedApp.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: true, tingee: false, sepay: false });
+    expect(((await (await app.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: false, tingee: false, sepay: false });
+    expect(((await (await tingeeApp.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: false, tingee: true, sepay: false });
+    expect(((await (await sepayApp.request('/api/config')).json()) as { bankFeeds: unknown }).bankFeeds).toEqual({ sandbox: false, tingee: false, sepay: true });
     expect(await rpc('bankFeeds/connectSandbox', await tokenFor(owner), { displayName: 'Ngân hàng thử' })).toMatchObject({ status: 404, body: { code: 'BANK_FEED_DISABLED' } });
   });
 
@@ -2323,6 +2357,80 @@ suite('bank statement import (#326)', () => {
       await expect(worker.execute('finance.bank.statement_reject', { fileId }, { actor: WORKER, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
       await expect(worker.execute('kernel.extraction.statement_state', { fileId, state: 'imported' }, { actor: WORKER, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(await status(fileId)).toMatchObject({ status: 'staged' });
+    });
+  });
+
+  // The SePay bank feed (ADR-0039, S2 of #5492): the org's own API token, tested once through the adapter and sealed; the worker lists and pulls.
+  describe('the SePay bank feed', () => {
+    const connect = async (who: Account, input: Record<string, unknown>, on: ReturnType<typeof createHttpApp> = sepayApp) => rpc('bankFeeds/connectSepay', await tokenFor(who), input, slug, on);
+    const sepaySync = (connectionId: string) => runBankFeedSync({ runtime: worker, broker: vault, providers: { bank_sepay: sepayAdapter } }, { orgId, connectionId });
+    const credentialRows = async () => Number((await admin(async (c) => (await c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.credential WHERE org_id = $1', [orgId])).rows[0]?.n)));
+
+    it('is offered only where the deployment turns it on, and only to owners and admins', async () => {
+      const good = { apiToken: SEPAY_TOKEN };
+      expect(await connect(owner, good, feedApp)).toMatchObject({ status: 404, body: { code: 'BANK_FEED_SEPAY_DISABLED' } });
+      expect((await connect(member, good)).status).toBe(403);
+      expect((await connect(viewer, good)).status).toBe(403);
+      // Nothing was tested or sealed for any of them.
+      expect(sepayCalls).toEqual([]);
+    });
+
+    it('refuses a token SePay does not accept, with a fixed sentence, and seals nothing', async () => {
+      const before = await credentialRows();
+      const wrong = await connect(owner, { apiToken: 'another-sepay-token-0123456789' });
+      expect(wrong).toMatchObject({ status: 422, body: { code: 'BANK_FEED_SEPAY_CREDENTIALS' } });
+      // A control character or a character outside printable ASCII is refused before any call.
+      expect((await connect(owner, { apiToken: 'bad\u0000token' })).status).toBe(400);
+      expect((await connect(owner, { apiToken: 'token-có-dấu' })).status).toBe(400);
+      expect(JSON.stringify(wrong.body)).not.toContain('another-sepay-token');
+      // A token SePay accepts that lists no active bank account has nothing to read: refused with its own code, nothing sealed (the connection is named by an account).
+      const empty = await connect(owner, { apiToken: SEPAY_TOKEN_EMPTY });
+      expect(empty).toMatchObject({ status: 422, body: { code: 'BANK_FEED_SEPAY_NO_ACCOUNT' } });
+      expect(JSON.stringify(empty.body)).not.toContain(SEPAY_TOKEN_EMPTY);
+      // The refused ones reached SePay once each (the wrong token never passes the fake's check), and the next test counts its own calls.
+      expect(sepayCalls).toEqual(['accounts']);
+      sepayCalls.length = 0;
+      expect(await credentialRows()).toBe(before);
+      expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'bank_sepay'`, [orgId])).rows)).toEqual([]);
+    });
+
+    it('connects, then the worker lists the account, a mapped account is pulled once, and the token is stored only sealed', async () => {
+      const connected = await connect(owner, { apiToken: SEPAY_TOKEN, webhookSecret: 'whsec-for-the-test', displayName: 'SePay BIDV' });
+      expect(connected.status).toBe(200);
+      const connectionId = String(connected.body.connectionId);
+      expect(JSON.stringify(connected.body)).not.toContain(SEPAY_TOKEN);
+      expect((await feed('connections', owner)).body).toContainEqual(expect.objectContaining({ id: connectionId, provider: 'bank_sepay', displayName: 'SePay BIDV', status: 'active' }));
+      // The API made the one test call (the account list, which also names the connection), and nothing else.
+      expect(sepayCalls).toEqual(['accounts']);
+
+      expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1, pages: 0 });
+      expect((await feed('listed', owner, { connectionId })).body.map((a: { externalAccountId: string }) => a.externalAccountId)).toEqual([SEPAY_ACCOUNT]);
+      const mapped = await feed('map', owner, { connectionId, externalAccountId: SEPAY_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() });
+      expect(mapped.status).toBe(200);
+      const first = await sepaySync(connectionId);
+      expect(first.pages).toBeGreaterThanOrEqual(1);
+      expect(first.stored).toBe(2);
+      const lines = await admin(async (c) =>
+        (await c.query<{ amount: string; reference: string }>(`SELECT amount::text AS amount, bank_ref AS reference FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref LIKE 'SP26%' ORDER BY bank_ref`, [orgId])).rows,
+      );
+      expect(lines.map((l) => [l.reference, Number(l.amount)])).toEqual([['SP26000001', 2_500_000], ['SP26000002', -30_000]]);
+      // Pulled again (the last days are read again), nothing is stored twice.
+      expect((await sepaySync(connectionId)).stored).toBe(0);
+      expect([...new Set(sepayCalls)].sort()).toEqual(['accounts', 'pull']);
+
+      // The credential is sealed: no row of the org holds the token or the webhook secret in the clear, and no audit row mentions them.
+      for (const secret of [SEPAY_TOKEN, 'whsec-for-the-test']) {
+        expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.credential cr WHERE cr.org_id = $1 AND row_to_json(cr)::text LIKE $2`, [orgId, `%${secret}%`])).rows)).toEqual([]);
+        expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE $2`, [orgId, `%${secret}%`])).rows)).toEqual([]);
+      }
+
+      // A new token for the same accounts (a rotated one) is the same connection, keyed by the lowest active account id and by nothing of either token.
+      const rotated = await connect(owner, { apiToken: SEPAY_TOKEN_ROTATED, webhookSecret: 'whsec-for-the-test' });
+      expect(rotated.status).toBe(200);
+      expect(rotated.body.connectionId).toBe(connectionId);
+      const live = await admin(async (c) => (await c.query<{ id: string; external_account_id: string }>(`SELECT id, external_account_id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'bank_sepay' AND status <> 'revoked'`, [orgId])).rows);
+      expect(live).toEqual([{ id: connectionId, external_account_id: `sepay-${SEPAY_ACCOUNT}` }]);
+      for (const token of [SEPAY_TOKEN, SEPAY_TOKEN_ROTATED]) expect(live[0]?.external_account_id).not.toContain(token.slice(6, 22));
     });
   });
 
