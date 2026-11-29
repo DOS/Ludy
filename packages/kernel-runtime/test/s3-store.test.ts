@@ -42,6 +42,7 @@ type Command =
   | DeleteObjectCommand
   | HeadObjectCommand
   | ListObjectsV2Command
+  | PutObjectTaggingCommand
   | PutObjectRetentionCommand
   | GetObjectRetentionCommand
   | GetObjectLockConfigurationCommand;
@@ -1053,15 +1054,70 @@ describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
     });
     await expect(skippedMissing.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
 
-    // Concurrent upload created a newer VersionId between HeadObject and PutObjectTagging -> skip DeleteObjectCommand.
+    // Fail closed when HeadObject omits VersionId on a versioned store.
     const aged = new Date(cutoff.getTime() - 60_000);
+    const skippedNoVersion = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(skippedNoVersion.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(skippedNoVersion.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
+
+    // Fail closed without DeleteObjectCommand if PutObjectTagging returns 404, 405 delete-marker, or omits VersionId.
+    for (const tagAnswer of [
+      () => {
+        throw s3Error('NoSuchKey', 404);
+      },
+      () => {
+        throw Object.assign(s3Error('MethodNotAllowed', 405), { $response: { headers: { 'x-amz-delete-marker': 'true' } } });
+      },
+      () => ({}),
+    ]) {
+      const skippedBadTag = fakeStore((c) => {
+        if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+        if (c instanceof PutObjectTaggingCommand) return tagAnswer();
+        throw new Error(`unexpected ${c.constructor.name}`);
+      });
+      await expect(skippedBadTag.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+      expect(skippedBadTag.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand']);
+    }
+
+    // Concurrent upload created a newer VersionId between HeadObject and PutObjectTagging -> clear expiry tag on v-new and skip DeleteObjectCommand.
+    let tagCalls = 0;
     const versionRaced = fakeStore((c) => {
       if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
-      if (c instanceof PutObjectTaggingCommand) return { VersionId: 'v-new' };
+      if (c instanceof PutObjectTaggingCommand) {
+        tagCalls += 1;
+        if (tagCalls === 1) return { VersionId: 'v-new' };
+        expect(c.input.Tagging?.TagSet).toEqual([]);
+        return {};
+      }
       throw new Error(`unexpected ${c.constructor.name}`);
     });
     await expect(versionRaced.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
-    expect(versionRaced.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand']);
+    expect(versionRaced.sent.map((c) => c.constructor.name)).toEqual([
+      'HeadObjectCommand',
+      'PutObjectTaggingCommand',
+      'PutObjectTaggingCommand',
+    ]);
+
+    // Even if clearing the tag on v-new throws, deleteIfUnmodifiedBefore fails closed without DeleteObjectCommand.
+    let failClearCalls = 0;
+    const clearFailed = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+      if (c instanceof PutObjectTaggingCommand) {
+        failClearCalls += 1;
+        if (failClearCalls === 1) return { VersionId: 'v-new' };
+        throw s3Error('AccessDenied', 403);
+      }
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(clearFailed.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(clearFailed.sent.map((c) => c.constructor.name)).toEqual([
+      'HeadObjectCommand',
+      'PutObjectTaggingCommand',
+      'PutObjectTaggingCommand',
+    ]);
 
     const deletedExpired = fakeStore((c) => {
       if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };

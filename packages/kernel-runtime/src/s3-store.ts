@@ -718,9 +718,15 @@ export class S3BlobStore implements BlobStore {
     // Fail closed when the store omits LastModified so unversioned/broken responses cannot trigger deletion.
     if (lastModified === undefined || lastModified.getTime() >= before.getTime()) return false;
     if (this.shouldTagOnDelete(options)) {
+      if (!headVersionId) return false;
       const taggedVersion = await this.tagForExpiry(key);
-      if (headVersionId !== undefined && taggedVersion !== undefined && taggedVersion !== headVersionId) {
-        // A concurrent upload wrote a newer current version between HeadObject and PutObjectTagging; keep it.
+      if (!taggedVersion || taggedVersion !== headVersionId) {
+        if (taggedVersion && taggedVersion !== headVersionId) {
+          // Best-effort clear of the expiry tag placed on the newer concurrent version using existing s3:PutObjectTagging.
+          await this.client
+            .send(new PutObjectTaggingCommand({ Bucket: this.bucket, Key: key, Tagging: { TagSet: [] } }))
+            .catch(() => undefined);
+        }
         return false;
       }
     }
