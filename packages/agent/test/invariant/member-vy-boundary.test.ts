@@ -14263,6 +14263,37 @@ function scalingRatio(measure: (scale: number) => number, base: number): number 
   return first < SCALING_LIMIT ? first : Math.min(first, attempt());
 }
 
+function buildPathologicalInputs(scale: number) {
+  const r = (unit: string, count: number): string => unit.repeat(Math.max(1, Math.round(count * scale)));
+  return {
+    halfMbDiv: r('a / ', 125_000),
+    halfMbSlashComments: `${r('a/', 50_000)}${r('/**/', 50_000)}`,
+    halfMbMetered: r('metered<', 62_500),
+    halfMbMeteredParens: r('metered(', 62_500),
+    nestedBareParens: `${r('(', 125_000)}x${r(')', 125_000)}`,
+    balancedMetered: `${r('metered<', 30_000)}${r('>', 30_000)}`,
+    nestedMeteredParens: `${r('metered(', 20_000)}x${r(')', 20_000)}`,
+    nestedTemplateMetered: `${r('metered(`notes.${', 24_000)}x${r('}`)', 24_000)}`,
+    nestedTemplateCallee: `${r('(`a${', 15_000)}metered${r('}`)(x)', 15_000)}`,
+    nestedArrowTemplateDefaults: `${r('((a = `${1, ', 7_500)}1${r('}`) => 1)', 7_500)}`,
+    nestedImports: `${r('import(', 20_000)}x${r(')', 20_000)}`,
+    nestedImportBraces: r('import { ', 20_000),
+    halfMbImportX: r('\nimport x', 62_500),
+    halfMbFromQuote: r("import from '", 38_500),
+    halfMbNewlineFromQuote: r("\nimport from '", 35_700),
+    halfMbFromWs: r('import from ', 41_666),
+    halfMbSingleQuoteImports: r("import('a');", 41_000),
+    halfMbSingleQuoteFroms: r("import x from 'a';\n", 26_000),
+    halfMbTypedConst: r('const x: ', 55_000),
+    halfMbGenericConst: r('const x: Foo<', 38_000),
+    halfMbFanoutAlias: Array.from({ length: Math.max(1, Math.round(50_000 * scale)) }, (_, idx) => `v${idx}=x;`).join(''),
+    nestedArrowParams: `${r('(a = ', 15_000)}1${r(') => 1', 15_000)}`,
+    nestedCommaSeqCall: `${r('(0, ', 15_000)}metered${r(')(x)', 15_000)}`,
+    nestedCommaSeqNoCall: `${r('(0, ', 15_000)}otherFn${r(')(x)', 15_000)}`,
+    nestedDestructDefault: `${r('({ a = ', 15_000)}1${r(' } = x)', 15_000)}`,
+  };
+}
+
 describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)', () => {
   it('flags what a pure feature must not do (the scanner is not vacuous)', () => {
     expect(memberVyViolations(`import { Runtime } from '@ludy/kernel-runtime';`)).toEqual(['imports @ludy/kernel-runtime']);
@@ -15813,31 +15844,33 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(disallowedMeteredNotes('meter.ts', readFileSync(join(SRC, 'meter.ts'), 'utf8'))).toEqual([]);
 
     // 500 KB linear-scaling tests (must finish well below 15_000 ms without quadratic backtracking)
-    const halfMbDiv = 'a / '.repeat(125_000);
-    const halfMbSlashComments = `${'a/'.repeat(50_000)}${'/**/'.repeat(50_000)}`;
-    const halfMbMetered = 'metered<'.repeat(62_500);
-    const halfMbMeteredParens = 'metered('.repeat(62_500);
-    const nestedBareParens = `${'('.repeat(125_000)}x${')'.repeat(125_000)}`;
-    const balancedMetered = `${'metered<'.repeat(30_000)}${'>'.repeat(30_000)}`;
-    const nestedMeteredParens = `${'metered('.repeat(20_000)}x${')'.repeat(20_000)}`;
-    const nestedTemplateMetered = `${'metered(`notes.${'.repeat(24_000)}x${'}`)'.repeat(24_000)}`;
-    const nestedTemplateCallee = `${'(`a${'.repeat(15_000)}metered${'}`)(x)'.repeat(15_000)}`;
-    const nestedArrowTemplateDefaults = `${'((a = `${1, '.repeat(7_500)}1${'}`) => 1)'.repeat(7_500)}`;
-    const nestedImports = `${'import('.repeat(20_000)}x${')'.repeat(20_000)}`;
-    const nestedImportBraces = 'import { '.repeat(20_000);
-    const halfMbImportX = '\nimport x'.repeat(62_500);
-    const halfMbFromQuote = "import from '".repeat(38_500);
-    const halfMbNewlineFromQuote = "\nimport from '".repeat(35_700);
-    const halfMbFromWs = 'import from '.repeat(41_666);
-    const halfMbSingleQuoteImports = "import('a');".repeat(41_000);
-    const halfMbSingleQuoteFroms = "import x from 'a';\n".repeat(26_000);
-    const halfMbTypedConst = 'const x: '.repeat(55_000);
-    const halfMbGenericConst = 'const x: Foo<'.repeat(38_000);
-    const halfMbFanoutAlias = Array.from({ length: 50_000 }, (_, idx) => `v${idx}=x;`).join('');
-    const nestedArrowParams = `${'(a = '.repeat(15_000)}1${') => 1'.repeat(15_000)}`;
-    const nestedCommaSeqCall = `${'(0, '.repeat(15_000)}metered${')(x)'.repeat(15_000)}`;
-    const nestedCommaSeqNoCall = `${'(0, '.repeat(15_000)}otherFn${')(x)'.repeat(15_000)}`;
-    const nestedDestructDefault = `${'({ a = '.repeat(15_000)}1${' } = x)'.repeat(15_000)}`;
+    const {
+      halfMbDiv,
+      halfMbSlashComments,
+      halfMbMetered,
+      halfMbMeteredParens,
+      nestedBareParens,
+      balancedMetered,
+      nestedMeteredParens,
+      nestedTemplateMetered,
+      nestedTemplateCallee,
+      nestedArrowTemplateDefaults,
+      nestedImports,
+      nestedImportBraces,
+      halfMbImportX,
+      halfMbFromQuote,
+      halfMbNewlineFromQuote,
+      halfMbFromWs,
+      halfMbSingleQuoteImports,
+      halfMbSingleQuoteFroms,
+      halfMbTypedConst,
+      halfMbGenericConst,
+      halfMbFanoutAlias,
+      nestedArrowParams,
+      nestedCommaSeqCall,
+      nestedCommaSeqNoCall,
+      nestedDestructDefault,
+    } = buildPathologicalInputs(1);
     const t0 = performance.now();
     expect(stripComments(halfMbDiv)).toHaveLength(halfMbDiv.length);
     expect(stripComments(halfMbSlashComments)).toHaveLength(halfMbSlashComments.length);
@@ -15877,69 +15910,150 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(workspaceAdapterLeakViolations(halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS)).toEqual([]);
     expect(workspaceAdapterLeakViolations(nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS)).toEqual([]);
     expect(indexReexportViolations(halfMbDiv, DEFAULT_ADAPTER_EXPORTS)).toEqual([]);
-    // A hang guard only (see HANG_GUARD_MS); the linear scaling itself is checked by ratio in the next test.
+    // A hang guard only (see HANG_GUARD_MS); per-family linear scaling is checked individually below.
     expect(performance.now() - t0).toBeLessThan(HANG_GUARD_MS);
   }, HANG_GUARD_MS + 30_000);
 
-  it('scans the pathological inputs in linear time: doubling the input at most triples the time (#5210)', () => {
-    // The same input families as the test above, each a repeat count times a unit, with every count multiplied by `scale`. The scans are the ones of that test, run without their expectations (that test pins what they return).
-    const prepare = (scale: number): (() => void) => {
-      const r = (unit: string, count: number): string => unit.repeat(Math.max(1, Math.round(count * scale)));
-      const halfMbDiv = r('a / ', 125_000);
-      const halfMbSlashComments = `${r('a/', 50_000)}${r('/**/', 50_000)}`;
-      const halfMbMetered = r('metered<', 62_500);
-      const halfMbMeteredParens = r('metered(', 62_500);
-      const nestedBareParens = `${r('(', 125_000)}x${r(')', 125_000)}`;
-      const balancedMetered = `${r('metered<', 30_000)}${r('>', 30_000)}`;
-      const nestedMeteredParens = `${r('metered(', 20_000)}x${r(')', 20_000)}`;
-      const nestedTemplateMetered = `${r('metered(`notes.${', 24_000)}x${r('}`)', 24_000)}`;
-      const nestedTemplateCallee = `${r('(`a${', 15_000)}metered${r('}`)(x)', 15_000)}`;
-      const nestedArrowTemplateDefaults = `${r('((a = `${1, ', 7_500)}1${r('}`) => 1)', 7_500)}`;
-      const nestedImports = `${r('import(', 20_000)}x${r(')', 20_000)}`;
-      const nestedImportBraces = r('import { ', 20_000);
-      const halfMbImportX = r('\nimport x', 62_500);
-      const halfMbFromQuote = r("import from '", 38_500);
-      const halfMbNewlineFromQuote = r("\nimport from '", 35_700);
-      const halfMbFromWs = r('import from ', 41_666);
-      const halfMbSingleQuoteImports = r("import('a');", 41_000);
-      const halfMbSingleQuoteFroms = r("import x from 'a';\n", 26_000);
-      const halfMbTypedConst = r('const x: ', 55_000);
-      const halfMbGenericConst = r('const x: Foo<', 38_000);
-      const halfMbFanoutAlias = Array.from({ length: Math.max(1, Math.round(50_000 * scale)) }, (_, idx) => `v${idx}=x;`).join('');
-      const nestedArrowParams = `${r('(a = ', 15_000)}1${r(') => 1', 15_000)}`;
-      const nestedCommaSeqCall = `${r('(0, ', 15_000)}metered${r(')(x)', 15_000)}`;
-      const nestedCommaSeqNoCall = `${r('(0, ', 15_000)}otherFn${r(')(x)', 15_000)}`;
-      const nestedDestructDefault = `${r('({ a = ', 15_000)}1${r(' } = x)', 15_000)}`;
-      return () => {
-        const sink: unknown[] = [];
-        sink.push(stripComments(halfMbDiv), stripComments(halfMbSlashComments));
-        sink.push(meteredNotes(halfMbDiv), meteredNotes(halfMbSlashComments), meteredNotes(halfMbMetered), meteredNotes(halfMbMeteredParens), meteredNotes(balancedMetered));
-        sink.push(disallowedMeteredNotes('other.ts', halfMbTypedConst), disallowedMeteredNotes('other.ts', halfMbGenericConst), disallowedMeteredNotes('other.ts', nestedArrowParams));
-        sink.push(disallowedMeteredNotes('other.ts', nestedArrowTemplateDefaults), disallowedMeteredNotes('other.ts', nestedCommaSeqCall), disallowedMeteredNotes('other.ts', nestedCommaSeqNoCall));
-        sink.push(disallowedMeteredNotes('other.ts', nestedDestructDefault), disallowedMeteredNotes('other.ts', nestedMeteredParens), disallowedMeteredNotes('other.ts', nestedTemplateCallee));
-        sink.push(meteredNotes(nestedTemplateCallee), notesKeyLiterals(nestedTemplateCallee), meteredNotes(nestedTemplateMetered));
-        sink.push(notesKeyLiterals(halfMbDiv), notesKeyLiterals(nestedTemplateMetered));
-        sink.push(specifiers(halfMbDiv), specifiers(nestedBareParens), specifiers(halfMbImportX), specifiers(nestedImports), specifiers(nestedImportBraces));
-        sink.push(linearRawSpecifiers(halfMbFromQuote), linearRawSpecifiers(halfMbNewlineFromQuote), linearRawSpecifiers(halfMbFromWs));
-        sink.push(linearRawSpecifiers(halfMbSingleQuoteImports), linearRawSpecifiers(halfMbSingleQuoteFroms));
-        sink.push(modelAdapterViolations(halfMbDiv));
-        sink.push(workspaceAdapterLeakViolations(halfMbDiv, DEFAULT_ADAPTER_EXPORTS), workspaceAdapterLeakViolations(nestedBareParens, DEFAULT_ADAPTER_EXPORTS));
-        sink.push(workspaceAdapterLeakViolations(nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS), workspaceAdapterLeakViolations(halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS));
-        sink.push(workspaceAdapterLeakViolations(nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS), indexReexportViolations(halfMbDiv, DEFAULT_ADAPTER_EXPORTS));
-        expect(sink.length).toBeGreaterThan(0);
+  describe('scans each pathological input family in linear time individually (#5210, #5233)', () => {
+    const MIN_BATCH_MS = 15;
+    const MAX_REPS = 512;
+    type PathologicalInputs = ReturnType<typeof buildPathologicalInputs>;
+
+    const measurePairScalingRatio = (runOnInputs: (inputs: PathologicalInputs) => unknown, base: number): number => {
+      const warmupInputs = buildPathologicalInputs(base / 4);
+      const smallInputs = buildPathologicalInputs(base);
+      const largeInputs = buildPathologicalInputs(2 * base);
+      const runBatch = (inputs: PathologicalInputs, count: number): number => {
+        const start = performance.now();
+        let checksum = 0;
+        for (let i = 0; i < count; i += 1) {
+          const out = runOnInputs(inputs);
+          checksum += typeof out === 'string' ? out.length : Array.isArray(out) ? out.length : 1;
+        }
+        if (checksum < 0) throw new Error('unreachable');
+        return performance.now() - start;
       };
+      // Warm up JIT on both smaller and base sizes before choosing batch repetitions so sub-ms scans do not flake.
+      runOnInputs(warmupInputs);
+      runOnInputs(smallInputs);
+      let reps = 1;
+      while (reps < MAX_REPS && runBatch(smallInputs, reps) < MIN_BATCH_MS) {
+        reps *= 2;
+      }
+      const inputsByScale = new Map<number, PathologicalInputs>([
+        [base / 4, warmupInputs],
+        [base, smallInputs],
+        [2 * base, largeInputs],
+      ]);
+      return scalingRatio((scale) => {
+        const inputs = inputsByScale.get(scale) ?? buildPathologicalInputs(scale);
+        return scale < base ? runBatch(inputs, 1) : runBatch(inputs, reps);
+      }, base);
     };
-    // The inputs are built outside the clock; only the scans are timed.
-    const timed = (scale: number): number => {
-      const run = prepare(scale);
-      const start = performance.now();
-      run();
-      return performance.now() - start;
-    };
-    // Sizes of an eighth and a quarter of the half-megabyte inputs of the test above: well under 5 s each, even on a slow runner.
-    const ratio = scalingRatio(timed, 1 / 8);
-    expect(ratio, 'doubling the input made the scan this many times slower (linear is about 2, quadratic about 4)').toBeLessThan(SCALING_LIMIT);
-  }, HANG_GUARD_MS + 30_000);
+
+    const FAMILIES: ReadonlyArray<{
+      readonly family: string;
+      readonly cases: ReadonlyArray<readonly [string, (inputs: PathologicalInputs) => unknown]>;
+    }> = [
+      {
+        family: 'stripComments',
+        cases: [
+          ['halfMbDiv', (i) => stripComments(i.halfMbDiv)],
+          ['halfMbSlashComments', (i) => stripComments(i.halfMbSlashComments)],
+        ],
+      },
+      {
+        family: 'meteredNotes',
+        cases: [
+          ['halfMbDiv', (i) => meteredNotes(i.halfMbDiv)],
+          ['halfMbSlashComments', (i) => meteredNotes(i.halfMbSlashComments)],
+          ['halfMbMetered', (i) => meteredNotes(i.halfMbMetered)],
+          ['halfMbMeteredParens', (i) => meteredNotes(i.halfMbMeteredParens)],
+          ['balancedMetered', (i) => meteredNotes(i.balancedMetered)],
+          ['nestedTemplateCallee', (i) => meteredNotes(i.nestedTemplateCallee)],
+          ['nestedTemplateMetered', (i) => meteredNotes(i.nestedTemplateMetered)],
+        ],
+      },
+      {
+        family: 'disallowedMeteredNotes',
+        cases: [
+          ['halfMbTypedConst', (i) => disallowedMeteredNotes('other.ts', i.halfMbTypedConst)],
+          ['halfMbGenericConst', (i) => disallowedMeteredNotes('other.ts', i.halfMbGenericConst)],
+          ['nestedArrowParams', (i) => disallowedMeteredNotes('other.ts', i.nestedArrowParams)],
+          ['nestedArrowTemplateDefaults', (i) => disallowedMeteredNotes('other.ts', i.nestedArrowTemplateDefaults)],
+          ['nestedCommaSeqCall', (i) => disallowedMeteredNotes('other.ts', i.nestedCommaSeqCall)],
+          ['nestedCommaSeqNoCall', (i) => disallowedMeteredNotes('other.ts', i.nestedCommaSeqNoCall)],
+          ['nestedDestructDefault', (i) => disallowedMeteredNotes('other.ts', i.nestedDestructDefault)],
+          ['nestedMeteredParens', (i) => disallowedMeteredNotes('other.ts', i.nestedMeteredParens)],
+          ['nestedTemplateCallee', (i) => disallowedMeteredNotes('other.ts', i.nestedTemplateCallee)],
+        ],
+      },
+      {
+        family: 'notesKeyLiterals',
+        cases: [
+          ['nestedTemplateCallee', (i) => notesKeyLiterals(i.nestedTemplateCallee)],
+          ['halfMbDiv', (i) => notesKeyLiterals(i.halfMbDiv)],
+          ['nestedTemplateMetered', (i) => notesKeyLiterals(i.nestedTemplateMetered)],
+        ],
+      },
+      {
+        family: 'specifiers',
+        cases: [
+          ['halfMbDiv', (i) => specifiers(i.halfMbDiv)],
+          ['nestedBareParens', (i) => specifiers(i.nestedBareParens)],
+          ['halfMbImportX', (i) => specifiers(i.halfMbImportX)],
+          ['nestedImports', (i) => specifiers(i.nestedImports)],
+          ['nestedImportBraces', (i) => specifiers(i.nestedImportBraces)],
+        ],
+      },
+      {
+        family: 'linearRawSpecifiers',
+        cases: [
+          ['halfMbFromQuote', (i) => linearRawSpecifiers(i.halfMbFromQuote)],
+          ['halfMbNewlineFromQuote', (i) => linearRawSpecifiers(i.halfMbNewlineFromQuote)],
+          ['halfMbFromWs', (i) => linearRawSpecifiers(i.halfMbFromWs)],
+          ['halfMbSingleQuoteImports', (i) => linearRawSpecifiers(i.halfMbSingleQuoteImports)],
+          ['halfMbSingleQuoteFroms', (i) => linearRawSpecifiers(i.halfMbSingleQuoteFroms)],
+        ],
+      },
+      {
+        family: 'modelAdapterViolations',
+        cases: [['halfMbDiv', (i) => modelAdapterViolations(i.halfMbDiv)]],
+      },
+      {
+        family: 'workspaceAdapterLeakViolations',
+        cases: [
+          ['halfMbDiv', (i) => workspaceAdapterLeakViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS)],
+          ['nestedBareParens', (i) => workspaceAdapterLeakViolations(i.nestedBareParens, DEFAULT_ADAPTER_EXPORTS)],
+          ['nestedArrowTemplateDefaults', (i) => workspaceAdapterLeakViolations(i.nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS)],
+          ['halfMbFanoutAlias', (i) => workspaceAdapterLeakViolations(i.halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS)],
+          ['nestedDestructDefault', (i) => workspaceAdapterLeakViolations(i.nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS)],
+        ],
+      },
+      {
+        family: 'indexReexportViolations',
+        cases: [['halfMbDiv', (i) => indexReexportViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS)]],
+      },
+    ];
+
+    for (const { family, cases } of FAMILIES) {
+      it(
+        `${family}: doubling each input at most triples scan time (#5210, #5233)`,
+        () => {
+          const tFamily = performance.now();
+          for (const [label, runCase] of cases) {
+            const ratio = measurePairScalingRatio(runCase, 1 / 8);
+            expect(
+              ratio,
+              `${family}(${label}): doubling the input made the scan this many times slower (linear is about 2, quadratic about 4)`,
+            ).toBeLessThan(SCALING_LIMIT);
+          }
+          expect(performance.now() - tFamily, `${family} total scaling runtime`).toBeLessThan(HANG_GUARD_MS);
+        },
+        HANG_GUARD_MS + 30_000,
+      );
+    }
+  });
 
   it('the ratio check fails a scan that is quadratic and passes one that is linear (the check is not vacuous, #5210)', () => {
     // Stand-ins with a counted cost instead of a clock, so this proves the comparison and cannot flake: n steps for a linear scan, n squared for a quadratic one.
