@@ -98,6 +98,57 @@ describe('fake Ludy with the real desktop sign-in code', () => {
     expect(fake.refusedExchanges).toBe(2);
   });
 
+  it('keeps the shell signed out with zero exchanges on a wrong-state callback and a reused-code callback', async () => {
+    fake = await startFakeLudy();
+    const { make, files } = build(fake.url);
+    const shell = make();
+    await shell.start();
+
+    fake.setNextConnectBehavior({ wrongState: true });
+    const wrongStateSignIn = shell.signIn();
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (fake && fake.connects.length === 1) resolve();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+    // The browser redirect returned 400 to the wrong state, so the shell stayed in signing-in with zero exchanges.
+    expect(shell.model().auth.kind).toBe('signing-in');
+    expect(fake.exchanges).toBe(0);
+    expect(fake.refusedExchanges).toBe(0);
+    shell.cancelSignIn();
+    await wrongStateSignIn;
+    expect(shell.model().auth.kind).toBe('signed-out');
+    expect(fake.exchanges).toBe(0);
+
+    // Issue a code and consume it once with a bad verifier so it becomes a reused code (0 successful exchanges).
+    const probeRes = await fetch(
+      `${fake.url}/-/extension/connect?client=desktop&code_challenge=${'A'.repeat(43)}&code_challenge_method=S256&redirect_uri=${encodeURIComponent('http://127.0.0.1:1/ludy-desktop/callback')}&state=probe&device=d`,
+      { redirect: 'manual' },
+    );
+    expect(probeRes.status).toBe(302);
+    const reusedCode = new URL(probeRes.headers.get('location') ?? '').searchParams.get('code') ?? '';
+    const consumeRes = await fetch(`${fake.url}/api/extension/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: reusedCode, codeVerifier: 'wrong', client: 'desktop' }),
+    });
+    expect(consumeRes.status).toBe(400);
+    expect(fake.exchanges).toBe(0);
+    expect(fake.refusedExchanges).toBe(1);
+
+    fake.setNextConnectBehavior({ overrideCode: reusedCode });
+    await shell.signIn();
+    expect(shell.model().auth.kind).toBe('signed-out');
+    expect(shell.model().notice).toContain('Mã đăng nhập không hợp lệ');
+    expect(fake.exchanges).toBe(0);
+    expect(fake.refusedExchanges).toBe(2);
+    expect(fake.issuedTokens()).toHaveLength(0);
+    expect(files.has('s.bin')).toBe(false);
+    shell.stop();
+  });
+
   it('refuses a sign-in page request whose redirect is not the desktop loopback callback', async () => {
     fake = await startFakeLudy();
     for (const redirect of ['https://evil.example/ludy-desktop/callback', 'http://127.0.0.1:1/other', 'http://localhost:1/ludy-desktop/callback']) {

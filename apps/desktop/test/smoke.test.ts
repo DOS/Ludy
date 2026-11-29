@@ -5,23 +5,39 @@ import { createSmoke, parseSmokeCommand, SMOKE_DIR_ENV, smokeDirFor, type SmokeS
 const DIR = process.platform === 'win32' ? 'C:\\smoke' : '/smoke';
 
 describe('smokeDirFor', () => {
-  it('is on only with an absolute folder and a loopback Ludy address', () => {
+  it('is on only with a local absolute folder and a literal loopback Ludy address', () => {
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://127.0.0.1:5000')).toBe(DIR);
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://localhost:8080')).toBe(DIR);
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://[::1]:8080')).toBe(DIR);
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'https://LOCALHOST:8443')).toBe(DIR);
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: `  ${DIR}  ` }, 'http://127.0.0.1:5000')).toBe(DIR);
   });
-  it('stays off for a real deployment, no address, no folder or a relative folder', () => {
+  it('stays off for a non-loopback deployment, bad URL, or unset/empty/relative/UNC folder', () => {
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'https://ludy.example.vn')).toBeNull();
-    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, null)).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'https://127.0.0.1.nip.io')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://localhost.localdomain:8080')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://ludy.localhost:8080')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://127.0.0.2:8080')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'ftp://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://user:pass@127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'not-a-url')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, '')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, null)).toBeNull();
     expect(smokeDirFor({}, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: undefined }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '' }, 'http://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: '  ' }, 'http://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: 'relative/dir' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '\\\\server\\share' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '//server/share' }, 'http://127.0.0.1:5000')).toBeNull();
   });
 });
 
 describe('parseSmokeCommand', () => {
   it('accepts only the known commands', () => {
-    for (const command of ['sign-in', 'sign-out', 'check-update', 'restart', 'quit']) expect(parseSmokeCommand(JSON.stringify({ command }))).toBe(command);
+    for (const command of ['sign-in', 'cancel-sign-in', 'sign-out', 'check-update', 'restart', 'quit']) {
+      expect(parseSmokeCommand(JSON.stringify({ command }))).toBe(command);
+    }
     expect(parseSmokeCommand('{"command":"rm -rf"}')).toBeNull();
     expect(parseSmokeCommand('{"command":"toString"}')).toBeNull();
     expect(parseSmokeCommand('not json')).toBeNull();

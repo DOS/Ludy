@@ -3,7 +3,7 @@
 // process was started with LUDY_DESKTOP_SMOKE_DIR, and it refuses to turn on unless the configured Ludy address is a loopback one
 // (the fake test server), so it can never steer or leak a real deployment's sign-in. Two files in that folder, nothing else:
 //   - state.json: written by the app after every change: version, pid, tray, auth and update state. NEVER the token or any secret.
-//   - command.json: written by the CI harness: {"command": "sign-in" | "sign-out" | "check-update" | "restart" | "quit"}, run through the
+//   - command.json: written by the CI harness: {"command": "sign-in" | "cancel-sign-in" | "sign-out" | "check-update" | "restart" | "quit"}, run through the
 //     same functions as the tray menu items, then deleted.
 // No Electron import here, so it runs in unit tests.
 import { isAbsolute } from 'node:path';
@@ -13,15 +13,18 @@ export const MAX_COMMAND_BYTES = 1024;
 
 export const SMOKE_DIR_ENV = 'LUDY_DESKTOP_SMOKE_DIR';
 export const SMOKE_POLL_MS = 500;
-export const SMOKE_COMMANDS = ['sign-in', 'sign-out', 'check-update', 'restart', 'quit'] as const;
+export const SMOKE_COMMANDS = ['sign-in', 'cancel-sign-in', 'sign-out', 'check-update', 'restart', 'quit'] as const;
 export type SmokeCommand = (typeof SMOKE_COMMANDS)[number];
 
-// The folder to use, or null (the normal case). Only an absolute folder, and only with a loopback Ludy address.
+// The folder to use, or null (the normal case). Only a local non-UNC absolute folder, and only with a literal loopback Ludy address.
 export function smokeDirFor(env: Readonly<Record<string, string | undefined>>, ludyUrl: string | null): string | null {
   const dir = env[SMOKE_DIR_ENV]?.trim();
-  if (!dir || !isAbsolute(dir) || ludyUrl === null) return null;
+  if (!dir || !isAbsolute(dir) || dir.startsWith('\\\\') || dir.startsWith('//') || ludyUrl === null) return null;
   try {
-    return LOOPBACK_LITERALS.has(new URL(ludyUrl).hostname.toLowerCase()) ? dir : null;
+    const parsed = new URL(ludyUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username !== '' || parsed.password !== '') return null;
+    return LOOPBACK_LITERALS.has(parsed.hostname.toLowerCase()) ? dir : null;
   } catch {
     return null;
   }

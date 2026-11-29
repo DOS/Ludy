@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Windows smoke proof of the installed Ludy Desktop (#4566, follow-up of #4515): installs the UNSIGNED Squirrel build, starts it, checks the
-// tray process and the single-instance lock, signs in through the system browser against a fake Ludy on 127.0.0.1 (PKCE, token kept
-// by safeStorage/DPAPI and read back after a restart), refuses a corrupt update, updates from version A to version B through a local
-// 127.0.0.1 feed, and uninstalls. It runs on a Windows runner only (.github/workflows/desktop-build.yml, job "windows-install-smoke").
+// Windows smoke proof of the installed Ludy Desktop (#4566, follow-up of #4515/#4668): installs the UNSIGNED Squirrel build, starts it, checks the
+// tray process and the single-instance lock, verifies wrong-state and reused-code sign-in rejections stay signed out with 0 exchanges, signs in
+// through the system browser against a fake Ludy on 127.0.0.1 (PKCE, token kept by safeStorage/DPAPI and read back after a restart), refuses a
+// corrupt update, updates from version A to version B through a local 127.0.0.1 feed, and uninstalls (asserting DPAPI userData retention). It runs
+// on a Windows runner only (.github/workflows/desktop-build.yml, job "windows-install-smoke").
 //   node scripts/smoke-windows.mjs --installer-a <dir> --installer-b <dir> --out <logs dir>
 // <dir> holds what scripts/package.mjs made (LudyDesktop-Setup.exe, RELEASES, the full nupkg). Every step has a name; the first failure
 // stops the run and names its step. No certificate, no real server, no internet: the only network is 127.0.0.1. Logs under --out never
@@ -356,8 +357,75 @@ try {
     assert(after.pid === before.pid, 'the first instance changed');
   });
 
+  await step('sign-in-wrong-state-rejected', async () => {
+    const connectsBefore = fake.connects.length;
+    const refusedBefore = fake.refusedExchanges;
+    fake.setNextConnectBehavior({ wrongState: true });
+    try {
+      sendCommand('sign-in');
+      await waitState('tray state "signing-in"', (s) => s.auth.kind === 'signing-in', { timeoutMs: 20_000 });
+      await waitFor('the system browser reaching the fake sign-in page for wrong-state redirect', () => fake.connects.length > connectsBefore, { timeoutMs: 90_000 });
+      const connect = fake.connects.at(-1);
+      const badCallback = await fetch(`${connect.redirectUri}?code=crc_${'a'.repeat(43)}&state=wrong-state&org=smoke-org`);
+      assert(badCallback.status === 400, `expected 400 on wrong-state callback, got ${badCallback.status}`);
+      await sleep(500);
+      assert(fake.exchanges === 0 && fake.refusedExchanges === refusedBefore, `unexpected token exchanges on wrong state: ${fake.exchanges} ok, ${fake.refusedExchanges - refusedBefore} refused`);
+      const stillPending = readState();
+      assert(stillPending?.auth.kind === 'signing-in', `expected signing-in while wrong state ignored, got ${JSON.stringify(stillPending?.auth)}`);
+      sendCommand('cancel-sign-in');
+      const cancelled = await waitState('tray returns to "signed-out" after cancel-sign-in', (s) => s.auth.kind === 'signed-out', { timeoutMs: 20_000 });
+      assert(cancelled.auth.kind === 'signed-out', 'app did not return to signed-out');
+      assert(fake.exchanges === 0 && fake.issuedTokens().length === 0, 'wrong-state flow exchanged or issued a token');
+      assert(!existsSync(join(userData, 'session.bin')), 'session.bin was written on wrong-state sign-in');
+      return 'loopback refused wrong state (400), app stayed signed out, exchanges=0';
+    } finally {
+      fake.setNextConnectBehavior(null);
+    }
+  });
+
+  await step('sign-in-reused-code-rejected', async () => {
+    const refusedBefore = fake.refusedExchanges;
+    // Issue one code and consume it once with a wrong verifier so it becomes a reused code while fake.exchanges stays 0.
+    const probe = await fetch(
+      `${fake.url}/-/extension/connect?client=desktop&code_challenge=${'A'.repeat(43)}&code_challenge_method=S256&redirect_uri=${encodeURIComponent('http://127.0.0.1:1/ludy-desktop/callback')}&state=probe&device=smoke-probe`,
+      { redirect: 'manual' },
+    );
+    assert(probe.status === 302, `expected 302 from fake connect probe, got ${probe.status}`);
+    const reusedCode = new URL(probe.headers.get('location') ?? '').searchParams.get('code');
+    assert(typeof reusedCode === 'string' && reusedCode.startsWith('crc_'), 'missing code from fake connect probe');
+    const consumed = await fetch(`${fake.url}/api/extension/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: reusedCode, codeVerifier: 'wrong-verifier', client: 'desktop' }),
+    });
+    assert(consumed.status === 400, `expected 400 consuming probe code, got ${consumed.status}`);
+    assert(fake.exchanges === 0 && fake.refusedExchanges === refusedBefore + 1, 'probe exchange state mismatch');
+
+    const connectsBefore = fake.connects.length;
+    fake.setNextConnectBehavior({ overrideCode: reusedCode });
+    try {
+      sendCommand('sign-in');
+      await waitState('tray state "signing-in"', (s) => s.auth.kind === 'signing-in', { timeoutMs: 20_000 });
+      await waitFor('the system browser reaching the fake sign-in page for reused-code redirect', () => fake.connects.length > connectsBefore, { timeoutMs: 90_000 });
+      const after = await waitState(
+        'tray returns to "signed-out" after reused code is rejected',
+        (s) => s.auth.kind === 'signed-out' && s.tray.icon === 'error',
+        { timeoutMs: 45_000 },
+      );
+      assert(fake.exchanges === 0, `reused code must leave fake.exchanges at 0, got ${fake.exchanges}`);
+      assert(fake.refusedExchanges === refusedBefore + 2, `expected 2 refused exchanges, got ${fake.refusedExchanges - refusedBefore}`);
+      assert(fake.issuedTokens().length === 0, 'reused-code flow issued a token');
+      assert(!existsSync(join(userData, 'session.bin')), 'session.bin was written on reused-code sign-in');
+      assert(after.tray.items.some((i) => i.startsWith('status: Mã đăng nhập không hợp lệ')), `missing invalid-code notice: ${after.tray.items.join(' | ')}`);
+      return 'reused code refused (400), app stayed signed out, exchanges=0';
+    } finally {
+      fake.setNextConnectBehavior(null);
+    }
+  });
+
   await step('sign-in-through-the-system-browser', async () => {
     const connectsBefore = fake.connects.length;
+    const refusedBefore = fake.refusedExchanges;
     sendCommand('sign-in');
     await waitState('tray state "signing-in"', (s) => s.auth.kind === 'signing-in', { timeoutMs: 20_000 });
     await waitFor('the system browser reaching the fake sign-in page (shell.openExternal opened the default browser)', () => fake.connects.length > connectsBefore, { timeoutMs: 90_000 });
@@ -365,7 +433,7 @@ try {
     assert(connect.method === 'S256', `PKCE method ${connect.method}`);
     assert(/^http:\/\/127\.0\.0\.1:\d+\/ludy-desktop\/callback$/.test(connect.redirectUri), `redirect ${connect.redirectUri}`);
     const state = await waitState('tray state "signed-in" (loopback callback and token exchange)', (s) => s.auth.kind === 'signed-in', { timeoutMs: 45_000 });
-    assert(fake.exchanges === 1 && fake.refusedExchanges === 0, `token exchanges: ${fake.exchanges} ok, ${fake.refusedExchanges} refused`);
+    assert(fake.exchanges === 1 && fake.refusedExchanges === refusedBefore, `token exchanges: ${fake.exchanges} ok, ${fake.refusedExchanges - refusedBefore} refused`);
     assert(state.auth.persisted === true, 'the app kept the token in memory only (the OS key store was not available)');
     assert(state.auth.orgSlug === 'smoke-org', `org ${state.auth.orgSlug}`);
     return `device "${connect.device}"`;
@@ -472,10 +540,20 @@ try {
     await waitFor('the "Apps and features" entry to be removed', async () => (await uninstallEntries()).length === 0, { timeoutMs: 30_000 });
     await waitFor('the Ludy shortcuts to be removed (the --squirrel-uninstall hook)', () => findShortcuts().length === 0, { timeoutMs: 30_000 });
     assert((await ludyProcesses()).length === 0, 'a Ludy process is still running after the uninstall');
+    // Design decision (#4668): Update.exe --uninstall removes binaries/shortcuts/registry entry and keeps %APPDATA%\ludy-desktop\
+    // (DPAPI-encrypted session.bin and Local State, matching macOS userData); the member revokes the device in Web either way.
+    const sessionFile = join(userData, 'session.bin');
+    const localStateFile = join(userData, 'Local State');
+    assert(existsSync(sessionFile), `${sessionFile} was unexpectedly removed on uninstall`);
+    assert(existsSync(localStateFile), `${localStateFile} was unexpectedly removed on uninstall`);
+    const sessionBlob = readFileSync(sessionFile);
+    assert(sessionBlob.subarray(0, 3).toString('latin1') === 'v10', 'session.bin kept after uninstall is not os_crypt v10');
     // Squirrel leaves its install folder (marked .dead) to be deleted later because Update.exe cannot delete itself while it runs: recorded, not failed.
     copyDiagnostics('after-uninstall');
     const left = existsSync(installRoot) ? readdirSync(installRoot) : [];
-    return left.length === 0 ? 'install folder removed' : `left behind by Squirrel for a later delete: ${left.join(', ')}`;
+    return left.length === 0
+      ? 'install folder removed; session.bin + Local State kept (DPAPI)'
+      : `left behind by Squirrel for a later delete: ${left.join(', ')}; session.bin + Local State kept (DPAPI)`;
   });
 
   await step('no-token-in-logs-or-artifacts', async () => {
