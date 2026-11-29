@@ -477,13 +477,19 @@ async function callerLeScope(ctx: Pick<QueryContext, 'trx'>): Promise<{ unrestri
   return { unrestricted: false, ids: new Set(scope) };
 }
 
-async function hasPayrollRunPermission(ctx: Pick<QueryContext, 'trx'>): Promise<boolean> {
-  const { rows } = await sql<{ ok: boolean }>`
-    SELECT (
-      ludy_kernel.ctx_role() IN ('owner', 'admin')
-      OR ludy_kernel.ctx_has_permission('hr.payroll.run')
-    ) AS ok
-  `.execute(ctx.trx);
+async function hasPayrollRunPermission(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>): Promise<boolean> {
+  if (ctx.actor.type === 'user') {
+    const member = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', ctx.actor.userId)
+      .executeTakeFirst();
+    if (member && (member.role === 'owner' || member.role === 'admin')) {
+      return true;
+    }
+  }
+  const { rows } = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_has_permission('hr.payroll.run') AS ok`.execute(ctx.trx);
   return rows[0]?.ok === true;
 }
 
