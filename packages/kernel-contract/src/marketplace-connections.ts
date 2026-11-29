@@ -57,6 +57,11 @@ export const zMarketplaceConnection = z.object({
   refreshError: z.string().nullable().optional(),
   refreshFailures: z.number().int().nonnegative().optional(),
   refreshNextAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  // The public id of the app the connection runs on, kept in the clear beside the sealed secret (Lazada's App Key, TikTok Shop's Service ID, Shopee's Partner ID); never a secret.
+  appKey: z.string().nullable().optional(),
+  // True when the connection runs on Ludy's OWN partner app (#5491) on this deployment: its public id is the deployment's. The API sets it, so the card can tell it from a connection the seller made with their own app
+  // (which keeps its own flow, for Shopee the key retyped in the browser to sign the consent address).
+  partnerApp: z.boolean().optional(),
 });
 export type MarketplaceConnection = z.infer<typeof zMarketplaceConnection>;
 
