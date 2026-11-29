@@ -481,7 +481,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -614,8 +614,17 @@ export function marketplacePartnerAppsOf(
   return out;
 }
 
+// Ludy's own TikTok Shop partner app (#5491, slice 2): the deployment's app key, secret and Service ID, all or none (config.ts refuses a part). The Service ID is the public id (the consent page's `service_id`, kept in
+// the clear beside the connection); the app key and secret are the deployment's and are filled in by the worker's wrapper for each call and stripped from everything that is sealed.
+export function tiktokPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID'>>): PartnerApp | null {
+  const key = config.MARKETPLACE_TIKTOK_APP_KEY;
+  const secret = config.MARKETPLACE_TIKTOK_APP_SECRET;
+  const serviceId = config.MARKETPLACE_TIKTOK_SERVICE_ID;
+  return key && secret && serviceId ? { publicField: 'serviceId', publicId: serviceId, fill: { appKey: key, appSecret: secret, serviceId } } : null;
+}
+
 export function marketplaceProvidersOf(
-  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET'>>,
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID'>>,
 ): Readonly<Record<string, MarketplaceProvider>> {
   const incomeEnabled = new Set(
     (config.MARKETPLACE_INCOME_PROVIDERS ?? '')
@@ -632,7 +641,10 @@ export function marketplaceProvidersOf(
     if (id === 'tiktok_shop' && isMarketplaceAdapter(id)) {
       const options = { fetch: hostBoundFetch(TIKTOK_HOSTS) };
       const caller = tiktokCaller(options);
-      out[id] = withTiktokAuthorize(tiktokMarketplace(options, caller), { tokenFetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS), caller });
+      const authorized = withTiktokAuthorize(tiktokMarketplace(options, caller), { tokenFetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS), caller });
+      // Ludy's own partner app (#5491, slice 2): with the deployment's app set, the seller types nothing, the connection seals a mark and the Service ID, and the worker fills the deployment's key and secret in for each call.
+      const partner = tiktokPartnerApp(config);
+      out[id] = partner ? withPartnerApp(authorized, partner) : authorized;
     }
     // Shopee (#2524, S2 wiring = #5471): named by the deployment, never on its own. The provider and the shop-info call share one signed caller bound to the API host; the token calls go through a fetch bound to the
     // token host, inside the wrapper. The income leg (#4302) is gated behind MARKETPLACE_INCOME_PROVIDERS like Lazada's, until the live check (#2522). NAMING `shopee` ALSO TURNS ON ITS PUSH ROUTE
@@ -843,7 +855,12 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   }
   // A TikTok Shop connection's tokens (#2524, T1 = #4256): the same, for `marketplace_tiktok_shop`. The seller's own app key and secret are in each connection's sealed secret; the fetch reaches only
   // the token host, and the token URL (which carries the app secret) never leaves the token module.
-  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'tiktok_shop')) refreshers.marketplace_tiktok_shop = new TiktokRefresher({ fetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS) });
+  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'tiktok_shop')) {
+    const tiktok = new TiktokRefresher({ fetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS) });
+    // On Ludy's own partner app (#5491, slice 2) the connection holds no app key or secret: the wrapper fills the deployment's in for the call and strips them from the renewed secret before it is sealed.
+    const partner = tiktokPartnerApp(config);
+    refreshers.marketplace_tiktok_shop = partner ? partnerAppRefresher(tiktok, partner) : tiktok;
+  }
   // A Shopee connection's tokens (#2524, S1 = #4274): the same, for `marketplace_shopee`. The partner id and key are in each connection's sealed secret; the fetch reaches only the one API host, and the refresh
   // token rotates and works once, so the sweep's `ifVersion` re-seal is what keeps the pair.
   if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'shopee')) refreshers.marketplace_shopee = new ShopeeRefresher({ fetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS) });

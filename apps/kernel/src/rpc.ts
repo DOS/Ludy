@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_APP_PUSH_ADAPTERS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
@@ -894,8 +894,13 @@ export function createRpcHandler(
   // Whether this deployment can give a seller a push address for an adapter (#4348): the adapter takes pushes (its id is on the contract's list), the API's public URL is an https URL a platform can reach and a credential
   // broker runs, which the push route needs too. The providers list tells the card with it, so the card is not drawn where the command would refuse.
   // On an adapter that runs on Ludy's own partner app (#5491) this is true too: a PARTNER connection gets pushes at the app's one callback address (no address to paste), an own-app connection its own key address.
+  // An adapter on a partner app whose pushes the app-level route cannot verify yet (not in MARKETPLACE_APP_PUSH_ADAPTERS) offers none: its connections are read every 15 minutes.
   const pushOffered = (adapter: string): boolean =>
-    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) && marketplaceHookBaseUsable(channels?.apiUrl) && channels?.broker !== undefined && channels.broker.id !== 'none';
+    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
+    ((MARKETPLACE_APP_PUSH_ADAPTERS as readonly string[]).includes(adapter) || marketplaceProviderOf(adapter)?.partnerApp === undefined) &&
+    marketplaceHookBaseUsable(channels?.apiUrl) &&
+    channels?.broker !== undefined &&
+    channels.broker.id !== 'none';
   // Whose app a connection runs on (#5491): Ludy's own partner app when the deployment runs the adapter on one AND the connection holds the app's public key, else the seller's own app. Compared with the public app
   // key kept beside the sealed secret; the secret is never opened here.
   const appModeOf = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): 'partner' | 'own' => (provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId ? 'partner' : 'own');

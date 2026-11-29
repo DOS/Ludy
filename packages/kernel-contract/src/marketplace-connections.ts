@@ -144,6 +144,8 @@ export type MarketplaceAuthorizeReturn = z.infer<typeof zMarketplaceAuthorizeRet
 
 // The marketplaces whose platform pushes (webhooks) a seller's own app to Ludy (#4348, S3b of #4315): the adapters the push route (POST /api/marketplace/<adapter>/webhook/<hookKey>) and the worker's verifiers know.
 export const MARKETPLACE_PUSH_ADAPTERS = ['tiktok_shop', 'shopee', 'lazada'] as const;
+// The adapters whose pushes the app-level route (POST /api/marketplace/<adapter>/webhook, #5491 slice 4) can verify for Ludy's own partner app. Another adapter on a partner app has no push yet (its connection is read every 15 minutes).
+export const MARKETPLACE_APP_PUSH_ADAPTERS = ['lazada'] as const;
 export const MARKETPLACE_HOOK_KEY_LENGTH = 22;
 
 // The push address of one marketplace connection. `pushHookSet` makes the address or replaces it (the old one stops at once) and answers the address ONCE: it holds a key of 128 random bits, of which only the SHA-256
