@@ -183,6 +183,7 @@ export * from './marketplace-provider.ts';
 export * from './marketplace-income-csv.ts';
 export { NOT_A_REPORT, readMarketplaceFile, recordMarketplaceReadFailure, type MarketplaceFileDeps } from './marketplace-orders.ts';
 export { readWithSavedColumns, type SavedMapping } from './marketplace-column-apply.ts';
+export { bankLineStates } from './bank-match.ts';
 export { createMarketplaceSettlementCommands } from './marketplace-settlement-record.ts';
 export { createMarketplacePayoutCommands } from './marketplace-payout-record.ts';
 export { suggestCompensationCosts } from './marketplace-payout-cost.ts';
