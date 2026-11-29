@@ -1,10 +1,11 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
@@ -5417,8 +5418,9 @@ export function createRpcHandler(
           } catch (error) {
             throw sepayConnectError(error);
           }
-          // SePay gives a token no id of its own: the connection is keyed by the first characters of the token's hash (the same token connects the same login).
-          const externalAccountId = `sepay-${createHash('sha256').update(input.apiToken, 'utf8').digest('hex').slice(0, 16)}`;
+          // SePay gives a token no id of its own: the connection is keyed by a keyed fingerprint of the token (the same token connects the same login; see bank-feed-sepay-key.ts).
+          const externalAccountId = sepayConnectionKey(channels.broker, orgId, input.apiToken);
+          if (!externalAccountId) throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,
