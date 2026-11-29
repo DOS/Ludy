@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Browsing the items of a MISA connection's catalogue, the worker's half (#4153, follow-up of S3b #4124 of #4103; ADR-0025), run as the system for one connection when an owner or admin asked
 // (finance.misa_amis_item_lookup.request). The access code is opened here and nowhere else (the API only seals it). The job reads the item catalogue (get_dictionary data_type 2) through the client of the connection's
-// product (MISA AMIS Kế toán or MISA ASP), keeps the active entries that hold the typed term, in code order, at most 300, and records that list for the person who asked. The catalogue pages live in this function's
+// product (MISA AMIS Kế toán or MISA ASP), keeps the active entries (a code two of them share is left out) that hold the typed term, in code order, at most 300, and records that list for the person who asked. The catalogue pages live in this function's
 // variables and nowhere else: no entry is put in a job's output, an error, a log line or an audit detail; the list goes into the connection row through the record command and is emptied when the person closes it, after
 // 10 minutes, or when the connection is disconnected. The log carries the connection's first eight characters, the state and the adapter's error kind.
 import { AMIS_DICTIONARIES, AmisError, type AmisClient, type AmisConnection } from '@ludy/misa-amis';

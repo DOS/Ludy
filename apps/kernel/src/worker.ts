@@ -3904,7 +3904,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               // the connector's switch says, one per request, so a list is emptied even if the job never ran.
               if (finance && row.type === 'finance.misa_amis_item_lookup.requested') {
                 const connectionId = String(row.payload.connection_id);
-                if (deps.channels?.misaAmis || deps.channels?.misaAsp) {
+                if ((deps.channels?.misaAmis || deps.channels?.misaAsp) && deps.channels.broker) {
                   await boss.send(QUEUES.misaAmisItemLookup, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
                     singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookup, `${connectionId}:${row.event_id}`),
                     retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,

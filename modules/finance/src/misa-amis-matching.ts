@@ -69,23 +69,36 @@ function foldForSearch(raw: string): string {
 }
 
 /**
- * The entries of the item catalogue (get_dictionary data_type 2) a person may pick from: active ones with a code of at most 50 characters (what the preview's field takes), the first of two entries that share a code
+ * The entries of the item catalogue (get_dictionary data_type 2) a person may pick from: active ones with a code of at most 50 characters (what the preview's field takes), a code two active entries share is left out
  * (the check says `ambiguous` for it), narrowed to those whose code or name holds the typed term, sorted by code, at most MISA_AMIS_ITEM_LOOKUP_MAX of them with `truncated` saying there were more.
  */
 export function lookupItems(rows: ReadonlyArray<Readonly<Record<string, unknown>>>, term: string | null): MisaAmisItemLookupList {
   const wanted = term === null ? null : foldForSearch(term);
-  const seen = new Set<string>();
-  const entries: MisaAmisItemEntry[] = [];
+  // A code held by two active entries is left out: the check says `ambiguous` for it, so it is no code to pick.
+  const first = new Map<string, Readonly<Record<string, unknown>>>();
+  const repeated = new Set<string>();
   for (const row of rows) {
     const code = codeOf(row.inventory_item_code);
-    if (code === null || code.length > MISA_AMIS_ITEM_CODE_MAX || !activeOf(row.inactive) || seen.has(code)) continue;
-    seen.add(code);
+    if (code === null || code.length > MISA_AMIS_ITEM_CODE_MAX || !activeOf(row.inactive)) continue;
+    if (first.has(code)) repeated.add(code);
+    else first.set(code, row);
+  }
+  const entries: MisaAmisItemEntry[] = [];
+  for (const [code, row] of first) {
+    if (repeated.has(code)) continue;
     const name = nameOf(row.inventory_item_name);
     if (wanted !== null && wanted.length > 0 && !foldForSearch(code).includes(wanted) && !(name !== null && foldForSearch(name).includes(wanted))) continue;
-    entries.push({ code, name: name === null ? null : name.slice(0, MISA_AMIS_ITEM_NAME_MAX) });
+    entries.push({ code, name: name === null ? null : cutName(name) });
   }
   entries.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
   return { items: entries.slice(0, MISA_AMIS_ITEM_LOOKUP_MAX), truncated: entries.length > MISA_AMIS_ITEM_LOOKUP_MAX };
+}
+
+// The name as far as it is shown, never cut in the middle of a surrogate pair.
+function cutName(name: string): string {
+  if (name.length <= MISA_AMIS_ITEM_NAME_MAX) return name;
+  const last = name.charCodeAt(MISA_AMIS_ITEM_NAME_MAX - 1);
+  return name.slice(0, last >= 0xd800 && last <= 0xdbff ? MISA_AMIS_ITEM_NAME_MAX - 1 : MISA_AMIS_ITEM_NAME_MAX);
 }
 
 const result = (kind: 'party' | 'item' | 'stock', ref: string, found: ReadonlyArray<{ code: string; id: string | null }>): MisaAmisMatchResult => {

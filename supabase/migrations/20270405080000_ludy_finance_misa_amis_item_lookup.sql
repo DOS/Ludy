@@ -47,9 +47,9 @@ ALTER TABLE ludy_finance.misa_amis_connection DROP CONSTRAINT IF EXISTS misa_ami
 ALTER TABLE ludy_finance.misa_amis_connection ADD CONSTRAINT misa_amis_connection_item_lookup_failure_ck CHECK (item_lookup_failure IS NULL OR item_lookup_failure IN ('credentials', 'unreachable', 'invalid_response', 'catalogue_too_large'));
 ALTER TABLE ludy_finance.misa_amis_connection DROP CONSTRAINT IF EXISTS misa_amis_connection_item_lookup_term_ck;
 ALTER TABLE ludy_finance.misa_amis_connection ADD CONSTRAINT misa_amis_connection_item_lookup_term_ck CHECK (item_lookup_term IS NULL OR pg_catalog.char_length(item_lookup_term) BETWEEN 1 AND 64);
--- 96 KB: 300 entries of at most 50 + 128 characters, with the keys, fit with room; nothing bigger is ever held.
+-- 192 KB: the cap counts the uncompressed jsonb bytes, and 300 entries of at most 50 + 128 characters of Vietnamese text (up to 3 bytes a character, plus the keys) come to under 170 KB; nothing bigger is ever held.
 ALTER TABLE ludy_finance.misa_amis_connection DROP CONSTRAINT IF EXISTS misa_amis_connection_item_lookup_result_ck;
-ALTER TABLE ludy_finance.misa_amis_connection ADD CONSTRAINT misa_amis_connection_item_lookup_result_ck CHECK (item_lookup_result IS NULL OR (pg_catalog.jsonb_typeof(item_lookup_result) = 'object' AND pg_catalog.pg_column_size(item_lookup_result) <= 98304));
+ALTER TABLE ludy_finance.misa_amis_connection ADD CONSTRAINT misa_amis_connection_item_lookup_result_ck CHECK (item_lookup_result IS NULL OR (pg_catalog.jsonb_typeof(item_lookup_result) = 'object' AND pg_catalog.pg_column_size(item_lookup_result) <= 196608));
 -- The member who asked: when they leave the org the list stays private to nobody but is emptied with the next expiry (the column goes NULL, the row keeps its state).
 ALTER TABLE ludy_finance.misa_amis_connection DROP CONSTRAINT IF EXISTS misa_amis_connection_item_lookup_member_fk;
 ALTER TABLE ludy_finance.misa_amis_connection ADD CONSTRAINT misa_amis_connection_item_lookup_member_fk

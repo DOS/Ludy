@@ -73,6 +73,8 @@ export function ItemPickerList({
 // The open picker: asks the worker once when it opens, reads the answer every two seconds for a minute, and shows what came. Rendered only while open, so a closed picker reads nothing.
 function ItemPickerPanel({ connectionId, onPick, onClose }: { connectionId: string; onPick: (code: string) => void; onClose: () => void }) {
   const t = useTranslations('misaAmisPreview');
+  const titleId = useId();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const [term, setTerm] = useState('');
   const [timedOut, setTimedOut] = useState(false);
   const startedAt = useRef(Date.now());
@@ -84,6 +86,10 @@ function ItemPickerPanel({ connectionId, onPick, onClose }: { connectionId: stri
       void queryClient.invalidateQueries({ queryKey: orpc.misaAmis.itemLookups.get.key() });
     },
   });
+  // The keyboard focus moves into the panel when it opens (the button that opened it is disabled meanwhile) and goes back to that button when it closes.
+  useEffect(() => {
+    titleRef.current?.focus();
+  }, []);
   // Asked once when the picker opens (a second ask within a minute returns the one that waits).
   const { mutate: ask } = request;
   useEffect(() => {
@@ -108,9 +114,9 @@ function ItemPickerPanel({ connectionId, onPick, onClose }: { connectionId: stri
   });
   const data = lookup.data;
   return (
-    <section className="mt-2 w-full rounded-md border border-border p-3" aria-labelledby="misa-amis-item-picker-title" data-testid="misa-amis-item-picker">
+    <section className="mt-2 w-full rounded-md border border-border p-3" aria-labelledby={titleId} data-testid="misa-amis-item-picker">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 id="misa-amis-item-picker-title" className="text-xs font-medium text-muted-foreground">
+        <h4 id={titleId} ref={titleRef} tabIndex={-1} className="text-xs font-medium text-muted-foreground focus:outline-none">
           {t('itemPickTitle')}
         </h4>
         <Button type="button" size="sm" variant="ghost" onClick={onClose} data-testid="misa-amis-item-close">

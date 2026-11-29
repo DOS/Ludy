@@ -241,8 +241,8 @@ suite('MISA AMIS item lookup (#4153)', () => {
     await expect(record({ state: 'ready', failure: null, list: null })).rejects.toMatchObject({ code: 'MISA_AMIS_ITEM_LOOKUP_INVALID' });
     await expect(record({ state: 'failed', failure: null, list: null })).rejects.toMatchObject({ code: 'MISA_AMIS_ITEM_LOOKUP_INVALID' });
     await expect(record({ state: 'failed', failure: 'unreachable', list: LIST })).rejects.toMatchObject({ code: 'MISA_AMIS_ITEM_LOOKUP_INVALID' });
-    await expect(record({ state: 'failed', failure: 'unknown_reason', list: null })).rejects.toMatchObject({ status: 400 });
-    await expect(record({ state: 'ready', failure: null, list: { items: Array.from({ length: 301 }, (_, i) => ({ code: `C${i}`, name: null })), truncated: true } })).rejects.toMatchObject({ status: 400 });
+    await expect(record({ state: 'failed', failure: 'unknown_reason', list: null })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(record({ state: 'ready', failure: null, list: { items: Array.from({ length: 301 }, (_, i) => ({ code: `C${i}`, name: null })), truncated: true } })).rejects.toMatchObject({ code: 'VALIDATION' });
     expect((await row()).state).toBe('requested');
     expect(await record({ state: 'ready', failure: null, list: LIST }, new Date(Date.now() - 3_600_000).toISOString())).toEqual({ recorded: false });
     expect((await row()).state).toBe('requested');
@@ -341,7 +341,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
     const everywhere = async () => {
       const dumps: string[] = [];
       for (const table of ['ludy_kernel.audit_event', 'ludy_kernel.outbox_event', 'ludy_kernel.idempotency_key', 'ludy_jobs.job']) {
-        dumps.push(...(await rows<{ t: string }>(`SELECT to_jsonb(x)::text AS t FROM ${table} x`).catch(() => [] as Array<{ t: string }>)).map((r) => r.t));
+        dumps.push(...(await rows<{ t: string }>(`SELECT to_jsonb(x)::text AS t FROM ${table} x`)).map((r) => r.t));
       }
       return dumps.join('\n');
     };
@@ -356,7 +356,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
     expect(await call('itemLookups/close', owner, { id: connectionId })).toMatchObject({ body: { closed: true } });
     expect(await columnsEmpty()).toBe(true);
     expect(await everywhere()).not.toContain(NAME);
-    expect((await rows<{ t: string }>('SELECT to_jsonb(c)::text AS t FROM ludy_finance.misa_amis_connection c WHERE org_id = $1', [orgId])).join('')).not.toContain(NAME);
+    expect((await rows<{ t: string }>('SELECT to_jsonb(c)::text AS t FROM ludy_finance.misa_amis_connection c WHERE org_id = $1', [orgId])).map((r) => r.t).join('')).not.toContain(NAME);
   });
 
   it('empties the list with the connection (a disconnect), and another org reads none', async () => {

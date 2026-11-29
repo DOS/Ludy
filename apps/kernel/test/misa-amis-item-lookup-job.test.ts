@@ -27,7 +27,8 @@ const ITEMS = [
   { inventory_item_code: 'HH_CU', inventory_item_name: 'Hàng cũ', inactive: true },
   { inventory_item_code: 'CA_PHE', inventory_item_name: 'Cà phê hạt' },
   { inventory_item_code: 'CODE_ONLY' },
-  { inventory_item_code: 'CA_PHE', inventory_item_name: 'Trùng mã' },
+  { inventory_item_code: 'TRUNG', inventory_item_name: 'Trùng mã một' },
+  { inventory_item_code: 'TRUNG', inventory_item_name: 'Trùng mã hai' },
 ];
 
 function fakeAmis(options: { items?: unknown[]; prefix?: string; behave?: (path: string, body: Record<string, unknown>) => AmisResponse | undefined } = {}) {
@@ -116,7 +117,7 @@ describe('the MISA item lookup job (#4153)', () => {
     expect(amis.calls[0]?.body).toEqual({ access_code: ACCESS_CODE, org_company_code: COMPANY });
     expect(amis.calls[1]?.body).toMatchObject({ data_type: 2, skip: 0, take: 1000 });
     expect(h.opened).toEqual([{ sealed: { keyId: 'k1', envelope: Buffer.from('sealed') }, binding: { orgId: ORG, provider: 'accounting_misa_amis', externalAccountId: 'entity' } }]);
-    // The inactive entry is not offered, the duplicated code is listed once, an entry with no name is listed by its code, and the order is the code's.
+    // The inactive entry is not offered, a code two active entries share is left out, an entry with no name is listed by its code, and the order is the code's.
     const records = recorded(h);
     expect(records).toEqual([
       {

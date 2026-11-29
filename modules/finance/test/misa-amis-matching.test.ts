@@ -318,21 +318,22 @@ describe('the item entries a person may pick from (#4153)', () => {
     { inventory_item_code: 'X'.repeat(51), inventory_item_name: 'Mã quá dài' },
   ];
 
-  it('lists the active entries in code order, the first of a repeated code, a code alone when there is no name', () => {
+  it('lists the active entries in code order, none of a code two active entries share, a code alone when there is no name', () => {
     expect(lookupItems(rows, null)).toEqual({
       items: [
         { code: 'CA_PHE', name: 'Cà phê hạt' },
-        { code: 'DV_B', name: 'Dịch vụ tư vấn' },
         { code: 'KHONG_TEN', name: null },
       ],
       truncated: false,
     });
+    // An inactive duplicate does not make a code ambiguous.
+    expect(lookupItems([{ inventory_item_code: 'A1', inventory_item_name: 'Một' }, { inventory_item_code: 'A1', inactive: true }], null).items).toEqual([{ code: 'A1', name: 'Một' }]);
   });
 
   it('narrows by a term in the code or the name, without regard to case or Vietnamese marks, never an inactive entry', () => {
     expect(lookupItems(rows, 'ca phe').items.map((i) => i.code)).toEqual(['CA_PHE']);
-    expect(lookupItems(rows, 'TU VAN').items.map((i) => i.code)).toEqual(['DV_B']);
-    expect(lookupItems(rows, 'dv_').items.map((i) => i.code)).toEqual(['DV_B']);
+    expect(lookupItems(rows, 'TU VAN').items).toEqual([]);
+    expect(lookupItems(rows, 'ca_').items.map((i) => i.code)).toEqual(['CA_PHE']);
     expect(lookupItems(rows, 'cu').items).toEqual([]);
     expect(lookupItems(rows, 'nothing like it')).toEqual({ items: [], truncated: false });
   });
@@ -346,5 +347,8 @@ describe('the item entries a person may pick from (#4153)', () => {
     expect(list.truncated).toBe(true);
     expect(list.items[0]?.name).toHaveLength(128);
     expect(lookupItems(many.slice(0, 300), null).truncated).toBe(false);
+    // A name is not cut in the middle of a surrogate pair.
+    const cut = lookupItems([{ inventory_item_code: 'E', inventory_item_name: `${'a'.repeat(127)}\u{1F600}` }], null);
+    expect(cut.items[0]?.name).toBe('a'.repeat(127));
   });
 });
