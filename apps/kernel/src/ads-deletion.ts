@@ -6,7 +6,7 @@
 // with a fresh confirmation code, to ludy_ads.deletion_request_enqueue() without a tenant context. The id and the body are
 // stored nowhere. The worker relay (apps/kernel/src/worker.ts) claims the requests, closes and erases the ad accounts the hash
 // names in each org, and marks the request completed; the status page Meta shows the person reads it by the code.
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { platformUserHash } from '@ludy/ad-platform';
 import type { Db } from '@ludy/db';
@@ -53,6 +53,10 @@ export function verifySignedRequest(signedRequest: string, appSecret: string, no
   return typeof userId === 'string' && /^\d{1,32}$/.test(userId) ? userId : null;
 }
 
+// What the Ads side remembers of a signed request to refuse its replay: a SHA-256 of the text as sent. Neither the Meta user id nor the
+// body is kept; the hash cannot be turned back into either, and the same text gives the same hash.
+export const signedRequestHash = (signedRequest: string): string => createHash('sha256').update(signedRequest).digest('hex');
+
 export type AdsDeletionOutcome = { status: 200; code: string } | { status: 400; code: 'DELETION_MALFORMED' } | { status: 401; code: 'DELETION_SIGNATURE' } | { status: 503; code: 'DELETION_BACKLOG' };
 
 export async function acceptAdsDeletion(runtime: Runtime, appSecret: string, body: string, now: number = Date.now()): Promise<AdsDeletionOutcome> {
@@ -61,10 +65,11 @@ export async function acceptAdsDeletion(runtime: Runtime, appSecret: string, bod
   const userId = verifySignedRequest(signed, appSecret, now);
   if (userId === null) return { status: 401, code: 'DELETION_SIGNATURE' };
   try {
-    // A person with a request still open (a replay of this one, or a second one) gets that request's code, not a new row.
+    // A person with a request still open (a second one) gets that request's code, not a new row, and so does a replay of this very
+    // signed request within 24 hours, even after its request completed (#2312): the erasure is not run again.
     const code = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ code: string }>`
-        SELECT ludy_ads.deletion_request_enqueue(${randomBytes(16).toString('hex')}, ${platformUserHash(appSecret, userId)}) AS code`.execute(db);
+        SELECT ludy_ads.deletion_request_enqueue(${randomBytes(16).toString('hex')}, ${platformUserHash(appSecret, userId)}, ${signedRequestHash(signed)}) AS code`.execute(db);
       return rows[0]?.code ?? null;
     });
     if (!code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
@@ -132,12 +137,16 @@ export async function runAdsDeletions(deps: { runtime: Runtime; workerDb: Db }):
   for (const grant of await claimAdsWriteGrants(deps.workerDb, [...byCode.keys()])) byCode.get(grant.code)?.writeOnly.push({ orgId: grant.orgId, adAccountId: grant.adAccountId });
   let completed = 0;
   for (const [code, { accounts, writeOnly }] of byCode) {
+    // The accounts this pass erased so far: a pass that fails keeps them in the request's count, so the retry (which sees only the
+    // accounts left) adds to it instead of understating it (#2312).
+    let erased = 0;
     try {
       for (const account of accounts) {
         const options = { actor: SYSTEM, orgId: account.orgId };
         await deps.runtime.execute('kernel.channel.revoke_by_platform', { connectionId: account.connectionId }, options);
         // The erasure closes the account's write connection too.
         await deps.runtime.execute('ads.account.erase', { adAccountId: account.adAccountId }, options);
+        erased++;
       }
       // A write grant that is forgotten leaves its account, so it is not counted among the accounts the page says were deleted.
       for (const account of writeOnly) await deps.runtime.execute('ads.account.forget_write', { adAccountId: account.adAccountId }, { actor: SYSTEM, orgId: account.orgId });
@@ -149,7 +158,7 @@ export async function runAdsDeletions(deps: { runtime: Runtime; workerDb: Db }):
     } catch (error) {
       // By code only: nothing of the request or the accounts goes to the log.
       console.error(`[ads-deletion] request ${code.slice(0, 8)} not completed`, error instanceof Error ? error.name : 'error');
-      await sql`SELECT ludy_ads.deletion_request_defer(${code})`.execute(deps.workerDb).catch(() => undefined);
+      await sql`SELECT ludy_ads.deletion_request_defer(${code}, ${erased}::int)`.execute(deps.workerDb).catch(() => undefined);
     }
   }
   return completed;

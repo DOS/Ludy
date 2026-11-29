@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Meta's data deletion callback, one URL for every Meta connection of the deployment (a Meta app has exactly one callback URL;
 // ads plan section 9 #2219, conversations plan CV6 #2305, separate write app #2366). The signed request is checked against each Meta
-// app secret the deployment holds (the read Ads app's, the write app's that runs ads, and the Pages app's, which may be one app or
+// app secret the deployment holds (the read Ads app's, the write app's that runs ads, and the Pages, Instagram and Threads apps', which may be one app or
 // several), and a verified one is fanned out: the Ads accounts the
 // person granted (ludy_ads.deletion_request) and the conversations of the connections they granted
 // (ludy_kernel.conversation_deletion_request) each get a request under the same confirmation code. The Meta user id and the body
@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { platformUserHash } from '@ludy/ad-platform';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
-import { verifySignedRequest, type AdsDeletionOutcome } from './ads-deletion.ts';
+import { signedRequestHash, verifySignedRequest, type AdsDeletionOutcome } from './ads-deletion.ts';
 
 export interface MetaDeletionApps {
   // The Ads app's secret, when the Ads module is installed and its app configured.
@@ -24,6 +24,8 @@ export interface MetaDeletionApps {
   conversations?: string | undefined;
   // The Instagram app's secret when Instagram has an app of its own (#2212): a person who granted Instagram through it is hashed with it.
   instagram?: string | undefined;
+  // The Threads app's secret (#3138): a person who granted Threads is hashed with it, and the Threads app's deletion request is signed with it.
+  threads?: string | undefined;
 }
 
 // A person's request, verified against every configured app and queued on each side the app serves. With none configured nothing is
@@ -39,6 +41,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
     { side: 'ads', secret: apps.adsWrite },
     { side: 'conversations', secret: apps.conversations },
     { side: 'conversations', secret: apps.instagram },
+    { side: 'conversations', secret: apps.threads },
   ];
   for (const { side, secret } of candidates) {
     if (!secret || targets.some((t) => t.side === side && t.secret === secret)) continue;
@@ -54,7 +57,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
         const hash = platformUserHash(t.secret, t.userId);
         const { rows } =
           t.side === 'ads'
-            ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}) AS code`.execute(db)
+            ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed)}) AS code`.execute(db)
             : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}) AS code`.execute(db);
         if (rows[0]?.code) out.push(rows[0].code);
       }

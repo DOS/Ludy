@@ -21,7 +21,7 @@ import { zTodayItems, type AdAccountView, type AdsSummary, type AdsSyncRunView, 
 import { CredentialVault, DomainError, mintContextToken, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { addDays, addMonths, adsCommands, adsQueries, completePlan, planHash, todayIn } from '@ludy/mod-ads';
 import { createAuthenticator } from '../src/auth.ts';
-import { acceptAdsDeletion, adsDeletionStatus, runAdsDeletions } from '../src/ads-deletion.ts';
+import { acceptAdsDeletion, adsDeletionStatus, runAdsDeletions, signedRequestHash } from '../src/ads-deletion.ts';
 import { runAdsActivate } from '../src/ads-activate.ts';
 import { runAdsStateSync } from '../src/ads-state.ts';
 import { runAdsLaunch } from '../src/ads-launch.ts';
@@ -5630,6 +5630,56 @@ suite('ads on PostgreSQL (#2217)', () => {
       expect((await pool.query('SELECT ludy_ads.deletion_request_enqueue($1, $2) AS code', [randomBytes(16).toString('hex'), hash])).rows[0]?.code).toBe(code);
       // The history definer needs a context of an org: the API login alone gets none.
       await expect(pool.query('SELECT * FROM ludy_ads.account_history_delete($1::uuid, false, NULL)', [randomUUID()])).rejects.toMatchObject({ code: '42501' });
+    });
+
+    it('answers a replayed signed request with the first request’s code after it completed, and erases nothing again (#2312)', async () => {
+      const first = await linkedAs(orgId, asOwner(), 'Trước khi phát lại', '7771');
+      const request = form(signed('7771'));
+      const accepted = await acceptAdsDeletion(api, SECRET_META, request);
+      expect(accepted.status).toBe(200);
+      const code = (accepted as { code: string }).code;
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, first.adAccountId])).toEqual([]);
+      // The same person links an account again; the very same signed request arrives again inside its 24 h window.
+      const relinked = await linkedAs(orgId, asOwner(), 'Nối lại sau khi xóa', '7771');
+      expect(await acceptAdsDeletion(api, SECRET_META, request)).toEqual({ status: 200, code });
+      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request WHERE user_hash = $1`, [platformUserHash(SECRET_META, '7771')])).toEqual([{ n: '1' }]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toHaveLength(1);
+      // The table keeps a hash of the signed request, never the request or the Meta user id.
+      const [stored] = await row<{ request_hash: string }>(`SELECT request_hash FROM ludy_ads.deletion_request WHERE code = $1`, [code]);
+      expect(stored?.request_hash).toBe(signedRequestHash(new URLSearchParams(request).get('signed_request') as string));
+      expect(JSON.stringify(stored)).not.toContain('7771');
+      // A new request of the same person (a new stamp, so another signed text) is not a replay: it is run.
+      const fresh = form(signed('7771', SECRET_META, { algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now() / 1000) - 5, user_id: '7771' }));
+      const next = await acceptAdsDeletion(api, SECRET_META, fresh);
+      expect(next.status).toBe(200);
+      expect((next as { code: string }).code).not.toBe(code);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toEqual([]);
+    });
+
+    it('adds to the erased count when a failed pass is retried, and does not understate it (#2312)', async () => {
+      const a = await linkedAs(orgId, asOwner(), 'Xóa dở dang 1', '7772');
+      const b = await linkedAs(orgId, asOwner(), 'Xóa dở dang 2', '7772');
+      const accepted = await acceptAdsDeletion(api, SECRET_META, form(signed('7772')));
+      expect(accepted.status).toBe(200);
+      const code = (accepted as { code: string }).code;
+      // The second erase of the first pass fails, whichever account comes second: one account is erased, the other is left.
+      let erases = 0;
+      const flaky = {
+        execute: (command: string, input: unknown, options: unknown) => {
+          if (command === 'ads.account.erase' && ++erases === 2) throw new Error('boom');
+          return (worker.execute as (c: string, i: unknown, o: unknown) => Promise<unknown>)(command, input, options);
+        },
+      } as unknown as typeof worker;
+      expect(await runAdsDeletions({ runtime: flaky, workerDb })).toBe(0);
+      expect(await adsDeletionStatus(api, code)).toMatchObject({ completedAt: null });
+      // Due again now, and the retry sees only the account that is left.
+      await row(`UPDATE ludy_ads.deletion_request SET next_attempt_at = pg_catalog.now() WHERE code = $1`, [code]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      for (const made of [a, b]) expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId])).toEqual([]);
+      expect(await adsDeletionStatus(api, code)).toMatchObject({ accounts: 2 });
     });
   });
 
