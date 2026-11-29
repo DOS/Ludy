@@ -937,4 +937,219 @@ suite('tax portal purchase list (#465)', () => {
     expect(overRes.status).toBe(422);
     expect(overRes.body.code).toBe('PERIOD_TOO_LARGE');
   }, 120_000);
+
+  it('accepts head office and branch-code sales on a single-entity org without separate branch entities (#2568)', async () => {
+    const token = await tokenFor(owner);
+    const singleTax = '0305556667';
+    const singleBranch = `${singleTax}-001`;
+    const created = await rpc('org/create', token, { name: 'Công ty Một Pháp Nhân', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const singleOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    expect((await rpc('org/setTaxCode', token, { taxCode: singleTax }, singleOrg.slug)).status).toBe(200);
+
+    const bookSale = async (number: string, date: string, sellerCode: string) => {
+      const xml = new TextEncoder().encode(
+        FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`)
+          .replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`)
+          .replace(`<MST>${SELLER}</MST>`, '<MST>__SELLER__</MST>')
+          .replace(`<MST>${BUYER}</MST>`, '<MST>__BUYER__</MST>')
+          .replace('<MST>__SELLER__</MST>', `<MST>${sellerCode}</MST>`)
+          .replace('<MST>__BUYER__</MST>', `<MST>${SELLER}</MST>`),
+      );
+      const sha256 = sha256Hex(xml);
+      const storageKey = fileKey(singleOrg.orgId, sha256);
+      const generation = await store.put(storageKey, xml);
+      const { fileId } = await runtime.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-single-${number}.xml`, contentType: 'application/xml', sizeBytes: xml.byteLength, sha256, storageKey, generation, source: 'upload' },
+        { actor: asUser(owner.userId), orgId: singleOrg.orgId },
+      );
+      const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-17' }, singleOrg.orgId, fileId);
+      return runtime.execute<{ documentId: string }>(
+        'kernel.proposal.approve',
+        { acceptUnverifiedSignature: true, id: proposalId, revision: 1 },
+        { actor: asMfa(owner.userId), orgId: singleOrg.orgId, idempotencyKey: randomUUID() },
+      );
+    };
+
+    await bookSale('8301', '2024-05-03', singleTax);
+    await bookSale('8302', '2024-05-04', singleBranch);
+    const uploaded = await upload(
+      token,
+      'ds-single-2024-05.xlsx',
+      portalListXlsx([
+        saleSpec('8301', '03/05/2024', { sellerTaxCode: singleTax }),
+        saleSpec('8302', '04/05/2024', { sellerTaxCode: singleBranch }),
+      ]),
+      'import',
+      singleOrg.slug,
+    );
+    expect(uploaded.status).toBe(200);
+    const imported = await rpc('portalList/import', token, { period: '2024-05', fileId: uploaded.body.files[0].fileId, direction: 'sale' }, singleOrg.slug);
+    expect(imported.status, JSON.stringify(imported.body)).toBe(200);
+    await importPortalList({ runtime: workerRuntime, store, extract }, singleOrg.orgId, imported.body.listId);
+
+    const reconciled = await rpc('portalList/reconcile', token, { period: '2024-05', direction: 'sale' }, singleOrg.slug);
+    expect(reconciled.status, JSON.stringify(reconciled.body)).toBe(200);
+    expect(reconciled.body.lists).toEqual([expect.objectContaining({ status: 'done', rowCount: 2, ownSalesCount: 0, otherBuyerCount: 0 })]);
+    expect(reconciled.body.summary).toMatchObject({ portalInvoices: 2, matched: 2, missing: 0, notOnPortal: 0 });
+  }, 60_000);
+
+  it('decides sales list rows by the reading entity with readSeller, keeps head office and branch entities apart, and counts other entities apart (#2568)', async () => {
+    const token = await tokenFor(owner);
+    const entities = (await rpc('legalEntities/list', token, undefined)).body as Array<{ id: string; isDefault: boolean; taxCode: string | null }>;
+    const defaultEntity = entities.find((e) => e.isDefault)?.id as string;
+    const branchCode = `${BUYER}-001`;
+    const unregisteredBranch = `${BUYER}-002`;
+    const subCode = '0109998887';
+    const branchId = entities.find((e) => e.taxCode === branchCode)?.id as string;
+    const subId = entities.find((e) => e.taxCode === subCode)?.id as string;
+    expect(defaultEntity).toBeTruthy();
+    expect(branchId).toBeTruthy();
+    expect(subId).toBeTruthy();
+
+    const bookEntitySale = async (number: string, date: string, sellerCode: string, legalEntityId: string, approve = true) => {
+      const xml = new TextEncoder().encode(
+        FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`)
+          .replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`)
+          .replace(`<MST>${SELLER}</MST>`, '<MST>__SELLER__</MST>')
+          .replace(`<MST>${BUYER}</MST>`, '<MST>__BUYER__</MST>')
+          .replace('<MST>__SELLER__</MST>', `<MST>${sellerCode}</MST>`)
+          .replace('<MST>__BUYER__</MST>', `<MST>${SELLER}</MST>`),
+      );
+      const sha256 = sha256Hex(xml);
+      const storageKey = fileKey(org.orgId, sha256);
+      const generation = await store.put(storageKey, xml);
+      const { fileId } = await runtime.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-multi-${number}.xml`, contentType: 'application/xml', sizeBytes: xml.byteLength, sha256, storageKey, generation, source: 'upload', legalEntityId },
+        { actor: asUser(owner.userId), orgId: org.orgId },
+      );
+      const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-17' }, org.orgId, fileId);
+      if (!approve) return { proposalId };
+      return runtime.execute<{ documentId: string }>(
+        'kernel.proposal.approve',
+        { acceptUnverifiedSignature: true, id: proposalId, revision: 1 },
+        { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+    };
+
+    // Period 2024-06: head office (defaultEntity) + unregistered branch (-002), separate branch entity (-001), and distinct sub entity.
+    await bookEntitySale('9801', '2024-06-03', BUYER, defaultEntity);
+    await bookEntitySale('9802', '2024-06-04', unregisteredBranch, defaultEntity);
+    await bookEntitySale('9803', '2024-06-05', branchCode, branchId);
+    await bookEntitySale('9804', '2024-06-06', subCode, subId);
+    await bookEntitySale('9805', '2024-06-07', subCode, subId, false);
+
+    // 1. Non-default 10-digit entity accepts its own sales (booked + in_inbox + missing), counts head/branch sales apart,
+    // and counts inter-entity purchase (head -> sub) in ownSalesCount.
+    await importList(
+      [
+        saleSpec('9804', '06/06/2024', { sellerTaxCode: subCode }),
+        saleSpec('9805', '07/06/2024', { sellerTaxCode: subCode }),
+        saleSpec('9806', '08/06/2024', { sellerTaxCode: subCode }),
+        saleSpec('9801', '03/06/2024', { sellerTaxCode: BUYER }),
+        saleSpec('9803', '05/06/2024', { sellerTaxCode: branchCode }),
+        saleSpec('9807', '09/06/2024', { sellerTaxCode: BUYER, buyerTaxCode: subCode }),
+      ],
+      '2024-06',
+      'sale',
+      subId,
+    );
+    const subRes = await rpc('portalList/reconcile', token, { period: '2024-06', direction: 'sale', legalEntityId: subId });
+    expect(subRes.status, JSON.stringify(subRes.body)).toBe(200);
+    expect(subRes.body.lists).toEqual([expect.objectContaining({ status: 'done', rowCount: 3, ownSalesCount: 1, otherBuyerCount: 2 })]);
+    expect(Object.fromEntries(subRes.body.items.map((i: any) => [i.portal?.number ?? i.ludy?.number, i.outcome]))).toEqual({
+      '9804': 'matched',
+      '9805': 'in_inbox',
+      '9806': 'missing',
+    });
+    expect(subRes.body.summary).toMatchObject({ portalInvoices: 3, matched: 1, inInbox: 1, missing: 1, notOnPortal: 0 });
+
+    // 2. Head office accepts its own sales and unregistered branch (-002), while counting branch entity (-001) and sub
+    // sales apart (never showing permanent missing rows for branchId in head office reconciliation), and refuses a
+    // branch-entity-only list.
+    await importList(
+      [
+        saleSpec('9801', '03/06/2024', { sellerTaxCode: BUYER }),
+        saleSpec('9802', '04/06/2024', { sellerTaxCode: unregisteredBranch }),
+        saleSpec('9803', '05/06/2024', { sellerTaxCode: branchCode }),
+        saleSpec('9804', '06/06/2024', { sellerTaxCode: subCode }),
+        saleSpec('9808', '10/06/2024', { sellerTaxCode: branchCode, buyerTaxCode: BUYER }),
+      ],
+      '2024-06',
+      'sale',
+      defaultEntity,
+    );
+    const branchOnlyInHead = await importList([saleSpec('9803', '05/06/2024', { sellerTaxCode: branchCode })], '2024-06', 'sale', defaultEntity);
+    const headRes = await rpc('portalList/reconcile', token, { period: '2024-06', direction: 'sale', legalEntityId: defaultEntity });
+    expect(headRes.status, JSON.stringify(headRes.body)).toBe(200);
+    expect(headRes.body.lists).toEqual([
+      expect.objectContaining({ status: 'done', rowCount: 2, ownSalesCount: 1, otherBuyerCount: 2 }),
+      expect.objectContaining({ id: branchOnlyInHead.listId, status: 'failed', error: expect.stringContaining(`${branchCode}, không phải của công ty này (${BUYER})`) }),
+    ]);
+    expect(Object.fromEntries(headRes.body.items.map((i: any) => [i.portal?.number ?? i.ludy?.number, i.outcome]))).toEqual({
+      '9801': 'matched',
+      '9802': 'matched',
+    });
+    expect(headRes.body.summary).toMatchObject({ portalInvoices: 2, matched: 2, missing: 0, notOnPortal: 0 });
+
+    // 3. Branch entity (-001) keeps only its own sales and counts head office and sibling -002 sales apart.
+    await importList(
+      [
+        saleSpec('9803', '05/06/2024', { sellerTaxCode: branchCode }),
+        saleSpec('9801', '03/06/2024', { sellerTaxCode: BUYER }),
+        saleSpec('9802', '04/06/2024', { sellerTaxCode: unregisteredBranch }),
+      ],
+      '2024-06',
+      'sale',
+      branchId,
+    );
+    const branchRes = await rpc('portalList/reconcile', token, { period: '2024-06', direction: 'sale', legalEntityId: branchId });
+    expect(branchRes.status, JSON.stringify(branchRes.body)).toBe(200);
+    expect(branchRes.body.lists).toEqual([expect.objectContaining({ status: 'done', rowCount: 1, ownSalesCount: 0, otherBuyerCount: 2 })]);
+    expect(Object.fromEntries(branchRes.body.items.map((i: any) => [i.portal?.number ?? i.ludy?.number, i.outcome]))).toEqual({
+      '9803': 'matched',
+    });
+    expect(branchRes.body.summary).toMatchObject({ portalInvoices: 1, matched: 1, missing: 0, notOnPortal: 0 });
+
+    // 4. Purchase list drops another entity's sale even when buyerTaxCode is null, and a member scoped to branchId still
+    // counts head office sales apart (the worker reads all org tax codes via portalListSource).
+    await importList(
+      [
+        spec('9811', '03/07/2024', { buyerTaxCode: BUYER }),
+        spec('9812', '04/07/2024', { sellerTaxCode: subCode, buyerTaxCode: null }),
+      ],
+      '2024-07',
+      'purchase',
+      defaultEntity,
+    );
+    const headPurchaseRes = await rpc('portalList/reconcile', token, { period: '2024-07', direction: 'purchase', legalEntityId: defaultEntity });
+    expect(headPurchaseRes.status).toBe(200);
+    expect(headPurchaseRes.body.lists).toEqual([expect.objectContaining({ status: 'done', rowCount: 1, ownSalesCount: 0, otherBuyerCount: 1 })]);
+
+    const scopedMember: Account = { subject: randomUUID(), email: 'branch-member@portal.test', session: randomUUID(), userId: '' };
+    const scopedMe = await rpc('me/get', await tokenFor(scopedMember), undefined, null);
+    expect(scopedMe.status).toBe(200);
+    scopedMember.userId = String(scopedMe.body?.userId);
+    const scopedInvite = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: scopedMember.email, role: 'member', legalEntityIds: [branchId] });
+    expect(scopedInvite.status).toBe(200);
+    expect((await rpc('invites/accept', await tokenFor(scopedMember), { token: String(scopedInvite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
+    const scopedToken = await tokenFor(scopedMember);
+    const scopedUpload = await upload(
+      scopedToken,
+      'ds-scoped-2024-07.xlsx',
+      portalListXlsx([
+        saleSpec('9821', '05/07/2024', { sellerTaxCode: branchCode }),
+        saleSpec('9822', '06/07/2024', { sellerTaxCode: BUYER }),
+      ]),
+    );
+    expect(scopedUpload.status).toBe(200);
+    const scopedImport = await rpc('portalList/import', scopedToken, { period: '2024-07', fileId: scopedUpload.body.files[0].fileId, direction: 'sale', legalEntityId: branchId });
+    expect(scopedImport.status, JSON.stringify(scopedImport.body)).toBe(200);
+    await importPortalList({ runtime: workerRuntime, store, extract }, org.orgId, scopedImport.body.listId);
+    const scopedReconcile = await rpc('portalList/reconcile', scopedToken, { period: '2024-07', direction: 'sale', legalEntityId: branchId });
+    expect(scopedReconcile.status).toBe(200);
+    expect(scopedReconcile.body.lists).toEqual([expect.objectContaining({ status: 'done', rowCount: 1, ownSalesCount: 0, otherBuyerCount: 1 })]);
+  }, 60_000);
 });
