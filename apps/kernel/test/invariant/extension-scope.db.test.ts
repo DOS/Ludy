@@ -52,6 +52,12 @@ const REACHABLE = [
   'notes.extension.exchanged:notes',
 ];
 
+// Step 1 of #4586: allow the token self-revoke command (scope: null, reachable by any extension or desktop token,
+// including a zero-scope desktop token) to land in Step 2; graduated into REACHABLE once Step 2 lands.
+const PENDING_REACHABLE = [
+  'kernel.extension.token.revoke_self:null',
+];
+
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
 suite('the extension token past the HTTP edge: scope, standing and meetings (#2582, ADR-0047)', () => {
@@ -159,11 +165,14 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       ...notesQueries,
     ] as Array<{
       name: string;
-      extension?: { scope: string };
+      extension?: { scope: string | null };
     }>;
-    expect(new Set(REACHABLE).size).toBe(REACHABLE.length);
+    expect(new Set([...REACHABLE, ...PENDING_REACHABLE]).size).toBe(REACHABLE.length + PENDING_REACHABLE.length);
     const reachable = defs.filter((d) => d.extension !== undefined).map((d) => `${d.name}:${d.extension?.scope}`);
-    expect(reachable.sort()).toEqual([...REACHABLE].sort());
+    expect(new Set(reachable).size).toBe(reachable.length);
+    const allowed = new Set([...REACHABLE, ...PENDING_REACHABLE]);
+    expect(reachable.filter((entry) => !allowed.has(entry))).toEqual([]);
+    expect(REACHABLE.filter((entry) => !reachable.includes(entry))).toEqual([]);
     expect([...EXTENSION_SCOPES]).toEqual([...EXTENSION_SCOPE_IDS]);
   });
 

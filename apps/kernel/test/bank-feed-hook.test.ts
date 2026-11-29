@@ -505,9 +505,9 @@ describe('the hook route and the worker verification of a SePay notice', () => {
       expect((await verify(own, [row({ body: sepayBody.replace('2277000', '9277000') })])).verdicts).toEqual(['refused']);
     });
 
-    it('drops, and counts nothing against the hook, a notice of a connection that holds no webhook secret, or one that is signed but not an object', async () => {
+    it('refuses, and counts against the hook, a notice of a connection that holds no webhook secret yet, and drops one that is signed but not an object', async () => {
       const noSecret = await verify({ apiToken: 'sepay-api-token-for-tests-0123456789' }, [row()]);
-      expect(noSecret).toEqual({ verdicts: ['dropped'], rejected: [] });
+      expect(noSecret).toEqual({ verdicts: ['refused'], rejected: [{ hookId: HOOK, generation: 1 }] });
       const timestamp = seconds();
       const text = '[1,2]';
       const array = await verify({ apiToken: 'sepay-api-token-for-tests-0123456789', webhookSecret: SEPAY_KEY }, [row({ timestamp, body: text, signature: signSepayWebhook(SEPAY_KEY, timestamp, text) })]);

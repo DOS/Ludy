@@ -14,7 +14,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { CALENDAR_LINK_MAX_ATTEMPTS, CALENDAR_PROVIDERS, GOOGLE_CALENDAR_EVENTS_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, canReadEventsWith, canWriteBackWith, zCalendarOAuthProvider, zId, type CalendarConnectionView } from '@ludy/kernel-contract';
+import { CALENDAR_LINK_MAX_ATTEMPTS, CALENDAR_PROVIDERS, CALDAV_WRITE_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, canReadEventsWith, canWriteBackWith, zCalendarOAuthProvider, zId, type CalendarConnectionView } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 
@@ -1021,7 +1021,7 @@ export const calendarWriteBackConnections = defineQuery({
       .where('status', '=', 'active')
       .where('write_back', '=', true)
       .where(
-        sql<boolean>`((provider = 'google' AND scopes @> ARRAY[${GOOGLE_CALENDAR_EVENTS_SCOPE}]::text[]) OR (provider = 'microsoft' AND scopes @> ARRAY[${MICROSOFT_CALENDAR_WRITE_SCOPE}]::text[]))`,
+        sql<boolean>`((provider = 'google' AND scopes @> ARRAY[${GOOGLE_CALENDAR_EVENTS_SCOPE}]::text[]) OR (provider = 'microsoft' AND scopes @> ARRAY[${MICROSOFT_CALENDAR_WRITE_SCOPE}]::text[]) OR (provider = 'caldav' AND scopes @> ARRAY[${CALDAV_WRITE_SCOPE}]::text[]))`,
       )
       .orderBy('id')
       // Far more than an org has; a connection beyond it is covered by the 15 minute sweep alone.

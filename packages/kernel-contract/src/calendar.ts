@@ -314,10 +314,20 @@ export const MICROSOFT_CALENDAR_READ_SCOPE = 'Calendars.ReadBasic';
 // MICROSOFT_CALENDAR_WRITE_SCOPE, pinned by a test). The connect dialog asks for it, in place of the basic read, only when the member opts in to write-back; it covers the basic read, so a
 // connection that holds it also carries MICROSOFT_CALENDAR_READ_SCOPE in its scopes.
 export const MICROSOFT_CALENDAR_WRITE_SCOPE = 'Calendars.ReadWrite';
+// CalDAV (C6d, #2126): the label a connection carries when its account may write to the calendar (the server's privilege list allows it, or the server sends none). Not a grant a provider
+// issued (CalDAV has none): the same value as the channel package's CALDAV_WRITE_SCOPE, pinned by a test.
+export const CALDAV_WRITE_SCOPE = 'caldav.write';
 // The grant a provider's connection must carry for bookings to be written through it, or null for a provider that has none.
 export function calendarWriteScope(provider: string): string | null {
-  return provider === 'google' ? GOOGLE_CALENDAR_EVENTS_SCOPE : provider === 'microsoft' ? MICROSOFT_CALENDAR_WRITE_SCOPE : null;
+  return provider === 'google' ? GOOGLE_CALENDAR_EVENTS_SCOPE : provider === 'microsoft' ? MICROSOFT_CALENDAR_WRITE_SCOPE : provider === 'caldav' ? CALDAV_WRITE_SCOPE : null;
 }
+// What the member types to connect a CalDAV calendar (C6d): the address of the calendar or of the server, the account's user name and an app password. The password is sealed by the server
+// at once and never read back.
+export const zCalDavConnect = z.strictObject({
+  serverUrl: z.url({ protocol: /^https$/ }).max(500),
+  username: z.string().trim().min(1).max(200),
+  password: z.string().min(1).max(500),
+});
 // Whether a connection's grant carries the permission to write bookings.
 export function canWriteBackWith(provider: string, scopes: readonly string[]): boolean {
   const scope = calendarWriteScope(provider);

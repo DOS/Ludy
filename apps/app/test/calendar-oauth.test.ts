@@ -2,7 +2,7 @@
 // The small calendar-provider facts the screens use (Meetings B3, #3167): which connect dialog a stored connection belongs to, and when a refusal that came back through the address bar is a
 // Microsoft tenant asking for its administrator rather than the member's own "no".
 import { describe, expect, it } from 'vitest';
-import { adminConsentLink, needsAdminConsent, oauthProviderOf, rememberAdminLink, takeAdminLink } from '../src/lib/calendar-oauth.ts';
+import { adminConsentLink, needsAdminConsent, oauthProviderOf, offersWriteBack, rememberAdminLink, takeAdminLink } from '../src/lib/calendar-oauth.ts';
 
 const params = (query: string) => new URLSearchParams(query);
 
@@ -75,6 +75,29 @@ describe('adminConsentLink', () => {
       expect(takeAdminLink('none')).toBeNull();
     } finally {
       Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: original });
+    }
+  });
+});
+
+describe('offersWriteBack', () => {
+  const row = (provider: string, canWriteBack: boolean, status = 'active') => ({ provider, status, canWriteBack });
+
+  it('shows the switch of a Google or Microsoft connection that works, with or without the grant (the screen offers to connect again for it)', () => {
+    for (const provider of ['google', 'microsoft']) {
+      expect(offersWriteBack(row(provider, true), true)).toBe(true);
+      expect(offersWriteBack(row(provider, false), true)).toBe(true);
+    }
+  });
+
+  it('shows a CalDAV connection\'s switch only when it may write, and never an offer to connect again for a grant it does not have', () => {
+    expect(offersWriteBack(row('caldav', true), true)).toBe(true);
+    expect(offersWriteBack(row('caldav', false), true)).toBe(false);
+  });
+
+  it('shows nothing to a member who cannot edit, or for a connection that no longer works', () => {
+    for (const provider of ['google', 'microsoft', 'caldav']) {
+      expect(offersWriteBack(row(provider, true), false)).toBe(false);
+      expect(offersWriteBack(row(provider, true, 'expired'), true)).toBe(false);
     }
   });
 });

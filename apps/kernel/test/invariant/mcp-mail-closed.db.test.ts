@@ -5,7 +5,7 @@
 // - the one exception is the reply row of a conversation thread (`kernel.conversation.reply`), which #3941 lets a grant read exactly as far as it may read the thread (PO decision on #3956, option C): a company grant
 //   reads the reply rows of every thread, a member grant those of the threads its member may read, and no grant reads the reply row of a thread it may not;
 // - nothing moves for anyone else: a person reads the org's rows (their own on today_mail and notification_mail_off), an org-chart agent context with no sealed kind keeps its read on org mail tables and reads none of the per-user tables, and no context reads another org;
-// - the sealed kind `member_vy` (ADR-0049, not covered by the `mcp_` prefix): reads none of today_mail, crove_social.notification_mail_off (closed by their per-user restrictive policies requiring ctx_user_id() or system ctx_agent_id() IS NULL) or mail_message reply rows (conversation_access admits user/system only), and writes none of any mail table (refused with 42501 by agent_write_guard or 0 rows filtered by RLS); on origin/dev, non-reply mail_message, mail_event, mail_suppression and inbound_message remain readable to member_vy (pinned in rls-matrix.db.test.ts);
+// - the sealed kind `member_vy` (ADR-0049, not covered by the `mcp_` prefix): reads none of mail_message (reply or non-reply), mail_event, mail_suppression, inbound_message, today_mail, or crove_social.notification_mail_off (the four org mail tables are closed by member_vy_sealed_closed, the two per-user tables by their per-user restrictive policies), and writes none of any mail table (refused with 42501 by agent_write_guard or 0 rows filtered by RLS);
 // - the real entries (enter_mcp_company_context, enter_mcp_member_context, enter_member_vy_context) match the sealed expectations above;
 // - the closure is a ratchet across all non-system schemas (`crove_*` / `ludy_*`) for mail-like tables (`mail`, `inbound`, `digest`): every tenant-readable table must appear with an explicit MCP + member_vy closure decision (`mcp_sealed_closed`, `own_user_policy`, or `open_non_pii`), and every internal table must remain inaccessible to crove_tenant and PUBLIC with RLS enabled.
 // The sealed contexts are written by the superuser (ctx_write) in the exact shape the entries write, then read as crove_tenant.
@@ -34,10 +34,16 @@ const KERNEL_MAIL_TABLES = [
   'crove_kernel.today_mail',
 ] as const;
 const MAIL_TABLES = [...KERNEL_MAIL_TABLES, 'crove_social.notification_mail_off'] as const;
+const MEMBER_VY_CLOSED_MAIL_TABLES = [
+  'crove_kernel.inbound_message',
+  'crove_kernel.mail_event',
+  'crove_kernel.mail_message',
+  'crove_kernel.mail_suppression',
+] as const;
 
 type TenantMailRatchetEntry = {
   readonly mcp: 'mcp_sealed_closed' | 'mcp_sealed_closed_split' | 'own_user_policy' | 'open_non_pii';
-  readonly memberVy: 'own_user_policy' | 'org_read_writes_blocked' | 'open_non_pii';
+  readonly memberVy: 'own_user_policy' | 'member_vy_sealed_closed' | 'open_non_pii';
   readonly ownPolicyName?: string;
   readonly allowedColumns?: readonly string[];
   readonly reason: string;
@@ -47,23 +53,23 @@ type TenantMailRatchetEntry = {
 const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
   'crove_kernel.inbound_message': {
     mcp: 'mcp_sealed_closed',
-    memberVy: 'org_read_writes_blocked',
-    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; member_vy reads org rows (pinned in rls-matrix) with all writes blocked by agent_write_guard.',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; closed to member_vy by member_vy_sealed_closed (#5540) with all writes blocked by agent_write_guard.',
   },
   'crove_kernel.mail_event': {
     mcp: 'mcp_sealed_closed',
-    memberVy: 'org_read_writes_blocked',
-    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; member_vy reads org rows (pinned in rls-matrix) with writes blocked by agent_write_guard and revoked UPDATE/DELETE.',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; closed to member_vy by member_vy_sealed_closed (#5540) with writes blocked by agent_write_guard and revoked UPDATE/DELETE.',
   },
   'crove_kernel.mail_message': {
     mcp: 'mcp_sealed_closed_split',
-    memberVy: 'org_read_writes_blocked',
-    reason: 'Closed to all mcp_* kinds except SELECT on kernel.conversation.reply (delegated to mail_message_conversation_reply); closed to member_briefing by briefing_sealed_closed; member_vy reads 0 reply rows and org non-reply rows (pinned in rls-matrix) with writes blocked by agent_write_guard and revoked DELETE.',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Closed to all mcp_* kinds except SELECT on kernel.conversation.reply (delegated to mail_message_conversation_reply); closed to member_briefing by briefing_sealed_closed; closed to member_vy by member_vy_sealed_closed (#5540) with writes blocked by agent_write_guard and revoked DELETE.',
   },
   'crove_kernel.mail_suppression': {
     mcp: 'mcp_sealed_closed',
-    memberVy: 'org_read_writes_blocked',
-    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; member_vy reads org rows (pinned in rls-matrix) with writes blocked by agent_write_guard and revoked DELETE.',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; closed to member_vy by member_vy_sealed_closed (#5540) with writes blocked by agent_write_guard and revoked DELETE.',
   },
   'crove_kernel.today_mail': {
     mcp: 'mcp_sealed_closed',
@@ -309,17 +315,16 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     }
   });
 
-  it('applies the exact member_vy read closure rules (not covered by the mcp_ prefix): per-user tables and reply rows are closed, while non-reply org mail rows match rls-matrix', async () => {
-    const nonReplyMail = want('crove_kernel.mail_message', 'a').filter((id) => !replyOf('a:email', 'a:comment').includes(id));
+  it('applies the exact member_vy read closure rules (not covered by the mcp_ prefix): all mail tables and reply rows are closed', async () => {
     for (const who of ['owner', 'admin', 'plain', 'viewer']) {
       const ctx = memberVy(orgA, who);
       expect(await idsOf(ctx, 'crove_kernel.today_mail'), `today_mail (member_vy ${who})`).toEqual([]);
       expect(await idsOf(ctx, 'crove_social.notification_mail_off'), `notification_mail_off (member_vy ${who})`).toEqual([]);
-      expect(await idsOf(ctx, 'crove_kernel.mail_message'), `mail_message (member_vy ${who})`).toEqual(nonReplyMail);
+      expect(await idsOf(ctx, 'crove_kernel.mail_message'), `mail_message (member_vy ${who})`).toEqual([]);
       expect(await asSealed(ctx, async (c) => (await c.query(`SELECT 1 FROM crove_kernel.mail_message WHERE source = 'kernel.conversation.reply'`)).rowCount), `mail_message reply (member_vy ${who})`).toBe(0);
-      expect(await idsOf(ctx, 'crove_kernel.mail_event'), `mail_event (member_vy ${who})`).toEqual(want('crove_kernel.mail_event', 'a'));
-      expect(await idsOf(ctx, 'crove_kernel.mail_suppression'), `mail_suppression (member_vy ${who})`).toEqual(want('crove_kernel.mail_suppression', 'a'));
-      expect(await idsOf(ctx, 'crove_kernel.inbound_message'), `inbound_message (member_vy ${who})`).toEqual(want('crove_kernel.inbound_message', 'a'));
+      expect(await idsOf(ctx, 'crove_kernel.mail_event'), `mail_event (member_vy ${who})`).toEqual([]);
+      expect(await idsOf(ctx, 'crove_kernel.mail_suppression'), `mail_suppression (member_vy ${who})`).toEqual([]);
+      expect(await idsOf(ctx, 'crove_kernel.inbound_message'), `inbound_message (member_vy ${who})`).toEqual([]);
     }
   });
 
@@ -364,7 +369,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
         personWho: 'owner',
         personMinRows: 1,
         mcpOutcome: 'zero',
-        memberVyOutcome: '42501',
+        memberVyOutcome: 'zero',
       },
       {
         label: 'delete today_mail (own row)',
@@ -410,7 +415,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
         personWho: 'owner',
         personMinRows: 1,
         mcpOutcome: 'zero',
-        memberVyOutcome: '42501',
+        memberVyOutcome: 'zero',
       },
       {
         label: 'insert inbound_message',
@@ -428,7 +433,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
         personWho: 'owner',
         personMinRows: 1,
         mcpOutcome: 'zero',
-        memberVyOutcome: '42501',
+        memberVyOutcome: 'zero',
       },
       {
         label: 'insert today_mail',
@@ -553,7 +558,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     expect(memberRun.counts).toEqual(none);
     expect(memberRun.conversations, 'the conversation read of #3941 is untouched').toBeGreaterThan(0);
 
-    // Real member_vy entry as crove_worker: closed on today_mail, notification_mail_off and mail_message reply rows; non-reply org mail rows match rls-matrix.
+    // Real member_vy entry as crove_worker: closed on all six mail tables (four org mail tables by member_vy_sealed_closed, two per-user tables by own_user_policy).
     const vyAgent = randomUUID();
     const vyRun = randomUUID();
     await admin(async (c) => {
@@ -574,10 +579,10 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     });
     const memberVyRun = await through(worker, `SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)`, [orgA, vyAgent, vyRun]);
     expect(memberVyRun.counts).toEqual({
-      'crove_kernel.mail_message': 1,
-      'crove_kernel.mail_event': 1,
-      'crove_kernel.mail_suppression': 1,
-      'crove_kernel.inbound_message': 1,
+      'crove_kernel.mail_message': 0,
+      'crove_kernel.mail_event': 0,
+      'crove_kernel.mail_suppression': 0,
+      'crove_kernel.inbound_message': 0,
       'crove_kernel.today_mail': 0,
       'crove_social.notification_mail_off': 0,
     });
@@ -618,6 +623,23 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     for (const table of [...tenantReadable, ...internalOnly]) {
       expect(vyCatalog, `${table} must not opt into member_vy_table`).not.toContain(table);
     }
+    const vyClosedInRatchet = (
+      await sqlAdmin<{ t: string }>(
+        `SELECT format('%I.%I', n.nspname, c.relname)::text AS t
+         FROM pg_policy p
+         JOIN pg_class c ON c.oid = p.polrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE p.polname = 'member_vy_sealed_closed'
+           AND n.nspname = 'crove_kernel'
+           AND c.relname = ANY($1::text[])
+         ORDER BY 1`,
+        [['inbound_message', 'mail_event', 'mail_message', 'mail_suppression']],
+      )
+    ).rows.map((r) => (dbIds ? dbIds.toCanonicalTable(r.t) : r.t));
+    expect(
+      vyClosedInRatchet,
+      'every org mail table must enforce member_vy_sealed_closed',
+    ).toEqual([...MEMBER_VY_CLOSED_MAIL_TABLES].sort());
 
     for (const [table, decision] of Object.entries(TENANT_READABLE_MAIL_RATCHET)) {
       const guardCount = await sqlAdmin<{ n: number }>(
@@ -656,6 +678,25 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
             expect(`${w.qual} ${w.check}`, w.n).toMatch(/'mcp_'/);
             expect(`${w.qual} ${w.check}`, `${w.n}: no exception`).not.toMatch(/conversation\.reply/);
           }
+        }
+      }
+
+      if (decision.memberVy === 'member_vy_sealed_closed') {
+        const { rows } = await sqlAdmin<{ permissive: boolean; cmd: string; roles: string[]; qual: string; check: string }>(
+          `SELECT p.polpermissive AS permissive, p.polcmd::text AS cmd,
+                  ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_get_userbyid(o) END FROM unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
+                  coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS qual, coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check
+           FROM pg_policy p WHERE p.polrelid = $1::regclass AND p.polname = 'member_vy_sealed_closed'`,
+          [table],
+        );
+        expect(rows.length, `${table}: one member_vy_sealed_closed policy`).toBe(1);
+        const p = rows[0];
+        expect([p?.permissive, p?.cmd, p?.roles], `${table}: restrictive FOR ALL TO crove_tenant`).toEqual([false, '*', ['crove_tenant']]);
+        for (const text of [p?.qual ?? '', p?.check ?? '']) {
+          expect(text, `${table}: must read ctx_verified() kind`).toMatch(/ctx_verified/);
+          expect(text, `${table}: must reject 'member_vy'`).toMatch(/'member_vy'/);
+          expect(text, `${table}: must use IS DISTINCT FROM`).toMatch(/IS DISTINCT FROM/);
+          expect(text, `${table}: must not include OR bypass`).not.toMatch(/\bOR\b/i);
         }
       }
 

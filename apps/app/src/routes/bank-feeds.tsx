@@ -19,7 +19,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
-import { bankAccountChoices, feedAccountRows, feedFromMin, hookAddress, hookReduce, hookViewStart, latestSync, mappedOf, type FeedAccountRow } from '../lib/bank-feeds.ts';
+import { bankAccountChoices, feedAccountRows, feedFromMin, feedProviderName, hasFeedHook, hookAddress, hookReduce, hookViewStart, latestSync, mappedOf, type FeedAccountRow } from '../lib/bank-feeds.ts';
 import type { Role } from '../lib/members.ts';
 
 const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.accounts.key() });
@@ -36,10 +36,11 @@ interface Connection {
 }
 
 // What this deployment offers to connect (`/api/config` bankFeeds): the test feed, Tingee (each business registers its own
-// Tingee account, #2045), or both.
+// Tingee account, #2045), SePay (its own token, #5492), or any of them.
 export interface FeedOffers {
   sandbox: boolean;
   tingee: boolean;
+  sepay?: boolean;
 }
 
 // Tingee: the business's own read credential. The guidance comes first because the permission groups are chosen in
@@ -141,6 +142,99 @@ function ConnectTingeeForm() {
       </div>
       <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
         {t('tingee.connect')}
+      </Button>
+      {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
+    </form>
+  );
+}
+
+// SePay (#5492): the business's own API token, and optionally the Secret Key of its webhook. The guidance says what SePay's portal cannot
+// do for us: a token has no permission levels, so the form says so and asks for a token made for Ludy alone. Both secrets are sent once, sealed
+// by the server and never shown again; the fields are cleared as soon as the call is settled.
+function ConnectSepayForm() {
+  const t = useTranslations('bankFeeds');
+  const [apiToken, setApiToken] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [name, setName] = useState('');
+  const tokenId = useId();
+  const keyId = useId();
+  const nameId = useId();
+  const fields = useFieldErrors<'apiToken'>(() => (apiToken.trim() ? null : t('sepay.tokenNeeded')));
+  const connect = useMutation({
+    ...orpc.bankFeeds.connectSepay.mutationOptions({
+      onSuccess: async () => {
+        setName('');
+        fields.reset();
+        await refreshConnections();
+      },
+      // Whatever the answer, both secrets leave their fields: a refused one is typed again, never kept on screen.
+      onSettled: () => {
+        setApiToken('');
+        setWebhookSecret('');
+      },
+    }),
+    // The mutation holds the variables it was given: with no cache time it is dropped as soon as nothing watches it, so the secrets do not linger in the client's memory.
+    gcTime: 0,
+  });
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!fields.checkAll(['apiToken'])) {
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
+    connect.mutate({ apiToken: apiToken.trim(), ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}), ...(name.trim() ? { displayName: name.trim() } : {}) });
+  };
+  return (
+    <form className="mt-4 space-y-3" onSubmit={submit} aria-label={t('sepay.title')} noValidate>
+      <p className="text-xs font-medium text-muted-foreground">{t('sepay.title')}</p>
+      <p className="text-xs text-subtle-foreground">{t('sepay.intro')}</p>
+      <div className="rounded-md border p-3 text-xs text-muted-foreground">
+        <p className="font-medium text-foreground">{t('sepay.guideTitle')}</p>
+        <ol className="mt-1 list-decimal space-y-1 pl-4">
+          <li>{t('sepay.guideCreate')}</li>
+          <li>{t('sepay.guideFull')}</li>
+          <li>{t('sepay.guideSecret')}</li>
+          <li>{t('sepay.guideKey')}</li>
+        </ol>
+        <p className="mt-2">{t('sepay.guidePlan')}</p>
+        <p className="mt-1">{t('sepay.guideRotate')}</p>
+      </div>
+      <div className="space-y-2">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={tokenId} className="text-xs font-normal text-muted-foreground">
+            {t('sepay.tokenLabel')}
+          </Label>
+          <Input
+            {...fieldControl(tokenId, { error: Boolean(fields.of('apiToken')) })}
+            className="min-h-11"
+            type="password"
+            maxLength={200}
+            autoComplete="new-password"
+            spellCheck={false}
+            value={apiToken}
+            onChange={(e) => {
+              setApiToken(e.target.value);
+              fields.edit('apiToken');
+            }}
+            onBlur={(e) => fields.blur('apiToken', e.target.value)}
+          />
+          <FieldError id={tokenId}>{fields.of('apiToken')}</FieldError>
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={keyId} className="text-xs font-normal text-muted-foreground">
+            {t('sepay.keyLabel')}
+          </Label>
+          <Input id={keyId} className="min-h-11" type="password" maxLength={200} autoComplete="new-password" spellCheck={false} value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={nameId} className="text-xs font-normal text-muted-foreground">
+            {t('sepay.nameLabel')}
+          </Label>
+          <Input id={nameId} className="min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+      </div>
+      <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
+        {t('sepay.connect')}
       </Button>
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
@@ -355,7 +449,7 @@ function AccountRow({
   );
 }
 
-// The Tingee webhook (#4204): the address to paste in the business's Tingee portal, made by the server and shown once. The key
+// The webhook of a hosted feed (Tingee #4204, SePay #5492): the address to paste in the business's provider portal, made by the server and shown once. The key
 // lives only in this component's state: it is not in a query key, a URL or storage. It is read in the call's own onSuccess and the
 // mutation is reset at once, so the answer (key included) is not kept in the mutation cache or the observer; hiding the address,
 // starting another rotation or leaving the card discards what is left. Replacing the address stops the old one at once, so it
@@ -427,11 +521,13 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
     dispatch({ type: 'cancel' });
   };
   const hook = status.data;
+  const provider = feedProviderName(connection.provider);
   const lastPull = latestSync(mapped);
   return (
     <section className="mt-3 space-y-2 rounded-md border p-3" aria-label={t('title')}>
       <p className="text-xs font-medium text-muted-foreground">{t('title')}</p>
-      <p className="text-xs text-subtle-foreground">{t('intro')}</p>
+      <p className="text-xs text-subtle-foreground">{t('intro', { provider })}</p>
+      {connection.provider === 'bank_sepay' && <p className="text-xs text-subtle-foreground">{t('sepayKey')}</p>}
       {status.error && <ErrorText>{errorMessage(status.error)}</ErrorText>}
       {hook && (
         <ul className="space-y-1 text-xs text-muted-foreground">
@@ -439,7 +535,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
             <>
               {hook.createdAt && <li>{t('createdAt', { when: f.dateTime(hook.createdAt) })}</li>}
               {hook.rotatedAt && <li>{t('rotatedAt', { when: f.dateTime(hook.rotatedAt) })}</li>}
-              <li>{hook.lastSeenAt ? t('lastSeen', { when: f.dateTime(hook.lastSeenAt) }) : t('noNotice')}</li>
+              <li>{hook.lastSeenAt ? t('lastSeen', { provider, when: f.dateTime(hook.lastSeenAt) }) : t('noNotice', { provider })}</li>
               <li>{t('rejected', { count: String(hook.rejectedCount) })}</li>
             </>
           ) : (
@@ -450,7 +546,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       )}
       {hook?.stopped && (
         <p className="text-xs text-warning" role="alert">
-          {t('stopped')}
+          {t('stopped', { provider })}
         </p>
       )}
       {/* Always drawn, empty until the address appears, so a screen reader announces its arrival. */}
@@ -459,7 +555,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       </p>
       {view.address !== null && (
         <div className="space-y-2 rounded-md bg-muted p-2">
-          {view.replaced && <p className="text-xs text-warning">{t('replacedExisting')}</p>}
+          {view.replaced && <p className="text-xs text-warning">{t('replacedExisting', { provider })}</p>}
           <Input ref={inputRef} className="min-h-11 font-mono text-xs" readOnly aria-label={t('addressLabel')} value={view.address} onFocus={(e) => e.currentTarget.select()} />
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" className="min-h-11" onClick={() => void copy()}>
@@ -477,7 +573,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       {view.confirming ? (
         <div className="space-y-2">
           <p className="text-xs text-warning" role="alert">
-            {t('warnRotate')}
+            {t('warnRotate', { provider })}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button ref={confirmRef} loading={make.isPending} type="button" variant="outline" className="min-h-11" onClick={run}>
@@ -593,7 +689,7 @@ function ConnectionItem({
         >
           <div id={disconnectConfirmId} className="space-y-1 text-xs text-muted-foreground">
             <p>{t('disconnectConfirm', { name: connection.displayName })}</p>
-            {connection.provider === 'bank_tingee' && <p>{t('disconnectConfirmHook')}</p>}
+            {hasFeedHook(connection.provider) && <p>{t('disconnectConfirmHook', { provider: feedProviderName(connection.provider) })}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -630,7 +726,7 @@ function ConnectionItem({
           {t('errorHint')}
         </p>
       )}
-      {connection.provider === 'bank_tingee' && connection.status === 'active' && <HookBlock connection={connection} mapped={mapped} />}
+      {hasFeedHook(connection.provider) && connection.status === 'active' && <HookBlock connection={connection} mapped={mapped} />}
       {listed.error && <ErrorText>{errorMessage(listed.error)}</ErrorText>}
       {listed.isLoading ? (
         <RowsSkeleton />
@@ -733,6 +829,7 @@ export function BankFeedsCard({ role, offers = { sandbox: true, tingee: false } 
       )}
       {/* It needs only the connect call, so it stays when a read above failed. */}
       {!loading && offers.tingee && <ConnectTingeeForm />}
+      {!loading && offers.sepay && <ConnectSepayForm />}
       {!loading && offers.sandbox && <ConnectForm />}
     </Card>
   );
