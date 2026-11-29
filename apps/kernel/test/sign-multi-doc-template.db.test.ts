@@ -310,7 +310,7 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     workerPool = createPool({ connectionString: workerConn.toString(), max: 3 });
     workerDb = createDb(workerPool);
     const registry = {
-      commands: [...kernelCommands, ...signCommands, orgPurgeCommand],
+      commands: [...kernelCommands, ...signCommands, orgPurgeCommand({ store })],
       queries: [...kernelQueries({ inboundDomain: null }), ...signQueries],
     };
     rt = new Runtime(createDb(pool), {
