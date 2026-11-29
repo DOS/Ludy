@@ -91,6 +91,8 @@ export const QUEUES = {
   meetingsWeekly: 'meetings-weekly',
   // Created by the daily morning brief migration (20270331050000): the sweep, every 5 minutes, of member-Vy daily prep lines for members opted into morning brief lines (#5073).
   meetingsBriefDaily: 'meetings-brief-daily',
+  // Created by the meetings summary sweep migration (20270404130000): the sweep, every 5 minutes, that closes expired meetings.summary runs (#2906).
+  meetingsSummarySweep: 'meetings-summary-sweep',
   // Meeting platform recordings (meetings integrations C1, #3173): one download of a recording the member chose to import, and the sweep that hands them over, lists suggestions and expires.
   meetingsImport: 'kernel-meeting-import',
   meetingsImportSweep: 'kernel-meeting-import-sweep',
@@ -238,6 +240,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsWeekly]: 'none',
   // The sweep prepares checked member-Vy prep lines over calendar events and past meeting facts via the AI brief writer (#5073).
   [QUEUES.meetingsBriefDaily]: ['provider:ai'],
+  // The sweep reads expired meetings.summary run ids through a worker-only definer and closes them via kernel.member_vy.run.finish (#2906); it reaches nothing.
+  [QUEUES.meetingsSummarySweep]: 'none',
   [QUEUES.memberVySweep]: 'none',
   // The one request to the receiver URL an org set, through the egress guard (egressFetch, https only): the delivery's only reach. The sweep reads and writes the database and hands jobs over, nothing else.
   [QUEUES.mcpWake]: ['tenant_url'],

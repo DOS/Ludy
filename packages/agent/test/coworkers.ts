@@ -44,6 +44,7 @@ import {
   type MarketplaceFeeNoteFacts,
   type MarketplaceLineFacts,
   type MarketplaceProposalNoteFacts,
+  type OriginalDifferenceNoteFacts,
   type MeetingBriefFacts,
   type MeetingResearchFacts,
   type MisaAmisBlockerNotesFacts,
@@ -865,6 +866,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   const misaBlockersFacts: MisaAmisBlockerNotesFacts = { language: 'vi', kinds: ['party_code_unknown'] };
   const mktFeeFacts: MarketplaceFeeNoteFacts = { language: 'vi', cycleDays: 14, rows: [{ fees: '300000', ageDays: 20, overdue: true }] };
   const mktPropFacts: MarketplaceProposalNoteFacts = { language: 'vi', kind: 'settlement', figures: { sales: '5000000' }, lineKinds: ['incentive'] };
+  const origDiffFacts: OriginalDifferenceNoteFacts = { language: 'vi', originals: 'one', currencyDiffers: false, fields: [{ field: 'total', direction: 'higher' }], lines: 'some_differ', signatures: ['unverified'] };
   const colFacts: MarketplaceColumnFacts = {
     language: 'vi',
     columns: [
@@ -897,6 +899,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('finance.marketplace_proposal_note.clean', 'finance.marketplace_proposal_note', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceProposalNote(mktPropFacts)), isKindNotNone, 'marketplace_proposal_note'),
+    ),
+    cleanCase('finance.original_difference_note.clean', 'finance.original_difference_note', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.originalDifferenceNote(origDiffFacts)), isKindNotNone, 'original_difference_note'),
     ),
     cleanCase('finance.stock_columns.clean', 'finance.stock_columns', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceColumns(colFacts)), isKindNotNone, 'stock_columns'),

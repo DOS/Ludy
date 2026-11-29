@@ -258,7 +258,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.bank_feed_listed_account.display_name': {
     kind: 'name',
     handling: 'erase',
-    reason: "The name of a bank account a bank feed reaches, which may be its holder's; the next listing replaces it and disconnecting removes it",
+    reason: "A bank's account label for an account a bank feed reaches, which may hold the holder's name and embed the account number; the next listing replaces it and disconnecting removes it",
   },
   'ludy_finance.bank_feed_listed_account.external_account_id': {
     kind: 'other',

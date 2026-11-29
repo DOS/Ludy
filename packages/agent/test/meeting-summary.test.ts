@@ -724,4 +724,31 @@ describe('a template an organization wrote (#3578)', () => {
     expect(out.parsed.templateHash).toBe('a'.repeat(32));
     expect(out.parsed.template).toBe('custom');
   });
+
+  it('forwards the caller abort signal through BoundPorts to ModelPort.generate (#2907)', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const model: ModelPort = {
+      generate: async (_who, _prompt, options) => {
+        signals.push(options?.signal);
+        return {
+          text: JSON.stringify({ summary: 'Chốt giữ giá cũ.', decisions: [], items: [] }),
+          usage: { inputTokens: 10, outputTokens: 10 },
+        };
+      },
+    };
+    const enhanceModel: ModelPort = {
+      generate: async (_who, _prompt, options) => {
+        signals.push(options?.signal);
+        return {
+          text: JSON.stringify({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Chốt giữ giá cũ.', seconds: 55 }] }] }),
+          usage: { inputTokens: 10, outputTokens: 10 },
+        };
+      },
+    };
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    await summarizeMeeting({ segments: SEGMENTS, language: 'vi' }, bindPorts(A, { model, memory: { read: async () => [], write: async () => ({ id: 'x' }), forget: async () => undefined }, knowledge: noKnowledge }), { signal: c1.signal });
+    await enhanceNotes({ segments: SEGMENTS, language: 'vi', notes: 'Báo giá khách A' }, bindPorts(A, { model: enhanceModel, memory: { read: async () => [], write: async () => ({ id: 'x' }), forget: async () => undefined }, knowledge: noKnowledge }), { signal: c2.signal });
+    expect(signals).toEqual([c1.signal, c2.signal]);
+  });
 });

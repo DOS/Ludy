@@ -19,6 +19,7 @@ import { PersonalDataConversations } from '../components/personal-data-conversat
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, PageSkeleton, TableSkeleton } from '../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 const HANDLING_BADGE = { erase: 'warning', keep_legal: 'secondary', keep_org: 'secondary', keep_record: 'secondary' } as const;
@@ -98,6 +99,14 @@ function download(value: string, result: PersonalDataResult) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+function meetingsModuleDeployed(): boolean {
+  try {
+    return getConfig().modules.includes('meetings');
+  } catch {
+    return installedModules().includes('meetings');
+  }
+}
+
 export function PersonalDataPage() {
   useModulesVersion(); // the apps of the org can change while this screen is open
   const t = useTranslations('personalData');
@@ -127,6 +136,18 @@ export function PersonalDataPage() {
     refetchOnWindowFocus: false,
   });
   const isOwner = org.data?.role === 'owner';
+  const meetingsDeployed = meetingsModuleDeployed();
+  const orgApps = useQuery({
+    ...orpc.org.apps.queryOptions(),
+    enabled: isOwner && meetingsDeployed,
+    retry: false,
+  });
+  const meetingsApp = orgApps.data?.apps.find((app) => app.id === 'meetings');
+  // The owner's compliance deletion stays available while Meetings is switched off in apps_off (#3507), as long as the deployment runs it and the org holds it.
+  const meetingsDeletionAvailable =
+    isOwner &&
+    meetingsDeployed &&
+    (meetingsApp ? meetingsApp.deployment && meetingsApp.entitled : installedModules().includes('meetings'));
   const [confirming, setConfirming] = useState(false);
   // One key per confirmed erasure: a retry after the second factor returns the same result.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
@@ -347,7 +368,7 @@ export function PersonalDataPage() {
         <PersonalDataConversations key={searchRun} data={conversations.data} isFetching={conversations.isFetching} error={convError} />
       )}
       {/* A separate section: the owner's compliance deletion of meetings, which never shows a meeting's title or text. */}
-      {isOwner && installedModules().includes('meetings') && <MeetingOwnerDeletion nameOf={nameOf} />}
+      {meetingsDeletionAvailable && <MeetingOwnerDeletion nameOf={nameOf} />}
     </>
   );
 }
