@@ -211,6 +211,12 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    vatWorking: async () => ({
+      output: {
+        note: 'Các chỉ tiêu [23] và [24] lấy từ hóa đơn mua vào của kỳ này, còn [27] và [28] lấy từ hóa đơn bán ra theo từng mức thuế suất. Chỉ tiêu [22] lấy từ [43] của tờ khai kỳ trước đã được đánh dấu. Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng và nằm ngoài tổng. Một số hóa đơn mua vào chưa có chứng từ thanh toán không dùng tiền mặt, nên được hiện cảnh báo.',
+      },
+      usage: zeroUsage,
+    }),
     cashForecast: async () => ({
       output: {
         sentence:

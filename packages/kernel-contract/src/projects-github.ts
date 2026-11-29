@@ -506,5 +506,6 @@ export const zGithubIssueMatchRpcResult = z.object({
   ai: zGithubAiState,
   candidates: z.array(zGithubIssueMatchCandidate),
   inspectedCount: z.number().int().nonnegative(),
+  cachedOnly: z.boolean(),
 });
 export type GithubIssueMatchRpcResult = z.infer<typeof zGithubIssueMatchRpcResult>;

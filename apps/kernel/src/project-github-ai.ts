@@ -108,8 +108,14 @@ export async function prepareProjectGithubIssueMatch(
   orgId: string,
   userId: string,
   facts: ProjectGithubIssueMatchFacts,
-  gates: { readonly githubEnabled: boolean; readonly aiStopped: boolean; readonly aiBudgetSpent: boolean },
+  gates: {
+    readonly githubEnabled: boolean;
+    readonly aiStopped: boolean;
+    readonly aiBudgetSpent: boolean;
+    readonly cachedOnly?: boolean | undefined;
+  },
 ): Promise<GithubIssueMatchRpcResult> {
+  const cachedOnly = gates.cachedOnly ?? false;
   const inspectedCount = facts.candidates.length;
   const candidateById = new Map(facts.candidates.map((c) => [c.candidateId, c]));
   const hydrateCandidates = (
@@ -141,6 +147,7 @@ export async function prepareProjectGithubIssueMatch(
       ai: aiState,
       candidates: hydrateCandidates(ranked, true),
       inspectedCount,
+      cachedOnly,
     };
   };
 
@@ -164,6 +171,7 @@ export async function prepareProjectGithubIssueMatch(
       ai: 'used',
       candidates: hydrateCandidates(out.matches, false),
       inspectedCount,
+      cachedOnly,
     };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) {

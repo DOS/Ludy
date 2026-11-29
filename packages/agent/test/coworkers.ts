@@ -52,6 +52,7 @@ import {
   type MonthCloseFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
+  type VatWorkingFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -593,6 +594,29 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.household_qtt_explain.clean', 'finance.household_qtt_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.householdQttNote(householdQttFacts)), isKindNotNone, 'household_qtt_explain'),
+    ),
+  );
+
+  const vatWorkingFacts: VatWorkingFacts = {
+    language: 'vi',
+    kind: 'quarter',
+    hasInput: true,
+    hasOutput: true,
+    outputAvailable: true,
+    rates: ['5', '10'],
+    warnings: ['check_payment'],
+    carry: 'entered',
+    carryEdited: false,
+    filed: 'none',
+    supplementary: true,
+    lateSalesHere: false,
+    unchecked: true,
+    setAside: false,
+    deduct: 'suggested',
+  };
+  cases.push(
+    cleanCase('finance.vat_working_explain.clean', 'finance.vat_working_explain', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.vatWorkingNote(vatWorkingFacts)), isKindNotNone, 'vat_working_explain'),
     ),
   );
 
