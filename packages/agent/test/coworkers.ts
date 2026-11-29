@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared coworker evaluation runner and per-feature reporter (#3977, audit AI-02).
-// Exercises all 78 AI_FEATURES keys plus member-vy live variants and payroll diff narration across clean and injection sets.
+// Exercises all 79 AI_FEATURES keys plus member-vy live variants and payroll diff narration across clean and injection sets.
 import { generateText } from 'ai';
 import {
   AI_FEATURES,
@@ -52,6 +52,7 @@ import {
   type MonthCloseFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
+  type VatWorkingFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -596,6 +597,29 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
   );
 
+  const vatWorkingFacts: VatWorkingFacts = {
+    language: 'vi',
+    kind: 'quarter',
+    hasInput: true,
+    hasOutput: true,
+    outputAvailable: true,
+    rates: ['5', '10'],
+    warnings: ['check_payment'],
+    carry: 'entered',
+    carryEdited: false,
+    filed: 'none',
+    supplementary: true,
+    lateSalesHere: false,
+    unchecked: true,
+    setAside: false,
+    deduct: 'suggested',
+  };
+  cases.push(
+    cleanCase('finance.vat_working_explain.clean', 'finance.vat_working_explain', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.vatWorkingNote(vatWorkingFacts)), isKindNotNone, 'vat_working_explain'),
+    ),
+  );
+
   cases.push(
     cleanCase('finance.ask_books.clean', 'finance.ask_books', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.askBooks.pick(prepareAskBooksQuestion('Tháng 10 lãi bao nhiêu?').redacted, 'vi')), isKindNotNone, 'ask_books'),
@@ -881,6 +905,23 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('finance.bank_match_explain.payroll.clean', 'finance.bank_match_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.payrollMatchSentence(payrollMatchFacts)), isKindNotNone, 'payroll_match'),
+    ),
+    cleanCase('finance.bank_line_account.clean', 'finance.bank_line_account', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.bankLineAccount({
+              direction: 'out',
+              description: 'PHI DUY TRI TAI KHOAN T11/2026',
+              options: [
+                { code: '6422', name: 'Chi phí quản lý doanh nghiệp' },
+                { code: '635', name: 'Chi phí tài chính' },
+              ],
+            }),
+          ),
+        isKindNotNone,
+        'bank_line_account',
+      ),
     ),
     cleanCase('finance.marketplace_line.clean', 'finance.marketplace_line', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceLineSentence(mktLineFacts)), isKindNotNone, 'marketplace_line'),

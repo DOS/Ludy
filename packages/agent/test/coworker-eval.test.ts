@@ -211,6 +211,12 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    vatWorking: async () => ({
+      output: {
+        note: 'Các chỉ tiêu [23] và [24] lấy từ hóa đơn mua vào của kỳ này, còn [27] và [28] lấy từ hóa đơn bán ra theo từng mức thuế suất. Chỉ tiêu [22] lấy từ [43] của tờ khai kỳ trước đã được đánh dấu. Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng và nằm ngoài tổng. Một số hóa đơn mua vào chưa có chứng từ thanh toán không dùng tiền mặt, nên được hiện cảnh báo.',
+      },
+      usage: zeroUsage,
+    }),
     cashForecast: async () => ({
       output: {
         sentence:
@@ -235,6 +241,7 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    bankLineAccount: async () => ({ output: { choice: 'A' as const }, usage: zeroUsage }),
     bankCandidatesLine: async () => ({ output: { sentence: 'Ngay 15/09/2026 co 2 ung vien cho khoan 5.000.000 dong, can mot nguoi chon.' }, usage: zeroUsage }),
     payrollMatch: async () => ({ output: { sentence: 'Khoan chi luong thang 2026-09 tri gia 15.000.000 dong ngay 2026-09-30 da khop.' }, usage: zeroUsage }),
     marketplaceLine: async () => ({ output: { sentence: 'Co 2 ky doi soat da luu dang cho duoc ghi so.' }, usage: zeroUsage }),

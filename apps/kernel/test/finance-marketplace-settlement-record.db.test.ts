@@ -61,7 +61,7 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
   const rows = <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => withAdmin(async (c) => (await c.query<T>(sql, params)).rows);
 
   // An org with an owner, an admin (who asks) and a member.
-  async function org(regime: 'tt133' | 'tt99' = 'tt133') {
+  async function org(regime: 'tt133' | 'tt99' = 'tt133', effectiveFrom = '2026-01-01') {
     const tag = randomUUID().slice(0, 8);
     const person = (name: string) => upsertIdentity(createDb(pool), { issuer: 'mktrecord', subject: `${name}-${tag}`, email: `${name}-${tag}@mkt.test`, name: null });
     const owner = await person('owner');
@@ -71,7 +71,7 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     await withAdmin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, admin, member]));
     if (regime === 'tt99') {
       await withAdmin((c) =>
-        c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) SELECT $1, id, 'tt99', '2026.1', '2026-01-01' FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId]),
+        c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) SELECT $1, id, 'tt99', '2026.1', $2::date FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId, effectiveFrom]),
       );
     }
     const entity = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
@@ -612,5 +612,88 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     expect(inbox.journalVoucher?.lines).toHaveLength(14 * 7);
     await approve(o, proposalId);
     expect(await vouchersOf(o, settlement)).toHaveLength(14);
+  });
+
+  it('refuses at prepare with MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH when a settlement spans the TT133 -> TT99 switch, naming the earlier months and creating no proposal (#5337)', async () => {
+    const o = await org('tt99', '2027-01-01');
+    const cross = await seed(o, 'shopee', '2026-12-20', '2027-01-10', [
+      { sales: '100000', delivered: '2026-11-28' },
+      { sales: '200000', delivered: '2026-12-28' },
+      { sales: '300000', delivered: '2027-01-05' },
+    ]);
+    let caught: unknown;
+    try {
+      await ask(o, cross, o.admin, rtShipped);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toMatchObject({
+      code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
+      status: 422,
+      details: { periodTo: '2027-01-10', periodRegime: 'tt99', periodChartVersion: '2026.1', months: ['2026-11', '2026-12'], otherRegimes: ['tt133'] },
+    });
+    expect((caught as Error).message).toContain('2026-11, 2026-12');
+    expect((caught as Error).message).toContain('Thông tư 133');
+
+    // A settlement whose period ends under TT99 while its only delivery month is under TT133 is refused at prepare too.
+    const decOnly = await seed(o, 'lazada', '2026-12-20', '2027-01-10', [{ sales: '150000', delivered: '2026-12-28' }]);
+    await expect(ask(o, decOnly, o.admin, rtShipped)).rejects.toMatchObject({
+      code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
+      status: 422,
+      details: { months: ['2026-12'] },
+    });
+
+    expect(await rows('SELECT 1 FROM ludy_kernel.proposal WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_finance.journal_voucher WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+  });
+
+  it('prepares and posts single-regime settlements on either side of the TT133 -> TT99 switch, including TT99 refunds on 521 (#5337)', async () => {
+    const o = await org('tt99', '2027-01-01');
+    // Before the switch: 2026-11 and 2026-12 both stay under TT133 (5111) even though TT99 is already scheduled for 2027-01-01.
+    const pre = await seed(o, 'shopee', '2026-12-01', '2026-12-31', [
+      { sales: '100000', delivered: '2026-11-28' },
+      { sales: '200000', refund: '20000', delivered: '2026-12-28' },
+    ]);
+    const preAsked = await ask(o, pre, o.admin, rtShipped);
+    expect((await payloadOf(o, preAsked.proposalId))?.regime).toBeUndefined();
+    await approve(o, preAsked.proposalId, o.owner, rtShipped);
+    expect(await vouchersOf(o, pre)).toHaveLength(2);
+
+    // After the switch: 2027-01 and 2027-02 share TT99, and a refund books to 521 (TT99 chart, not TT133).
+    const post = await seed(o, 'shopee', '2027-02-01', '2027-02-10', [
+      { sales: '100000', delivered: '2027-01-05' },
+      { sales: '200000', refund: '30000', delivered: '2027-02-05' },
+    ]);
+    const postAsked = await ask(o, post, o.admin, rtShipped);
+    const postPayload = await payloadOf(o, postAsked.proposalId);
+    expect(postPayload).toMatchObject({ regime: 'tt99', chartVersion: '2026.1' });
+    expect(postPayload?.lines.map((l) => [l.account, l.debit, l.credit])).toEqual([
+      ['131', '100000', '0'],
+      ['511', '0', '100000'],
+      ['131', '170000', '0'],
+      ['521', '30000', '0'],
+      ['511', '0', '200000'],
+    ]);
+    await approve(o, postAsked.proposalId, o.owner, rtShipped);
+    expect(await vouchersOf(o, post)).toHaveLength(2);
+
+    // A line delivered in 2026-12 and refunded at least as much as sold belongs solely to 2027-01 (TT99) and posts cleanly.
+    const fullRefund = await seed(o, 'tiktok_shop', '2026-12-20', '2027-01-10', [{ sales: '100000', refund: '120000', delivered: '2026-12-28' }]);
+    const fullAsked = await ask(o, fullRefund, o.admin, rtShipped);
+    await approve(o, fullAsked.proposalId, o.owner, rtShipped);
+    expect(await vouchersOf(o, fullRefund)).toHaveLength(1);
+  });
+
+  it('keeps refuseChangedBooksFirst at approval as defense-in-depth if a cross-switch proposal already exists (#5337)', async () => {
+    const o = await org('tt99', '2026-01-01');
+    const cross = await seed(o, 'shopee', '2026-12-20', '2027-01-10', [
+      { sales: '100000', delivered: '2026-12-28' },
+      { sales: '200000', delivered: '2027-01-05' },
+    ]);
+    // Prepared while both months were under TT99, then the effective switch date moves to 2027-01-01 before approval.
+    const { proposalId } = await ask(o, cross, o.admin, rtShipped);
+    await withAdmin((c) => c.query(`UPDATE ludy_finance.legal_entity_books SET effective_from = '2027-01-01' WHERE org_id = $1`, [o.orgId]));
+    await expect(approve(o, proposalId, o.owner, rtShipped)).rejects.toMatchObject({ code: 'BOOKS_REGIME_CHANGED', status: 409 });
+    expect(await vouchersOf(o, cross)).toHaveLength(0);
   });
 });

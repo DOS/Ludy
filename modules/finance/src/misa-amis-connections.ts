@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // An entity's connection to MISA AMIS Kế toán (#3875, S2 of #3854; plan accounting-software-sync.md step 4), modeled on the marketplace connection (#2519):
 // - finance.misa_amis_connection.target (owners and admins; query): the legal entity a connect is for, resolved before anything is sealed.
-// - finance.misa_amis_connection.connect (owners and admins; R2 external): runs kernel.channel.connect (provider `accounting_misa_amis`, the access code sealed in ludy_kernel.credential)
-//   and files the connection under the legal entity in ONE transaction. It sees no credential: the sealing is the API edge's, and only a worker opens it.
-// - finance.misa_amis_connection.unlink (same; R2): deletes the row. The API asks `can_disconnect` (no voucher awaiting MISA's answer), then revokes the channel connection, which drops the credential.
+// - finance.misa_amis_connection.connect (owners and admins; R2 external): runs kernel.channel.connect (provider `accounting_misa_amis` or `accounting_misa_asp`, the access code sealed in ludy_kernel.credential)
+//   and files the connection under the legal entity in ONE transaction. Connecting an already-connected entity under the same product replaces the access code on the same channel and connection row;
+//   connecting after a disconnect starts a new channel connection, row and company code (or cleans up a stale row left pointing at a revoked channel once no push awaits MISA's answer).
+//   It sees no credential: the sealing is the API edge's, and only a worker opens it.
+// - finance.misa_amis_connection.disconnect (owners and admins; R2 external): checks no voucher awaits MISA's answer, revokes the channel connection (dropping the credential), and deletes the row in ONE transaction.
+// - finance.misa_amis_connection.unlink (same; R2 internal): deletes an already-revoked row; kept for callers that revoke first and check `can_disconnect`.
 // - finance.misa_amis_connection.request_test (owners and admins; R2 external): queues the connection test (S2b, #3885). The worker's job opens the access code, asks AMIS for a token and the company's
 //   information, and records the state through finance.misa_amis_connection.record_test (system only: a state and a time, nothing else). The test_target query hands the worker what it needs.
 // - finance.misa_amis_connection.list: every member reads the connections ("connected since", the channel's status, the last test).
@@ -62,6 +65,24 @@ export const misaAmisConnectionConnect = defineCommand({
     });
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     try {
+      // If a generic channel disconnect (or legacy partial failure) left a row attached to a revoked channel, remove that stale row
+      // once no voucher awaits MISA's answer so reconnect never hits a permanent 409 on the entity unique index (#3910).
+      const stale = await ctx.trx
+        .selectFrom('ludy_finance.misa_amis_connection as c')
+        .innerJoin('ludy_kernel.channel_connection as ch', (join) => join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'))
+        .select(['c.id', 'c.channel_connection_id', 'ch.status'])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.legal_entity_id', '=', entityId)
+        .forUpdate('c')
+        .executeTakeFirst();
+      if (stale && stale.channel_connection_id !== channel.connectionId && stale.status === 'revoked') {
+        await refuseWhilePending(ctx, stale.id);
+        await ctx.trx
+          .deleteFrom('ludy_finance.misa_amis_connection')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', stale.id)
+          .execute();
+      }
       const row = await ctx.trx
         .insertInto('ludy_finance.misa_amis_connection')
         .values({ org_id: ctx.orgId, legal_entity_id: entityId, product: input.product, channel_connection_id: channel.connectionId, created_by: userId })
@@ -128,6 +149,53 @@ export const misaAmisConnectionUnlink = defineCommand({
     const gone = await ctx.trx.deleteFrom('ludy_finance.misa_amis_connection').where('org_id', '=', ctx.orgId).where('id', '=', input.id).executeTakeFirst();
     const removed = Number(gone.numDeletedRows) > 0;
     ctx.audit({ removed });
+    return { removed };
+  },
+});
+
+export const misaAmisConnectionDisconnect = defineCommand({
+  name: 'finance.misa_amis_connection.disconnect',
+  input: z.strictObject({ id: zId }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  target: (input) => ({ type: 'finance.misa_amis_connection', id: input.id }),
+  handler: async (ctx, input): Promise<{ removed: boolean }> => {
+    // Plain read first (no FOR UPDATE) so kernel.channel.disconnect acquires channel advisory locks before any row lock (#3152, #3910).
+    const target = await ctx.trx
+      .selectFrom('ludy_finance.misa_amis_connection')
+      .select(['id', 'channel_connection_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (!target) {
+      ctx.audit({ removed: false });
+      return { removed: false };
+    }
+    // Fast-fail before revoking the channel connection when vouchers already await MISA's answer.
+    await refuseWhilePending(ctx, target.id);
+    // Revoke the channel connection (dropping its sealed credential) and unlink the MISA row inside one transaction:
+    // if a concurrent push starts sending before FOR UPDATE is acquired, the entire transaction rolls back so the credential stays intact.
+    await ctx.run('kernel.channel.disconnect', { connectionId: target.channel_connection_id });
+    const locked = await ctx.trx
+      .selectFrom('ludy_finance.misa_amis_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', target.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked) {
+      ctx.audit({ removed: false });
+      return { removed: false };
+    }
+    await refuseWhilePending(ctx, locked.id);
+    const gone = await ctx.trx
+      .deleteFrom('ludy_finance.misa_amis_connection')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', locked.id)
+      .executeTakeFirst();
+    const removed = Number(gone.numDeletedRows) > 0;
+    ctx.audit({ removed, connectionId: target.channel_connection_id });
     return { removed };
   },
 });
@@ -311,5 +379,5 @@ export const misaAmisConnectionSetUnitAlias = defineCommand({
   },
 });
 
-export const misaAmisConnectionCommands = [misaAmisConnectionConnect, misaAmisConnectionUnlink, misaAmisConnectionRequestTest, misaAmisConnectionRecordTest, misaAmisConnectionSetDefaultItem, misaAmisConnectionSetUnitAlias];
+export const misaAmisConnectionCommands = [misaAmisConnectionConnect, misaAmisConnectionDisconnect, misaAmisConnectionUnlink, misaAmisConnectionRequestTest, misaAmisConnectionRecordTest, misaAmisConnectionSetDefaultItem, misaAmisConnectionSetUnitAlias];
 export const misaAmisConnectionQueries = [misaAmisConnectionList, misaAmisConnectionTarget, misaAmisConnectionTestTarget, misaAmisConnectionCanDisconnect];
