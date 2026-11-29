@@ -2,7 +2,7 @@
 // Marketplace order reports (#2515): the platform is told by its headers, the lines are read from an allow-list of columns, a status becomes a stage, and what cannot be read is named
 // by its row. The grids are made in code (no real seller's file exists yet, #2521), with made-up buyers whose values must never come out.
 import { describe, expect, it } from 'vitest';
-import { findOrderColumns, orderLines, readDay, readDecimal, stageOf, MARKETPLACE_PROFILES, type StatementGrid } from '../src/index.ts';
+import { findOrderColumns, isBuyerHeader, orderLines, readDay, readDecimal, stageOf, MARKETPLACE_PROFILES, type StatementGrid } from '../src/index.ts';
 
 type Cell = string | { number: string };
 function grid(rows: Cell[][], firstRow = 1): StatementGrid {
@@ -107,6 +107,25 @@ describe('telling a platform by its headers', () => {
     expect(tiktokMap?.columns.sku).toBe(4);
     expect(tiktokMap?.columns.variation).toBeNull();
     expect(tiktokMap?.columns.shippedAt).toBe(8);
+  });
+
+  it('handles long uppercase headers in linear time without ReDoS', () => {
+    expect(isBuyerHeader('HTMLParser')).toBe(false);
+    expect(isBuyerHeader('SDTNhanHang')).toBe(true);
+    expect(isBuyerHeader('SĐTNhanHang')).toBe(true);
+    const longUpper = 'A'.repeat(250_000);
+    const startHeader = performance.now();
+    expect(isBuyerHeader(longUpper)).toBe(false);
+    expect(performance.now() - startHeader).toBeLessThan(50);
+
+    const rows = grid([['Mã đơn hàng', 'Số lượng', longUpper]]);
+    const startFind = performance.now();
+    const mapping = findOrderColumns(rows);
+    expect(performance.now() - startFind).toBeLessThan(50);
+    expect(mapping?.profile.platform).toBe('shopee');
+    expect(mapping?.columns.orderNo).toBe(0);
+    expect(mapping?.columns.quantity).toBe(1);
+    expect(mapping?.columns.sku).toBeNull();
   });
 
   it('keeps every profile unconfirmed and versioned until a real file confirms it (#2521)', () => {

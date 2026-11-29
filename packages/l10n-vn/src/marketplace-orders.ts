@@ -234,7 +234,7 @@ export function isBuyerHeader(text: string): boolean {
   // headerKey does not split camelCase ("buyerName", "SDTNhanHang" would stay one word), so boundaries are split first.
   const split = asciiCase(text)
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
   const key = headerKey(split);
   const padded = ` ${key} `;
   if (BUYER_WORDS.some((word) => padded.includes(` ${word} `) || padded.includes(` ${word}s `))) return true;
@@ -244,12 +244,9 @@ export function isBuyerHeader(text: string): boolean {
 
 // The 0-based column of each field of a profile (null when the file has none). A column is claimed once, fields in the order of ORDER_FIELDS minus the ones that share words, with the
 // most specific words first inside a field. Buyer headers are pre-marked taken so no synonym (even a substring match) can claim them.
-function claim(profile: MarketplaceProfile, headers: Map<number, string>, rawHeaders?: ReadonlyMap<number, string>): Record<OrderField, number | null> {
+function claim(profile: MarketplaceProfile, headers: Map<number, string>, buyerCols: ReadonlySet<number>): Record<OrderField, number | null> {
   const columns = Object.fromEntries(ORDER_FIELDS.map((f) => [f, null])) as Record<OrderField, number | null>;
-  const taken = new Set<number>();
-  for (const [col, key] of headers) {
-    if (isBuyerHeader(rawHeaders?.get(col) ?? key)) taken.add(col);
-  }
+  const taken = new Set<number>(buyerCols);
   // The specific fields before the ones whose words are short ("sku", "status", "quantity") so a longer header is not taken by a shorter word.
   const order: OrderField[] = ['orderNo', 'lineKey', 'returnStatus', 'orderedAt', 'shippedAt', 'deliveredAt', 'status', 'itemName', 'variation', 'sku', 'quantity', 'unitPrice', 'amount'];
   for (const field of order) {
@@ -298,11 +295,16 @@ export function findOrderColumns(rows: StatementGrid): OrderMapping | null {
       }
     }
     if (headers.size < 3) continue;
-    const nonBuyerKeys = [...headers].flatMap(([col, key]) => (isBuyerHeader(labels.get(col) ?? key) ? [] : [key]));
+    const buyerCols = new Set<number>();
+    const nonBuyerKeys: string[] = [];
+    for (const [col, key] of headers) {
+      if (isBuyerHeader(labels.get(col) ?? key)) buyerCols.add(col);
+      else nonBuyerKeys.push(key);
+    }
     const fits: Array<{ profile: MarketplaceProfile; columns: Record<OrderField, number | null>; score: number }> = [];
     for (const profile of MARKETPLACE_PROFILES) {
       if (!profile.markers.some((marker) => nonBuyerKeys.some((key) => key === marker || key.includes(marker)))) continue;
-      const columns = claim(profile, headers, labels);
+      const columns = claim(profile, headers, buyerCols);
       const hasLine = profile.rowPerUnit ? columns.lineKey !== null : columns.quantity !== null;
       if (columns.orderNo === null || !hasLine) continue;
       fits.push({ profile, columns, score: ORDER_FIELDS.filter((f) => columns[f] !== null).length });
