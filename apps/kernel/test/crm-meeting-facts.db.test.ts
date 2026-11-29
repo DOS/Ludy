@@ -15,6 +15,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   GOOGLE_CALENDAR_EVENTS_READ_SCOPE,
+  NOTES_BODY_MAX,
   SIGNAL_PARTIAL_VIEW_CODE,
   type EventType,
   type MeetingBriefDraftListOutput,
@@ -877,5 +878,109 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     // Contact ON DELETE CASCADE removes remaining drafts for that party immediately.
     await rows('DELETE FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, secondParty]);
     expect((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting_brief_draft WHERE org_id = $1', [o.orgId]))[0]?.n).toBe('0');
+  });
+
+  it('enforces block-level idempotency and NOTES_BODY_MAX truncation/full refusal on meetings.brief_draft.put_to_notes (#5242)', async () => {
+    const o = await org();
+    const hoaMai = await o.party('Công ty Hoa Mai', { email: 'hoa.mai@khach.test' });
+    const created = await o.exec<{ meetingId: string }>(o.host, 'meetings.meeting.create', {
+      title: 'Họp kiểm tra ghi chú',
+      consentMethod: 'told_at_start',
+      visibility: 'org',
+      language: 'vi',
+      keepVideo: false,
+    });
+
+    // Short draft that is a proper substring of an existing note paragraph still appends cleanly, then stays idempotent.
+    await o.exec(o.host, 'meetings.notes.save', { meetingId: created.meetingId, body: 'Ghi chú sẵn có' });
+    await o.exec(o.host, 'meetings.brief_draft.save', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      body: 'Ghi chú',
+    });
+    const shortPut1 = await o.exec<{ length: number; truncated: boolean }>(o.host, 'meetings.brief_draft.put_to_notes', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      meetingId: created.meetingId,
+    });
+    expect(shortPut1.truncated).toBe(false);
+    await o.exec(o.host, 'meetings.brief_draft.put_to_notes', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      meetingId: created.meetingId,
+    });
+    const afterShort = await rows<{ body: string }>(
+      'SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2',
+      [o.orgId, created.meetingId],
+    );
+    expect(afterShort[0]?.body).toBe('Ghi chú sẵn có\n\nGhi chú');
+
+    // Multi-paragraph draft is also idempotent across repeat clicks.
+    await o.exec(o.host, 'meetings.brief_draft.save', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      body: 'Đoạn một\n\nĐoạn hai',
+    });
+    await o.exec(o.host, 'meetings.brief_draft.put_to_notes', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      meetingId: created.meetingId,
+    });
+    await o.exec(o.host, 'meetings.brief_draft.put_to_notes', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      meetingId: created.meetingId,
+    });
+    const afterMulti = await rows<{ body: string }>(
+      'SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2',
+      [o.orgId, created.meetingId],
+    );
+    expect(afterMulti[0]?.body).toBe('Ghi chú sẵn có\n\nGhi chú\n\nĐoạn một\n\nĐoạn hai');
+
+    // Near NOTES_BODY_MAX: partial draft fits and returns truncated: true.
+    await o.exec(o.host, 'meetings.notes.save', {
+      meetingId: created.meetingId,
+      body: 'a'.repeat(NOTES_BODY_MAX - 10),
+    });
+    await o.exec(o.host, 'meetings.brief_draft.save', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      body: 'b'.repeat(30),
+    });
+    const partialPut = await o.exec<{ length: number; truncated: boolean }>(o.host, 'meetings.brief_draft.put_to_notes', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      meetingId: created.meetingId,
+    });
+    expect(partialPut).toMatchObject({ length: NOTES_BODY_MAX, truncated: true });
+
+    // At NOTES_BODY_MAX with a new draft: refuses with BRIEF_DRAFT_NOTES_FULL (422) and leaves existing notes untouched.
+    await o.exec(o.host, 'meetings.brief_draft.save', {
+      targetKind: 'meeting',
+      targetId: created.meetingId,
+      partyId: hoaMai,
+      body: 'Bản nháp không đủ chỗ',
+    });
+    await expect(
+      o.exec(o.host, 'meetings.brief_draft.put_to_notes', {
+        targetKind: 'meeting',
+        targetId: created.meetingId,
+        partyId: hoaMai,
+        meetingId: created.meetingId,
+      }),
+    ).rejects.toMatchObject({ code: 'BRIEF_DRAFT_NOTES_FULL', status: 422 });
+    const fullNote = await rows<{ body: string }>(
+      'SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2',
+      [o.orgId, created.meetingId],
+    );
+    expect(fullNote[0]?.body.length).toBe(NOTES_BODY_MAX);
   });
 });

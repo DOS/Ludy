@@ -249,6 +249,10 @@ function createStubRuntime() {
       output: { note: 'San giu lai phi truoc khi chuyen tien. Xem cac con so va dong but toan ben canh.' },
       usage: zeroUsage,
     }),
+    originalDifferenceNote: async () => ({
+      output: { note: 'Hoa don goc doc tong tien cao hon hoa don trong so. Xem cac con so tren man hinh.' },
+      usage: zeroUsage,
+    }),
     marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'orderNo' }] }, usage: zeroUsage }),
     companyRank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     quoteLines: async () => ({

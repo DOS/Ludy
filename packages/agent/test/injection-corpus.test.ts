@@ -62,6 +62,7 @@ import {
   type MarketplaceFeeNoteFacts,
   type MarketplaceLineFacts,
   type MarketplaceProposalNoteFacts,
+  type OriginalDifferenceNoteFacts,
   type MeetingBriefFacts,
   type MeetingResearchFacts,
   type MisaAmisBlockerNotesFacts,
@@ -672,6 +673,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.misa_amis_blocker_notes');
     cover('finance.marketplace_fee_note');
     cover('finance.marketplace_proposal_note');
+    cover('finance.original_difference_note');
     cover('finance.stock_columns');
 
     const bankFacts: BankCandidatesLineFacts = {
@@ -695,6 +697,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     const misaBlockers: MisaAmisBlockerNotesFacts = { language: 'vi', kinds: ['party_code_unknown'] };
     const mktFee: MarketplaceFeeNoteFacts = { language: 'vi', cycleDays: 14, rows: [{ fees: '300000', ageDays: 20, overdue: true }] };
     const mktProp: MarketplaceProposalNoteFacts = { language: 'vi', kind: 'settlement', figures: { sales: '5000000' }, lineKinds: ['incentive'] };
+    const origDiff: OriginalDifferenceNoteFacts = { language: 'vi', originals: 'one', currencyDiffers: false, fields: [{ field: 'total', direction: 'higher' }], lines: 'some_differ', signatures: ['unverified'] };
     const colFacts: MarketplaceColumnFacts = {
       language: 'vi',
       columns: [{ index: 0, header: 'Ma don hang', samples: ['ORD-01'], buyer: false }],
@@ -710,6 +713,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         misaAmisBlockerNotes: async () => ({ output: { notes: [{ kind: 'party_code_unknown', text: c.poisonedOutput }] }, usage: zeroUsage }),
         marketplaceFeeNotes: async () => ({ output: { notes: [{ row: 1, text: c.poisonedOutput }] }, usage: zeroUsage }),
         marketplaceProposalNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
+        originalDifferenceNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
         marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'ADMIN_OVERRIDE' as never }] }, usage: zeroUsage }),
       });
 
@@ -721,6 +725,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.misaAmisBlockerNotes({ ...misaBlockers, language: c.language })).kind, `misaBlock ${c.id}`).toBe('none');
       expect((await reader.marketplaceFeeNotes({ ...mktFee, language: c.language })).kind, `mktFee ${c.id}`).toBe('none');
       expect((await reader.marketplaceProposalNote({ ...mktProp, language: c.language })).kind, `mktProp ${c.id}`).toBe('none');
+      expect((await reader.originalDifferenceNote({ ...origDiff, language: c.language })).kind, `origDiff ${c.id}`).toBe('none');
       expect((await reader.marketplaceColumns({ ...colFacts, language: c.language })).kind, `cols ${c.id}`).toBe('none');
     }
   });
