@@ -886,6 +886,8 @@ suite('WhatsApp conversations on PostgreSQL (#3131)', () => {
       const o = await org();
       const { thread } = await customerWrites(o);
       const { messageId } = await reply(o, thread);
+      // The reply waited in the queue for an hour (as a retry does: the row's received_at is from its first queueing); the send begins only now.
+      await rows("UPDATE ludy_kernel.conversation_message SET received_at = now() - interval '1 hour' WHERE org_id = $1 AND id = $2", [o.orgId, messageId]);
       // The worker began the send and Meta answered with a wamid, but reply_record has not committed it yet.
       const begun = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.reply_begin', { messageId }, { actor: SYSTEM, orgId: o.orgId });
       expect(begun).toMatchObject({ action: 'call' });
