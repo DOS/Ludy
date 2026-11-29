@@ -13,7 +13,7 @@ import {
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
-import { BlobConflictError, BlobNotFoundError, BlobTooLargeError, S3BlobStore, fileKey, newStagingKey, sha256Hex, tmpKey, type S3Sender } from '../src/index.ts';
+import { BlobConflictError, BlobNotFoundError, BlobTooLargeError, S3BlobStore, conversationKey, fileKey, newConversationBlobId, newStagingKey, sha256Hex, tmpKey, type S3Sender } from '../src/index.ts';
 
 type Cmd =
   | CreateMultipartUploadCommand
@@ -29,11 +29,34 @@ const s3Error = (name: string, status: number) => Object.assign(new Error(name),
 const PART = 8 * 1024 * 1024;
 
 // An S3 that keeps objects and multipart uploads in memory, and records every command.
-function fakeS3(options: { versionId?: string; shortBy?: number; store?: ConstructorParameters<typeof S3BlobStore>[2] } = {}) {
-  const objects = new Map<string, Buffer>();
+function fakeS3(
+  options: {
+    versionId?: string;
+    shortBy?: number;
+    store?: ConstructorParameters<typeof S3BlobStore>[2];
+    omitPartChecksum?: boolean;
+    omitCopyChecksum?: boolean;
+    copyChecksum?: string;
+    copyChecksumType?: 'COMPOSITE' | 'FULL_OBJECT';
+    abortError?: Error;
+    stagingEtag?: string;
+    stagingVersionId?: string;
+    copiedVersionId?: string;
+    postCopyHeadError?: Error;
+    postCopyLandedLength?: number;
+    tamperCopyBytes?: Buffer;
+    concurrentOverwrite?: { versionId: string; bytes: Buffer };
+    getError?: Error;
+    getStream?: { chunkBytes: number; delayMs: number; stallAfterBytes?: number };
+  } = {},
+) {
+  const objects = new Map<string, { bytes: Buffer; versionId: string; etag: string }>();
   const uploads = new Map<string, { key: string; parts: Map<number, Buffer>; aborted: boolean }>();
   const sent: string[] = [];
   const copies: unknown[] = [];
+  const heads: unknown[] = [];
+  const gets: unknown[] = [];
+  const deletes: string[] = [];
   const client = {
     send: async (command: Cmd) => {
       sent.push(command.constructor.name);
@@ -46,56 +69,133 @@ function fakeS3(options: { versionId?: string; shortBy?: number; store?: Constru
         const upload = uploads.get(command.input.UploadId!)!;
         const body = Buffer.from(command.input.Body as Uint8Array);
         upload.parts.set(command.input.PartNumber!, body);
-        return { ETag: `"${command.input.PartNumber}"`, ChecksumSHA256: createHash('sha256').update(body).digest('base64') };
+        return {
+          ETag: `"${command.input.PartNumber}"`,
+          ...(options.omitPartChecksum ? {} : { ChecksumSHA256: createHash('sha256').update(body).digest('base64') }),
+        };
       }
       if (command instanceof CompleteMultipartUploadCommand) {
         const upload = uploads.get(command.input.UploadId!)!;
         const ordered = [...upload.parts.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
         const whole = Buffer.concat(ordered);
-        objects.set(upload.key, options.shortBy ? whole.subarray(0, whole.length - options.shortBy) : whole);
-        return {};
+        const bytes = options.shortBy ? whole.subarray(0, whole.length - options.shortBy) : whole;
+        const versionId = options.stagingVersionId ?? options.versionId ?? 'v-stage';
+        const etag = options.stagingEtag ?? '"stage-etag"';
+        objects.set(upload.key, { bytes, versionId, etag });
+        return { VersionId: versionId, ETag: etag };
       }
       if (command instanceof AbortMultipartUploadCommand) {
+        if (options.abortError) throw options.abortError;
         uploads.get(command.input.UploadId!)!.aborted = true;
         return {};
       }
       if (command instanceof HeadObjectCommand) {
-        const object = objects.get(command.input.Key!);
-        if (!object) throw s3Error('NotFound', 404);
-        return { ContentLength: object.length, VersionId: options.versionId ?? 'v1' };
+        heads.push(command.input);
+        const key = command.input.Key!;
+        if (!key.startsWith('staging/') && options.postCopyHeadError && copies.length > 0) {
+          throw options.postCopyHeadError;
+        }
+        const entry = objects.get(key);
+        if (!entry) throw s3Error('NotFound', 404);
+        if (!key.startsWith('staging/') && options.concurrentOverwrite && command.input.VersionId !== entry.versionId) {
+          return {
+            ContentLength: options.concurrentOverwrite.bytes.length,
+            VersionId: options.concurrentOverwrite.versionId,
+            ETag: '"overwritten"',
+          };
+        }
+        const length = !key.startsWith('staging/') && options.postCopyLandedLength !== undefined && copies.length > 0 ? options.postCopyLandedLength : entry.bytes.length;
+        return { ContentLength: length, VersionId: entry.versionId, ETag: entry.etag };
       }
       if (command instanceof CopyObjectCommand) {
         copies.push(command.input);
-        const source = objects.get(command.input.CopySource!.split('/').slice(1).join('/'));
+        const rawSource = command.input.CopySource!;
+        const [pathPart, queryPart] = rawSource.split('?');
+        const sourceKey = pathPart!.split('/').slice(1).join('/');
+        const source = objects.get(sourceKey);
         if (!source) throw s3Error('NoSuchKey', 404);
-        objects.set(command.input.Key!, Buffer.from(source));
-        return { VersionId: options.versionId ?? 'v1' };
-      }
-      if (command instanceof GetObjectCommand) {
-        const object = objects.get(command.input.Key!);
-        if (!object) throw s3Error('NoSuchKey', 404);
+        if (queryPart) {
+          const requestedVersion = new URLSearchParams(queryPart).get('versionId');
+          if (requestedVersion && requestedVersion !== source.versionId) throw s3Error('NoSuchVersion', 404);
+        }
+        if (command.input.CopySourceIfMatch && command.input.CopySourceIfMatch !== source.etag) {
+          throw s3Error('PreconditionFailed', 412);
+        }
+        const destBytes = options.tamperCopyBytes ? Buffer.from(options.tamperCopyBytes) : Buffer.from(source.bytes);
+        const destVersion = options.copiedVersionId ?? options.versionId ?? 'v1';
+        objects.set(command.input.Key!, { bytes: destBytes, versionId: destVersion, etag: '"dest-etag"' });
+        const checksum =
+          options.copyChecksum ??
+          (command.input.ChecksumAlgorithm === 'SHA256' ? createHash('sha256').update(destBytes).digest('base64') : undefined);
         return {
-          ContentLength: object.length,
-          VersionId: options.versionId ?? 'v1',
-          Body: {
-            transformToWebStream: () =>
-              new ReadableStream<Uint8Array>({
-                start(controller) {
-                  for (let at = 0; at < object.length; at += 1_000_000) controller.enqueue(object.subarray(at, at + 1_000_000));
-                  controller.close();
+          VersionId: destVersion,
+          ...(options.omitCopyChecksum
+            ? {}
+            : {
+                CopyObjectResult: {
+                  ChecksumSHA256: checksum,
+                  ...(options.copyChecksumType ? { ChecksumType: options.copyChecksumType } : {}),
                 },
               }),
+        };
+      }
+      if (command instanceof GetObjectCommand) {
+        gets.push(command.input);
+        if (options.getError) throw options.getError;
+        const entry = objects.get(command.input.Key!);
+        if (!entry) throw s3Error('NoSuchKey', 404);
+        const cfg = options.getStream;
+        return {
+          ContentLength: entry.bytes.length,
+          VersionId: entry.versionId,
+          Body: {
+            transformToWebStream: () => {
+              if (!cfg) {
+                return new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    for (let at = 0; at < entry.bytes.length; at += 1_000_000) controller.enqueue(entry.bytes.subarray(at, at + 1_000_000));
+                    controller.close();
+                  },
+                });
+              }
+              let at = 0;
+              return new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  if (at >= entry.bytes.length) {
+                    controller.close();
+                    return;
+                  }
+                  if (cfg.stallAfterBytes !== undefined && at >= cfg.stallAfterBytes) {
+                    await new Promise(() => undefined);
+                    return;
+                  }
+                  await new Promise((resolve) => setTimeout(resolve, cfg.delayMs));
+                  const next = Math.min(entry.bytes.length, at + cfg.chunkBytes);
+                  controller.enqueue(entry.bytes.subarray(at, next));
+                  at = next;
+                },
+              });
+            },
           },
         };
       }
       if (command instanceof DeleteObjectCommand) {
+        deletes.push(command.input.Key!);
         objects.delete(command.input.Key!);
         return {};
       }
       throw new Error(`unexpected command ${(command as object).constructor.name}`);
     },
   } as unknown as S3Sender;
-  return { store: new S3BlobStore(client, 'ludy-files', { presigner: {} as never, ...options.store }), objects, uploads, sent, copies };
+  const rawObjects = {
+    get: (k: string) => objects.get(k)?.bytes,
+    set: (k: string, b: Buffer) => objects.set(k, { bytes: b, versionId: options.versionId ?? 'v1', etag: '"preset"' }),
+    keys: () => objects.keys(),
+    get size() {
+      return objects.size;
+    },
+  };
+  return { store: new S3BlobStore(client, 'ludy-files', { presigner: {} as never, ...options.store }), objects: rawObjects, uploads, sent, copies, heads, gets, deletes };
 }
 
 const orgId = randomUUID();
@@ -211,6 +311,196 @@ describe('S3BlobStore streamed write', () => {
 
   it('refuses a directory that is not an org directory', async () => {
     await expect(fakeS3().store.beginStagedWrite('staging')).rejects.toThrow(/invalid storage directory/);
+  });
+
+  it('pins CopyObject source (versionId and CopySourceIfMatch), requests SHA256 checksum, and pins post-copy HEAD (#2843 N2)', async () => {
+    const { store, copies, heads, gets } = fakeS3({
+      stagingVersionId: 'v-stage-9',
+      stagingEtag: '"etag-stage-9"',
+      copiedVersionId: 'v-copy-1',
+      concurrentOverwrite: { versionId: 'v-other', bytes: Buffer.from('wrong-size') },
+    });
+    const bytes = randomBytes(5000);
+    const write = await store.beginStagedWrite(directory);
+    await write.write(bytes);
+    const stored = await write.commit(place, 'video/webm');
+    expect(stored.generation).toBe('s3:v-copy-1');
+    expect(copies[0]).toMatchObject({
+      CopySource: expect.stringMatching(/\?versionId=v-stage-9$/),
+      CopySourceIfMatch: '"etag-stage-9"',
+      ChecksumAlgorithm: 'SHA256',
+    });
+    // Server confirmed part checksums and CopyObject SHA256: no GetObject read-back needed.
+    expect(gets).toHaveLength(0);
+    // Post-copy HeadObject was pinned to copied.VersionId, ignoring any concurrent overwrite on the key.
+    expect(heads.at(-1)).toMatchObject({ Key: stored.key, VersionId: 'v-copy-1' });
+  });
+
+  it('omits ?versionId= in CopySource on GCS and versioning=off, and omits ChecksumAlgorithm on GCS (#2843 N2)', async () => {
+    const off = fakeS3({ store: { versioning: 'off' }, stagingEtag: '"etag-s"', stagingVersionId: 'v-ignored' });
+    const wOff = await off.store.beginStagedWrite(directory);
+    await wOff.write(randomBytes(2048));
+    await wOff.commit(place, 'video/webm');
+    expect((off.copies[0] as { CopySource: string }).CopySource).not.toContain('?versionId=');
+    expect(off.copies[0]).toMatchObject({ CopySourceIfMatch: '"etag-s"', ChecksumAlgorithm: 'SHA256' });
+
+    const gcs = fakeS3({ store: { flavor: 'gcs' }, stagingEtag: '"etag-g"', stagingVersionId: 'v-ignored' });
+    const wGcs = await gcs.store.beginStagedWrite(directory);
+    await wGcs.write(randomBytes(2048));
+    await wGcs.commit(place, 'video/webm');
+    expect((gcs.copies[0] as { CopySource: string }).CopySource).not.toContain('?versionId=');
+    expect(gcs.copies[0]).toMatchObject({ CopySourceIfMatch: '"etag-g"' });
+    expect(gcs.copies[0]).not.toHaveProperty('ChecksumAlgorithm');
+    expect(gcs.gets).toHaveLength(1);
+  });
+
+  it('deletes destination and throws if CopyObject SHA256 checksum mismatches (#2843 N2, N6)', async () => {
+    const wrong = createHash('sha256').update('wrong').digest('base64');
+    const { store, objects, deletes } = fakeS3({ copyChecksum: wrong });
+    const write = await store.beginStagedWrite(directory);
+    await write.write(randomBytes(4096));
+    await expect(write.commit(place, 'video/webm')).rejects.toThrow(/sha256 check/);
+    expect(objects.size).toBe(0);
+    expect(deletes.some((k) => k.startsWith('org/'))).toBe(true);
+  });
+
+  it('falls back to pinned digestCurrent on omitted part checksums or composite/-N CopyObject checksums, and skips it on confirmed FULL_OBJECT (#2843 N3)', async () => {
+    const omittedParts = fakeS3({ omitPartChecksum: true, omitCopyChecksum: true, copiedVersionId: 'v-r2' });
+    const bytes = randomBytes(4096);
+    const w1 = await omittedParts.store.beginStagedWrite(directory);
+    await w1.write(bytes);
+    const stored = await w1.commit(place, 'audio/webm');
+    expect(stored.sha256).toBe(sha256Hex(bytes));
+    expect(omittedParts.gets).toHaveLength(1);
+    expect(omittedParts.gets[0]).toMatchObject({ Key: stored.key, VersionId: 'v-r2' });
+
+    // Omitted part checksums + CopyObject ChecksumType === 'FULL_OBJECT' matching digest: skips redundant digestCurrent.
+    const fullCopy = fakeS3({ omitPartChecksum: true, copyChecksumType: 'FULL_OBJECT', copiedVersionId: 'v-full' });
+    const wFull = await fullCopy.store.beginStagedWrite(directory);
+    await wFull.write(bytes);
+    await expect(wFull.commit(place, 'audio/webm')).resolves.toMatchObject({ sha256: sha256Hex(bytes), generation: 's3:v-full' });
+    expect(fullCopy.gets).toHaveLength(0);
+
+    // Explicit ChecksumType: 'COMPOSITE' falls back to digestCurrent.
+    const composite = fakeS3({ copyChecksumType: 'COMPOSITE', copyChecksum: 'composite-digest-1', copiedVersionId: 'v-comp' });
+    const w2 = await composite.store.beginStagedWrite(directory);
+    await w2.write(bytes);
+    await expect(w2.commit(place, 'audio/webm')).resolves.toMatchObject({ sha256: sha256Hex(bytes), generation: 's3:v-comp' });
+    expect(composite.gets).toHaveLength(1);
+
+    // Omitted ChecksumType with a `-<partCount>` composite suffix (e.g. `...-2`) must fall back to digestCurrent instead of falsely failing.
+    const omittedTypeComposite = fakeS3({
+      copyChecksum: `${createHash('sha256').update('parts').digest('base64')}-2`,
+      copiedVersionId: 'v-comp-suffix',
+    });
+    const wSuffix = await omittedTypeComposite.store.beginStagedWrite(directory);
+    await wSuffix.write(bytes);
+    await expect(wSuffix.commit(place, 'audio/webm')).resolves.toMatchObject({ sha256: sha256Hex(bytes), generation: 's3:v-comp-suffix' });
+    expect(omittedTypeComposite.gets).toHaveLength(1);
+
+    const tampered = fakeS3({ omitPartChecksum: true, omitCopyChecksum: true, tamperCopyBytes: Buffer.alloc(4096, 0xaa) });
+    const w3 = await tampered.store.beginStagedWrite(directory);
+    await w3.write(bytes);
+    await expect(w3.commit(place, 'audio/webm')).rejects.toThrow(/sha256 check/);
+    expect(tampered.objects.size).toBe(0);
+  });
+
+  it('logs a failed multipart abort once without PII, secrets, or URLs, and ignores a throwing logger (#2843 N4)', async () => {
+    const logs: string[] = [];
+    const err = Object.assign(new Error('secret https://internal.example/endpoint access denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+    const { store } = fakeS3({ abortError: err, store: { log: (m) => logs.push(m) } });
+    const write = await store.beginStagedWrite(directory);
+    await write.write(randomBytes(1024));
+    await write.abort();
+    await write.abort();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/^multipart upload abort failed for staging\/[0-9a-f]{64}: AccessDenied \(status 403\)$/);
+    expect(logs[0]).not.toMatch(/https?:\/\//);
+
+    // A failing logger in cleanup() must not mask the underlying commit/abort outcome.
+    const noisy = fakeS3({
+      abortError: err,
+      store: {
+        log: () => {
+          throw new Error('logger broken');
+        },
+      },
+    });
+    const wNoisy = await noisy.store.beginStagedWrite(directory);
+    await wNoisy.write(randomBytes(512));
+    await expect(wNoisy.abort()).resolves.toBeUndefined();
+  });
+
+  it('never deletes content-addressed keys on transient post-CopyObject errors, but cleans up proven mismatches and random keys (#2843 N6)', async () => {
+    const bytes = randomBytes(2048);
+    const key = place({ sha256: sha256Hex(bytes) });
+
+    // Transient HeadObject 500 after CopyObject on org/ must NOT delete key.
+    const headFailed = fakeS3({ postCopyHeadError: s3Error('InternalError', 500) });
+    const w1 = await headFailed.store.beginStagedWrite(directory);
+    await w1.write(bytes);
+    await expect(w1.commit(place, 'video/webm')).rejects.toMatchObject({ name: 'InternalError' });
+    expect(headFailed.deletes.filter((k) => k === key)).toEqual([]);
+    expect(headFailed.objects.get(key)?.equals(bytes)).toBe(true);
+
+    // Transient digestCurrent failure after CopyObject on org/ must NOT delete key.
+    const getFailed = fakeS3({ omitCopyChecksum: true, getError: s3Error('ServiceUnavailable', 503) });
+    const wGet = await getFailed.store.beginStagedWrite(directory);
+    await wGet.write(bytes);
+    await expect(wGet.commit(place, 'video/webm')).rejects.toMatchObject({ name: 'ServiceUnavailable' });
+    expect(getFailed.deletes.filter((k) => k === key)).toEqual([]);
+    expect(getFailed.objects.get(key)?.equals(bytes)).toBe(true);
+
+    // Missing VersionId (BlobStoreVersioningError) after CopyObject on org/ must NOT delete key.
+    const noVersion = fakeS3({ versionId: 'null', copiedVersionId: 'null', stagingVersionId: 'null' });
+    const w2 = await noVersion.store.beginStagedWrite(directory);
+    await w2.write(bytes);
+    await expect(w2.commit(place, 'video/webm')).rejects.toThrow(/returned no object version/);
+    expect(noVersion.deletes.filter((k) => k === key)).toEqual([]);
+    expect(noVersion.objects.get(key)?.equals(bytes)).toBe(true);
+
+    // Proven landed size mismatch on org/ MUST delete key.
+    const wrongSize = fakeS3({ postCopyLandedLength: 10 });
+    const wSize = await wrongSize.store.beginStagedWrite(directory);
+    await wSize.write(bytes);
+    await expect(wSize.commit(place, 'video/webm')).rejects.toThrow(/10 bytes, 2048 were written/);
+    expect(wrongSize.deletes).toContain(key);
+    expect(wrongSize.objects.size).toBe(0);
+
+    // Non-content-addressed random key (conversation/) DOES clean up on post-CopyObject failure.
+    const convDir = `conversation/${orgId}`;
+    const convKey = conversationKey(orgId, newConversationBlobId());
+    const convFailed = fakeS3({ postCopyHeadError: s3Error('InternalError', 500) });
+    const wConv = await convFailed.store.beginStagedWrite(convDir);
+    await wConv.write(bytes);
+    await expect(wConv.commit(() => convKey, 'image/png')).rejects.toMatchObject({ name: 'InternalError' });
+    expect(convFailed.deletes).toContain(convKey);
+    expect(convFailed.objects.size).toBe(0);
+  });
+
+  it('uses a per-chunk idle timeout in digestCurrent so active streams outlast it while stalled streams abort (#2843)', async () => {
+    const bytes = randomBytes(3072);
+    // 3 chunks * 40ms = 120ms total > 70ms idle timeout, but each chunk arrives within 70ms -> succeeds.
+    const active = fakeS3({
+      omitCopyChecksum: true,
+      store: { verifyIdleTimeoutMs: 70 },
+      getStream: { chunkBytes: 1024, delayMs: 40 },
+    });
+    const wActive = await active.store.beginStagedWrite(directory);
+    await wActive.write(bytes);
+    await expect(wActive.commit(place, 'audio/webm')).resolves.toMatchObject({ sha256: sha256Hex(bytes), created: true });
+
+    // Stalled after the first chunk -> aborts cleanly with TimeoutError and preserves content-addressed key.
+    const stalled = fakeS3({
+      omitCopyChecksum: true,
+      store: { verifyIdleTimeoutMs: 50 },
+      getStream: { chunkBytes: 1024, delayMs: 10, stallAfterBytes: 1024 },
+    });
+    const key = place({ sha256: sha256Hex(bytes) });
+    const wStalled = await stalled.store.beginStagedWrite(directory);
+    await wStalled.write(bytes);
+    await expect(wStalled.commit(place, 'audio/webm')).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(stalled.deletes.filter((k) => k === key)).toEqual([]);
   });
 });
 
