@@ -9,6 +9,7 @@ import {
   nightOverlapMinutes,
   normalizeAttendanceQrToken,
 } from '../src/attendance.ts';
+import { prepareEmploymentTerms } from '../src/employees.ts';
 
 describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
   it('extracts QR secrets cleanly from raw tokens or check-in URLs and hashes deterministically', () => {
@@ -703,5 +704,17 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
       expect(isValidScheduledHoursPerDay(invalid)).toBe(false);
       expect(zHrScheduledHoursPerDay.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it('normalizes scheduledHoursPerDay to null when payBasis is not hourly (#4760)', () => {
+    const base = {
+      effectiveFrom: '2026-07-01',
+      contractType: 'indefinite' as const,
+      region: 'I' as const,
+      baseWage: '15000000',
+    };
+    expect(prepareEmploymentTerms({ ...base, payBasis: 'monthly', scheduledHoursPerDay: '8' }).scheduled_hours_per_day).toBeNull();
+    expect(prepareEmploymentTerms({ ...base, payBasis: 'piece_rate', pieceRate: '25000', scheduledHoursPerDay: '8' }).scheduled_hours_per_day).toBeNull();
+    expect(prepareEmploymentTerms({ ...base, payBasis: 'hourly', hourlyRate: '50000', scheduledHoursPerDay: '4.5' }).scheduled_hours_per_day).toBe('4.5');
   });
 });

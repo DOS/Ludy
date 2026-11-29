@@ -1356,6 +1356,28 @@ suite('HR Stage 6D quarterly OKRs and Ludy Projects linkage (#4529)', () => {
           [o.orgId, compObj.objectiveId],
         ),
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/cannot reopen erased individual objective/) });
+      await suReassign.query('ROLLBACK');
+
+      // #4844: title, quarter, department_id, and parent_objective_id are frozen on erased individual objectives in SQL too.
+      const coParent = await o.exec<HrOkrObjectiveMutationResult>(o.owner, 'hr.okr.objective.create', {
+        quarter: '2026-Q4',
+        scope: 'company',
+        title: 'Mục tiêu công ty cha',
+        activate: true,
+      });
+      for (const stmt of [
+        { sql: `UPDATE ludy_hr.okr_objective SET title = 'Đổi tên' WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId] },
+        { sql: `UPDATE ludy_hr.okr_objective SET quarter = '2027-Q1' WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId] },
+        { sql: `UPDATE ludy_hr.okr_objective SET department_id = $3 WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId, deptTech] },
+        { sql: `UPDATE ludy_hr.okr_objective SET parent_objective_id = $3 WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId, coParent.objectiveId] },
+      ]) {
+        await suReassign.query('BEGIN');
+        await expect(suReassign.query(stmt.sql, stmt.params)).rejects.toMatchObject({
+          code: '42501',
+          message: expect.stringMatching(/cannot edit erased individual objective/),
+        });
+        await suReassign.query('ROLLBACK');
+      }
     } finally {
       await suReassign.query('ROLLBACK').catch(() => { suReassignBroken = true; });
       suReassign.release(suReassignBroken);

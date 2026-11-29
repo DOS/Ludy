@@ -673,6 +673,34 @@ async function linkSyncedStage6bRun(
   }
 }
 
+async function unlinkStage6bRunForEmployees(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  runId: string,
+  employeeIds: readonly string[],
+  options: { clearAdvances: boolean; adjustmentKinds: readonly ('retro_pay' | 'offset_deduction')[] },
+): Promise<void> {
+  if (employeeIds.length === 0) return;
+  if (options.clearAdvances) {
+    await ctx.trx
+      .updateTable('ludy_hr.salary_advance_request')
+      .set({ payroll_run_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('payroll_run_id', '=', runId)
+      .where('employee_id', 'in', [...employeeIds])
+      .execute();
+  }
+  if (options.adjustmentKinds.length > 0) {
+    await ctx.trx
+      .updateTable('ludy_hr.payroll_adjustment_item')
+      .set({ payroll_run_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('payroll_run_id', '=', runId)
+      .where('employee_id', 'in', [...employeeIds])
+      .where('kind', 'in', [...options.adjustmentKinds])
+      .execute();
+  }
+}
+
 export function initialInputsFor(
   person: Person,
   previous?: { employment_id: string | null; inputs: unknown },
@@ -958,6 +986,12 @@ export const runRecalculate = defineCommand({
           gone.map((l) => l.id),
         )
         .execute();
+      await unlinkStage6bRunForEmployees(
+        ctx,
+        run.id,
+        [...new Set(gone.map((l) => l.employee_id))],
+        { clearAdvances: true, adjustmentKinds: ['retro_pay', 'offset_deduction'] },
+      );
     }
     ctx.audit({
       runId: run.id,
@@ -996,7 +1030,11 @@ export const lineInputsSet = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: (input: { lineId: string }) => ({ type: 'hr.payroll_line', id: input.lineId }),
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS])],
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
+  ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
     // The run is locked before the line, as every other command does, so two requests cannot wait on each other.
@@ -1096,6 +1134,15 @@ export const lineInputsSet = defineCommand({
     });
     const f = figuresOf(person, nextInputs, run.month, run.working_days);
     await updatePayLine(ctx, line.id, person.terms.id, nextInputs, f);
+    const adjustmentKindsToClear: ('retro_pay' | 'offset_deduction')[] = [];
+    if (retroPayFromAdjustments === false) adjustmentKindsToClear.push('retro_pay');
+    if (offsetFromAdjustments === false) adjustmentKindsToClear.push('offset_deduction');
+    if (advanceFromRequests === false || adjustmentKindsToClear.length > 0) {
+      await unlinkStage6bRunForEmployees(ctx, run.id, [line.employee_id], {
+        clearAdvances: advanceFromRequests === false,
+        adjustmentKinds: adjustmentKindsToClear,
+      });
+    }
     ctx.audit({ runId: run.id, lineId: line.id, inputKeys: auditValue(LINE, 'inputs', Object.keys(input.inputs).length), refused: f.status === 'refused' });
     return { runId: run.id, lineId: line.id };
   },
