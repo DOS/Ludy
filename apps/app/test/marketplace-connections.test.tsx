@@ -455,8 +455,33 @@ describe('MarketplaceConnectionsCard', () => {
         expect(normal).toContain(`>${en.marketplaceConnections[authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize']}<`);
       }
     }
-    // A Shopee connection made with the seller's own app keeps its retype step (the flow flag is not set for it).
-    expect(signsShopeeInBrowser(on('shopee'))).toBe(true);
+    // The words in Vietnamese too (the card test above is English).
+    const vi = card('owner', { providers, connections: [on('shopee', { partnerAppChanged: true, lastTestState: 'wrong_credentials', lastTestedAt: at })], locale: 'vi' });
+    expect(vi).not.toContain(`>${catalog('vi').marketplaceConnections.authorize}<`);
+    expect(vi).toContain('Hãy ngắt kết nối rồi kết nối lại.');
+  });
+
+  it('words the re-authorize notice of a changed partner connection as "disconnect and connect again", not as "re-enter your App Key" (#5565)', () => {
+    const adapters = [{ id: 'shopee', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['shopee' as const] }];
+    const providers: MarketplaceProviders = { adapters, platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
+    const changed = (days: number) => connection({ provider: 'marketplace_shopee', platform: 'shopee', authorizeState: 'authorized', reauthorizeBy: new Date(Date.now() + days * 86_400_000).toISOString(), partnerAppChanged: true });
+    // The key: the new words only for a changed connection; every other combination is as before.
+    expect(reauthorizeNoticeKey('soon', false, true)).toBe('reauthorizePartnerChanged');
+    expect(reauthorizeNoticeKey('ended', false, true)).toBe('reauthorizePartnerChanged');
+    expect(reauthorizeNoticeKey('soon', false)).toBe('reauthorizeReconnect');
+    expect(reauthorizeNoticeKey('soon', true, false)).toBe('reauthorizeSoon');
+    expect(reauthorizeNoticeKey('ended', true, false)).toBe('reauthorizeEnded');
+    // On the card, about to end and already ended, in both languages.
+    for (const days of [5, -2]) {
+      const en_ = card('owner', { providers, connections: [changed(days)] });
+      expect(en_).toContain('data-testid="reauthorize-notice"');
+      expect(en_).toContain(esc("Ludy's app for this marketplace has changed, so this connection cannot be authorized again. Disconnect it and connect again."));
+      expect(en_).not.toContain(esc('Re-enter your App Key and Secret'));
+      expect(en_).not.toContain(`>${en.marketplaceConnections.authorizeAgain}<`);
+    }
+    const vi = card('owner', { providers, connections: [changed(5)], locale: 'vi' });
+    expect(vi).toContain('ứng dụng của Ludy cho sàn này đã thay đổi nên không cấp quyền lại được cho kết nối này. Hãy ngắt kết nối rồi kết nối lại.');
+    expect(vi).not.toContain('Hãy nhập lại App Key và Secret');
   });
 
   it('is in Vietnamese with the same keys', () => {

@@ -103,8 +103,10 @@ export const disconnectInput = (connection: Pick<MarketplaceConnection, 'id' | '
   discard && connection.ordersWaiting > 0 ? { id: connection.id, deleteStaged: true } : { id: connection.id };
 
 // The words of the notice: a connection the seller can authorize again says so; one that cannot (it has stopped, so the button is not offered, or the adapter is off) says to connect again.
-export const reauthorizeNoticeKey = (notice: ReauthorizeNotice, canAuthorizeAgain: boolean): 'reauthorizeSoon' | 'reauthorizeEnded' | 'reauthorizeReconnect' =>
-  canAuthorizeAgain ? (notice === 'soon' ? 'reauthorizeSoon' : 'reauthorizeEnded') : 'reauthorizeReconnect';
+// A partner connection whose Ludy app changed (#5565) has no key to re-enter, and its only way out is to disconnect and connect again, so it has its own words: the generic reconnect words tell the seller to re-enter
+// an App Key and Secret and say there is no need to disconnect, which is wrong for it.
+export const reauthorizeNoticeKey = (notice: ReauthorizeNotice, canAuthorizeAgain: boolean, partnerAppChanged = false): 'reauthorizeSoon' | 'reauthorizeEnded' | 'reauthorizeReconnect' | 'reauthorizePartnerChanged' =>
+  partnerAppChanged ? 'reauthorizePartnerChanged' : canAuthorizeAgain ? (notice === 'soon' ? 'reauthorizeSoon' : 'reauthorizeEnded') : 'reauthorizeReconnect';
 
 // The platforms a connect can name: those an adapter serves.
 export const connectablePlatforms = (platforms: readonly MarketplacePlatformInfo[]): MarketplacePlatformInfo[] => platforms.filter((p) => p.adapter);
