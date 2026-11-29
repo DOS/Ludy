@@ -78,6 +78,20 @@ export interface BankFeedHookNotice {
 // signature: the HMAC does not match (a bad key, a changed body); client: it matches but the body names another client than the connection's; malformed: the body is not one the adapter reads.
 export type BankFeedHookVerdict = 'ok' | 'signature' | 'client' | 'malformed';
 
+// The three values of a hook notice the API stores for the worker, read from the request headers as this provider names them (S0 of #5492): the id a waiting notice is deduplicated by, the provider's timestamp and its
+// signature, each exactly as sent. A header the provider did not send is undefined; the route checks the length and characters of what comes back and refuses the notice (400) when one is missing.
+export interface BankFeedHookHeaders {
+  requestId: string | undefined;
+  timestamp: string | undefined;
+  signature: string | undefined;
+}
+
+// What the route answers a notice it stored, or deliberately did not store (a repeat, a stopped hook, an address check): the status and the JSON body the provider's retry logic reads as success.
+export interface BankFeedHookAck {
+  status: 200 | 201;
+  body: Readonly<Record<string, string | number | boolean>>;
+}
+
 export interface BankFeedProvider {
   readonly id: BankFeedProviderId;
   // The hosts this adapter's fetch is bound to.
@@ -94,6 +108,12 @@ export interface BankFeedProvider {
   // worker's check of the signature (HMAC, constant-time) and of the client the body names against the connection's own, with the connection's opened secret. It throws when the stored credential cannot be read.
   hookTimestampFresh?(timestamp: string, now: number): boolean;
   verifyHook?(secret: string, notice: BankFeedHookNotice): BankFeedHookVerdict;
+  // The provider's own shape of a hook notice (S0 of #5492); each is optional, and an adapter that declares none gets the shape Tingee's notices have (see apps/kernel/src/bank-feed-hook.ts). `headers` are the request's, names
+  // lower-cased. `hookHeaders` names where the request id, timestamp and signature are; `hookIsValidation` says the request is the provider's check of the address, answered for a known key and stored for none; `hookAck`
+  // is the answer its retry logic reads as success.
+  hookHeaders?(headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders;
+  hookIsValidation?(headers: Readonly<Record<string, string | undefined>>): boolean;
+  readonly hookAck?: BankFeedHookAck;
 }
 
 // A control character in an id (a NUL makes the database refuse the whole batch) is not one a provider sends.

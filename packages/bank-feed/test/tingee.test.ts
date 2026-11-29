@@ -488,6 +488,15 @@ describe('a signed webhook notice', () => {
     expect(minifyJson(text)).toBe('{"amount":12345678901234567890.50,"memo":"a  b \\" c ","n":[1,2]}');
   });
 
+  it('declares where its notice carries its request id, timestamp and signature, what its address check is and what it answers (S0 of #5492)', () => {
+    expect(adapter.hookHeaders?.({ 'x-request-id': 'r1', 'x-request-timestamp': '20261120100000000', 'x-signature': 'ab' })).toEqual({ requestId: 'r1', timestamp: '20261120100000000', signature: 'ab' });
+    expect(adapter.hookHeaders?.({})).toEqual({ requestId: undefined, timestamp: undefined, signature: undefined });
+    expect(adapter.hookIsValidation?.({ 'webhook-type': 'URL-Validation' })).toBe(true);
+    expect(adapter.hookIsValidation?.({ 'webhook-type': 'transaction' })).toBe(false);
+    expect(adapter.hookIsValidation?.({})).toBe(false);
+    expect(adapter.hookAck).toEqual({ status: 200, body: { code: '00', message: 'Success' } });
+  });
+
   it("accepts a timestamp of the provider's window only: at most 90 seconds ahead and 10 minutes behind", () => {
     const at = Date.parse('2026-11-20T03:00:00.000Z'); // 10:00:00.000 in Vietnam
     const fresh = (timestamp: string) => adapter.hookTimestampFresh?.(timestamp, at);
