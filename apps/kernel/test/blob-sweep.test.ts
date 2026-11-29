@@ -295,8 +295,9 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     expect(deleted).toEqual([oldOrphan]);
     expect(deleteCalls).toEqual([{ key: oldOrphan, options: { retention: 'expire' } }]);
     expect(lists.every((l) => l.prefix === 'org/')).toBe(true);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(calls[0]?.sort()).toEqual([oldOrphan, oldReferenced].sort());
+    expect(calls[1]).toEqual([oldOrphan]);
     expect(r.lines.join('\n')).toContain('orphan org blobs deleted=1 kept=1');
     expect(r.errors).toEqual([]);
   });

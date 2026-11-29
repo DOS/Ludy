@@ -476,8 +476,8 @@ suite('safe cross-route & multi-pod org/ orphan blob GC (#5009)', () => {
     const toctouStore: BlobStore = {
       put: (k, b) => storeB.put(k, b),
       get: (k, g, m) => storeB.get(k, g, m),
-      delete: (k, o) => storeB.delete(k, o),
-      deleteIfUnmodifiedBefore: (k, before, o) => storeB.deleteIfUnmodifiedBefore(k, before, o),
+      delete: (k) => storeB.delete(k),
+      deleteIfUnmodifiedBefore: (k, before) => storeB.deleteIfUnmodifiedBefore(k, before),
       list: async (prefix, after, limit) => {
         const listing = await storeB.list(prefix, after, limit);
         if (listing.blobs.some((b) => b.key === agedKey)) {
