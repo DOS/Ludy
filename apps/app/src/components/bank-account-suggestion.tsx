@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The account suggested for the voucher of an open bank line that names no party (#5421), under the form's "lines" heading. Code decided what is on offer (the entity's chart, the direction, a built-in keyword list) and the
+// finance coworker, when asked, only picked one of those options; the suggestion is display only. Nothing is preselected: the form's account changes only when the person presses the button, they can change it again, and
+// the voucher is entered and approved as before (R3, four-eyes, fresh MFA). It is shown only when the server returns one: with AI off, a spent budget, an unusable answer or a line that is not one to suggest for, nothing is
+// rendered and the form is the same as without it (a built-in keyword's suggestion needs no model, so it shows whatever the state of AI). Not refetched on window focus: a model call costs and the server keeps an answer for a while.
+import { useQuery } from '@tanstack/react-query';
+import { useTranslations } from 'use-intl';
+import { Button } from '@ludy/ui/components/button';
+import { orpc } from '../lib/api.ts';
+
+export function BankAccountSuggestion({ bankLineId, currentAccount, onUse }: { bankLineId: string; currentAccount: string; onUse: (account: string) => void }) {
+  const t = useTranslations('vouchers');
+  const answer = useQuery({ ...orpc.bank.accountSuggest.queryOptions({ input: { bankLineId } }), retry: false, staleTime: 5 * 60_000, refetchOnWindowFocus: false });
+  const suggestion = answer.data?.suggestion ?? null;
+  if (!suggestion || suggestion.account === currentAccount) return null;
+  const values = { code: suggestion.account, name: suggestion.name };
+  return (
+    <div role="note" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground" data-testid="bank-account-suggestion">
+      <p className="min-w-0 flex-1">{suggestion.source === 'ai' ? t('form.accountSuggestAi', values) : t('form.accountSuggestKeyword', values)}</p>
+      <Button type="button" variant="outline" onClick={() => onUse(suggestion.account)}>
+        {t('form.accountSuggestUse', { code: suggestion.account })}
+      </Button>
+    </div>
+  );
+}

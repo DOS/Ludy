@@ -530,11 +530,18 @@ async function ludyInvoices(
   }));
   for (const p of proposalsById.values()) {
     // A pending proposal's payload passed zPurchaseProposal when it was stored; it is read defensively all the same.
-    const payload = p.payload as { seller?: { taxCode?: unknown; name?: unknown }; buyer?: { taxCode?: unknown; name?: unknown }; invoice?: Record<string, unknown> } | null;
+    const payload = p.payload as {
+      sourceFileId?: unknown;
+      seller?: { taxCode?: unknown; name?: unknown };
+      buyer?: { taxCode?: unknown; name?: unknown };
+      invoice?: Record<string, unknown>;
+    } | null;
     const invoice = payload?.invoice;
     if (!invoice || typeof invoice.series !== 'string' || typeof invoice.number !== 'string' || typeof invoice.issueDate !== 'string') continue;
     const taxCode = typeof payload?.seller?.taxCode === 'string' ? (parseTaxCode(payload.seller.taxCode)?.normalized ?? null) : null;
     const buyerTaxCode = typeof payload?.buyer?.taxCode === 'string' ? (parseTaxCode(payload.buyer.taxCode)?.normalized ?? null) : null;
+    // An upgraded PDF->XML proposal (#2269) keeps proposal.source_file_id on the PDF while payload.sourceFileId names the XML (#2326).
+    const parsedSourceFileId = zId.safeParse(payload?.sourceFileId);
     out.push({
       kind: 'proposal',
       id: p.id,
@@ -549,7 +556,7 @@ async function ludyInvoices(
       currency: typeof invoice.currency === 'string' ? invoice.currency.toUpperCase() : 'VND',
       vatAmount: typeof invoice.vatTotal === 'string' ? invoice.vatTotal : '0',
       total: typeof invoice.total === 'string' ? invoice.total : '0',
-      sourceFileId: p.source_file_id,
+      sourceFileId: parsedSourceFileId.success ? parsedSourceFileId.data.toLowerCase() : p.source_file_id,
       postingDate: null,
     });
   }

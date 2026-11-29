@@ -238,7 +238,7 @@ export const MARKETPLACE_PURGE_EXPIRED_DAYS = 30;
 // The posting of a stored settlement (#2516, ADR-0045 point 6): ONE general journal voucher per settlement, Dr 131 (the platform) / Cr 511, or the reverse when the refunds and the seller discounts
 // exceed the sales. A person asks for it with the settlement alone (kernel.proposal.request with command `finance.marketplace_settlement.record`); the server builds the entry from the stored
 // lines, and builds it again when the proposal is approved, so the request carries nothing else. Nothing is requested or posted until the accountant has confirmed the account map (#2520).
-// MARKETPLACE_POSTING_MAP_UNCONFIRMED (409), MARKETPLACE_POSTING_REGIME_UNKNOWN, MARKETPLACE_SETTLEMENT_NOT_POSTABLE, MARKETPLACE_SETTLEMENT_MISMATCH, PERIOD_LOCKED (409),
+// MARKETPLACE_POSTING_MAP_UNCONFIRMED (409), MARKETPLACE_POSTING_REGIME_UNKNOWN, MARKETPLACE_SETTLEMENT_NOT_POSTABLE, MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH (422), MARKETPLACE_SETTLEMENT_MISMATCH, PERIOD_LOCKED (409),
 // MARKETPLACE_SETTLEMENT_POSTED (409), MARKETPLACE_SETTLEMENT_NOT_FOUND (404).
 export const MARKETPLACE_SETTLEMENT_COMMAND = 'finance.marketplace_settlement.record';
 export const zMarketplaceSettlementRequest = z.strictObject({ settlementId: zId });

@@ -13,7 +13,8 @@
 // - a month whose net is zero is KEPT while it holds pieces: pieces at different VAT rates, or a refund at the rate of an earlier sale, can net to zero while 33311 is not, so whether a month has an entry is
 //   known only with the rates (entryIsEmpty, offeredMonths in marketplace-settlement-vat.ts); a month with a negative net runs the entry the other way (the platform owing less).
 import { money, sum, toMoney } from '@ludy/l10n-vn';
-import type { QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { regimeLabel, type BooksOn } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import type { SettlementPostingLine } from './marketplace-settlement-posting.ts';
 import { reversedSource } from './source-entry.ts';
@@ -51,6 +52,39 @@ export const lastDayOf = (month: string): string => {
 };
 
 export const monthEntryDate = (month: string, periodTo: string): string => (month === periodTo.slice(0, 7) ? periodTo : lastDayOf(month));
+
+/**
+ * Refuses a settlement whose delivery months do not all share the books regime and chart version in force at `periodTo`
+ * (Option 1, #5337), naming the mismatched months so the user splits the settlement across the switch date.
+ */
+export function assertSettlementMonthsSameBooks(
+  months: ReadonlyArray<Pick<SettlementMonth, 'month' | 'date'>>,
+  periodTo: string,
+  booksAt: (date: string) => BooksOn,
+): void {
+  const periodBooks = booksAt(periodTo);
+  const mismatched: Array<{ month: string; books: BooksOn }> = [];
+  for (const m of months) {
+    const books = booksAt(m.date);
+    if (books.regime !== periodBooks.regime || books.version !== periodBooks.version) {
+      mismatched.push({ month: m.month, books });
+    }
+  }
+  if (mismatched.length === 0) return;
+  const monthList = mismatched.map((m) => m.month).join(', ');
+  const otherRegimes = [...new Set(mismatched.map((m) => m.books.regime))].filter((r) => r !== periodBooks.regime);
+  const message =
+    otherRegimes.length > 0
+      ? `Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán khác với cuối kỳ (${regimeLabel(periodBooks.regime)}): ${monthList} thuộc ${otherRegimes.map(regimeLabel).join(', ')}. Hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán trước khi hạch toán`
+      : `Kỳ đối soát này có tháng giao hàng dùng phiên bản hệ thống tài khoản khác với cuối kỳ (${regimeLabel(periodBooks.regime)}): ${monthList}. Hãy tách kỳ đối soát qua ngày đổi hệ thống tài khoản trước khi hạch toán`;
+  throw new DomainError('MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH', 422, message, {
+    periodTo,
+    periodRegime: periodBooks.regime,
+    periodChartVersion: periodBooks.version,
+    months: mismatched.map((m) => m.month),
+    otherRegimes,
+  });
+}
 
 export function settlementMonthsOf(lines: readonly SettlementMonthLine[], periodTo: string): SettlementMonths {
   const endMonth = periodTo.slice(0, 7);

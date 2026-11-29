@@ -129,6 +129,8 @@ const PENDING_TABLES = new Set<string>([
   'crove_hr.job_offer',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
+  // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.
+  'crove_sign.template_document',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -4980,6 +4982,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           token_sha256: hex64(),
           enabled: 'true',
           created_by: o.owner,
+        },
+      };
+    },
+  },
+  // eSign Slice 7a-2 (#5435 / #5437, step 0): ordered child PDF/DOCX parts (1..5) bound to one eSign template.
+  'crove_sign.template_document': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const template = signTemplateRow(o);
+      return {
+        setup: [{ table: 'crove_sign.template', values: template }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template.id,
+          doc_index: 1,
+          title: 'RLS matrix template document',
+          file_id: o.file,
+          storage_key: template.source_storage_key,
+          generation: '1',
+          source_sha256: template.source_sha256,
+          inspect_status: 'pending',
         },
       };
     },

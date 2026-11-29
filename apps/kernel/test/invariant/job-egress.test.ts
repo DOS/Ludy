@@ -16,7 +16,7 @@ import { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, socialCo
 import { MAIL_QUEUES, QUEUES, SOCIAL_PUBLISH_QUEUES, TENANT_HOSTED_PROVIDERS, queueEgress, socialPublishQueue, type JobEgress } from '../../src/jobs-schema.ts';
 import { orgPurgeCommand } from '../../src/org-purge.ts';
 import { numberReseedCommand } from '../../src/restore-report.ts';
-import { DEPS_REACH, PENDING_DEPS, Sources, depsCoverage, emittersOf, reachOf, sendSites, workSites, type DynamicRuns, type Known, type WorkSite } from './job-egress.ts';
+import { DEPS_REACH, PENDING_DEPS, Sources, depsCoverage, emittersOf, otherSendCoverage, otherSendKey, otherSendKeys, reachOf, sendSites, workSites, type DynamicRuns, type Known, type OtherSendWhy, type SendSite, type WorkSite } from './job-egress.ts';
 
 const known: Known = {
   imports: { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, KERNEL_NOTIFYING_EVENTS, FINANCE_NOTIFYING_EVENTS },
@@ -97,77 +97,100 @@ function belowR2(emitters: ReadonlyMap<string, ReadonlySet<string>>, external: (
   return below;
 }
 
-// Sends to a queue with egress from outside the outbox relay, and why each needs no command of its own: the command
-// that decides it, which must declare an external effect, or the reason.
-const OTHER_SENDS: Readonly<Record<string, { command: string } | { reason: string }>> = {
+// Sends to a queue with egress from outside the outbox relay, keyed by send site and target queue (`<within> -> <queue>`),
+// and why each needs no command of its own: the command(s) that decide it, which must declare an external effect, or the reason.
+const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The sweep queues the variants that are due; the job runs social.publish.begin before any call.
-  sweepSocialPublishing: { command: 'social.publish.begin' },
+  ...Object.fromEntries(SOCIAL_PUBLISH_QUEUES.map((q): [string, OtherSendWhy] => [otherSendKey('sweepSocialPublishing', q), { command: 'social.publish.begin' }])),
   // The push of a notification that social.notification.dispatch wrote.
-  [`${QUEUES.socialNotify} handler`]: { command: 'social.notification.dispatch' },
+  [otherSendKey(`${QUEUES.socialNotify} handler`, QUEUES.socialPush)]: { command: 'social.notification.dispatch' },
   // Mail a command queued; every command that queues mail declares an external effect (#1563).
-  sweepMail: { command: 'kernel.mail.contact.queue' },
-  [`${QUEUES.extract} handler`]: { reason: 'the same file again, once its org is back under its daily limit' },
+  ...Object.fromEntries(MAIL_QUEUES.map((q): [string, OtherSendWhy] => [otherSendKey('sweepMail', q), { command: 'kernel.mail.contact.queue' }])),
+  [otherSendKey(`${QUEUES.extract} handler`, QUEUES.extract)]: { reason: 'the same file again, once its org is back under its daily limit' },
   // The hourly sweep queues the ad accounts that are due, each linked by an owner or admin through ads.account.link.
-  [`${QUEUES.adsSync} handler`]: { command: 'ads.account.link' },
+  [otherSendKey(`${QUEUES.adsSync} handler`, QUEUES.adsSync)]: { command: 'ads.account.link' },
   // The sweep queues the e-invoices whose time to ask has come, each approved by an owner or admin through finance.einvoice.issue (#2502).
-  [`${QUEUES.einvoiceIssue} handler`]: { command: 'finance.einvoice.issue' },
-  // The cron tick of that sweep (boss.schedule in startWorker): the sweep it starts reads only linked accounts.
-  startWorker: { command: 'ads.account.link' },
+  [otherSendKey(`${QUEUES.einvoiceIssue} handler`, QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' },
+  // The cron ticks of the sweeps (boss.schedule in startWorker), each keyed by site and queue (#4210):
+  // - ads-sync: the sweep it starts reads only linked accounts (ads.account.link).
+  [otherSendKey('startWorker', QUEUES.adsSync)]: { command: 'ads.account.link' },
+  // - ads-revoke: revokes sealed copies of closed write tokens (ads.account.link_write) and spend-capable read tokens (ads.account.link) after pausing started launches (#2296, W2-1).
+  [otherSendKey('startWorker', QUEUES.adsRevoke)]: { commands: ['ads.account.link_write', 'ads.account.link'] },
+  // - ads-launch, ads-pause, ads-activate, ads-manage: safety-net sweeps whose jobs re-check stop conditions and caps via their R2 begin commands before calling the platform.
+  [otherSendKey('startWorker', QUEUES.adsLaunch)]: { command: 'ads.launch.begin' },
+  [otherSendKey('startWorker', QUEUES.adsPause)]: { command: 'ads.pause.begin' },
+  [otherSendKey('startWorker', QUEUES.adsActivate)]: { command: 'ads.activate.begin' },
+  [otherSendKey('startWorker', QUEUES.adsManage)]: { command: 'ads.manage.begin' },
+  // - finance-bank-feed-sync, finance-einvoice-issue, finance-marketplace-poll: scheduled sweeps for connections or approved drafts created by their R2 external/legal commands.
+  [otherSendKey('startWorker', QUEUES.bankFeedSync)]: { command: 'kernel.channel.connect' },
+  [otherSendKey('startWorker', QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' },
+  [otherSendKey('startWorker', QUEUES.marketplacePoll)]: { command: 'finance.marketplace_connection.connect' },
+  // - kernel-meeting-import-sweep: lists recordings for meeting platform connections established via kernel.meeting_platform.connect (#3173).
+  [otherSendKey('startWorker', QUEUES.meetingsImportSweep)]: { command: 'kernel.meeting_platform.connect' },
+  // - meetings-brief-daily: daily sweep for opted-in member-Vy morning brief prep lines (#5073), gated per member by vy.use, meetings.morning.set vyLines opt-in, kill switches, and AI budget meter; meetings.morning.notice (R2 external) sends the briefing.
+  [otherSendKey('startWorker', QUEUES.meetingsBriefDaily)]: {
+    reason: 'daily cron tick for opted-in member-Vy morning brief prep lines (#5073): gated per member by vy.use, meetings.morning.set vyLines opt-in, kill switches, and AI budget meter; meetings.morning.notice (R2 external) sends the briefing',
+  },
   // The sweep queues the marketplace connections of active orgs, each connected by an owner or admin through finance.marketplace_connection.connect (#2519).
-  'finance-marketplace-poll handler': { command: 'finance.marketplace_connection.connect' },
+  [otherSendKey(`${QUEUES.marketplacePoll} handler`, QUEUES.marketplacePoll)]: { command: 'finance.marketplace_connection.connect' },
   // The sweep (every minute) hands the wake-up deliveries it stored to the delivery queue; each exists only for a receiver an owner or admin set through kernel.mcp.wake.set, which
   // declares the external effect (the webhook of ADR-0051 decision 4, #3024).
-  'kernel-mcp-wake-sweep handler': { command: 'kernel.mcp.wake.set' },
+  [otherSendKey(`${QUEUES.mcpWakeSweep} handler`, QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
   // The notify handler hands published-minutes wake-ups to the delivery queue; each exists only for a company grant whose receiver an owner or admin set through kernel.mcp.wake.set, which
   // declares the external effect (ADR-0051 decision 4, #3803, owner approval #3803#issuecomment-7048558859).
-  [`${QUEUES.notify} handler`]: { command: 'kernel.mcp.wake.set' },
+  [otherSendKey(`${QUEUES.notify} handler`, QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
+  // The notify handler queues browser push jobs only for PUSH_EVENTS notifications written by their R2 external notice commands (#3736, #4873).
+  [otherSendKey(`${QUEUES.notify} handler`, QUEUES.kernelPush)]: { commands: ['meetings.summary.ready_notice', 'meetings.tracker.alert_notice'] },
   // The sweep (every minute) hands the minutes-webhook deliveries to the delivery queue; each exists only for an address a member set through meetings.hook.set, which declares the
   // external effect, while the owner's switch is on (meetings integrations A6, #3164).
-  'kernel-meeting-hook-sweep handler': { command: 'meetings.hook.set' },
+  [otherSendKey(`${QUEUES.meetingHookSweep} handler`, QUEUES.meetingHook)]: { command: 'meetings.hook.set' },
   // The sweep (every minute) hands the posts of approved minutes to the delivery queue; each exists only for a channel an owner or admin saved through meetings.chat.channel_save and a click of the
   // meeting's recorder through meetings.chat.post, which declares the external effect (meetings integrations B4, #3168).
-  'kernel-meeting-chat-sweep handler': { command: 'meetings.chat.post' },
+  [otherSendKey(`${QUEUES.meetingChatSweep} handler`, QUEUES.meetingChat)]: { command: 'meetings.chat.post' },
   // The sweep (every minute) hands the recordings a member chose to import to the download queue; each exists only for a click on "Nhập" through meetings.import.start, which declares the external effect
   // (meetings integrations C1, #3173). The same sweep lists suggestions and expires staged bytes; it downloads nothing.
-  'kernel-meeting-import-sweep handler': { command: 'meetings.import.start' },
+  [otherSendKey(`${QUEUES.meetingsImportSweep} handler`, QUEUES.meetingsImport)]: { command: 'meetings.import.start' },
   // The morning notice sweep (every 5 minutes) queues browser push jobs for new morning notices; each notice is written by meetings.morning.notice, which declares the external effect (#4082).
-  'meetings-morning handler': { command: 'meetings.morning.notice' },
+  [otherSendKey(`${QUEUES.meetingsMorning} handler`, QUEUES.kernelPush)]: { command: 'meetings.morning.notice' },
   // The weekly notice sweep (every 5 minutes) queues browser push jobs for new weekly notices; each notice is written by meetings.weekly.notice, which declares the external effect (#4967).
-  'meetings-weekly handler': { command: 'meetings.weekly.notice' },
+  [otherSendKey(`${QUEUES.meetingsWeekly} handler`, QUEUES.kernelPush)]: { command: 'meetings.weekly.notice' },
   // The sweep (every minute) hands queued eSign outbound webhook deliveries to sign-hook-deliver; each exists only for an endpoint an owner or admin configured through sign.webhook.create,
   // which declares the external effect (eSign Slice 5b, #4438 / #4440).
-  'sign-hook-sweep handler': { command: 'sign.webhook.create' },
+  [otherSendKey(`${QUEUES.signHookSweep} handler`, QUEUES.signHookDeliver)]: { command: 'sign.webhook.create' },
   // The push to MISA AMIS (S3b, #3902): while rows wait for MISA's answer the job queues itself again a little later, for a connection whose vouchers an owner or admin confirmed through
   // finance.misa_amis.push, which declares the external effect; the job's own send is committed to the external_call ledger by finance.misa_amis.push_begin before it is made.
-  'finance-misa-amis-push handler': { command: 'finance.misa_amis.push' },
+  [otherSendKey(`${QUEUES.misaAmisPush} handler`, QUEUES.misaAmisPush)]: { command: 'finance.misa_amis.push' },
   // The sweep (every ten minutes) hands the unclear manage changes that are due to the same queue, to be settled by a READ of the object (#3898): each exists only for a change an owner or
   // an admin asked for (a pause, a lower or raised budget, a shorter or longer schedule) that ended unclear. The job's first step is ads.manage.begin, which declares the external effect and,
   // for a settle, hands out a read and makes no call and no ledger row; the queue's egress is the ad platform's and nothing else.
-  [`${QUEUES.adsManage} handler`]: { command: 'ads.manage.begin' },
+  [otherSendKey(`${QUEUES.adsManage} handler`, QUEUES.adsManage)]: { command: 'ads.manage.begin' },
   // The sync of a bank feed connection (ADR-0039, #2045): the daily sweep and a retry queue the connections of active orgs, each connected by an owner or admin through
   // kernel.channel.connect, which declares an external effect.
-  'finance-bank-feed-sync handler': { command: 'kernel.channel.connect' },
+  [otherSendKey(`${QUEUES.bankFeedSync} handler`, QUEUES.bankFeedSync)]: { command: 'kernel.channel.connect' },
   // The signed-notice loop of the relay (the provider's notice for an account a connection lists, #2045) queues a sync of each connection that lists the account; such a connection
   // exists only through kernel.channel.connect, which declares an external effect. (The relay's own events are checked by the emitter rule: finance.bank_feed.sync_requested.)
-  relay: { command: 'kernel.channel.connect' },
+  [otherSendKey('relay', QUEUES.bankFeedSync)]: { command: 'kernel.channel.connect' },
+  // The signed-push loop of the relay (TikTok Shop, Shopee, Lazada, #4327) queues a poll of each connection verified by its sealed hook secret; such a connection exists only through
+  // finance.marketplace_connection.connect, which declares an external effect.
+  [otherSendKey('relay', QUEUES.marketplacePoll)]: { command: 'finance.marketplace_connection.connect' },
   // Mobile native push sweep (#4883): claims unread conversation_new and approval_waiting notifications with eligible mobile
   // devices and queues QUEUES.nativePush; each device registration runs through kernel.native_push.register, which declares an external effect.
-  enqueueNativePushes: { command: 'kernel.native_push.register' },
+  [otherSendKey('enqueueNativePushes', QUEUES.nativePush)]: { command: 'kernel.native_push.register' },
   // Projects GitHub integration (#5157 Step 0 -> #5158 Slice 1 / #5159 Slice 2, ADR-0060):
   // - projects-github-webhook processes verified inbound hooks only for repos/projects configured via projects.github.binding.save (R2 external), and may queue hydration on projects-github-hydrate.
   // - projects-github-sweep (egress: 'none') hands queued outbound Done <-> Close/Reopen deliveries to projects-github-outbound, isolated behind opt-in binding enabled through projects.github.binding.save (R2 external) so board drags stay R1 internal.
-  'projects-github-webhook handler': { command: 'projects.github.binding.save' },
-  'projects-github-sweep handler': { command: 'projects.github.binding.save' },
+  [otherSendKey(`${QUEUES.projectsGithubWebhook} handler`, QUEUES.projectsGithubHydrate)]: { command: 'projects.github.binding.save' },
+  [otherSendKey(`${QUEUES.projectsGithubSweep} handler`, QUEUES.projectsGithubOutbound)]: { command: 'projects.github.binding.save' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  'kernel-mcp-wake-sweep handler': '#3024',
-  'finance-misa-amis-push handler': '#3902',
+  [otherSendKey(`${QUEUES.mcpWakeSweep} handler`, QUEUES.mcpWake)]: '#3024',
+  [otherSendKey(`${QUEUES.misaAmisPush} handler`, QUEUES.misaAmisPush)]: '#3902',
   // The weekly meetings notice sweep (#4967, step 0 of 2): the site and its command land in the table's own PR, which removes this entry.
-  'meetings-weekly handler': '#4967',
+  [otherSendKey(`${QUEUES.meetingsWeekly} handler`, QUEUES.kernelPush)]: '#4967',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
@@ -394,13 +417,14 @@ describe('job egress (#1653)', () => {
       // register() already holds the declared risk at or above the derived one.
       return def?.sideEffect !== undefined && RANK[deriveRisk(def.sideEffect)] >= RANK.R2;
     };
-    const found = [...new Set(sends.filter((s) => s.within !== 'the outbox relay').map((s) => s.within))].sort();
-    // The reviewed sites: those above.
-    const reviewed: Readonly<Record<string, { command: string } | { reason: string }>> = Object.fromEntries(
-      Object.entries(OTHER_SENDS).filter(([site]) => found.includes(site) || !(site in OTHER_SENDS_PENDING)),
-    );
+    const found = otherSendKeys(sends, hasEgress);
+    const { problems: otherSendProblems, reviewed } = otherSendCoverage(found, OTHER_SENDS, OTHER_SENDS_PENDING);
+    expect(otherSendProblems).toEqual([]);
     expect(found).toEqual(Object.keys(reviewed).sort());
-    for (const [site, why] of Object.entries(reviewed)) if ('command' in why) expect(external(why.command), `${site}: ${why.command}`).toBe(true);
+    const commandsOfOtherSend = (why: OtherSendWhy): readonly string[] => ('command' in why ? [why.command] : 'commands' in why ? why.commands : []);
+    for (const [site, why] of Object.entries(reviewed)) {
+      for (const cmd of commandsOfOtherSend(why)) expect(external(cmd), `${site}: ${cmd}`).toBe(true);
+    }
 
     const { commands, runs, problems } = emittersOf(feeds, sources, known, ['packages/kernel/src', 'modules', 'apps/kernel/src'], dynamicRuns(all()));
     expect(problems).toEqual([]);
@@ -417,8 +441,9 @@ describe('job egress (#1653)', () => {
     expect(pendingProblems(NO_COMMAND_PENDING, NO_COMMAND, pendingEmitters.commands, new Date().toISOString().slice(0, 10))).toEqual([]);
     // A command that runs one of the commands that decide the other sends, at any depth, declares an external effect.
     for (const [site, why] of Object.entries(reviewed)) {
-      if (!('command' in why)) continue;
-      const callers = new Set([why.command]);
+      const initial = commandsOfOtherSend(why);
+      if (initial.length === 0) continue;
+      const callers = new Set(initial);
       for (let grown = true; grown; ) {
         grown = false;
         for (const [caller, callees] of runs) {
@@ -442,6 +467,84 @@ describe('job egress (#1653)', () => {
         .map((q) => `${event} -> ${q} (${targets(queueEgress(q)).join(', ')})`);
     expect(belowR2(commands, external, fed)).toEqual(BELOW_R2);
   }, 30_000);
+
+  it('keys OTHER_SENDS by send site and queue so a planted second send from relay or startWorker fails until listed (#4210)', () => {
+    const planted = new Sources({
+      'apps/kernel/src/planted-sends.ts': `
+        import { QUEUES } from './jobs-schema.ts';
+        export async function startWorker(deps: WorkerDeps) {
+          const boss = new PgBoss({ connectionString: deps.connectionString });
+          const relay = async () => {
+            await boss.send(QUEUES.bankFeedSync, { orgId: 'o', connectionId: 'c' });
+            await boss.send(QUEUES.extract, { orgId: 'o', fileId: 'f' });
+          };
+          await relay();
+          await boss.schedule(QUEUES.adsSync, '10 * * * *', { sweep: true });
+          await boss.send(QUEUES.mcpWake, { orgId: 'o', id: 'w' });
+          await boss.schedule(QUEUES.retention, '0 2 * * *', null);
+        }`,
+    });
+    const sends: readonly SendSite[] = sendSites(planted, known, ['apps/kernel/src/planted-sends.ts']).filter((s) => s.queues.some(hasEgress));
+    const found = otherSendKeys(sends, hasEgress);
+    expect(found).toEqual(
+      [
+        otherSendKey('relay', QUEUES.bankFeedSync),
+        otherSendKey('relay', QUEUES.extract),
+        otherSendKey('startWorker', QUEUES.adsSync),
+        otherSendKey('startWorker', QUEUES.mcpWake),
+      ].sort(),
+    );
+
+    // Listing only the first queue for relay and startWorker must still fail on the planted second send from each.
+    const onlyFirst: Readonly<Record<string, OtherSendWhy>> = {
+      [otherSendKey('relay', QUEUES.bankFeedSync)]: { command: 'kernel.channel.connect' },
+      [otherSendKey('startWorker', QUEUES.adsSync)]: { command: 'ads.account.link' },
+    };
+    expect(otherSendCoverage(found, onlyFirst, {}).problems).toEqual([
+      `${otherSendKey('relay', QUEUES.extract)}: sends to a queue with egress outside the outbox relay without a reviewed entry in OTHER_SENDS`,
+      `${otherSendKey('startWorker', QUEUES.mcpWake)}: sends to a queue with egress outside the outbox relay without a reviewed entry in OTHER_SENDS`,
+    ]);
+
+    // Once each (site, queue) pair has its own reviewed entry, coverage passes; unfound or malformed entries fail.
+    const complete: Readonly<Record<string, OtherSendWhy>> = {
+      ...onlyFirst,
+      [otherSendKey('relay', QUEUES.extract)]: { command: 'kernel.file.ingest' },
+      [otherSendKey('startWorker', QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
+    };
+    expect(otherSendCoverage(found, complete, {}).problems).toEqual([]);
+    expect(
+      otherSendCoverage(found, { ...complete, [otherSendKey('relay', QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' } }, {}).problems,
+    ).toEqual([
+      `${otherSendKey('relay', QUEUES.einvoiceIssue)}: listed in OTHER_SENDS but not found in the sources; remove it or name it in OTHER_SENDS_PENDING with the issue that adds it`,
+    ]);
+    expect(
+      otherSendCoverage(
+        found,
+        { ...complete, [otherSendKey('relay', QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' } },
+        { [otherSendKey('relay', QUEUES.einvoiceIssue)]: '#9999' },
+      ).problems,
+    ).toEqual([]);
+    expect(
+      otherSendCoverage(found, complete, { [otherSendKey('relay', QUEUES.einvoiceIssue)]: 'soon' }).problems,
+    ).toEqual([
+      `${otherSendKey('relay', QUEUES.einvoiceIssue)}: listed in OTHER_SENDS_PENDING without a reviewed entry in OTHER_SENDS`,
+      `${otherSendKey('relay', QUEUES.einvoiceIssue)}: OTHER_SENDS_PENDING names it without an issue (#<number>)`,
+    ]);
+    expect(
+      otherSendCoverage(
+        found,
+        {
+          ...onlyFirst,
+          [otherSendKey('relay', QUEUES.extract)]: { reason: '   ' },
+          [otherSendKey('startWorker', QUEUES.mcpWake)]: { commands: [] as unknown as readonly [string, ...string[]] },
+        },
+        {},
+      ).problems,
+    ).toEqual([
+      `${otherSendKey('relay', QUEUES.extract)}: OTHER_SENDS entry has an empty reason`,
+      `${otherSendKey('startWorker', QUEUES.mcpWake)}: OTHER_SENDS entry has an empty commands list`,
+    ]);
+  });
 
   it('fails a pending no-command event that expired, that a command emits, that is listed twice or has no issue or a bad date', () => {
     const pending = {
