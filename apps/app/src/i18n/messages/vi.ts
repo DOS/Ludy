@@ -10445,6 +10445,7 @@ export const vi = {
     externalFailed: 'Lần đồng bộ gần nhất gặp lỗi, hệ thống sẽ thử lại sau 15 phút',
     externalWriteBack: 'Ghi lịch hẹn vào lịch này',
     externalWriteBackHint: 'Mỗi lịch hẹn đã xác nhận sẽ thành một sự kiện trong lịch Google của bạn, tên khách nằm trong tiêu đề sự kiện (không kèm email, số điện thoại hay người tham dự). Lịch hẹn bị hủy thì sự kiện bị xóa.',
+    externalWriteBackHintMicrosoft: 'Mỗi lịch hẹn đã xác nhận sẽ thành một sự kiện riêng tư, hiển thị là bận, trong lịch Outlook (Microsoft 365) của bạn, tên khách nằm trong tiêu đề sự kiện (không kèm email, số điện thoại hay người tham dự). Lịch hẹn bị hủy thì sự kiện bị xóa. Khi kết nối lại, Microsoft sẽ hỏi bạn có cho phép Ludy thay đổi lịch hay không.',
     externalAllowWriteBack: 'Cho phép ghi lịch hẹn (kết nối lại)',
     externalReadEvents: 'Cho Ludy đọc tên và giờ cuộc họp trong lịch',
     externalReadEventsHint: 'Ludy chỉ lưu tên, giờ, địa chỉ vào cuộc họp trực tuyến và số người được mời của các cuộc họp trong lịch của bạn, từ hôm qua đến 7 ngày tới. Không lưu địa chỉ email người được mời, phần mô tả hay tệp đính kèm. Chỉ bạn thấy danh sách này; tắt công tắc hoặc ngắt kết nối là xóa ngay. Không gửi cho AI, và Ludy không bao giờ tự vào cuộc họp hay tự ghi âm.',
