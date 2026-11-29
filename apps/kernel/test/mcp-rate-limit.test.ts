@@ -287,6 +287,20 @@ describe('MCP and OAuth rate limit fail-closed unit behavior (#3978)', () => {
     expect(wrongMethod.status).toBe(405);
     expect(wrongMethod.headers.get('allow')).toContain('POST');
 
+    const postAuthorize = await app.request('https://api.example.test/oauth/authorize', { method: 'POST' });
+    expect(postAuthorize.status).toBe(405);
+    expect(postAuthorize.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+
+    const postClientReg = await app.request('https://api.example.test/oauth/register/client-1', { method: 'POST' });
+    expect(postClientReg.status).toBe(405);
+
+    for (const method of ['GET', 'HEAD'] as const) {
+      const noAuth = await app.request('https://api.example.test/oauth/register/client-1', { method });
+      expect(noAuth.status).toBe(401);
+      expect(noAuth.headers.get('www-authenticate')).toBe('Bearer');
+      expect(noAuth.headers.get('x-content-type-options')).toBe('nosniff');
+    }
+
     const tooLarge = await app.request('https://api.example.test/oauth/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': String(100_000) },
@@ -294,9 +308,25 @@ describe('MCP and OAuth rate limit fail-closed unit behavior (#3978)', () => {
     });
     expect(tooLarge.status).toBe(413);
 
+    const pairingTooLarge = await app.request('https://api.example.test/oauth/pairing/redeem', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': '2048' },
+      body: JSON.stringify({ code: 'ABCD-EFGH-JKLM' }),
+    });
+    expect(pairingTooLarge.status).toBe(413);
+
     expect(takeCalls).toEqual([]);
     expect(orglessCalls).toBe(0);
     expect(calls.callback).toBe(0);
+
+    const withAuth = await app.request(
+      'https://api.example.test/oauth/register/client-1',
+      { method: 'GET', headers: { authorization: 'Bearer reg-access-token' } },
+      { incoming: {}, outgoing: { setHeader: () => {}, once: () => {}, statusCode: 200 } },
+    );
+    expect(withAuth.status).toBe(200);
+    expect(takeCalls).toEqual(['oauth_addr']);
+    expect(calls.callback).toBe(1);
   });
 
   it('short-circuits POST /mcp without Bearer, malformed tokens, and negative-cached pairing tokens with 0 DB calls', async () => {

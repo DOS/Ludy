@@ -275,7 +275,7 @@ const CORS_EXPOSED = 'x-request-id, retry-after, www-authenticate';
 const CORS_ALLOWED_REQUEST_HEADERS = 'authorization, content-type';
 
 const OAUTH_ROUTE_METHODS: Record<string, readonly string[]> = {
-  '/oauth/authorize': ['GET', 'HEAD', 'POST'],
+  '/oauth/authorize': ['GET', 'HEAD'],
   '/oauth/token': ['POST'],
   '/oauth/register': ['POST'],
   '/oauth/revoke': ['POST'],
@@ -283,15 +283,17 @@ const OAUTH_ROUTE_METHODS: Record<string, readonly string[]> = {
   '/oauth/pairing/redeem': ['POST'],
 };
 const OAUTH_RESUME_RE = /^\/oauth\/authorize\/[^/]+$/;
+const OAUTH_CLIENT_REG_RE = /^\/oauth\/register\/[^/]+$/;
 
 function oauthAllowedMethods(path: string): readonly string[] | null {
-  if (OAUTH_RESUME_RE.test(path)) return ['GET', 'HEAD'];
+  if (OAUTH_RESUME_RE.test(path) || OAUTH_CLIENT_REG_RE.test(path)) return ['GET', 'HEAD'];
   return Object.hasOwn(OAUTH_ROUTE_METHODS, path) ? (OAUTH_ROUTE_METHODS[path] ?? null) : null;
 }
 
 // The route pattern an access line names: never the path itself (an interaction id, a code in a resumed URL).
 function routePatternOf(path: string): string {
   if (OAUTH_RESUME_RE.test(path)) return '/oauth/authorize/:uid';
+  if (OAUTH_CLIENT_REG_RE.test(path)) return '/oauth/register/:clientId';
   if (Object.hasOwn(OAUTH_ROUTE_METHODS, path) || path === '/.well-known/oauth-authorization-server' || path === '/.well-known/openid-configuration') return path;
   return '/oauth/*';
 }
@@ -321,7 +323,7 @@ export function mountOauthProvider(
       c.header('vary', 'Origin');
     }
   };
-  const refuse = (c: Context, requestId: string, status: 404 | 405 | 413 | 429 | 503, body: Record<string, string>, retryAfterSeconds?: number) => {
+  const refuse = (c: Context, requestId: string, status: 401 | 404 | 405 | 413 | 429 | 503, body: Record<string, string>, retryAfterSeconds?: number) => {
     decorate(c, requestId);
     if (retryAfterSeconds !== undefined) c.header('retry-after', String(retryAfterSeconds));
     return c.json(body, status);
@@ -390,9 +392,15 @@ export function mountOauthProvider(
       return refuse(c, requestId, 405, { error: 'invalid_request', error_description: 'Method not allowed' });
     }
     const declaredLength = Number(c.req.header('content-length') ?? '0');
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_OAUTH_BODY_BYTES) {
+    const maxBodyBytes = path === PAIRING_REDEEM_PATH ? MAX_PAIRING_BODY_BYTES : MAX_OAUTH_BODY_BYTES;
+    if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
       logRequest(method, path, 413, started);
       return refuse(c, requestId, 413, { error: 'invalid_request', error_description: 'Request body too large' });
+    }
+    if (OAUTH_CLIENT_REG_RE.test(path) && bearerOf(c) === null) {
+      c.header('www-authenticate', 'Bearer');
+      logRequest(method, path, 401, started);
+      return refuse(c, requestId, 401, { error: 'invalid_token', error_description: 'A valid registration access token is required' });
     }
     const bucket = deps.clientKey(c);
     const address = await takeRateLimit(rateLimit, 'oauth_addr', bucket, 300, 60, cooldowns.get('oauth_addr'));
