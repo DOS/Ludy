@@ -159,6 +159,7 @@ import {
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
 import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
+import { partnerConnectSecret } from './marketplace-partner-app.ts';
 import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi } from './finance-ask-books.ts';
@@ -892,8 +893,14 @@ export function createRpcHandler(
   // The e-invoice provider this deployment offers under an adapter id (EINVOICE_SANDBOX and, later, one switch per real adapter), or nothing.
   // Whether this deployment can give a seller a push address for an adapter (#4348): the adapter takes pushes (its id is on the contract's list), the API's public URL is an https URL a platform can reach and a credential
   // broker runs, which the push route needs too. The providers list tells the card with it, so the card is not drawn where the command would refuse.
+  // Not for an adapter that runs on Ludy's own partner app (#5491): one app has ONE callback address on the platform, but the push route has one key per connection in its address, so those connections are
+  // polled every 15 minutes until an app-level route exists (a later slice).
   const pushOffered = (adapter: string): boolean =>
-    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) && marketplaceHookBaseUsable(channels?.apiUrl) && channels?.broker !== undefined && channels.broker.id !== 'none';
+    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
+    marketplaceProviderOf(adapter)?.partnerApp === undefined &&
+    marketplaceHookBaseUsable(channels?.apiUrl) &&
+    channels?.broker !== undefined &&
+    channels.broker.id !== 'none';
   const marketplaceProviderOf = (id: string): MarketplaceProvider | undefined => (Object.hasOwn(channels?.marketplaceProviders ?? {}, id) ? channels?.marketplaceProviders?.[id] : undefined);
   const einvoiceProviderOf = (id: string): EInvoiceProvider | undefined => (Object.hasOwn(channels?.einvoiceProviders ?? {}, id) ? channels?.einvoiceProviders?.[id] : undefined);
   // The commands check the role again; this answers first, in words, before anything is sealed or called.
@@ -4594,6 +4601,8 @@ export function createRpcHandler(
             offline: provider.hosts.length === 0,
             push: pushOffered(id),
             connectFields: [...provider.connectFields],
+            // Ludy's own partner app (#5491): the form asks for no key, the card says the orders are read every 15 minutes.
+            ...(provider.partnerApp ? { partnerApp: true } : {}),
             platforms: (Object.keys(provider.capabilities.platforms) as Array<(typeof MARKETPLACE_PLATFORM_KEYS)[number]>).sort(),
           }));
           return {
@@ -4625,7 +4634,9 @@ export function createRpcHandler(
             const channelProvider = `marketplace_${input.adapter}`;
             const externalAccountId = `${target.legalEntityId}:${input.platform}`;
             // The offline provider has no account: it is sealed with its own fixed word, so a credential row exists for the flow and holds nothing of the org's.
-            const secret = provider.hosts.length === 0 ? SANDBOX_MARKETPLACE_SECRET : JSON.stringify(input.fields);
+            // On Ludy's own partner app (#5491) the seller types nothing: what is sealed is a mark and the app's PUBLIC id, never the app's secret (that stays in the deployment's environment).
+            const partner = provider.partnerApp;
+            const secret = provider.hosts.length === 0 ? SANDBOX_MARKETPLACE_SECRET : partner ? partnerConnectSecret({ publicField: provider.authorizePublicField ?? 'appKey', publicId: partner.publicId }) : JSON.stringify(input.fields);
             const sealed = channels.broker.seal(secret, { orgId, provider: channelProvider, externalAccountId });
             const connected = await runtime.execute<{ id: string }>(
               'finance.marketplace_connection.connect',
@@ -4636,7 +4647,7 @@ export function createRpcHandler(
                 displayName: provider.hosts.length === 0 ? `Sàn thử nghiệm (${input.platform})` : `${input.adapter} (${input.platform})`,
                 credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
                 // The App Key is a public identifier, stored in the clear beside the sealed secret it belongs to (the same handler makes both, so they never disagree).
-                ...(isMarketplaceAuthorized(input.adapter) ? { appKey: input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
+                ...(isMarketplaceAuthorized(input.adapter) ? { appKey: partner ? partner.publicId : input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
               },
               { actor, orgId },
             );
@@ -6615,6 +6626,11 @@ export function createRpcHandler(
         ),
         direct_link_set: os.sign.template.direct_link_set.handler(signNoIdempotencyCommand('sign.template.direct_link_set')),
         direct_link_rotate: os.sign.template.direct_link_rotate.handler(signNoIdempotencyCommand('sign.template.direct_link_rotate')),
+        document: {
+          add: os.sign.template.document.add.handler(signCommand('sign.template.document.add')),
+          remove: os.sign.template.document.remove.handler(signCommand('sign.template.document.remove')),
+          reorder: os.sign.template.document.reorder.handler(signCommand('sign.template.document.reorder')),
+        },
       },
       ca: {
         settings: os.sign.ca.settings.handler(({ context }) =>

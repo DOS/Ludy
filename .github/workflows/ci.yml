@@ -124,11 +124,13 @@ jobs:
             pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
+      # Cap workers at 2 on the 4-vCPU runner (#4072) so Vite transforms, MinIO and child-process-spawning suites
+      # (deploy.sh, cutover-ludy.sh, crove-extract) keep CPU headroom instead of starving CPU-heavy unit tests past 5 s.
       - name: Unit tests (S3 tests against MinIO)
         env:
           LUDY_TEST_S3_URL: http://ludy-ci:ludy-ci-minio@127.0.0.1:9000/ludy-test
           SHARD: ${{ matrix.shard }}
-        run: pnpm exec vitest run --project unit --shard="$SHARD/2"
+        run: pnpm exec vitest run --project unit --shard="$SHARD/2" --maxWorkers=2
 
   # The database tests run one file at a time (fileParallelism: false) and took 17 minutes in one job (#1041). Two
   # files take 44% of that (finance-search on 50,000 documents, about 260 s; archive, about 150 s), so they run in a

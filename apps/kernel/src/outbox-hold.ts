@@ -36,6 +36,7 @@ export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
   'sign.envelope.inspect_queued',
   'sign.envelope.document_inspect_queued',
   'sign.template.inspect_queued',
+  'sign.template.document_inspect_queued',
   'sign.envelope.seal_queued',
   'sign.ca.sign_queued',
   'sign.docx_convert_queued',

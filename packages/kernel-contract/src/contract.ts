@@ -1242,6 +1242,12 @@ import {
   zSignEnvelopeDocumentReorderResult,
   zSignPacketConsistencyCheckInput,
   zSignPacketConsistencyCheckResult,
+  zSignTemplateDocumentAddInput,
+  zSignTemplateDocumentAddResult,
+  zSignTemplateDocumentRemoveInput,
+  zSignTemplateDocumentRemoveResult,
+  zSignTemplateDocumentReorderInput,
+  zSignTemplateDocumentReorderResult,
 } from './sign.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry
@@ -4637,6 +4643,11 @@ export const contract = {
       prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
       direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),
       direct_link_rotate: oc.input(zSignTemplateDirectLinkRotateInput).output(zSignTemplateDirectLinkResult),
+      document: {
+        add: oc.input(zSignTemplateDocumentAddInput).output(zSignTemplateDocumentAddResult),
+        remove: oc.input(zSignTemplateDocumentRemoveInput).output(zSignTemplateDocumentRemoveResult),
+        reorder: oc.input(zSignTemplateDocumentReorderInput).output(zSignTemplateDocumentReorderResult),
+      },
     },
     ca: {
       settings: oc.output(zSignCaSettingsResult),

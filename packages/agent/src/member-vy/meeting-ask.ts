@@ -13,6 +13,7 @@ import {
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
+  isTrustedPersonContact,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { numbersIn } from './meeting-summary.ts';
@@ -117,7 +118,7 @@ export function quotedPhrases(text: string): string[] {
 }
 
 // A contact the scan found that is a way to reach a person (an address or a phone number), not a link.
-const isPerson = (contact: string): boolean => contact.startsWith('tel:') || (contact.includes('@') && !contact.includes('://') && !contact.startsWith('www.'));
+const isPerson = isTrustedPersonContact;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 

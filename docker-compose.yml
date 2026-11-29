@@ -135,6 +135,8 @@ services:
     image: ludy:local
     command: ['all']
     restart: unless-stopped
+    # Worker drain needs ~15 s (boss.stop up to 10 s + 5 s alert flush), above Docker's 10 s default (#3981).
+    stop_grace_period: 20s
     environment:
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-only-jwt-secret-change-me-0123456789}
       AUTH_AUTOCONFIRM: ${AUTH_AUTOCONFIRM:-true}
@@ -364,6 +366,11 @@ services:
       MISA_ASP_PUSH: ${MISA_ASP_PUSH:-}
       MARKETPLACE_PROVIDERS: ${MARKETPLACE_PROVIDERS-sandbox}
       MARKETPLACE_INCOME_PROVIDERS: ${MARKETPLACE_INCOME_PROVIDERS:-}
+      MARKETPLACE_LAZADA_APP_KEY: ${MARKETPLACE_LAZADA_APP_KEY:-}
+      MARKETPLACE_LAZADA_APP_SECRET: ${MARKETPLACE_LAZADA_APP_SECRET:-}
+      MARKETPLACE_TIKTOK_APP_KEY: ${MARKETPLACE_TIKTOK_APP_KEY:-}
+      MARKETPLACE_TIKTOK_APP_SECRET: ${MARKETPLACE_TIKTOK_APP_SECRET:-}
+      MARKETPLACE_TIKTOK_SERVICE_ID: ${MARKETPLACE_TIKTOK_SERVICE_ID:-}
       BANK_FEED_SANDBOX: ${BANK_FEED_SANDBOX:-false}
       BANK_FEED_TINGEE: ${BANK_FEED_TINGEE:-false}
       BANK_FEED_TINGEE_UAT: ${BANK_FEED_TINGEE_UAT:-false}

@@ -1,186 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Ludy finance (issue #5427, step 1): what a bank statement line's text says about its offset chart account when no party is
--- named, learned from the vouchers people approved by hand. Idempotent; applied files stay untouched.
---
--- bank_account_rule        one row per (org, legal entity, key_version, key_hash, account_code): when a person approves
---                          the voucher of a bank statement line with no party using a single non-custom chart account
---                          of the entity's regime and direction, the approval records the keyed hash of the line's
---                          distinctive words (bankLineKey) pointing at that account. The next statement's suggestion
---                          checks learned rules first (ahead of keywords and AI) and ignores rules whose source voucher
---                          was later reversed. Multiple live accounts on one key collide deterministically and suggest
---                          none until the ambiguity is resolved in Settings. Rows are inserted on approval and removed
---                          whole (owners and admins, audited), never updated. They carry legal_entity_id and enforce
---                          le_scope, matching the bank lines they read.
---
--- bank_account_rule_hash   HMAC-SHA256 under a key derived from the deployment's keyed-hash key (ludy_kernel.mail_hash_key),
---                          over a versioned domain label, the org of the caller's sealed context and the normalized
---                          key: org-bound, so the same words hash differently across orgs. A SECURITY DEFINER helper
---                          with search_path = pg_catalog, pg_temp so no tenant role reads mail_hash_key directly.
---
--- check_account_ref()      restated from 20270403040000_ludy_finance_books_purchase_line_rule.sql with a branch for
---                          bank_account_rule: checks account_code against the source voucher entity's books on the
---                          voucher date (ludy_finance.chart_account when not TT133 2026.1, else ludy_finance.account),
---                          refusing custom sub-accounts even on TT133.
---
--- ludy_kernel.org_purge()  restated from 20270405080000_ludy_social_drop_push_subscription.sql with
---                          'ludy_finance.bank_account_rule' added to v_kernel_first alongside bank_party_rule.
+-- Issue #5437 (Slice 7a-2): restate ludy_kernel.org_purge from 20270405080000_ludy_social_drop_push_subscription.sql
+-- deleting ludy_sign.template_document before ludy_sign.template and ludy_kernel.file.
+-- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
-CREATE OR REPLACE FUNCTION ludy_finance.bank_account_rule_hash(p_version integer, p_key text)
-RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  v_org uuid := ludy_kernel.ctx_org_id();
-  v_ipad bytea;
-  v_opad bytea;
-BEGIN
-  IF v_org IS NULL THEN
-    RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
-  END IF;
-  IF p_version IS NULL OR p_version < 1 OR p_key IS NULL OR pg_catalog.length(p_key) NOT BETWEEN 1 AND 500 THEN
-    RAISE EXCEPTION 'BANK_ACCOUNT_RULE_HASH_ARGUMENT' USING ERRCODE = '22023';
-  END IF;
-  -- migration-lint: cross-module keyed hash helper reuses the deployment mail_hash_key table
-  SELECT k.k_ipad, k.k_opad INTO v_ipad, v_opad FROM ludy_kernel.mail_hash_key k WHERE k.id = 1;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'MAIL_HASH_KEY_MISSING' USING ERRCODE = '55000';
-  END IF;
-  RETURN 'k1:' || pg_catalog.encode(
-    pg_catalog.sha256(v_opad || pg_catalog.sha256(v_ipad || pg_catalog.convert_to(
-      'bank_account_rule:v' || p_version::text || ':' || pg_catalog.chr(31) || v_org::text || pg_catalog.chr(31) || p_key, 'UTF8'))),
-    'hex');
-END $$;
-REVOKE ALL ON FUNCTION ludy_finance.bank_account_rule_hash(integer, text) FROM PUBLIC, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT EXECUTE ON FUNCTION ludy_finance.bank_account_rule_hash(integer, text) TO ludy_tenant;
-
-CREATE TABLE IF NOT EXISTS ludy_finance.bank_account_rule (
-  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
-  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  legal_entity_id uuid NOT NULL,
-  key_hash text NOT NULL CHECK (key_hash ~ '^k1:[0-9a-f]{64}$'),
-  key_version integer NOT NULL DEFAULT 1 CHECK (key_version >= 1),
-  account_code text NOT NULL CHECK (account_code ~ '^[0-9]{3,10}(\.[A-Z0-9]{1,20})?$'),
-  confirmed_by uuid,
-  confirmed_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  source_voucher_id uuid NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, id),
-  CONSTRAINT bank_account_rule_key_uq UNIQUE (org_id, legal_entity_id, key_version, key_hash, account_code),
-  CONSTRAINT bank_account_rule_entity_fk FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
-  CONSTRAINT bank_account_rule_voucher_fk FOREIGN KEY (org_id, source_voucher_id) REFERENCES ludy_finance.cash_voucher (org_id, id)
-);
-CREATE INDEX IF NOT EXISTS bank_account_rule_entity_idx ON ludy_finance.bank_account_rule (legal_entity_id, org_id);
-CREATE INDEX IF NOT EXISTS bank_account_rule_lookup_idx ON ludy_finance.bank_account_rule (org_id, legal_entity_id, key_version, key_hash);
-CREATE INDEX IF NOT EXISTS bank_account_rule_voucher_idx ON ludy_finance.bank_account_rule (org_id, source_voucher_id);
-
--- migration-lint: cross-module standard tenant RLS helper
-SELECT ludy_kernel.apply_tenant_rls('ludy_finance.bank_account_rule');
-REVOKE UPDATE ON ludy_finance.bank_account_rule FROM ludy_tenant;
-
-DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.bank_account_rule;
-CREATE TRIGGER b_legal_entity BEFORE INSERT OR UPDATE OF legal_entity_id, source_voucher_id ON ludy_finance.bank_account_rule
-  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill('ludy_finance.cash_voucher', 'source_voucher_id');
-ALTER TABLE ludy_finance.bank_account_rule ENABLE ALWAYS TRIGGER b_legal_entity;
-DROP POLICY IF EXISTS le_scope ON ludy_finance.bank_account_rule;
-CREATE POLICY le_scope ON ludy_finance.bank_account_rule AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
-  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
-
-CREATE OR REPLACE FUNCTION ludy_finance.check_account_ref() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  v_code text;
-  v_active boolean;
-  v_entity uuid;
-  v_regime text;
-  v_version text;
-BEGIN
-  -- Separate statements: an expression naming a column the table does not have fails even in a branch not taken.
-  IF TG_TABLE_NAME = 'journal_line' THEN
-    v_code := NEW.account_code;
-    SELECT e.legal_entity_id, b.regime, b.chart_version INTO v_entity, v_regime, v_version
-    FROM ludy_finance.journal_entry e
-    LEFT JOIN LATERAL (
-      SELECT b.regime, b.chart_version FROM ludy_finance.legal_entity_books b
-      WHERE b.org_id = e.org_id AND b.legal_entity_id = e.legal_entity_id
-        AND b.effective_from <= e.entry_date + (CASE WHEN e.source_type = 'finance.opening_balance'
-                                                       OR EXISTS (SELECT 1 FROM ludy_finance.journal_entry o
-                                                                  WHERE o.org_id = e.org_id AND o.id = e.reverses_entry_id AND o.source_type = 'finance.opening_balance' AND o.entry_date = e.entry_date)
-                                                     THEN 1 ELSE 0 END)
-      ORDER BY b.effective_from DESC LIMIT 1) b ON true
-    WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id;
-    IF v_regime IS NOT NULL AND (v_regime, v_version) <> ('tt133', '2026.1') THEN
-      IF EXISTS (SELECT 1 FROM ludy_finance.chart_account a WHERE a.regime = v_regime AND a.version = v_version AND a.code = v_code) THEN
-        RETURN NULL;
-      END IF;
-      RAISE EXCEPTION 'insert or update on table "%" violates foreign key check: account % is not in the % % chart of accounts of legal entity %',
-        TG_TABLE_NAME, v_code, v_regime, v_version, v_entity USING ERRCODE = '23503';
-    END IF;
-  ELSIF TG_TABLE_NAME = 'purchase_line' THEN
-    v_code := COALESCE(NEW.debit_account, NEW.credit_account);
-    SELECT d.legal_entity_id, b.regime, b.chart_version INTO v_entity, v_regime, v_version
-    FROM ludy_finance.purchase_document d
-    LEFT JOIN LATERAL (
-      SELECT b.regime, b.chart_version FROM ludy_finance.legal_entity_books b
-      WHERE b.org_id = d.org_id AND b.legal_entity_id = d.legal_entity_id AND b.effective_from <= d.invoice_date
-      ORDER BY b.effective_from DESC LIMIT 1) b ON true
-    WHERE d.org_id = NEW.org_id AND d.id = NEW.document_id;
-    IF v_regime IS NOT NULL AND (v_regime, v_version) <> ('tt133', '2026.1') THEN
-      IF EXISTS (SELECT 1 FROM ludy_finance.chart_account a WHERE a.regime = v_regime AND a.version = v_version AND a.code = v_code) THEN
-        RETURN NULL;
-      END IF;
-      RAISE EXCEPTION 'insert or update on table "%" violates foreign key check: account % is not in the % % chart of accounts of legal entity %',
-        TG_TABLE_NAME, v_code, v_regime, v_version, v_entity USING ERRCODE = '23503';
-    END IF;
-  ELSIF TG_TABLE_NAME = 'bank_account_rule' THEN
-    v_code := NEW.account_code;
-    SELECT v.legal_entity_id, b.regime, b.chart_version INTO v_entity, v_regime, v_version
-    FROM ludy_finance.cash_voucher v
-    LEFT JOIN LATERAL (
-      SELECT b.regime, b.chart_version FROM ludy_finance.legal_entity_books b
-      WHERE b.org_id = v.org_id AND b.legal_entity_id = v.legal_entity_id AND b.effective_from <= v.voucher_date
-      ORDER BY b.effective_from DESC LIMIT 1) b ON true
-    WHERE v.org_id = NEW.org_id AND v.id = NEW.source_voucher_id;
-    IF v_regime IS NOT NULL AND (v_regime, v_version) <> ('tt133', '2026.1') THEN
-      IF EXISTS (SELECT 1 FROM ludy_finance.chart_account a WHERE a.regime = v_regime AND a.version = v_version AND a.code = v_code) THEN
-        RETURN NULL;
-      END IF;
-      RAISE EXCEPTION 'insert or update on table "%" violates foreign key check: account % is not in the % % chart of accounts of legal entity %',
-        TG_TABLE_NAME, v_code, v_regime, v_version, v_entity USING ERRCODE = '23503';
-    END IF;
-    -- Bank-line account rules always target standard chart accounts (custom sub-accounts are refused even on TT133).
-    IF EXISTS (SELECT 1 FROM ludy_finance.account a WHERE a.code = v_code) THEN
-      RETURN NULL;
-    END IF;
-    RAISE EXCEPTION 'insert or update on table "%" violates foreign key check: account % is not in the chart of accounts of org %',
-      TG_TABLE_NAME, v_code, NEW.org_id USING ERRCODE = '23503';
-  ELSE
-    v_code := NEW.debit_account;
-  END IF;
-  IF EXISTS (SELECT 1 FROM ludy_finance.account a WHERE a.code = v_code) THEN
-    RETURN NULL;
-  END IF;
-  IF TG_TABLE_NAME = 'vendor_account_rule' THEN
-    SELECT o.active INTO v_active FROM ludy_finance.org_account o WHERE o.org_id = NEW.org_id AND o.code = v_code FOR SHARE;
-  ELSE
-    SELECT o.active INTO v_active FROM ludy_finance.org_account o WHERE o.org_id = NEW.org_id AND o.code = v_code;
-  END IF;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'insert or update on table "%" violates foreign key check: account % is not in the chart of accounts of org %',
-      TG_TABLE_NAME, v_code, NEW.org_id USING ERRCODE = '23503';
-  END IF;
-  IF TG_TABLE_NAME = 'vendor_account_rule' AND NOT v_active THEN
-    RAISE EXCEPTION 'sub-account % is inactive and cannot be a vendor default', v_code USING ERRCODE = '23503';
-  END IF;
-  RETURN NULL;
-END $$;
-REVOKE ALL ON FUNCTION ludy_finance.check_account_ref() FROM PUBLIC, ludy_tenant, ludy_definer_tenant;
-
-DROP TRIGGER IF EXISTS bank_account_rule_account_ref ON ludy_finance.bank_account_rule;
-CREATE TRIGGER bank_account_rule_account_ref
-  AFTER INSERT OR UPDATE OF account_code, source_voucher_id ON ludy_finance.bank_account_rule
-  FOR EACH ROW EXECUTE FUNCTION ludy_finance.check_account_ref();
-
--- migration-lint: cross-module #5427 adds ludy_finance.bank_account_rule to ludy_kernel.org_purge
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -218,7 +41,7 @@ DECLARE
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
-    'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template',
+    'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template',
     'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope',
     'ludy_kernel.member_vy_memory', 'ludy_kernel.member_vy_result',
     'ludy_hr.candidate', 'ludy_hr.job_opening',
@@ -239,7 +62,7 @@ DECLARE
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.tax_profile', 'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
-    'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_attention_seen', 'ludy_crm.booking_feed', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
+    'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.bank_party_rule', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_attention_seen', 'ludy_crm.booking_feed', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_page', 'ludy_social.brand_voice',
@@ -503,7 +326,6 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #5427 keeps ludy_kernel.org_purge grants intact
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 DO $$
 DECLARE
@@ -513,9 +335,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #5427 revokes ludy_kernel.org_purge execute from tenant/other roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #5427 grants ludy_kernel.org_purge execute to ludy_worker
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
