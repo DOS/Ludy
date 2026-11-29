@@ -1,7 +1,7 @@
 // Built-in migration runner: applies supabase/migrations/*.sql in order, one transaction per file (but a file marked to
 // build indexes concurrently, #1791), recording a ledger in ludy_meta.schema_migrations (crove_meta before #3970). Works on any PostgreSQL 17; no
 // Supabase CLI.
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
@@ -725,7 +725,10 @@ async function resolveMetaSchema(client: pg.ClientBase): Promise<'ludy_meta' | '
   return rows[0]?.ok ? 'ludy_meta' : 'crove_meta';
 }
 
-export const DATABASE_WIDE_MIGRATIONS: ReadonlySet<string> = new Set(['20261015120000_crove_kernel_revoke_temp.sql']);
+export const DATABASE_WIDE_MIGRATIONS: ReadonlySet<string> = new Set([
+  '20261015120000_crove_kernel_revoke_temp.sql',
+  '20270406200000_ludy_stats_pg_stat_statements.sql',
+]);
 
 // LUDY_SHARED_DATABASE (#2284): Ludy lives in a database that other systems own schemas, roles and event triggers in
 // (Ludy Cloud inside DOS's Supabase project). Only the exact value `true` turns it on; unset, empty and `false` are the
@@ -777,6 +780,30 @@ const QUIET_INSTALL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
   ['log_transaction_sample_rate', '0'],
 ];
 
+const QUIET_PASSWORD_SETTINGS: ReadonlyArray<readonly [string, string]> = [
+  ...QUIET_INSTALL_SETTINGS,
+  ['pg_stat_statements.track_utility', "'off'"],
+];
+
+// Best-effort per-transaction silencing using savepoints so non-superusers or DBs without optional GUCs continue cleanly.
+async function silenceTransactionLogging(
+  client: pg.ClientBase,
+  settings: ReadonlyArray<readonly [string, string]>,
+): Promise<string[]> {
+  const skipped: string[] = [];
+  for (const [name, value] of settings) {
+    await client.query('SAVEPOINT quiet');
+    try {
+      await client.query(`SET LOCAL ${name} = ${value}`);
+      await client.query('RELEASE SAVEPOINT quiet');
+    } catch {
+      skipped.push(name);
+      await client.query('ROLLBACK TO SAVEPOINT quiet');
+    }
+  }
+  return skipped;
+}
+
 // Installs the context token key in the database (#1822). The runner first asks whether the database's current key
 // signed a fixed message as this key does, and sends the key only when it does not (a first install or a rotation), so
 // an ordinary deploy sends nothing secret. The key goes as a bind parameter, never in a statement's text (which
@@ -806,17 +833,7 @@ export async function installContextTokenKey(client: pg.ClientBase, key: string,
   }
   await client.query('BEGIN');
   try {
-    const loud: string[] = [];
-    for (const [name, value] of QUIET_INSTALL_SETTINGS) {
-      await client.query('SAVEPOINT quiet');
-      await client.query(`SET LOCAL ${name} = ${value}`).then(
-        () => client.query('RELEASE SAVEPOINT quiet'),
-        async () => {
-          loud.push(name);
-          await client.query('ROLLBACK TO SAVEPOINT quiet');
-        },
-      );
-    }
+    const loud = await silenceTransactionLogging(client, QUIET_INSTALL_SETTINGS);
     // A runner that is not a superuser may not change these: the server's own settings for them apply to the install.
     if (loud.length > 0) log(`context token key: the runner may not turn off ${loud.join(', ')} for the install; the server's logging of them stays on`);
     const { rows } = await client.query<{ result: string }>(`SELECT ${kernel}.context_token_key_install($1::bytea) AS result`, [bytes]);
@@ -2404,7 +2421,79 @@ export async function applyAuthGrants(options: AuthGrantsOptions): Promise<void>
   }
 }
 
-// Sets login-role passwords from configuration. Values never appear in migrations or logs.
+const SCRAM_SHA256_ITERATIONS = 4096;
+
+/**
+ * Formats a PostgreSQL SCRAM-SHA-256 verifier (RFC 7677) so plaintext passwords never appear in SQL or query stats.
+ */
+export function scramSha256Password(password: string, salt?: Buffer): string {
+  if (password.length === 0) throw new Error('password must not be empty');
+  const saltBytes = salt ?? randomBytes(16);
+  if (saltBytes.length === 0) throw new Error('salt must not be empty');
+  const normalized = password.normalize('NFKC');
+  const saltedPassword = pbkdf2Sync(Buffer.from(normalized, 'utf8'), saltBytes, SCRAM_SHA256_ITERATIONS, 32, 'sha256');
+  const clientKey = createHmac('sha256', saltedPassword).update('Client Key').digest();
+  const storedKey = createHash('sha256').update(clientKey).digest();
+  const serverKey = createHmac('sha256', saltedPassword).update('Server Key').digest();
+  return `SCRAM-SHA-256$${SCRAM_SHA256_ITERATIONS}:${saltBytes.toString('base64')}$${storedKey.toString('base64')}:${serverKey.toString('base64')}`;
+}
+
+/**
+ * Applies role passwords on an open database client using SCRAM-SHA-256 verifiers and best-effort utility untracking.
+ */
+export async function applyRolePasswords(
+  client: pg.ClientBase,
+  entries: ReadonlyArray<readonly [string, string]>,
+  options: { lockWaitMs?: number } = {},
+): Promise<void> {
+  if (entries.length === 0) return;
+  const applyAll = async (): Promise<void> => {
+    await silenceTransactionLogging(client, QUIET_PASSWORD_SETTINGS);
+    for (const [role, password] of entries) {
+      const verifier = scramSha256Password(password);
+      await client.query(`ALTER ROLE ${pg.escapeIdentifier(role)} PASSWORD ${pg.escapeLiteral(verifier)}`);
+    }
+  };
+  const firstLegacyRole = entries.find(([role]) => LEGACY_CROVE_ROLES.includes(role))?.[0];
+  if (!firstLegacyRole) {
+    await client.query('BEGIN');
+    try {
+      await applyAll();
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    }
+    return;
+  }
+  const assertLegacyAllowed = async (): Promise<void> => {
+    if ((await isDatabaseStage7Contracted(client)) || (await readCoreCutoverClusterState(client)) !== 'uncontracted') {
+      throw new Error(
+        `refusing to set a password on legacy role ${firstLegacyRole} after Stage 7 contraction; use the canonical ludy_* role instead`,
+      );
+    }
+  };
+  for (let attempt = 1; ; attempt++) {
+    await client.query('BEGIN');
+    try {
+      await assertLegacyAllowed();
+      await lockClusterStage7Role(client, { requireLock: true, lockWaitMs: options.lockWaitMs });
+      await assertLegacyAllowed();
+      await applyAll();
+      await client.query('COMMIT');
+      break;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (attempt < 3 && isConcurrentCatalogUpdateError(error)) {
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+// Sets login-role passwords from configuration. Values never appear in migrations or logs, and are pre-hashed to
+// SCRAM-SHA-256 in Node while turning off pg_stat_statements.track_utility where permitted (#2181).
 // In a shared database (#2284) a role that is not Ludy's (supabase_auth_admin, say) belongs to the other system: a password
 // for it is refused, never applied.
 export async function setRolePasswords(
@@ -2414,55 +2503,17 @@ export async function setRolePasswords(
 ): Promise<void> {
   if (options.sharedDatabase === undefined) rejectLegacySharedDatabaseEnv('CROVE_SHARED_DATABASE', 'LUDY_SHARED_DATABASE');
   const shared = options.sharedDatabase ?? sharedDatabaseSetting(trimmedEnv('LUDY_SHARED_DATABASE'));
+  const entries = Object.entries(passwords).filter((entry): entry is [string, string] => Boolean(entry[1]));
+  if (entries.length === 0) return;
+  for (const [role] of entries) {
+    if (shared && !LUDY_ROLES.includes(role)) {
+      throw new Error(`shared database: refusing to set the password of ${role}, which is not a Ludy role`);
+    }
+  }
   const client = new pg.Client({ connectionString: adminUrl, application_name: 'ludy-migrate' });
   await client.connect();
   try {
-    const entries = Object.entries(passwords).filter((entry): entry is [string, string] => Boolean(entry[1]));
-    if (entries.length === 0) return;
-    for (const [role] of entries) {
-      if (shared && !LUDY_ROLES.includes(role)) {
-        throw new Error(`shared database: refusing to set the password of ${role}, which is not a Ludy role`);
-      }
-    }
-    const applyAll = async (): Promise<void> => {
-      for (const [role, password] of entries) {
-        const { rows } = await client.query<{ sql: string }>('SELECT format($$ALTER ROLE %I PASSWORD %L$$, $1::text, $2::text) AS sql', [
-          role,
-          password,
-        ]);
-        const sql = rows[0]?.sql;
-        if (sql) await client.query(sql);
-      }
-    };
-    const firstLegacyRole = entries.find(([role]) => LEGACY_CROVE_ROLES.includes(role))?.[0];
-    if (!firstLegacyRole) {
-      await applyAll();
-      return;
-    }
-    const assertLegacyAllowed = async (): Promise<void> => {
-      if ((await isDatabaseStage7Contracted(client)) || (await readCoreCutoverClusterState(client)) !== 'uncontracted') {
-        throw new Error(
-          `refusing to set a password on legacy role ${firstLegacyRole} after Stage 7 contraction; use the canonical ludy_* role instead`,
-        );
-      }
-    };
-    for (let attempt = 1; ; attempt++) {
-      await client.query('BEGIN');
-      try {
-        await assertLegacyAllowed();
-        await lockClusterStage7Role(client, { requireLock: true, lockWaitMs: options.lockWaitMs });
-        await assertLegacyAllowed();
-        await applyAll();
-        await client.query('COMMIT');
-        break;
-      } catch (error) {
-        await client.query('ROLLBACK');
-        if (attempt < 3 && isConcurrentCatalogUpdateError(error)) {
-          continue;
-        }
-        throw error;
-      }
-    }
+    await applyRolePasswords(client, entries, { lockWaitMs: options.lockWaitMs });
   } finally {
     await client.end();
   }
