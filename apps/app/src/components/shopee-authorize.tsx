@@ -3,7 +3,7 @@
 // partner key again here and THIS BROWSER signs the address the API answered (apps/app lib/shopee-consent.ts). The key lives only in this component's state for the length of one click: it is never put in a
 // request (the API call carries the connection's id and nothing else), a cache, a storage, a log or an address, and the field is cleared as soon as the address is signed, or has failed to be.
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -32,16 +32,18 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
   // The mutation's variables stay in its cache: they hold the connection's id only.
   const start = useMutation(orpc.marketplace.connections.authorizeStart.mutationOptions());
 
-  async function go(event: FormEvent) {
-    event.preventDefault();
+  // Not a <form>: nothing is submitted or navigated by the browser's own form handling, so a password manager has no submission to offer to save.
+  async function go() {
+    if (busy || partnerKey === '') return;
     const typed = partnerKey;
     setBusy(true);
     setFailure(null);
     try {
       const { authorizeUrl } = await start.mutateAsync({ id: connectionId });
-      const state = shopeeConsentState(authorizeUrl);
+      const origin = window.location.origin;
+      const state = shopeeConsentState(authorizeUrl, origin);
       if (!state) throw new Error('SHOPEE_CONSENT_ADDRESS');
-      const signed = await signShopeeConsentUrl({ address: authorizeUrl, partnerKey: typed, nowSeconds: Math.floor(Date.now() / 1000) });
+      const signed = await signShopeeConsentUrl({ address: authorizeUrl, origin, partnerKey: typed, nowSeconds: Math.floor(Date.now() / 1000) });
       // The org is remembered under the state (the page Shopee returns to has no org in its address), then the browser goes to Shopee.
       rememberOAuthAttempt(state, orgSlug);
       window.location.assign(signed);
@@ -62,11 +64,12 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
     );
   }
   return (
-    <form onSubmit={(event) => void go(event)} className="flex w-full flex-wrap items-end gap-2" data-testid="shopee-authorize">
+    <div role="group" aria-label={t('shopeeKeyLabel')} className="flex w-full flex-wrap items-end gap-2" data-testid="shopee-authorize">
       <div className="flex flex-col gap-1">
         <Label htmlFor={keyId} className="text-xs font-normal text-muted-foreground">
           {t('shopeeKeyLabel')}
         </Label>
+        {/* data-1p-ignore, data-lpignore, data-bwignore and data-form-type are the usual attributes that ask password managers (1Password, LastPass, Bitwarden, others) not to fill or save this field. */}
         <Input
           id={keyId}
           className="min-w-48"
@@ -74,13 +77,22 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
           autoComplete="new-password"
           autoFocus
           type="password"
-          required
+          data-1p-ignore
+          data-lpignore="true"
+          data-bwignore
+          data-form-type="other"
           aria-describedby={noteId}
           value={partnerKey}
           onChange={(event) => setPartnerKey(event.target.value)}
+          onKeyDown={(event: KeyboardEvent) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              void go();
+            }
+          }}
         />
       </div>
-      <Button type="submit" size="sm" loading={busy} disabled={partnerKey === ''}>
+      <Button type="button" size="sm" loading={busy} disabled={partnerKey === ''} onClick={() => void go()}>
         {t('shopeeContinue')}
       </Button>
       <Button
@@ -99,6 +111,6 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
         {t('shopeeKeyNote')}
       </p>
       {failure && <ErrorText>{failure}</ErrorText>}
-    </form>
+    </div>
   );
 }

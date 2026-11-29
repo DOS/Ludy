@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { shopeeConsentSignature, shopeeConsentState, signShopeeConsentUrl } from '../src/lib/shopee-consent.ts';
 
 const KEY = 'test-only-partner-key';
+const ORIGIN = 'https://app.example.test';
 const REDIRECT = 'https://app.example.test/marketplace/oauth/shopee/callback?state=STATE-0123456789abcdef';
 const ADDRESS = `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012&redirect=${encodeURIComponent(REDIRECT)}`;
 
@@ -21,7 +22,7 @@ describe('shopeeConsentSignature', () => {
 
 describe('signShopeeConsentUrl', () => {
   it('adds timestamp and sign, keeps partner id and redirect, and holds no key', async () => {
-    const signed = await signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: 1795000000.9 });
+    const signed = await signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: KEY, nowSeconds: 1795000000.9 });
     const url = new URL(signed);
     expect(url.origin + url.pathname).toBe('https://partner.shopeemobile.com/api/v2/shop/auth_partner');
     expect(url.searchParams.get('partner_id')).toBe('1000012');
@@ -38,6 +39,7 @@ describe('signShopeeConsentUrl', () => {
     ['a non-numeric partner id', ADDRESS.replace('partner_id=1000012', 'partner_id=abc')],
     ['no redirect', 'https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012'],
     ['a redirect to another page of Ludy', ADDRESS.replace(encodeURIComponent('/marketplace/oauth/shopee/callback'), encodeURIComponent('/somewhere/else'))],
+    ['a redirect to another origin than this page', ADDRESS.replace(encodeURIComponent('https://app.example.test'), encodeURIComponent('https://evil.example.test'))],
     ['a redirect to a plain http page', ADDRESS.replace(encodeURIComponent('https://app'), encodeURIComponent('http://app'))],
     ['a redirect that is not an address', `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012&redirect=nonsense`],
     ['already signed', `${ADDRESS}&sign=abc`],
@@ -48,25 +50,25 @@ describe('signShopeeConsentUrl', () => {
   });
 
   it('signs the key without the space or line break a paste may carry', async () => {
-    const plain = await signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: 1795000000 });
-    expect(await signShopeeConsentUrl({ address: ADDRESS, partnerKey: ` ${KEY}\n`, nowSeconds: 1795000000 })).toBe(plain);
+    const plain = await signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: KEY, nowSeconds: 1795000000 });
+    expect(await signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: ` ${KEY}\n`, nowSeconds: 1795000000 })).toBe(plain);
   });
 
   it('refuses an empty key and a bad time', async () => {
-    await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: '', nowSeconds: 1795000000 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
-    await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: '  \n', nowSeconds: 1795000000 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
-    await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: 0 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
-    await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: Number.NaN })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
+    await expect(signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: '', nowSeconds: 1795000000 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
+    await expect(signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: '  \n', nowSeconds: 1795000000 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
+    await expect(signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: KEY, nowSeconds: 0 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
+    await expect(signShopeeConsentUrl({ origin: ORIGIN, address: ADDRESS, partnerKey: KEY, nowSeconds: Number.NaN })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
   });
 });
 
 describe('shopeeConsentState', () => {
   it('reads the state out of the redirect', () => {
-    expect(shopeeConsentState(ADDRESS)).toBe('STATE-0123456789abcdef');
+    expect(shopeeConsentState(ADDRESS, ORIGIN)).toBe('STATE-0123456789abcdef');
   });
   it('is null for an address that is not a consent address or has no state', () => {
-    expect(shopeeConsentState('https://evil.example.test/x')).toBeNull();
-    expect(shopeeConsentState('nonsense')).toBeNull();
-    expect(shopeeConsentState('https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1&redirect=https%3A%2F%2Fapp.example.test%2Fmarketplace%2Foauth%2Fshopee%2Fcallback')).toBeNull();
+    expect(shopeeConsentState('https://evil.example.test/x', ORIGIN)).toBeNull();
+    expect(shopeeConsentState('nonsense', ORIGIN)).toBeNull();
+    expect(shopeeConsentState('https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1&redirect=https%3A%2F%2Fapp.example.test%2Fmarketplace%2Foauth%2Fshopee%2Fcallback', ORIGIN)).toBeNull();
   });
 });

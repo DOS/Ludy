@@ -8,11 +8,11 @@
 // browser) are a separate slice that signs on the server with a deployment secret.
 const CONSENT_HOST = 'partner.shopeemobile.com';
 const CONSENT_PATH = '/api/v2/shop/auth_partner';
-// Where the API sends the seller back to: the page signs a consent that returns to Ludy's own callback and nothing else.
+// Where the API sends the seller back to: the page signs a consent that returns to THIS page's own origin and Ludy's callback path, and nothing else.
 const RETURN_PATH = '/marketplace/oauth/shopee/callback';
 
 // The address is the API's: a Shopee consent address with a partner id and a redirect, and no signature yet. Anything else is refused, so a page can never be made to sign another address.
-function checkedAddress(address: string): URL {
+function checkedAddress(address: string, origin: string): URL {
   const url = new URL(address);
   const partnerId = url.searchParams.get('partner_id') ?? '';
   if (url.protocol !== 'https:' || url.host !== CONSENT_HOST || url.pathname !== CONSENT_PATH || !/^[1-9]\d{0,11}$/.test(partnerId)) throw new Error('SHOPEE_CONSENT_ADDRESS');
@@ -23,7 +23,7 @@ function checkedAddress(address: string): URL {
   } catch {
     throw new Error('SHOPEE_CONSENT_ADDRESS');
   }
-  if (redirect.protocol !== 'https:' || redirect.pathname !== RETURN_PATH) throw new Error('SHOPEE_CONSENT_ADDRESS');
+  if (redirect.protocol !== 'https:' || redirect.origin !== origin || redirect.pathname !== RETURN_PATH) throw new Error('SHOPEE_CONSENT_ADDRESS');
   return url;
 }
 
@@ -36,9 +36,9 @@ export async function shopeeConsentSignature(partnerKey: string, partnerId: stri
   return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(`${partnerId}${CONSENT_PATH}${timestamp}`)));
 }
 
-/** The address with `timestamp` and `sign` added. `nowSeconds` is whole seconds since the epoch. */
-export async function signShopeeConsentUrl(input: { address: string; partnerKey: string; nowSeconds: number }): Promise<string> {
-  const url = checkedAddress(input.address);
+/** The address with `timestamp` and `sign` added. `origin` is the origin of this page (`location.origin`): the redirect must return to it. `nowSeconds` is whole seconds since the epoch. */
+export async function signShopeeConsentUrl(input: { address: string; origin: string; partnerKey: string; nowSeconds: number }): Promise<string> {
+  const url = checkedAddress(input.address, input.origin);
   const timestamp = Math.floor(input.nowSeconds);
   // WebCrypto exists only in a secure context (https or localhost): say so instead of failing with a TypeError.
   if (!globalThis.crypto?.subtle) throw new Error('SHOPEE_CONSENT_CRYPTO');
@@ -51,9 +51,9 @@ export async function signShopeeConsentUrl(input: { address: string; partnerKey:
 }
 
 /** The state the API put inside the redirect address, or null: the page that Shopee returns the seller to has no org in its address, so the card remembers the org under this state before leaving. */
-export function shopeeConsentState(address: string): string | null {
+export function shopeeConsentState(address: string, origin: string): string | null {
   try {
-    const redirect = checkedAddress(address).searchParams.get('redirect') ?? '';
+    const redirect = checkedAddress(address, origin).searchParams.get('redirect') ?? '';
     return new URL(redirect).searchParams.get('state');
   } catch {
     return null;
