@@ -72,6 +72,7 @@ import {
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
+  type AbsenceCoverageSummaryInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type SupplierPayableLineFacts,
@@ -2319,6 +2320,44 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       },
     ],
   };
+  const absenceCoverageInput: AbsenceCoverageSummaryInput = {
+    startOn: '2026-10-05',
+    endOn: '2026-10-11',
+    language: 'vi',
+    departments: [
+      {
+        departmentId: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        activeHeadcount: 3,
+        absentCount: 1,
+        pendingCount: 1,
+      },
+    ],
+    absences: [
+      {
+        requestId: 'req-1',
+        source: 'leave',
+        status: 'approved',
+        employeeId: 'emp-1',
+        employeeName: 'Nguyen Van A',
+        departmentId: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        startOn: '2026-10-06',
+        endOn: '2026-10-07',
+      },
+      {
+        requestId: 'req-2',
+        source: 'trip',
+        status: 'pending_l1',
+        employeeId: 'emp-2',
+        employeeName: 'Tran Thi B',
+        departmentId: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        startOn: '2026-10-06',
+        endOn: '2026-10-06',
+      },
+    ],
+  };
   cases.push(
     cleanCase('hr.recruiting_brief.clean', 'hr.recruiting_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.recruitingBrief(recruitingInput)), isAiOk, 'hr.recruiting_brief'),
@@ -2440,6 +2479,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('hr.executive_digest.clean', 'hr.executive_digest', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.hrExecutiveDigest(executiveDigestInput)), isAiOk, 'hr.executive_digest'),
+    ),
+    cleanCase('hr.absence_coverage_summary.clean', 'hr.absence_coverage_summary', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.absenceCoverageSummary(absenceCoverageInput)), isAiOk, 'hr.absence_coverage_summary'),
     ),
   );
 

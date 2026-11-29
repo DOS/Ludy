@@ -21,6 +21,7 @@ import { MANAGERS, lockEmployeeErasure, userOf } from './employees.ts';
 import { resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { computeTeammateOverlaps } from './team-directory.ts';
 import {
   assertStage6bL1Authority,
   assertStage6bNotSelfApprover,
@@ -260,9 +261,24 @@ export const selfBusinessTripList = defineQuery({
         .where('r.department_id', 'in', [...managedDeptIds]);
       if (emp) l1q = l1q.where('r.employee_id', '!=', emp.id);
       const l1Rows = await l1q.orderBy('r.created_at', 'asc').limit(input.limit).execute();
-      l1Queue = l1Rows.map((row) =>
-        mapTripView(row, { callerUserId, callerRole: role, callerEmployeeId: emp?.id ?? null, managedDeptIds, soleOwnerOpc }),
+      const l1Overlaps = await computeTeammateOverlaps(
+        ctx.trx,
+        ctx.orgId,
+        l1Rows.map((row) => ({
+          id: row.id,
+          employeeId: row.employee_id,
+          departmentId: row.department_id,
+          startOn: iso(row.start_on),
+          endOn: iso(row.end_on),
+          status: row.status,
+        })),
       );
+      l1Queue = l1Rows.map((row) => {
+        const view = mapTripView(row, { callerUserId, callerRole: role, callerEmployeeId: emp?.id ?? null, managedDeptIds, soleOwnerOpc });
+        const overlaps = l1Overlaps.get(row.id);
+        if (overlaps && overlaps.length > 0) view.teammateOverlaps = overlaps;
+        return view;
+      });
     }
 
     return {
@@ -303,11 +319,25 @@ export const businessTripList = defineQuery({
     if (input.status) q = q.where('r.status', '=', input.status);
     const rows = await q.orderBy('r.created_at', 'desc').limit(input.limit).execute();
 
-    const deptMeta = await loadDepartmentNameMap(
-      ctx.trx,
-      ctx.orgId,
-      [...new Set(rows.map((r) => r.department_id).filter((v): v is string => v !== null))],
-    );
+    const [deptMeta, overlapMap] = await Promise.all([
+      loadDepartmentNameMap(
+        ctx.trx,
+        ctx.orgId,
+        [...new Set(rows.map((r) => r.department_id).filter((v): v is string => v !== null))],
+      ),
+      computeTeammateOverlaps(
+        ctx.trx,
+        ctx.orgId,
+        rows.map((row) => ({
+          id: row.id,
+          employeeId: row.employee_id,
+          departmentId: row.department_id,
+          startOn: iso(row.start_on),
+          endOn: iso(row.end_on),
+          status: row.status,
+        })),
+      ),
+    ]);
     return rows.map((row) => {
       const view = mapTripView(row, {
         callerUserId,
@@ -320,6 +350,8 @@ export const businessTripList = defineQuery({
       if (dept && dept.active && dept.managerUserId && dept.managerUserId !== callerUserId) {
         view.canApproveL1 = false;
       }
+      const overlaps = overlapMap.get(row.id);
+      if (overlaps && overlaps.length > 0) view.teammateOverlaps = overlaps;
       return view;
     });
   },

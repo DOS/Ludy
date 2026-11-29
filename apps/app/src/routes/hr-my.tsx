@@ -34,6 +34,7 @@ import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
 import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
+import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -633,6 +634,7 @@ export function HrSelfServicePage() {
                       </Button>
                     </div>
                     {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
+                    <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                     {pendingL1 && (
                       <div className="flex flex-wrap items-center gap-2">
                         <Input
@@ -707,6 +709,17 @@ export function HrSelfServicePage() {
                     })}`,
                   },
                   ...(activeTeamRequest.reason ? [{ label: th('peek.reason'), value: activeTeamRequest.reason, span2: true }] : []),
+                  ...(activeTeamRequest.teammateOverlaps?.length
+                    ? [
+                        {
+                          label: th('overlapWarning', { count: activeTeamRequest.teammateOverlaps.length }),
+                          value: activeTeamRequest.teammateOverlaps
+                            .map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`)
+                            .join(', '),
+                          span2: true,
+                        },
+                      ]
+                    : []),
                 ]}
                 noteSection={
                   pendingL1
@@ -799,6 +812,7 @@ export function HrSelfServicePage() {
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}
       {profile && linked && <HrSelfAssetsCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
+      {profile && (linked || managesTeam) && <HrTeamDirectoryWorkspace mode="self" canViewCoverage={managesTeam} />}
     </>
   );
 }

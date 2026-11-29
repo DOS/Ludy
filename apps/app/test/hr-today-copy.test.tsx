@@ -52,6 +52,8 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.payrollAdjustmentsPending', params: { count: 3 } },
   { key: 'hr.deptSalaryAdvances', params: { count: 2 } },
   { key: 'hr.deptBusinessTrips', params: { count: 1 } },
+  { key: 'hr.teamBirthdays', params: { count: 2, date: '02/12' } },
+  { key: 'hr.teamAnniversaries', params: { count: 1, date: '05/12' } },
 ];
 
 function hrKeysReferencedInTodayModule(): string[] {

@@ -202,6 +202,8 @@ export const AI_FEATURES = {
   'hr.shift_coverage_suggest': 'hr',
   // Ly's executive HR & payroll digest (#5380 Stage 7C): reads D1..Dn anonymized department totals only; zero employee PII, read-only.
   'hr.executive_digest': 'hr',
+  // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
+  'hr.absence_coverage_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

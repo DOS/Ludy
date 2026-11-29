@@ -59,6 +59,7 @@ import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
+import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, FieldError, PageHeader, TableSkeleton, fieldControl, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
@@ -2512,6 +2513,7 @@ export function LeaveApprovalQueue() {
                   </Button>
                 </div>
                 {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
+                <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                 {(r.l1ApproverName || r.finalActedByName || r.decisionNote) && (
                   <p className="text-xs text-muted-foreground">
                     {[
@@ -2608,6 +2610,15 @@ export function LeaveApprovalQueue() {
                 })}`,
               },
               ...(activeRow.reason ? [{ label: t('peek.reason'), value: activeRow.reason, span2: true }] : []),
+              ...(activeRow.teammateOverlaps?.length
+                ? [
+                    {
+                      label: t('overlapWarning', { count: activeRow.teammateOverlaps.length }),
+                      value: activeRow.teammateOverlaps.map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`).join(', '),
+                      span2: true,
+                    },
+                  ]
+                : []),
               ...(trail ? [{ label: t('peek.details'), value: trail, span2: true }] : []),
               ...(activeRow.decisionNote ? [{ label: t('peek.decisionNote'), value: activeRow.decisionNote, span2: true }] : []),
             ]}
@@ -2803,6 +2814,7 @@ export function HrEmployeesPage() {
       )}
       {manager && (
         <>
+          <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />
           <LeaveApprovalQueue />
           <HrOnboardingReviewQueue />

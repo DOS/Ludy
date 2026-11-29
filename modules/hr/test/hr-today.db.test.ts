@@ -659,7 +659,7 @@ suite('HR Home Today alerts (#4444)', () => {
     const before = await countState();
 
     // Linked L1 manager (`member`): sees ONLY active in-scope deptEng non-erased subordinate pending_l1 (count = 2), link to /hr/my.
-    const mgrLinkedItems = await o.query<TodayItem[]>(o.mgrLinked, 'hr.today', {});
+    const mgrLinkedItems = await o.query<TodayItem[]>(o.mgrLinked, 'hr.today', { now: '2026-11-22T10:00:00+07:00' });
     expect(mgrLinkedItems).toEqual([
       {
         app: 'hr',
@@ -672,7 +672,7 @@ suite('HR Home Today alerts (#4444)', () => {
     ]);
 
     // Unlinked L1 manager (`member`): sees ONLY deptSales pending_l1 (count = 1), link to /hr/my.
-    const mgrUnlinkedItems = await o.query<TodayItem[]>(o.mgrUnlinked, 'hr.today', {});
+    const mgrUnlinkedItems = await o.query<TodayItem[]>(o.mgrUnlinked, 'hr.today', { now: '2026-11-22T10:00:00+07:00' });
     expect(mgrUnlinkedItems).toEqual([
       {
         app: 'hr',
@@ -685,9 +685,9 @@ suite('HR Home Today alerts (#4444)', () => {
     ]);
 
     // Non-manager members (linked & unlinked) and viewer receive [].
-    expect(await o.query<TodayItem[]>(o.staffEng1, 'hr.today', {})).toEqual([]);
-    expect(await o.query<TodayItem[]>(o.nonMgrUnlinked, 'hr.today', {})).toEqual([]);
-    expect(await o.query<TodayItem[]>(o.viewer, 'hr.today', {})).toEqual([]);
+    expect(await o.query<TodayItem[]>(o.staffEng1, 'hr.today', { now: '2026-11-22T10:00:00+07:00' })).toEqual([]);
+    expect(await o.query<TodayItem[]>(o.nonMgrUnlinked, 'hr.today', { now: '2026-11-22T10:00:00+07:00' })).toEqual([]);
+    expect(await o.query<TodayItem[]>(o.viewer, 'hr.today', { now: '2026-11-22T10:00:00+07:00' })).toEqual([]);
 
     // Owner sees total waiting approvals (pending_l1 + pending_final) across non-erased employees = 9:
     // eng1 pending_l1 (1) + eng2 pending_l1 (1) + eng2 pending_final (1) + mgr pending_final (1) + mgr pending_l1 (1)
@@ -757,7 +757,7 @@ suite('HR Home Today alerts (#4444)', () => {
 
     // Re-enabling restores hr.today and kernel.today alerts cleanly (including direct ludy_tenant invocation).
     await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: true });
-    expect((await o.query<TodayItem[]>(o.mgrLinked, 'hr.today', {})).length).toBe(1);
+    expect((await o.query<TodayItem[]>(o.mgrLinked, 'hr.today', { now: '2026-11-22T10:00:00+07:00' })).length).toBe(1);
     await createDb(appPool)
       .transaction()
       .execute(async (trx) => {
@@ -771,12 +771,73 @@ suite('HR Home Today alerts (#4444)', () => {
             actor: asUser(o.mgrLinked),
             now: new Date('2026-11-22T10:00:00+07:00'),
           } as unknown as Parameters<typeof hrToday.handler>[0],
-          {},
+          { now: '2026-11-22T10:00:00+07:00' },
         );
         expect(directMember).toEqual(mgrLinkedItems);
       });
     const homeReenabled = await o.query<TodayList>(o.owner, 'kernel.today', {});
     expect(homeReenabled.failed).toBe(0);
     expect(homeReenabled.items.some((i) => i.app === 'hr')).toBe(true);
+  });
+
+  it('emits deterministic upcoming birthdays (day/month only) and 1+ year anniversaries on hr.today with 0 AI calls', async () => {
+    const o = await setupOrg('Cty Sinh Nhật');
+    const asOf = '2026-11-22T10:00:00+07:00';
+
+    const eBday = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nguyễn Sinh Nhật Canary',
+      birthDate: '1993-11-25',
+      employment: { effectiveFrom: '2026-06-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: eBday.employeeId, userId: o.staffEng1 });
+
+    // 2-year work anniversary on 2026-11-27 (2024-11-27 start)
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Trần Thâm Niên Canary',
+      birthDate: '1990-03-10',
+      employment: { effectiveFrom: '2024-11-27', contractType: 'indefinite', region: 'I', baseWage: '18000000' },
+    });
+
+    // < 1 year hire on 2025-12-15 -> outside 7d window; 2026-11-26 hire -> 0 years, must NOT count as 1+ year anniversary
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Lê Mới Vào',
+      employment: { effectiveFrom: '2025-11-26', contractType: 'indefinite', region: 'I', baseWage: '14000000' },
+    });
+
+    const ownerItems = await o.query<TodayItem[]>(o.owner, 'hr.today', { now: asOf });
+    const staffItems = await o.query<TodayItem[]>(o.staffEng1, 'hr.today', { now: asOf });
+    const unlinkedItems = await o.query<TodayItem[]>(o.nonMgrUnlinked, 'hr.today', { now: asOf });
+    const viewerItems = await o.query<TodayItem[]>(o.viewer, 'hr.today', { now: asOf });
+
+    expect(ownerItems.find((i) => i.id === 'team-birthdays')).toEqual({
+      app: 'hr',
+      kind: 'deadline',
+      id: 'team-birthdays',
+      title: { key: 'hr.teamBirthdays', params: { count: 1, date: '25/11' } },
+      count: 1,
+      dueAt: '2026-11-25T23:59:59+07:00',
+      severity: 'info',
+      href: '/hr/employees',
+    });
+    expect(ownerItems.find((i) => i.id === 'team-anniversaries')).toEqual({
+      app: 'hr',
+      kind: 'deadline',
+      id: 'team-anniversaries',
+      title: { key: 'hr.teamAnniversaries', params: { count: 2, date: '26/11' } },
+      count: 2,
+      dueAt: '2026-11-26T23:59:59+07:00',
+      severity: 'info',
+      href: '/hr/employees',
+    });
+
+    expect(staffItems.find((i) => i.id === 'team-birthdays')?.href).toBe('/hr/my');
+    expect(staffItems.find((i) => i.id === 'team-anniversaries')?.href).toBe('/hr/my');
+    expect(unlinkedItems).toEqual([]);
+    expect(viewerItems).toEqual([]);
+
+    const serialized = JSON.stringify({ ownerItems, staffItems });
+    expect(serialized).not.toContain('1993');
+    expect(serialized).not.toContain('1990');
+    expect(serialized).not.toContain('Canary');
   });
 });

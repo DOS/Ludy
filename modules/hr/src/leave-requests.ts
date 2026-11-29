@@ -31,6 +31,7 @@ import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validat
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { employerName, figuresOfLine, LINE_COLUMNS, type StoredLine } from './payroll-run.ts';
+import { computeTeammateOverlaps } from './team-directory.ts';
 
 export const STAFF_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const LEAVE_REQUEST = hrManifest.tables.ludy_hr.leave_request;
@@ -102,36 +103,58 @@ interface LeaveRequestRawRow {
 
 async function hydrateLeaveRequestViews(
   trx: QueryContext['trx'],
+  orgId: string,
   rows: readonly LeaveRequestRawRow[],
+  includeOverlaps = false,
 ): Promise<HrLeaveRequestView[]> {
   if (rows.length === 0) return [];
   const approverIds = rows.flatMap((r) => [r.l1_approver_user_id, r.final_acted_by]).filter((id): id is string => id !== null);
-  const profiles = await memberProfiles(trx, approverIds);
-  return rows.map((r) => ({
-    id: r.id,
-    legalEntityId: r.legal_entity_id,
-    employeeId: r.employee_id,
-    employeeName: r.employee_name ?? '',
-    departmentId: r.department_id,
-    departmentName: r.department_name ?? null,
-    month: r.month,
-    startOn: iso(r.start_on),
-    endOn: iso(r.end_on),
-    kind: r.kind,
-    days: toMoney(money(r.days)),
-    status: r.status,
-    reason: r.employee_name === null ? null : r.reason,
-    decisionNote: r.employee_name === null ? null : r.decision_note,
-    l1ApproverUserId: r.l1_approver_user_id,
-    l1ApproverName: r.l1_approver_user_id ? memberLabel(profiles.get(r.l1_approver_user_id)) : null,
-    l1ActedAt: r.l1_acted_at === null ? null : new Date(r.l1_acted_at).toISOString(),
-    finalActedBy: r.final_acted_by,
-    finalActedByName: r.final_acted_by ? memberLabel(profiles.get(r.final_acted_by)) : null,
-    finalActedAt: r.final_acted_at === null ? null : new Date(r.final_acted_at).toISOString(),
-    payrollLeaveEntryId: r.payroll_leave_entry_id,
-    createdAt: new Date(r.created_at).toISOString(),
-    updatedAt: new Date(r.updated_at).toISOString(),
-  }));
+  const [profiles, overlapMap] = await Promise.all([
+    memberProfiles(trx, approverIds),
+    includeOverlaps
+      ? computeTeammateOverlaps(
+          trx,
+          orgId,
+          rows.map((r) => ({
+            id: r.id,
+            employeeId: r.employee_id,
+            departmentId: r.department_id,
+            startOn: iso(r.start_on),
+            endOn: iso(r.end_on),
+            status: r.status,
+          })),
+        )
+      : Promise.resolve(new Map()),
+  ]);
+  return rows.map((r) => {
+    const overlaps = overlapMap.get(r.id);
+    return {
+      id: r.id,
+      legalEntityId: r.legal_entity_id,
+      employeeId: r.employee_id,
+      employeeName: r.employee_name ?? '',
+      departmentId: r.department_id,
+      departmentName: r.department_name ?? null,
+      month: r.month,
+      startOn: iso(r.start_on),
+      endOn: iso(r.end_on),
+      kind: r.kind,
+      days: toMoney(money(r.days)),
+      status: r.status,
+      reason: r.employee_name === null ? null : r.reason,
+      decisionNote: r.employee_name === null ? null : r.decision_note,
+      l1ApproverUserId: r.l1_approver_user_id,
+      l1ApproverName: r.l1_approver_user_id ? memberLabel(profiles.get(r.l1_approver_user_id)) : null,
+      l1ActedAt: r.l1_acted_at === null ? null : new Date(r.l1_acted_at).toISOString(),
+      finalActedBy: r.final_acted_by,
+      finalActedByName: r.final_acted_by ? memberLabel(profiles.get(r.final_acted_by)) : null,
+      finalActedAt: r.final_acted_at === null ? null : new Date(r.final_acted_at).toISOString(),
+      payrollLeaveEntryId: r.payroll_leave_entry_id,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+      ...(overlaps && overlaps.length > 0 ? { teammateOverlaps: overlaps } : {}),
+    };
+  });
 }
 
 function parseIsoDayUtc(day: string): number {
@@ -363,7 +386,7 @@ export const selfLeaveRequests = defineQuery({
       .limit(input.limit)
       .execute();
 
-    return hydrateLeaveRequestViews(ctx.trx, rows as LeaveRequestRawRow[]);
+    return hydrateLeaveRequestViews(ctx.trx, ctx.orgId, rows as LeaveRequestRawRow[], input.scope !== 'mine' && managedDeptIds.length > 0);
   },
 });
 
@@ -688,7 +711,7 @@ export const leaveRequestList = defineQuery({
       .limit(input.limit)
       .execute();
 
-    return hydrateLeaveRequestViews(ctx.trx, rows as LeaveRequestRawRow[]);
+    return hydrateLeaveRequestViews(ctx.trx, ctx.orgId, rows as LeaveRequestRawRow[], true);
   },
 });
 
