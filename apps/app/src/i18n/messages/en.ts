@@ -4767,6 +4767,7 @@ export const en = {
   },
   bankRules: {
     title: 'Learned bank line rules',
+    count: '{count, plural, =0 {No rules yet} one {1 rule} other {# rules}}',
     intro: 'When you choose the party of a bank line voucher yourself and approve it, {brand} remembers how the transfer text points at that party and suggests it next time. Only a hash of the main words or of the counterparty account number is kept, never the text or the number. A rule is only a suggestion: a person still makes and approves the voucher.',
     empty: 'No rule yet. One appears when you choose the party of a bank line voucher yourself and approve it.',
     forParty: 'A transfer text like the earlier one matches {party}',

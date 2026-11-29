@@ -56,37 +56,47 @@ function RuleRow({ rule, canManage }: { rule: BankAccountRule; canManage: boolea
 }
 
 // Closed by default so the Accounting Settings sub-page stays compact under 1200 px; opens automatically when jumped to via #bank-account-rules.
-export function BankAccountRulesCard({ canManage }: { canManage: boolean }) {
+export function BankAccountRulesCard({ canManage, embedded = false }: { canManage: boolean; embedded?: boolean }) {
   const t = useTranslations('bankAccountRules');
   const headingId = useId();
   const { hash } = useLocation();
   const entity = useChosenEntity();
   const rules = useQuery({ ...orpc.bankAccountRules.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const initialOpen = hash === `#${SETTINGS_CARD.bankAccountRules}` ? true : undefined;
+  const content = (
+    <details open={initialOpen} data-testid="bank-account-rules-details">
+      <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <span id={headingId} className="text-sm font-medium text-muted-foreground">
+          {t('title')}
+        </span>
+        {rules.data && <span className="text-xs text-subtle-foreground">{t('count', { count: rules.data.length })}</span>}
+      </summary>
+      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+      {rules.isPending ? (
+        <RowsSkeleton />
+      ) : rules.error ? (
+        <ErrorText>{errorMessage(rules.error)}</ErrorText>
+      ) : rules.data.length === 0 ? (
+        <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
+      ) : (
+        <ul className="mt-3 divide-y">
+          {rules.data.map((rule) => (
+            <RuleRow key={rule.id} rule={rule} canManage={canManage} />
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+  if (embedded) {
+    return (
+      <section role="region" aria-labelledby={headingId} className="px-4 py-2" data-testid="bank-account-rules-card">
+        {content}
+      </section>
+    );
+  }
   return (
-    <Card role="region" aria-labelledby={headingId} className="block p-4" data-testid="bank-account-rules-card">
-      <details open={initialOpen} data-testid="bank-account-rules-details">
-        <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <span id={headingId} className="text-sm font-medium text-muted-foreground">
-            {t('title')}
-          </span>
-          {rules.data && <span className="text-xs text-subtle-foreground">{t('count', { count: rules.data.length })}</span>}
-        </summary>
-        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-        {rules.isPending ? (
-          <RowsSkeleton />
-        ) : rules.error ? (
-          <ErrorText>{errorMessage(rules.error)}</ErrorText>
-        ) : rules.data.length === 0 ? (
-          <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
-        ) : (
-          <ul className="mt-3 divide-y">
-            {rules.data.map((rule) => (
-              <RuleRow key={rule.id} rule={rule} canManage={canManage} />
-            ))}
-          </ul>
-        )}
-      </details>
+    <Card role="region" aria-labelledby={headingId} className="block px-4 py-2" data-testid="bank-account-rules-card">
+      {content}
     </Card>
   );
 }

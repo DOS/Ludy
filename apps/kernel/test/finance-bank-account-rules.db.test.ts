@@ -182,7 +182,7 @@ suite('learned bank line account rules (#5427)', () => {
     return runtime.query<BankAccountSuggestRead>(
       'finance.bank.account_suggestion',
       { bankLineId: lineId[ref] },
-      { actor: { type: 'user', userId: uid, aal: 'aal1' }, orgId },
+      { actor: { type: 'user', userId: uid, aal: 'aal1', sessionId: who.session }, orgId },
     );
   };
 
@@ -428,9 +428,10 @@ suite('learned bank line account rules (#5427)', () => {
     const removeAudit = await admin(
       async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_rule.remove' AND outcome = 'ok'`, [org.orgId])).rows,
     );
-    expect(removeAudit).toHaveLength(1);
-    expect(removeAudit[0]?.detail).toMatchObject({ ruleId: rule6422.id, accountCode: '6422', sourceVoucherId: v1.voucherId });
-    expect(JSON.stringify(removeAudit[0]?.detail)).not.toMatch(/k1:/);
+    expect(removeAudit).toHaveLength(2);
+    expect(removeAudit.some((a) => a.detail.ruleId === rule6422.id && a.detail.accountCode === '6422' && a.detail.sourceVoucherId === v1.voucherId)).toBe(true);
+    expect(removeAudit.some((a) => a.detail.ruleId === rule635.id && a.detail.accountCode === '635' && a.detail.sourceVoucherId === v2.voucherId)).toBe(true);
+    expect(JSON.stringify(removeAudit)).not.toMatch(/k1:/);
   });
 
   it('enforces DB invariants: hash context, REVOKE UPDATE, chart validity trigger, and legal_entity_fill', async () => {

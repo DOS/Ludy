@@ -4765,6 +4765,7 @@ export const vi = {
   },
   bankRules: {
     title: 'Quy tắc khớp dòng sao kê đã học',
+    count: '{count, plural, =0 {Chưa có quy tắc} other {# quy tắc}}',
     intro: 'Khi bạn tự chọn đối tượng cho chứng từ của một dòng sao kê rồi duyệt, {brand} nhớ cách nội dung chuyển khoản trỏ tới đối tượng đó và gợi ý nó ở lần sau. Chỉ lưu mã băm của các từ chính hoặc của số tài khoản đối tác, không lưu nội dung hay số tài khoản. Quy tắc chỉ là gợi ý: chứng từ vẫn do người dùng lập và duyệt.',
     empty: 'Chưa có quy tắc nào. Quy tắc sẽ có khi bạn tự chọn đối tượng cho chứng từ của một dòng sao kê rồi duyệt.',
     forParty: 'Nội dung chuyển khoản như lần trước thì khớp với {party}',
