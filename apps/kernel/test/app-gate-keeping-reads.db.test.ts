@@ -379,7 +379,6 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
 
     const seedAdAccount = async (orgId: string, ownerId: string, name: string) => {
       const readConn = randomUUID();
-      const writeConn = randomUUID();
       const acctId = randomUUID();
       await admin(async (c) => {
         await c.query(
@@ -387,12 +386,8 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
           [orgId, readConn, `sbx-read-${readConn.slice(0, 8)}`, name, ownerId],
         );
         await c.query(
-          "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads_write', $3, $4, '{}', $5)",
-          [orgId, writeConn, `sbx-write-${writeConn.slice(0, 8)}`, name, ownerId],
-        );
-        await c.query(
-          "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, write_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, $6, '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh')",
-          [orgId, acctId, readConn, writeConn, `sbx-${acctId.slice(0, 8)}`, name],
+          "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, $5, '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh')",
+          [orgId, acctId, readConn, `sbx-${acctId.slice(0, 8)}`, name],
         );
       });
       return acctId;
@@ -481,8 +476,8 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
           provider: 'sandbox_ads',
           connectionStatus: 'active',
           writeEnabled: false,
-          writeConnectionStatus: 'active',
-          canRunAds: true,
+          writeConnectionStatus: null,
+          canRunAds: false,
         },
       ]);
       expect(JSON.stringify(accts)).not.toContain('Secret Brand');
@@ -508,7 +503,7 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
       id: acctId,
       connectionStatus: 'revoked',
       writeEnabled: false,
-      writeConnectionStatus: 'revoked',
+      writeConnectionStatus: null,
       canRunAds: false,
     });
     const launchesAfter = await unentitledRt.query<AdsLaunchLiveView[]>('ads.launch.live', {}, { actor: asUser(o.owner), orgId: o.orgId });
