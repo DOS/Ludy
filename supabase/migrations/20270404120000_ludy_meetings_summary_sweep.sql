@@ -2,7 +2,7 @@
 -- Worker sweep that closes stale meetings.summary runs (#2906):
 --   1. ludy_meetings.summary_runs_expired_due: worker-only definer returning (org_id, run_id)
 --      only (never result body, prompt, summary, decisions, or PII) for meetings.summary
---      runs still running past ai_run.expires_at without a ready result.
+--      runs still running past ai_run.expires_at.
 --   2. Queue meetings-summary-sweep with standard policy and kernel-job.dlq dead-letter queue.
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -30,13 +30,6 @@ BEGIN
       AND r.expires_at <= pg_catalog.now()
       AND a.kind = 'member_vy'
       AND t.status IN ('active', 'offboarding')
-      AND NOT EXISTS (
-        SELECT 1
-        FROM ludy_kernel.member_vy_result v
-        WHERE v.org_id = r.org_id
-          AND v.run_id = r.id
-          AND v.status = 'ready'
-      )
     ORDER BY r.expires_at ASC, r.id ASC
     LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
 END $$;

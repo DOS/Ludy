@@ -5,7 +5,10 @@
 //   - already finished (succeeded/failed) rows are untouched even past expiry;
 //   - other features (meetings.transcribe, notes.summary) are untouched even when expired and running;
 //   - an org that turned meetings off mid-run still has its expired meetings.summary run closed;
-//   - the worker-only definer rejects non-worker logins and in-context calls and returns ids only (never a body).
+//   - offboarding orgs are included while closed orgs are excluded;
+//   - perPass is clamped to [1, 500];
+//   - an anomalous running ai_run with an already-ready member_vy_result closes cleanly as succeeded via fallback;
+//   - the worker-only definer rejects non-worker logins, agent contexts (AGENT_FORBIDDEN), and system contexts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
@@ -67,14 +70,14 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     );
   }
 
-  async function expireRun(runId: string, org = orgId) {
+  async function expireRun(runId: string, org = orgId, reopen = false) {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
         `UPDATE ludy_kernel.ai_run
          SET started_at = now() - interval '2 hours',
-             expires_at = now() - interval '1 hour'
+             expires_at = now() - interval '1 hour'${reopen ? `, status = 'running', finished_at = NULL, error = NULL` : ''}
          WHERE org_id = $1 AND id = $2`,
         [org, runId],
       );
@@ -82,10 +85,19 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     });
   }
 
+  async function setTenantStatus(org: string, status: 'active' | 'offboarding' | 'closed') {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = $2 WHERE org_id = $1`, [org, status]);
+      await c.query('COMMIT');
+    });
+  }
+
   const readRun = async (runId: string, org = orgId) =>
     (
-      await sqlAdmin<{ status: string; error: string | null; finished_at: Date | null }>(
-        `SELECT status, error, finished_at FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2`,
+      await sqlAdmin<{ status: string; error: string | null; finished_at: Date | null; agent_id: string }>(
+        `SELECT status, error, finished_at, agent_id FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2`,
         [org, runId],
       )
     ).rows[0];
@@ -146,6 +158,8 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
   });
 
   beforeEach(async () => {
+    await setTenantStatus(orgId, 'active');
+    await setTenantStatus(otherOrgId, 'active');
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = '{}' WHERE org_id = ANY($1::uuid[])`, [[orgId, otherOrgId]]);
     await sqlAdmin(`DELETE FROM ludy_kernel.member_vy_result WHERE org_id = ANY($1::uuid[])`, [[orgId, otherOrgId]]);
     await sqlAdmin(`DELETE FROM ludy_kernel.ai_run WHERE org_id = ANY($1::uuid[])`, [[orgId, otherOrgId]]);
@@ -211,6 +225,39 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     expect(await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 0, closed: 0, failures: 0 });
   });
 
+  it('closes an anomalous expired running ai_run whose member_vy_result is already ready via succeeded fallback without starving later runs', async () => {
+    const anomalous = await startRun(users.recorder, 'meetings.summary');
+    await appRuntime.execute(
+      'kernel.member_vy.result.store',
+      { runId: anomalous.runId, outcome: { status: 'ready', body: 'Ready summary before crash' } },
+      { actor: asUser(users.recorder), orgId },
+    );
+    await expireRun(anomalous.runId, orgId, true);
+
+    const later = await startRun(users.other, 'meetings.summary', otherOrgId);
+    await expireRun(later.runId, otherOrgId);
+
+    const pass = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb });
+    expect(pass).toEqual({ found: 2, closed: 2, failures: 0 });
+
+    const closedAnomalous = await readRun(anomalous.runId);
+    expect(closedAnomalous?.status).toBe('succeeded');
+    expect(closedAnomalous?.error).toBeNull();
+    expect(closedAnomalous?.finished_at).not.toBeNull();
+    expect(await readResult(anomalous.resultId)).toEqual({
+      status: 'ready',
+      error_code: null,
+      body: 'Ready summary before crash',
+    });
+
+    expect(await readRun(later.runId, otherOrgId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
+    expect(await readResult(later.resultId, otherOrgId)).toEqual({
+      status: 'failed',
+      error_code: 'AGENT_RUN_NOT_LIVE',
+      body: null,
+    });
+  });
+
   it('leaves non-meetings.summary expired running runs untouched', async () => {
     const transcribe = await startRun(users.recorder, 'meetings.transcribe');
     await expireRun(transcribe.runId);
@@ -238,7 +285,31 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     });
   });
 
-  it('enforces worker-only outside-context access on ludy_meetings.summary_runs_expired_due', async () => {
+  it('includes offboarding orgs, excludes closed orgs, and clamps perPass bounds', async () => {
+    const firstOffboardingRun = await startRun(users.recorder, 'meetings.summary');
+    await expireRun(firstOffboardingRun.runId);
+    const secondOffboardingRun = await startRun(users.owner, 'meetings.summary');
+    await expireRun(secondOffboardingRun.runId);
+    const closedRun = await startRun(users.other, 'meetings.summary', otherOrgId);
+    await expireRun(closedRun.runId, otherOrgId);
+
+    await setTenantStatus(orgId, 'offboarding');
+    await setTenantStatus(otherOrgId, 'closed');
+
+    // perPass <= 0 clamps to 1, closing only the oldest expired offboarding run while excluding closed orgs.
+    const clampedLow = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb, perPass: -5 });
+    expect(clampedLow).toEqual({ found: 1, closed: 1, failures: 0 });
+    expect(await readRun(closedRun.runId, otherOrgId)).toMatchObject({ status: 'running', error: null });
+
+    // perPass > 500 clamps cleanly to 500 and closes the remaining offboarding run.
+    const clampedHigh = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb, perPass: 999 });
+    expect(clampedHigh).toEqual({ found: 1, closed: 1, failures: 0 });
+    expect(await readRun(firstOffboardingRun.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
+    expect(await readRun(secondOffboardingRun.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
+    expect(await readRun(closedRun.runId, otherOrgId)).toMatchObject({ status: 'running', error: null });
+  });
+
+  it('enforces worker-only outside-context access and rejects agent contexts with AGENT_FORBIDDEN', async () => {
     const asApp = new pg.Client({ connectionString: appUrl });
     await asApp.connect();
     try {
@@ -256,6 +327,23 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     } finally {
       await asWorkerInCtx.query('ROLLBACK').catch(() => {});
       await asWorkerInCtx.end();
+    }
+
+    const liveRun = await startRun(users.recorder, 'meetings.transcribe');
+    const runRow = await readRun(liveRun.runId);
+    const asWorkerAgent = new pg.Client({ connectionString: workerUrl });
+    await asWorkerAgent.connect();
+    try {
+      await asWorkerAgent.query('BEGIN');
+      await asWorkerAgent.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
+        orgId,
+        runRow?.agent_id,
+        liveRun.runId,
+      ]);
+      await expect(asWorkerAgent.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/AGENT_FORBIDDEN/);
+    } finally {
+      await asWorkerAgent.query('ROLLBACK').catch(() => {});
+      await asWorkerAgent.end();
     }
   });
 });

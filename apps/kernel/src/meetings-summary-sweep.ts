@@ -2,7 +2,8 @@
 // Periodic worker sweep that closes stale meetings.summary runs (#2906): every 5 minutes, finds expired running
 // meetings.summary runs through the worker-only definer ludy_meetings.summary_runs_expired_due (ids only, never
 // prompt, result body, summary, decisions, or PII) and closes each through kernel.member_vy.run.finish in the
-// org's system context with fixed code AGENT_RUN_NOT_LIVE.
+// org's system context with fixed code AGENT_RUN_NOT_LIVE (or null when a ready result already exists so the run
+// closes as succeeded instead of stalling behind LIMIT 100).
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { MemberVyRunErrorCode } from '@ludy/kernel';
@@ -21,6 +22,28 @@ export interface MeetingsSummarySweepResult {
   failures: number;
 }
 
+async function finishExpiredRun(runtime: Runtime, orgId: string, runId: string): Promise<{ closed: boolean }> {
+  try {
+    return await runtime.execute<{ closed: boolean }>(
+      'kernel.member_vy.run.finish',
+      { runId, errorCode: EXPIRED_ERROR_CODE },
+      { actor: ACTOR, orgId },
+    );
+  } catch (error: unknown) {
+    // When a ready result row already exists while ai_run is still running, member_vy_run_finish derives status='succeeded'
+    // and raises SQLSTATE 22023 (mapped to DomainError INTERNAL) for a non-null errorCode. Retrying once with errorCode: null
+    // closes only ready-backed runs as succeeded and still rejects non-ready runs inside SQL.
+    if (error instanceof DomainError && error.code === 'INTERNAL') {
+      return await runtime.execute<{ closed: boolean }>(
+        'kernel.member_vy.run.finish',
+        { runId, errorCode: null },
+        { actor: ACTOR, orgId },
+      );
+    }
+    throw error;
+  }
+}
+
 /** Closes expired running meetings.summary runs via kernel.member_vy.run.finish. */
 export async function runMeetingsSummarySweep(deps: {
   runtime: Runtime;
@@ -33,11 +56,7 @@ export async function runMeetingsSummarySweep(deps: {
   for (const row of rows) {
     done.found += 1;
     try {
-      const res = await deps.runtime.execute<{ closed: boolean }>(
-        'kernel.member_vy.run.finish',
-        { runId: row.run_id, errorCode: EXPIRED_ERROR_CODE },
-        { actor: ACTOR, orgId: row.org_id },
-      );
+      const res = await finishExpiredRun(deps.runtime, row.org_id, row.run_id);
       if (res.closed) done.closed += 1;
     } catch (error: unknown) {
       done.failures += 1;
