@@ -265,6 +265,18 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The provider's id of a bank account a bank feed reaches, which may be its number; the next listing replaces it and disconnecting removes it",
   },
+  // The number a provider that names its accounts by an opaque id (SePay) reported for an account a bank feed reaches (#5492, #2183): the digits of the account number, or '' when none was reported. The listing keeps the last one,
+  // the mapping the one it was made with. Both go with the connection (the listing when it is revoked, the mapping when it is removed) and with the org; the next listing replaces the listing's.
+  'ludy_finance.bank_feed_listed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed provider reported for an account it reaches (digits, or empty when none was reported); the next listing replaces it and disconnecting removes it",
+  },
+  'ludy_finance.bank_feed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed mapping was made with, copied from the provider's listing (digits, or empty when none was reported); an unmap removes the mapping and with it the number",
+  },
   // Finance records.
   'ludy_finance.cash_voucher.person_name': {
     kind: 'name',

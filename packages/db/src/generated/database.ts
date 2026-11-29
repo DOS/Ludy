@@ -1015,6 +1015,7 @@ export interface FinanceBankFeedAccountTable {
   last_pull_outcome: string | null;
   last_pull_outcome_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_pull_item: number | null;
+  account_number: string | null;
 }
 
 /** ludy_finance.bank_feed_listed_account */
@@ -1025,6 +1026,7 @@ export interface FinanceBankFeedListedAccountTable {
   external_account_id: ColumnType<string, string, NotGranted>;
   display_name: string;
   listed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  account_number: string | null;
 }
 
 /** ludy_finance.bank_line */
