@@ -539,6 +539,56 @@ describe('macOS codesign verification', () => {
       ]),
     );
     await expect(verifyZipDecompressedSizeBounds(lhUnicodeZip)).rejects.toThrow(/0x7075/);
+
+    const malformedExtra = Buffer.from([0x55, 0x58, 0x04]);
+    const cdMalformedExtraZip = join(dir, 'cd-malformed-extra.zip');
+    writeFileSync(
+      cdMalformedExtraZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          cdExtra: malformedExtra,
+        },
+      ]),
+    );
+    expect(() => inspectZipCentralDirectory(cdMalformedExtraZip)).toThrow(/Malformed ZIP central directory extra field/);
+
+    const lhMalformedExtraZip = join(dir, 'lh-malformed-extra.zip');
+    writeFileSync(
+      lhMalformedExtraZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          lhExtra: malformedExtra,
+        },
+      ]),
+    );
+    await expect(verifyZipDecompressedSizeBounds(lhMalformedExtraZip)).rejects.toThrow(/Malformed ZIP local extra field/);
+
+    const truncatedExtra = buildZipExtraField(0x5855, Buffer.alloc(8)).subarray(0, 8);
+    const cdTruncatedExtraZip = join(dir, 'cd-truncated-extra.zip');
+    writeFileSync(
+      cdTruncatedExtraZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          cdExtra: truncatedExtra,
+        },
+      ]),
+    );
+    expect(() => inspectZipCentralDirectory(cdTruncatedExtraZip)).toThrow(/Truncated ZIP central directory extra field/);
+
+    const lhTruncatedExtraZip = join(dir, 'lh-truncated-extra.zip');
+    writeFileSync(
+      lhTruncatedExtraZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          lhExtra: truncatedExtra,
+        },
+      ]),
+    );
+    await expect(verifyZipDecompressedSizeBounds(lhTruncatedExtraZip)).rejects.toThrow(/Truncated ZIP local extra field/);
   });
 
   it('caps pre-extraction ZIP symlink segment resolution steps across long targets and multi-hop chains', async () => {

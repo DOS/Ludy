@@ -691,6 +691,95 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('keeps cancel state and avoids phase clobber when cancelConsent fires during slow capture.stop() after create failure', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-cancel-during-stop-'));
+    try {
+      let running = false;
+      const hooks: {
+        releaseStop: (() => void) | null;
+        stopEnteredResolve: (() => void) | null;
+      } = {
+        releaseStop: null,
+        stopEnteredResolve: null,
+      };
+      const stopEntered = new Promise<void>((resolve) => {
+        hooks.stopEnteredResolve = resolve;
+      });
+      const consentViews: ConsentWindowViewState[] = [];
+      let createCalls = 0;
+
+      const capture: CaptureModule = {
+        async start() {
+          if (running) throw new Error('capture already running');
+          running = true;
+        },
+        async stop() {
+          hooks.stopEnteredResolve?.();
+          await new Promise<void>((resolve) => {
+            hooks.releaseStop = () => {
+              running = false;
+              resolve();
+            };
+          });
+        },
+        pieces: (async function* () {})(),
+      };
+
+      const fetchImpl: FetchLike = async (url) => {
+        const u = String(url);
+        if (u.endsWith('/api/rpc/meetings/create')) {
+          createCalls += 1;
+          if (createCalls === 1) {
+            return json(500, { code: 'INTERNAL_ERROR', message: 'boom' });
+          }
+          return json(200, { json: { meetingId: 'mtg-retry-after-err' } });
+        }
+        return json(200, { json: { open: true } });
+      };
+
+      const controller = createCaptureController({
+        capture,
+        recordingStore: createDiskRecordingStore(root),
+        fetch: fetchImpl,
+        listWindows: async () => [],
+        getSession: () => makeSession({ uploads: 'direct' }),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: (s) => consentViews.push(s),
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const failedAttempt = controller.startCapture(makeDraft({ title: 'Fail Then Cancel' }));
+      await stopEntered;
+
+      // User cancels while capture.stop() from the failed 500 attempt is still running, then retries immediately.
+      controller.cancelConsent();
+      expect(controller.phase()).toBe('idle');
+
+      const retryAttempt = controller.startCapture(makeDraft({ title: 'Immediate Retry' }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      hooks.releaseStop?.();
+
+      const [failedOutcome, retryOutcome] = await Promise.all([failedAttempt, retryAttempt]);
+      expect(failedOutcome).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+      expect(retryOutcome).toEqual({ ok: true, meetingId: 'mtg-retry-after-err' });
+      expect(controller.phase()).toBe('recording');
+      expect(consentViews.some((v) => v.error === 'boom')).toBe(false);
+
+      const stopPromise = controller.stopCapture('user');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      hooks.releaseStop?.();
+      await stopPromise;
+      expect(controller.phase()).toBe('idle');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & MediaRecorder flush', () => {

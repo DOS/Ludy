@@ -343,12 +343,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       deps.ui.showPill({ meetingId: created.meetingId, title, elapsedMs: 0, warning: initialWarning });
       return { ok: true, meetingId: created.meetingId };
     } catch (error) {
-      if (pendingStart === startAttempt) pendingStart = null;
       if (startedCapture.open) {
         await deps.capture.stop().catch(() => undefined);
       }
       await deps.recordingStore.remove(recordingId).catch(() => undefined);
-      if (startAttempt.cancelled || (error as { code?: unknown })?.code === CAPTURE_CANCELLED) {
+      if (pendingStart === startAttempt) pendingStart = null;
+      if (
+        startAttempt.cancelled ||
+        (error as { code?: unknown })?.code === CAPTURE_CANCELLED ||
+        activeStartCleanup !== startDone
+      ) {
         return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
       }
       phase = 'consent';
@@ -376,6 +380,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       deps.ui.updateConsentState(currentView({ busy: false, error: msg }));
       return { ok: false, error: msg };
     } finally {
+      if (pendingStart === startAttempt) pendingStart = null;
       if (activeStartCleanup === startDone) activeStartCleanup = null;
       releaseStartDone();
     }

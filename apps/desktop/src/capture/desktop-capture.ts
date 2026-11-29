@@ -115,9 +115,13 @@ export function createPcmFrameChunker(onFrame: (buf: ArrayBuffer) => void) {
 
 async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) throw new CaptureCancelledError();
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    throw new CaptureCancelledError();
+  }
   return await new Promise<T>((resolve, reject) => {
     const onAbort = () => {
+      promise.catch(() => undefined);
       reject(new CaptureCancelledError());
     };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -355,6 +359,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         });
         activeCleanup.push(offChunk, offLevels, offEnded);
 
+        if (signal?.aborted) {
+          throw new CaptureCancelledError();
+        }
         const readyRef: { off: (() => void) | null } = { off: null };
         try {
           await raceAbort(
