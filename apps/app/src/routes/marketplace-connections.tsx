@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
+import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -117,11 +118,15 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
               {t('test')}
             </Button>
           )}
-          {canAuthorize(connection, adapters) && (
-            <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
-              {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}
-            </Button>
-          )}
+          {canAuthorize(connection, adapters) &&
+            (adapterIdOf(connection) === 'shopee' ? (
+              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API.
+              <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
+            ) : (
+              <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
+                {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}
+              </Button>
+            ))}
           {canPollNow(connection, adapters) && (
             <Button loading={pull.isPending} size="sm" variant="outline" onClick={() => pull.mutate({ id: connection.id })}>
               {t('pollNow')}

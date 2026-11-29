@@ -458,4 +458,123 @@ suite('HR payroll people on PostgreSQL (#2530)', () => {
     const detail = await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: created.employeeId });
     expect(detail).toMatchObject({ erased: false, displayName: NAME, identityNumber: IDENTITY, accountNumber: ACCOUNT });
   });
+
+  it('reads and decrypts legacy crove:s1: sealed values stored directly in regex-checked ludy_hr columns (#4623)', async () => {
+    const o = await org();
+    const other = await org();
+    const TAX = '8412905638';
+    const INS = '7305186294';
+    const created = await o.add(o.owner, { taxCode: TAX, insuranceNumber: INS });
+    const row = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{
+            national_id_sealed: string;
+            bank_account_sealed: string;
+            tax_code_sealed: string;
+            insurance_number_sealed: string;
+          }>(
+            'SELECT national_id_sealed, bank_account_sealed, tax_code_sealed, insurance_number_sealed FROM ludy_hr.payroll_employee WHERE id = $1',
+            [created.employeeId],
+          )
+        ).rows[0],
+    );
+    expect(row?.national_id_sealed).toMatch(/^ludy:s1:/);
+    expect(row?.bank_account_sealed).toMatch(/^ludy:s1:/);
+    expect(row?.tax_code_sealed).toMatch(/^ludy:s1:/);
+    expect(row?.insurance_number_sealed).toMatch(/^ludy:s1:/);
+
+    const toLegacy = (sealed: string): string => `crove:s1:${sealed.slice('ludy:s1:'.length)}`;
+    const legacyNationalId = toLegacy(row?.national_id_sealed ?? '');
+    const legacyBankAccount = toLegacy(row?.bank_account_sealed ?? '');
+    const legacyTaxCode = toLegacy(row?.tax_code_sealed ?? '');
+    const legacyInsurance = toLegacy(row?.insurance_number_sealed ?? '');
+
+    // Direct DB write of legacy crove:s1: envelopes passes the regex CHECK (^(?:ludy|crove):s1:[0-9a-f-]{36}:[A-Za-z0-9_-]+$).
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_hr.payroll_employee
+            SET national_id_sealed = $2,
+                bank_account_sealed = $3,
+                tax_code_sealed = $4,
+                insurance_number_sealed = $5
+          WHERE id = $1`,
+        [created.employeeId, legacyNationalId, legacyBankAccount, legacyTaxCode, legacyInsurance],
+      ),
+    );
+    // Non-(ludy|crove):s1: prefixes remain blocked at the DB constraint layer.
+    await expect(
+      withAdmin((c) =>
+        c.query('UPDATE ludy_hr.payroll_employee SET national_id_sealed = $2 WHERE id = $1', [
+          created.employeeId,
+          `other:s1:${legacyNationalId.slice('crove:s1:'.length)}`,
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // Live handler (under tenant RLS for owner and admin) opens all legacy crove:s1: columns cleanly.
+    expect(await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: created.employeeId })).toMatchObject({
+      identityNumber: IDENTITY,
+      accountNumber: ACCOUNT,
+      taxCode: TAX,
+      insuranceNumber: INS,
+      erased: false,
+    });
+    expect(await o.query<HrEmployee>(o.admin, 'hr.payroll.employee.get', { employeeId: created.employeeId })).toMatchObject({
+      identityNumber: IDENTITY,
+      accountNumber: ACCOUNT,
+      taxCode: TAX,
+      insuranceNumber: INS,
+      erased: false,
+    });
+
+    // RLS compatibility: member, viewer, and another org cannot read the legacy crove:s1: row.
+    for (const who of [o.member, o.viewer]) {
+      await expect(o.query(who, 'hr.payroll.employee.get', { employeeId: created.employeeId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(await o.query(who, 't2530.peek')).toEqual({ employees: 0, employments: 0, dependents: 0 });
+    }
+    await expect(other.query(other.owner, 'hr.payroll.employee.get', { employeeId: created.employeeId })).rejects.toMatchObject({
+      code: 'HR_EMPLOYEE_NOT_FOUND',
+    });
+    expect(await hits([IDENTITY, IDENTITY_DIGITS, ACCOUNT, ACCOUNT_DIGITS, TAX, INS])).toEqual([]);
+
+    // Cleanup / erasure compatibility: editing re-seals as ludy:s1:, and retention-passed erase shreds the subject key cleanly.
+    const UPDATED_IDENTITY = '012 987 654 321';
+    await o.exec(o.owner, 'hr.payroll.employee.edit', { employeeId: created.employeeId, identityNumber: UPDATED_IDENTITY });
+    const afterEdit = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ national_id_sealed: string; bank_account_sealed: string }>(
+            'SELECT national_id_sealed, bank_account_sealed FROM ludy_hr.payroll_employee WHERE id = $1',
+            [created.employeeId],
+          )
+        ).rows[0],
+    );
+    expect(afterEdit?.national_id_sealed).toMatch(/^ludy:s1:/);
+    expect(afterEdit?.bank_account_sealed).toBe(legacyBankAccount);
+    expect(await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: created.employeeId })).toMatchObject({
+      identityNumber: UPDATED_IDENTITY,
+      accountNumber: ACCOUNT,
+      taxCode: TAX,
+      insuranceNumber: INS,
+    });
+
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: created.employeeId, endedOn: '2026-08-31' });
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_hr.payroll_employee SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date WHERE id = $1`, [
+        created.employeeId,
+      ]),
+    );
+    const erased = await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: created.employeeId }, asMfa(o.owner));
+    expect(erased).toMatchObject({ employeeId: created.employeeId, shreddedKeys: 1 });
+    expect(await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: created.employeeId })).toMatchObject({
+      displayName: HR_ERASED_NAME,
+      identityNumber: null,
+      accountNumber: null,
+      taxCode: null,
+      insuranceNumber: null,
+      erased: true,
+    });
+    expect(await hits([UPDATED_IDENTITY, '012987654321', ACCOUNT, ACCOUNT_DIGITS, TAX, INS])).toEqual([]);
+  });
 });

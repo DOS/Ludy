@@ -25,6 +25,7 @@ export const POLL_STATE_KEYS = {
 const OWN_WORDS: Readonly<Record<string, { test: string; poll: string; authorize: string }>> = {
   lazada: { test: 'testStatesLazada', poll: 'pollStatesLazada', authorize: 'authorizeStatesLazada' },
   tiktok_shop: { test: 'testStatesTiktok', poll: 'pollStatesTiktok', authorize: 'authorizeStatesTiktok' },
+  shopee: { test: 'testStatesShopee', poll: 'pollStatesShopee', authorize: 'authorizeStatesShopee' },
 };
 const OWN_TEST_STATES: readonly MarketplaceConnectionState[] = ['wrong_credentials', 'api_not_enabled'];
 export const testStateKey = (adapterId: string, state: MarketplaceConnectionState): string => {
@@ -71,7 +72,7 @@ export const canPollNow = (connection: Pick<MarketplaceConnection, 'provider' | 
 
 // Whether the screen offers "Authorize": the connection is live and its adapter is authorized on the platform's own page (Lazada). The adapter list does not say so, so the one adapter that has the step is named here;
 // the server refuses the start for any other (MARKETPLACE_AUTHORIZE_UNSUPPORTED).
-export const AUTHORIZED_ADAPTERS: readonly string[] = ['lazada', 'tiktok_shop'];
+export const AUTHORIZED_ADAPTERS: readonly string[] = ['lazada', 'tiktok_shop', 'shopee'];
 export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
   connection.status === 'active' && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
 
@@ -102,4 +103,4 @@ export const connectablePlatforms = (platforms: readonly MarketplacePlatformInfo
 export const fieldLabelKey = (name: string, known: (key: string) => boolean): string | null => (known(`fieldLabels.${name}`) ? `fieldLabels.${name}` : null);
 
 // A field the org types to connect is a secret unless its name says it is a plain identifier: the input hides what is typed.
-export const fieldIsSecret = (name: string): boolean => !/^(user|username|account|email|login|appId|appKey|serviceId|clientId|shopId)$/i.test(name);
+export const fieldIsSecret = (name: string): boolean => !/^(user|username|account|email|login|appId|appKey|serviceId|partnerId|clientId|shopId)$/i.test(name);

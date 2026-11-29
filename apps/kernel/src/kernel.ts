@@ -116,7 +116,7 @@ import { amisTransport } from './misa-amis-transport.ts';
 import { createSandboxMarketplaceProvider, isMarketplaceAdapter, type MarketplaceProvider } from '@ludy/mod-finance';
 import { LAZADA_HOSTS, lazadaCaller, lazadaMarketplace } from './marketplace-lazada.ts';
 import { lazadaFinance } from './marketplace-lazada-finance.ts';
-import { withLazadaIncome } from './marketplace-income-leg.ts';
+import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts';
 import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
@@ -162,6 +162,10 @@ import { WORKER_LAG_EXIT_MS, WORKER_LAG_SUSTAIN_MS, startLagWatchdog } from './b
 import { bankFeedHostedProviders, bankFeedProviders, type BankFeedProvider } from '@ludy/bank-feed';
 import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
+import { SHOPEE_HOSTS, shopeeCaller } from './marketplace-shopee.ts';
+import { withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
+import { shopeeFinance } from './marketplace-shopee-finance.ts';
+import { shopeeMarketplace } from './marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS, ShopeeRefresher } from './marketplace-shopee-token.ts';
 import { TIKTOK_TOKEN_HOSTS, TiktokRefresher } from './marketplace-tiktok-token.ts';
 import { TIKTOK_HOSTS, tiktokCaller } from './marketplace-tiktok.ts';
@@ -608,6 +612,16 @@ export function marketplaceProvidersOf(
       const options = { fetch: hostBoundFetch(TIKTOK_HOSTS) };
       const caller = tiktokCaller(options);
       out[id] = withTiktokAuthorize(tiktokMarketplace(options, caller), { tokenFetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS), caller });
+    }
+    // Shopee (#2524, S2 wiring = #5471): named by the deployment, never on its own. The provider and the shop-info call share one signed caller bound to the API host; the token calls go through a fetch bound to the
+    // token host, inside the wrapper. The income leg (#4302) is gated behind MARKETPLACE_INCOME_PROVIDERS like Lazada's, until the live check (#2522). NAMING `shopee` ALSO TURNS ON ITS PUSH ROUTE
+    // (POST /api/marketplace/shopee/webhook/<hookKey>, #4346): `marketplacePush.adapters` is built from the providers offered here, so a deployment that offers Shopee has the route.
+    if (id === 'shopee' && isMarketplaceAdapter(id)) {
+      const options = { fetch: hostBoundFetch(SHOPEE_HOSTS) };
+      const caller = shopeeCaller(options);
+      const base = shopeeMarketplace(options, caller);
+      const provider = incomeEnabled.has(id) ? withShopeeIncome(base, options, shopeeFinance(options, caller)) : base;
+      out[id] = withShopeeAuthorize(provider, { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS), caller });
     }
     // Lazada (#2524, S2 = #4238): named by the deployment, never on its own. Its calls are bound to the hosts the adapter names; the seller's own App Key and Secret are sealed per connection.
     // The income leg (#4302, #4306) is gated behind MARKETPLACE_INCOME_PROVIDERS until the live settlement check passes on a real Lazada shop (#2522).
