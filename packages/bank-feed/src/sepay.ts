@@ -6,7 +6,7 @@
 // Every call goes through the fetch it is given, which the caller binds to the hosts below (allowlistedFetch(SEPAY_HOSTS)).
 // The shape of an answer (a `data` list and `meta.pagination`) is the one the pages show in their examples; the sandbox run (S5) settles what the pages leave open. To confirm there: the `data` and `meta.pagination` (`total`, `has_more`) shape,
 // the names of the filters (`active`, `bank_account_id`, `transaction_date_from`, `transaction_date_to`, `transaction_date_sort`), the date format of the filters and whether the end second is inclusive, that an account's and a transaction's `id`
-// are strings, that `reference_number` is the bank's own reference and never empty, and that `va_only` accounts read nothing on their main number.
+// are strings, that `reference_number` is the bank's own reference and never empty, and that `va_only` accounts read nothing on their main number, and that the `id` of a bank account is stable (the connection is keyed by the lowest active one: apps/kernel/src/bank-feed-sepay-key.ts), including that a rotated token lists the same ids.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { BankFeedAccount, BankFeedHookAck, BankFeedHookHeaders, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 import { vietnamStamp } from './tingee.ts';

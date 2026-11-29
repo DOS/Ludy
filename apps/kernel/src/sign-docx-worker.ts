@@ -45,6 +45,8 @@ export interface SignDocxMergeJob {
   targetKind: 'docx_merge';
   envelopeId: string;
   templateId: string;
+  documentId?: string;
+  docIndex?: number;
   sourceDocxFileId: string;
   sourceDocxStorageKey: string;
   sourceDocxGeneration: string;
@@ -196,17 +198,20 @@ async function recordMergeFailureBestEffort(
   envelopeId: string,
   sourceDocxSha256: string,
   error: string,
+  documentId?: string,
 ): Promise<void> {
   try {
+    const docSuffix = documentId ? `:${documentId}` : '';
     await runtime.execute(
       'sign.docx_merge.complete',
       {
         envelopeId,
+        ...(documentId ? { documentId } : {}),
         sourceDocxSha256,
         outcome: 'failed',
         error: error.slice(0, 500),
       },
-      { actor: MERGE_SYSTEM, orgId, idempotencyKey: `sign-docx-merge-fail:${envelopeId}` },
+      { actor: MERGE_SYSTEM, orgId, idempotencyKey: `sign-docx-merge-fail:${envelopeId}${docSuffix}` },
     );
   } catch (err: unknown) {
     if (err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN' || err.status === 404)) {
@@ -262,7 +267,7 @@ export async function runSignDocxMergeJob(
         pendingMergeValues: Record<string, string>;
       }>(
         'sign.docx_merge.payload',
-        { envelopeId: job.envelopeId },
+        { envelopeId: job.envelopeId, ...(job.documentId ? { documentId: job.documentId } : {}) },
         { actor: MERGE_SYSTEM, orgId: job.orgId },
       );
       if (payload.inspectStatus !== undefined && payload.inspectStatus !== 'pending') {
@@ -318,10 +323,12 @@ export async function runSignDocxMergeJob(
       { actor: MERGE_SYSTEM, orgId: job.orgId },
     );
 
+    const docSuffix = job.documentId ? `:${job.documentId}` : '';
     await deps.runtime.execute(
       'sign.docx_merge.complete',
       {
         envelopeId: job.envelopeId,
+        ...(job.documentId ? { documentId: job.documentId } : {}),
         sourceDocxSha256: job.sourceDocxSha256,
         outcome: 'passed',
         fileId: ingested.fileId,
@@ -332,7 +339,7 @@ export async function runSignDocxMergeJob(
         pageDimensions: extracted.pageDimensions,
         detectedTags: extracted.detectedTags ?? [],
       },
-      { actor: MERGE_SYSTEM, orgId: job.orgId, idempotencyKey: `sign-docx-merge-ok:${job.envelopeId}` },
+      { actor: MERGE_SYSTEM, orgId: job.orgId, idempotencyKey: `sign-docx-merge-ok:${job.envelopeId}${docSuffix}` },
     );
 
     return { status: 'completed', pdfSha256 };
@@ -356,6 +363,7 @@ export async function runSignDocxMergeJob(
       job.envelopeId,
       job.sourceDocxSha256,
       describeMergeFailureCode(errorCode),
+      job.documentId,
     );
     return { status: 'failed', errorCode };
   }

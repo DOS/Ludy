@@ -19,6 +19,12 @@
 //     'write' table only. No login can write the catalog.
 //   Writes: only the catalog's 'write' tables (a result, the run) and the narrow audit rows (ids, enums and numbers only);
 //     no memory, note, task, task comment, proposal, activity, notification or any other guarded table.
+//   Catalog static-analysis scope boundaries (scanPolicyContextReads, issue #4602):
+//     The policy/view/function taint scanner covers regular functions and procedures (pg_proc.prokind IN ('f', 'p')),
+//     direct pg_depend edges from policies and views (pg_policy / pg_rewrite), and parenthesized calls (fnCallRe) for
+//     function-to-function taint propagation. By design, it does not trace: (1) custom aggregates (prokind = 'a') backed
+//     by a tainted SFUNC, (2) custom operators via pg_operator.oprcode, or (3) 2-hop postfix composite calls
+//     (e.g. SELECT r.tainted_fn without parentheses inside a wrapper function); such migration objects require code review.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -2782,11 +2788,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     ] as const) {
       expect(isAllowedBriefingLookupView(input), label).toBe(false);
     }
-    // SQL comment stripper lexer regression cases: CR line comments, ident$ identifiers, UTF-8 dollar tags, CASE'x'/ée'x', and E'...' newline continuation.
+    // SQL comment stripper lexer regression cases: CR line comments, ident$ identifiers, UTF-8 dollar tags, CASE'\'/ée'\', and E'...' newline continuation.
     expect(stripSqlComments("SELECT 1 -- cr\r+ probe_3771 /* c */ . fn_sql /* c */ ()")).toContain("probe_3771   . fn_sql   ()");
-    expect(stripSqlComments("DECLARE a$$foo$ int := 1; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("a$$foo$");
+    expect(stripSqlComments("DECLARE a$$foo$ int := 1; RETURN probe_3771 /* c */ . fn_sql /* c */ () || a$$foo$;")).toContain(
+      "probe_3771   . fn_sql   ()",
+    );
     expect(stripSqlComments("DECLARE a text := $é$/*$é$; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
-    expect(stripSqlComments("SELECT CASE'x', ée'x'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
+    expect(stripSqlComments("SELECT CASE'\\'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
+    expect(stripSqlComments("SELECT ée'\\'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
     expect(stripSqlComments("SELECT E'a'\r\n-- ignored ' quote\r\n'\\'' || probe_3771 /* c */ . fn_sql /* c */ ();")).toContain(
       "probe_3771   . fn_sql   ()",
     );
@@ -2835,8 +2844,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
            CREATE FUNCTION probe_3771.fn_ident_dollar() RETURNS text LANGUAGE plpgsql STABLE AS $outer$
            DECLARE a$$foo$ text := 'ok';
            BEGIN
-             IF a$$foo$ IS NOT NULL THEN RETURN probe_3771 /* c */ . fn_sql /* c */ (); END IF;
-             RETURN NULL;
+             RETURN probe_3771 /* c */ . fn_sql /* c */ () || a$$foo$;
            END $outer$;
            CREATE FUNCTION probe_3771.fn_utf8_dollar() RETURNS text LANGUAGE plpgsql STABLE AS $$
            DECLARE a text := $é$/*$é$;
@@ -2854,7 +2862,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
            END $$;
            CREATE FUNCTION probe_3771.fn_case_escape_traps() RETURNS text LANGUAGE plpgsql STABLE AS $$
            BEGIN
-             RETURN CASE'x' WHEN 'x' THEN probe_3771 /* c */ . fn_sql /* c */ () END;
+             RETURN CASE'\\' WHEN '\\' THEN probe_3771 /* c */ . fn_sql /* c */ () END;
            END $$;
            CREATE FUNCTION probe_3771.fn_std_strings() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
            BEGIN

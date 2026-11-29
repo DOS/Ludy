@@ -32,6 +32,7 @@ import {
 import { z } from 'zod';
 import { zId } from '@ludy/kernel-contract';
 import { DomainError, fileKey, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { readAuthorizeReturn } from './marketplace-authorize-return.ts';
 import { firstIncomeDay, joinPollCursor, splitPollCursor } from './marketplace-income-leg.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'finance.marketplace' };
@@ -155,7 +156,9 @@ export async function runMarketplaceAuthorize(deps: MarketplacePollDeps, job: Ma
   }
   let result;
   try {
-    result = await provider.authorize(secret, code);
+    // The sealed text is the code, or the code with the shop id the platform's return named (#5491, slice 3); an adapter that needs only the code ignores the second part.
+    const opened = readAuthorizeReturn(code);
+    result = opened.returned ? await provider.authorize(secret, opened.code, opened.returned) : await provider.authorize(secret, opened.code);
   } catch {
     // The port's trade answers a result and does not throw; anything that does is not kept (its text may carry a URL or a header). The code may be spent, so it is not asked again.
     return record('failed');

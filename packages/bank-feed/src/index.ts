@@ -6,6 +6,7 @@
 // Each adapter declares the hosts its fetch is bound to; the offline sandbox reaches none.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, tingeeBankFeed } from './tingee.ts';
+import { SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, sepayBankFeed } from './sepay.ts';
 
 export { TINGEE_HOSTS, TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, TingeeError, parseTingeeSecret, signTingeeRequest, tingeeBankFeed, vietnamStamp, minifyJson, type TingeeErrorKind, type TingeeOptions } from './tingee.ts';
 export { SEPAY_HOSTS, SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, SepayError, parseSepaySecret, sepayBankFeed, signSepayWebhook, type SepayErrorKind, type SepayOptions } from './sepay.ts';
@@ -145,19 +146,35 @@ export function bankFeedProviders(options: { sandbox: boolean; now?: () => Date;
   return options.sandbox ? { bank_sandbox: sandboxBankFeed(options.now, options.sandboxWebhookSecret) } : {};
 }
 
-// The adapters of the real providers this deployment offers, by provider id (ADR-0039, #2045): Tingee when BANK_FEED_TINGEE is on. Each reaches only its own host, through
-// allowlistedFetch; `uat` points Tingee at its UAT host for the UAT run (and leaves its production host out of the allowlist). The sandbox is not here: it reaches no host and
-// stays in bankFeedProviders, so what a worker reaches is classified field by field (channels.bankFeeds reaches nothing, channels.bankFeedHosted a provider).
-export function bankFeedHostedProviders(options: { tingee: boolean; uat?: boolean; fetchImpl?: Fetch; now?: () => Date }): Readonly<Record<string, BankFeedProvider>> {
-  if (!options.tingee) return {};
-  const host = options.uat === true ? TINGEE_UAT_HOST : TINGEE_PRODUCTION_HOST;
-  return {
-    bank_tingee: tingeeBankFeed({
+// The adapters of the real providers this deployment offers, by provider id (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on, SePay when BANK_FEED_SEPAY is on. Each reaches only its own host,
+// through allowlistedFetch; `uat` points Tingee at its UAT host and `sepaySandbox` points SePay at its sandbox host for the UAT run (and each leaves its production host out of the allowlist). The sandbox is not here: it reaches
+// no host and stays in bankFeedProviders, so what a worker reaches is classified field by field (channels.bankFeeds reaches nothing, channels.bankFeedHosted a provider).
+export function bankFeedHostedProviders(options: {
+  tingee: boolean;
+  uat?: boolean;
+  sepay?: boolean;
+  sepaySandbox?: boolean;
+  fetchImpl?: Fetch;
+  now?: () => Date;
+}): Readonly<Record<string, BankFeedProvider>> {
+  const providers: Record<string, BankFeedProvider> = {};
+  if (options.tingee) {
+    const host = options.uat === true ? TINGEE_UAT_HOST : TINGEE_PRODUCTION_HOST;
+    providers.bank_tingee = tingeeBankFeed({
       fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
       host,
       ...(options.now ? { now: options.now } : {}),
-    }),
-  };
+    });
+  }
+  if (options.sepay === true) {
+    const host = options.sepaySandbox === true ? SEPAY_SANDBOX_HOST : SEPAY_PRODUCTION_HOST;
+    providers.bank_sepay = sepayBankFeed({
+      fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
+      host,
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
+  return providers;
 }
 
 // The offline sandbox (ADR-0039): no network, so the connect, map and sync flow runs on a laptop and in tests. Its

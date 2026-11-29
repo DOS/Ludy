@@ -55,6 +55,9 @@ describe('what may open or name the sealed copy of a closed ads connection token
     const commentOrStringOnly = `// reference to ${AD_PLATFORM_PKG}\n/* from '${AD_PLATFORM_PKG}' */\nconst note = "Use ${AD_PLATFORM_PKG}";\nimport { AdRevoker, AdPlatformError } from '${AD_PLATFORM_PKG}';`;
     expect(revokeNamedImports(commentOrStringOnly).sort()).toEqual(['AdPlatformError', 'AdRevoker']);
     expect(() => revokeNamedImports(`import { AdRevoker } from '${AD_PLATFORM_PKG}/writers';`)).toThrow(/Unexpected subpath import/);
+    expect(() => revokeNamedImports(`import { AdRevoker } from '${AD_PLATFORM_PKG}'; const x = '${AD_PLATFORM_PKG}'; await import(x);`)).toThrow(/Unexpected dynamic import or require/);
+    expect(() => revokeNamedImports(`import { AdRevoker } from '${AD_PLATFORM_PKG}'; require('${AD_PLATFORM_PKG}');`)).toThrow(/Unexpected dynamic import or require/);
+    expect(() => revokeNamedImports(`import { AdRevoker } from '${AD_PLATFORM_PKG}'; createRequire(import.meta.url)('${AD_PLATFORM_PKG}');`)).toThrow(/Unexpected dynamic import or require/);
   });
 
   it('never logs, returns or records the secret: the file that opens it writes only codes and counts', () => {

@@ -4,7 +4,7 @@
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BANK_FEED_PROVIDERS, SEPAY_HOSTS, SEPAY_SANDBOX_HOST, SepayError, allowlistedFetch, parseSepaySecret, sepayBankFeed, signSepayWebhook, type BankFeedTransaction, type Fetch } from '../src/index.ts';
+import { BANK_FEED_PROVIDERS, SEPAY_HOSTS, SEPAY_SANDBOX_HOST, SepayError, allowlistedFetch, bankFeedHostedProviders, parseSepaySecret, sepayBankFeed, signSepayWebhook, type BankFeedTransaction, type Fetch } from '../src/index.ts';
 import { FakeSepay, type FakeAccount, type FakeTransaction } from './sepay-fake.ts';
 
 const TOKEN = 'sepay-api-token-for-tests-0123456789abcdef0123456789abcdef';
@@ -210,6 +210,34 @@ describe('the webhook notice', () => {
       expect(error, secret).toBeInstanceOf(SepayError);
       expect(String((error as Error).message)).not.toContain(TOKEN);
     }
+  });
+});
+
+describe('the hosted adapters of a deployment', () => {
+  const ok = JSON.stringify({ status: 'success', data: [], meta: { pagination: { total: 0, per_page: 1, current_page: 1, last_page: 1, has_more: false } } });
+  const hostsCalled = async (options: { tingee: boolean; sepay?: boolean; sepaySandbox?: boolean }) => {
+    const seen: string[] = [];
+    const providers = bankFeedHostedProviders({
+      ...options,
+      fetchImpl: async (input) => {
+        seen.push(new URL(input).hostname);
+        return new Response(ok, { status: 200 });
+      },
+    });
+    await providers.bank_sepay?.check?.(credential());
+    return { providers, seen };
+  };
+
+  it('offers SePay only when it is on, at the production host by default and at the sandbox host only for the sandbox run, next to Tingee', async () => {
+    expect((await hostsCalled({ tingee: false })).providers).toEqual({});
+    expect((await hostsCalled({ tingee: false, sepaySandbox: true })).providers).toEqual({});
+    const production = await hostsCalled({ tingee: false, sepay: true });
+    expect(Object.keys(production.providers)).toEqual(['bank_sepay']);
+    expect(production.seen).toEqual(['userapi.sepay.vn']);
+    expect((await hostsCalled({ tingee: false, sepay: true, sepaySandbox: true })).seen).toEqual([SEPAY_SANDBOX_HOST]);
+    expect(Object.keys((await hostsCalled({ tingee: true, sepay: true })).providers).sort()).toEqual(['bank_sepay', 'bank_tingee']);
+    // What an adapter declares it reaches stays the production host.
+    expect(production.providers.bank_sepay?.hosts).toEqual(SEPAY_HOSTS);
   });
 });
 

@@ -437,6 +437,15 @@ const schema = z.object({
   // The key is the app's public id; the SECRET is a secret of the deployment: never logged, never in an error, an answer, an audit row or a tenant row, never in the repository or a browser.
   MARKETPLACE_LAZADA_APP_KEY: optional,
   MARKETPLACE_LAZADA_APP_SECRET: optional,
+  // Ludy's OWN TikTok Shop partner app (#5491, slice 2): the same, for TikTok Shop. Three values, all or none: the app's key and secret (Partner Center, the app) and its Service ID (the id of the consent page, public).
+  // The Service ID is the connection's public id; the key and the SECRET are secrets of the deployment, never logged, never in an error, an answer, an audit row or a tenant row.
+  MARKETPLACE_TIKTOK_APP_KEY: optional,
+  MARKETPLACE_TIKTOK_APP_SECRET: optional,
+  MARKETPLACE_TIKTOK_SERVICE_ID: optional,
+  // Ludy's OWN Shopee partner app (#5491, slice 3): the same, for Shopee. The partner id is the app's public id (kept in the clear beside the connection, named on the consent page); the partner KEY is a secret of the
+  // deployment: never logged, never in an error, an answer, an audit row or a tenant row, and never in a browser (the seller's own key is typed in the browser for the own-app model; this one is not). Both or neither.
+  MARKETPLACE_SHOPEE_PARTNER_ID: optional,
+  MARKETPLACE_SHOPEE_PARTNER_KEY: optional,
   // The integrator's ClientID that MISA issued for the MISA AMIS Kế toán API (#3854): a SECRET of the deployment (it is also the key that signs the callbacks of AMIS), never logged, never in an
   // error or an audit row. Unset, the connector is off: the card says so and no route that uses it is reachable. Ludy Cloud sets DOS's own; a self-hoster sets the one MISA issued to their app.
   MISA_AMIS_CLIENT_ID: optional.pipe(z.string().regex(/^[0-9A-Za-z._-]{8,128}$/, 'MISA_AMIS_CLIENT_ID is not in the shape of a ClientID').optional()),
@@ -459,6 +468,11 @@ const schema = z.object({
   BANK_FEED_TINGEE: z.enum(['true', 'false']).default('false'),
   // Points the Tingee adapter at Tingee's UAT host instead of production, for the UAT run (S5): only with BANK_FEED_TINGEE=true, never on a public deployment.
   BANK_FEED_TINGEE_UAT: z.enum(['true', 'false']).default('false'),
+  // The SePay bank feed (ADR-0039, S2 of #5492): off unless asked for, so a deployment reaches no bank service and shows no SePay connect until it has one. Each org makes its own API token in its own SePay
+  // dashboard and gives it (sealed per org, never in this configuration); this switch only turns the adapter on. It needs the credential key (CREDENTIAL_KEY).
+  BANK_FEED_SEPAY: z.enum(['true', 'false']).default('false'),
+  // Points the SePay adapter at SePay's sandbox host instead of production, for the UAT run (S5): only with BANK_FEED_SEPAY=true, never on a public deployment.
+  BANK_FEED_SEPAY_SANDBOX: z.enum(['true', 'false']).default('false'),
   // The offline sandbox ad platform (ADR-0040, #2217): connect a test ad account and read made-up daily figures without any
   // platform account. Left out, it is on for a local PUBLIC_URL and off for a public one (compose passes it through empty). Its figures
   // reach no books: the ads screen only shows them beside the ledger's total.
@@ -1168,6 +1182,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (Boolean(config.MARKETPLACE_LAZADA_APP_KEY) !== Boolean(config.MARKETPLACE_LAZADA_APP_SECRET)) throw new Error('set both MARKETPLACE_LAZADA_APP_KEY and MARKETPLACE_LAZADA_APP_SECRET, or neither');
   if (config.MARKETPLACE_LAZADA_APP_KEY && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_LAZADA_APP_KEY)) throw new Error('MARKETPLACE_LAZADA_APP_KEY is the app key of the Lazada app (printable characters, no spaces, at most 100)');
   if (config.MARKETPLACE_LAZADA_APP_SECRET && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_LAZADA_APP_SECRET)) throw new Error('MARKETPLACE_LAZADA_APP_SECRET is the app secret of the Lazada app (printable characters, no spaces, at most 400)');
+  // Ludy's own TikTok Shop partner app (#5491, slice 2): all three or none, in the shape the connection's secret allows (the Service ID short enough for the `app_key` column). Nothing here echoes a value.
+  const tiktokApp = [config.MARKETPLACE_TIKTOK_APP_KEY, config.MARKETPLACE_TIKTOK_APP_SECRET, config.MARKETPLACE_TIKTOK_SERVICE_ID];
+  if (tiktokApp.some(Boolean) && !tiktokApp.every(Boolean)) throw new Error('set all of MARKETPLACE_TIKTOK_APP_KEY, MARKETPLACE_TIKTOK_APP_SECRET and MARKETPLACE_TIKTOK_SERVICE_ID, or none');
+  if (config.MARKETPLACE_TIKTOK_APP_KEY && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_TIKTOK_APP_KEY)) throw new Error('MARKETPLACE_TIKTOK_APP_KEY is the app key of the TikTok Shop app (printable characters, no spaces, at most 100)');
+  if (config.MARKETPLACE_TIKTOK_APP_SECRET && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_TIKTOK_APP_SECRET)) throw new Error('MARKETPLACE_TIKTOK_APP_SECRET is the app secret of the TikTok Shop app (printable characters, no spaces, at most 400)');
+  if (config.MARKETPLACE_TIKTOK_SERVICE_ID && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_TIKTOK_SERVICE_ID)) throw new Error('MARKETPLACE_TIKTOK_SERVICE_ID is the Service ID of the TikTok Shop app (printable characters, no spaces, at most 100)');
+  // Ludy's own Shopee partner app (#5491, slice 3): both or neither, in the shape a Shopee connection's secret allows (a numeric partner id, a printable key). Nothing here echoes a value.
+  if (Boolean(config.MARKETPLACE_SHOPEE_PARTNER_ID) !== Boolean(config.MARKETPLACE_SHOPEE_PARTNER_KEY)) throw new Error('set both MARKETPLACE_SHOPEE_PARTNER_ID and MARKETPLACE_SHOPEE_PARTNER_KEY, or neither');
+  if (config.MARKETPLACE_SHOPEE_PARTNER_ID && !/^[1-9]\d{0,11}$/.test(config.MARKETPLACE_SHOPEE_PARTNER_ID)) throw new Error('MARKETPLACE_SHOPEE_PARTNER_ID is the numeric partner id of the Shopee app');
+  if (config.MARKETPLACE_SHOPEE_PARTNER_KEY && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_SHOPEE_PARTNER_KEY)) throw new Error('MARKETPLACE_SHOPEE_PARTNER_KEY is the partner key of the Shopee app (printable characters, no spaces, at most 400)');
   if (Boolean(config.CHANNEL_PINTEREST_APP_ID) !== Boolean(config.CHANNEL_PINTEREST_APP_SECRET)) throw new Error('set both CHANNEL_PINTEREST_APP_ID and CHANNEL_PINTEREST_APP_SECRET, or neither');
   if (config.CHANNEL_PINTEREST_APP_ID && !/^\d{4,32}$/.test(config.CHANNEL_PINTEREST_APP_ID)) throw new Error('CHANNEL_PINTEREST_APP_ID is the numeric id of the Pinterest app');
   if (config.CHANNEL_X_CLIENT_ID && !/^[A-Za-z0-9_-]{16,64}$/.test(config.CHANNEL_X_CLIENT_ID)) throw new Error('CHANNEL_X_CLIENT_ID is the OAuth 2.0 client id of the X app');
@@ -1184,6 +1208,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.BANK_FEED_TINGEE_UAT === 'true' && config.BANK_FEED_TINGEE !== 'true') throw new Error('BANK_FEED_TINGEE_UAT=true is set without BANK_FEED_TINGEE=true');
   if (config.BANK_FEED_TINGEE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
     throw new Error('BANK_FEED_TINGEE=true seals each org\'s Tingee credential: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_SEPAY_SANDBOX === 'true' && config.BANK_FEED_SEPAY !== 'true') throw new Error('BANK_FEED_SEPAY_SANDBOX=true is set without BANK_FEED_SEPAY=true');
+  if (config.BANK_FEED_SEPAY === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_SEPAY=true seals each org\'s SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
   }
   if (Boolean(config.CHANNEL_ZALO_APP_ID) !== Boolean(config.CHANNEL_ZALO_APP_SECRET)) throw new Error('set both CHANNEL_ZALO_APP_ID and CHANNEL_ZALO_APP_SECRET, or neither');
   if (config.CHANNEL_ZALO_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_ZALO_APP_ID)) throw new Error('CHANNEL_ZALO_APP_ID is the numeric id of the Zalo app');
@@ -1309,6 +1337,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The Tingee UAT host answers with test data, so a public deployment keeps to production.
     if (config.BANK_FEED_TINGEE_UAT === 'true') {
       throw new Error('BANK_FEED_TINGEE_UAT=true reads Tingee\'s test environment; it is for the UAT run only');
+    }
+    // SePay's sandbox host answers with test data, so a public deployment keeps to production.
+    if (config.BANK_FEED_SEPAY_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_SEPAY_SANDBOX=true reads SePay\'s test environment; it is for the UAT run only');
     }
     // ADR-0039 point 3: the sandbox feed writes made-up bank lines, so it stays on development deployments.
     if (config.BANK_FEED_SANDBOX === 'true') {
