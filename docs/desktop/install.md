@@ -97,6 +97,10 @@ Icon colors: grey is signed out, green signed in, red with dot recording, blue a
 
 The sign-in token is stored only as a blob encrypted by the OS (`safeStorage`: Windows DPAPI or macOS Keychain) in `session.bin` inside the user data folder (`%APPDATA%\ludy-desktop\session.bin` on Windows, `~/Library/Application Support/ludy-desktop/session.bin` on macOS). It is never plain text and never in logs. If the OS key store is unavailable, nothing is written to disk and you sign in again after a restart.
 
+### Smoke test channel control
+
+Packaged releases keep the local smoke control module (`apps/desktop/src/smoke.ts`) rather than stripping it at build time, so the Windows smoke harness (including `--expect-signed`) verifies the exact same signed binary that ships to members. In normal operation it stays off under a strict double gate: it activates only when **both** `LUDY_DESKTOP_SMOKE_DIR` is set to a local non-UNC absolute folder **and** `LUDY_URL` uses a literal loopback hostname (`localhost`, `127.0.0.1`, or `[::1]`). Even when active, `state.json` never writes tokens or secrets.
+
 ## Revoking a device
 
 In Ludy open **Cài đặt -> Thiết bị đã kết nối**: the desktop appears next to your browser extensions with its last use. **Ngắt kết nối** revokes it; the app signs itself out at its next check (at most 15 minutes, or at the next start).
@@ -107,6 +111,6 @@ With `LUDY_DESKTOP_UPDATE_URL` set, the app checks at start and every 6 hours. B
 
 ## Uninstall
 
-- **Windows:** Settings -> Apps -> **Ludy Desktop** -> Uninstall.
+- **Windows:** Settings -> Apps -> **Ludy Desktop** -> Uninstall (`Update.exe --uninstall` removes the shortcuts, the Apps and features entry, and schedules `%LOCALAPPDATA%\LudyDesktop` for removal). Like macOS, uninstalling **keeps** `%APPDATA%\ludy-desktop` (`config.json`, DPAPI-encrypted `session.bin`, and Chromium `Local State`) so reinstalling preserves your server configuration and encrypted sign-in. Delete `%APPDATA%\ludy-desktop` manually if you want to remove local data (for example, before handing over a PC).
 - **macOS:** Quit Ludy Desktop from the menu bar, drag **Ludy Desktop.app** from `/Applications` to Trash, and optionally remove `~/Library/Application Support/ludy-desktop`.
-- Revoke the device in Ludy (**Cài đặt -> Thiết bị đã kết nối**) as well, because uninstalling does not notify the server.
+- **Always revoke the device in Ludy Web (`Cài đặt -> Thiết bị đã kết nối`) either way**, because uninstalling (whether local files are kept or manually deleted) does not notify the server.

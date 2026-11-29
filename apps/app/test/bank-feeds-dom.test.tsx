@@ -25,6 +25,7 @@ const testState = vi.hoisted(() => ({
   entities: [] as LegalEntity[],
   connectSandboxCalls: [] as Array<Record<string, unknown>>,
   connectTingeeCalls: [] as Array<Record<string, unknown>>,
+  connectSepayCalls: [] as Array<Record<string, unknown>>,
   mapCalls: [] as Array<Record<string, unknown>>,
   unmapCalls: [] as Array<Record<string, unknown>>,
   disconnectCalls: [] as Array<Record<string, unknown>>,
@@ -87,6 +88,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'bankFeeds.connectTingee') {
                   testState.connectTingeeCalls.push(input);
                   return { connectionId: 'c-tingee-new' };
+                }
+                if (route === 'bankFeeds.connectSepay') {
+                  testState.connectSepayCalls.push(input);
+                  return { connectionId: 'c-sepay-new' };
                 }
                 if (route === 'bankFeeds.map') {
                   testState.mapCalls.push(input);
@@ -212,6 +217,7 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     testState.entities = [{ id: 'e1', name: 'Công ty TNHH Mẫu', kind: 'company', taxCode: null, parentId: null, isDefault: true, createdAt: AT, updatedAt: AT }];
     testState.connectSandboxCalls = [];
     testState.connectTingeeCalls = [];
+    testState.connectSepayCalls = [];
     testState.mapCalls = [];
     testState.unmapCalls = [];
     testState.disconnectCalls = [];
@@ -224,7 +230,7 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
 
   async function mountCard(
     role: Role,
-    options: { locale?: 'en' | 'vi'; offers?: { sandbox: boolean; tingee: boolean } } = {},
+    options: { locale?: 'en' | 'vi'; offers?: { sandbox: boolean; tingee: boolean; sepay?: boolean } } = {},
   ): Promise<FakeDomNode> {
     const locale = options.locale ?? 'en';
     const body = domHarness.installScopedDom();
@@ -332,6 +338,48 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     expect(testState.connectTingeeCalls).toEqual([]);
     expect(form.querySelector(`[id="${secretInput.id}-error"]`)?.textContent).toBe(viMessages.bankFeeds.tingee.secretNeeded);
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(secretInput);
+  });
+
+  it('validates the SePay token inline, then sends the token, the optional key and the name once and clears both secrets (#5492)', async () => {
+    const container = await mountCard('owner', { locale: 'vi', offers: { sandbox: false, tingee: false, sepay: true } });
+    await waitUntil(() => container.querySelector(`form[aria-label="${viMessages.bankFeeds.sepay.title}"]`) !== null, 'sepay form rendered');
+    const form = container.querySelector(`form[aria-label="${viMessages.bankFeeds.sepay.title}"]`)!;
+    const inputs = form.querySelectorAll('input');
+    const tokenInput = inputs[0]!;
+    const keyInput = inputs[1]!;
+    const nameInput = inputs[2]!;
+
+    await act(async () => {
+      submitForm(form);
+    });
+    expect(testState.connectSepayCalls).toEqual([]);
+    expect(form.querySelector(`[id="${tokenInput.id}-error"]`)?.textContent).toBe(viMessages.bankFeeds.sepay.tokenNeeded);
+    expect(tokenInput.getAttribute('aria-invalid')).toBe('true');
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(tokenInput);
+
+    await act(async () => {
+      setInputValue(tokenInput, '  token-abc123  ');
+      setInputValue(keyInput, 'whsec-xyz');
+      setInputValue(nameInput, 'SePay BIDV');
+    });
+    await act(async () => {
+      submitForm(form);
+    });
+    await waitUntil(() => testState.connectSepayCalls.length === 1, 'sepay connect sent');
+    // Trimmed, and only what was filled in.
+    expect(testState.connectSepayCalls[0]).toEqual({ apiToken: 'token-abc123', webhookSecret: 'whsec-xyz', displayName: 'SePay BIDV' });
+    // Both secrets are gone from their fields once the call is settled.
+    await waitUntil(() => form.querySelectorAll('input')[0]!.value === '' && form.querySelectorAll('input')[1]!.value === '', 'secrets cleared');
+
+    // Without a key or a name, neither is sent.
+    await act(async () => {
+      setInputValue(form.querySelectorAll('input')[0]!, 'token-two');
+    });
+    await act(async () => {
+      submitForm(form);
+    });
+    await waitUntil(() => testState.connectSepayCalls.length === 2, 'second sepay connect sent');
+    expect(testState.connectSepayCalls[1]).toEqual({ apiToken: 'token-two' });
   });
 
   it('shows inline error under unselected bank account, focuses the select, clears on choice, and submits map', async () => {
@@ -459,7 +507,7 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     const dialog = container.querySelector('[role="alertdialog"]')!;
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain(viMessages.bankFeeds.disconnectConfirm.replace('{name}', 'Tingee chính'));
-    expect(dialog.textContent).toContain(viMessages.bankFeeds.disconnectConfirmHook);
+    expect(dialog.textContent).toContain(viMessages.bankFeeds.disconnectConfirmHook.replaceAll('{provider}', 'Tingee'));
     const buttons = dialog.querySelectorAll('button');
     const yesBtn = buttons[0]!;
     const cancelBtn = buttons[1]!;

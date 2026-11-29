@@ -51,6 +51,8 @@ const MACHINERY = new Set([
   'crove_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'crove_ads.ad_token_seal',
+  // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'crove_email.dkim_key',
   // #2975: the grant an owner or admin gave an MCP client (ADR-0051, ADR-0032): one org, the consenting user, a client, the scope `ludy.read`, R0. Definer-only, no login role grant.
   'crove_kernel.agent_grant',
   // #3024: the wake-up receiver and sealed secret of an MCP grant (ADR-0051 decision 4): reached only by definers, no login role grant.
@@ -124,6 +126,9 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
+  'crove_email.dkim_key',
+  'crove_email.sender_domain',
   // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
   'crove_hr.business_trip_expense',
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
@@ -175,12 +180,6 @@ const OPT_IN_MEETINGS_READ_TABLES = new Set<string>([
   'crove_meetings.meeting',
   'crove_meetings.meeting_link',
   'crove_meetings.meeting_result',
-]);
-const MEMBER_VY_CLOSED_MAIL_TABLES = new Set([
-  'crove_kernel.inbound_message',
-  'crove_kernel.mail_event',
-  'crove_kernel.mail_message',
-  'crove_kernel.mail_suppression',
 ]);
 const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   // A member's Vy runs are the member's alone (policy member_vy_read); every other run is read as by any member.
@@ -242,7 +241,11 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_kernel.conversation_read', () => 'false'], // Per member.
   ['crove_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
   ['crove_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
+  ['crove_kernel.inbound_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['crove_kernel.inbox_item', () => 'false'], // Per member.
+  ['crove_kernel.mail_event', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['crove_kernel.mail_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['crove_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['crove_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
   ['crove_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
   ['crove_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
@@ -1577,6 +1580,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
       };
     },
+  },
+  // The sealed DKIM key of such a domain (#540, step 0 of 2): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
+  'crove_email.dkim_key': {
+    make: (o) => {
+      const domain = randomUUID();
+      return {
+        setup: [
+          { table: 'crove_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // Email sender domains (#540, E3, step 0 of 2: the factory lands before the table, so PENDING_TABLES holds it until the migration of step 2): a domain the org sends from, pending until the
+  // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
+  // (a column grant): the system moves the result, a user only next_check_at, so the update probes assign updated_at to itself. A domain is unique per org; each seeded one takes a name of
+  // its own, and none is verified, so the one-org-per-verified-domain index is not touched.
+  'crove_email.sender_domain': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      setup: [],
+      row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
+    }),
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
@@ -5735,7 +5761,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   let memberVy: Actor;
   let memberVyUser = '';
   const memberVyReadCatalog = new Set<string>();
-  const memberVySealedClosedMail = new Set<string>();
   let memberVyAgent = '';
   let memberVyRun = '';
   // A member of org A limited by its external_accountant assignment to one legal entity, a branch with no rows: it
@@ -5837,11 +5862,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // The org A rows the member-mode actor reads of a table: how many, which (by id, where the table has one) and how many rows org A has.
   async function memberVyVisible(table: string) {
     const rule =
-      memberVySealedClosedMail.has(table)
-        ? () => 'false'
-        : table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')
-          ? () => "t.visibility OPERATOR(pg_catalog.=) 'org'::text"
-          : MEMBER_VY_READS.get(table);
+      table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')
+        ? () => "t.visibility OPERATOR(pg_catalog.=) 'org'::text"
+        : MEMBER_VY_READS.get(table);
     const where = `t.org_id OPERATOR(pg_catalog.=) $1::uuid AND (${rule ? rule(memberVyUser) : 'true'})`;
     const { rows: counted } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} t WHERE ${where}`, [orgs.A.id]);
     const { rows: total } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [orgs.A.id]);
@@ -6113,19 +6136,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     for (const r of rawMemberVyReads) {
       memberVyReadCatalog.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
     }
-    const { rows: rawMemberVyClosedMail } = await admin.query<{ table_name: string }>(
-      `SELECT n.nspname || '.' || c.relname AS table_name
-       FROM pg_catalog.pg_policy p
-       JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-       WHERE p.polname = 'member_vy_sealed_closed'
-         AND n.nspname = 'crove_kernel'
-         AND c.relname = ANY($1::text[])`,
-      [['inbound_message', 'mail_event', 'mail_message', 'mail_suppression']],
-    );
-    for (const r of rawMemberVyClosedMail) {
-      memberVySealedClosedMail.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
-    }
 
     const vyUser = freshUser();
     memberVyUser = vyUser;
@@ -6293,10 +6303,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const listed = [...MEMBER_VY_READS.keys()];
     expect(listed.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'MEMBER_VY_READS lists tables that no longer have org_id').toEqual([]);
     expect(listed, 'MEMBER_VY_READS is kept sorted, one table per line (ai_run first, then the rest)').toEqual([listed[0], ...listed.slice(1).sort()]);
-    expect(
-      memberVySealedClosedMail.size === 0 || memberVySealedClosedMail.size === MEMBER_VY_CLOSED_MAIL_TABLES.size,
-      'member_vy_sealed_closed on the 4 org mail tables must be absent on all 4 (pre-Step 2) or present on all 4 (post-Step 2)',
-    ).toBe(true);
   });
 
   it("runs the scoped member-mode actor with its member's role and entity scope, and it reads only its branch of the legal entities", async () => {
