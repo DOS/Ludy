@@ -90,7 +90,7 @@ describe('the sealed credential and the adapter itself', () => {
   it('reads the token and the optional webhook secret, and refuses a malformed credential without echoing it', () => {
     expect(parseSepaySecret(credential())).toEqual({ apiToken: TOKEN, webhookSecret: null });
     expect(parseSepaySecret(credential(TOKEN, 'whsec-for-tests'))).toEqual({ apiToken: TOKEN, webhookSecret: 'whsec-for-tests' });
-    for (const bad of ['not json', '{}', JSON.stringify({ apiToken: '' }), JSON.stringify({ apiToken: ` ${TOKEN}` }), JSON.stringify({ apiToken: `${TOKEN}\n` }), JSON.stringify({ apiToken: TOKEN, webhookSecret: '' }), JSON.stringify({ apiToken: TOKEN, webhookSecret: 5 }), JSON.stringify({ apiToken: 'x'.repeat(201) })]) {
+    for (const bad of ['not json', '{}', JSON.stringify({ apiToken: '' }), JSON.stringify({ apiToken: ` ${TOKEN}` }), JSON.stringify({ apiToken: `${TOKEN}\n` }), JSON.stringify({ apiToken: TOKEN, webhookSecret: '' }), JSON.stringify({ apiToken: TOKEN, webhookSecret: 5 }), JSON.stringify({ apiToken: 'x'.repeat(201) }), JSON.stringify({ apiToken: 'token-có-dấu' })]) {
       let error: unknown;
       try {
         parseSepaySecret(bad);
@@ -175,10 +175,10 @@ describe('pulling the transactions of one account', () => {
     const { adapter, fake } = setup({ transactions: [early, first, fee, late] });
     const pulled = await pullAll(adapter);
     expect(pulled.lines.map((l) => [l.date, l.amount, l.reference, l.balance])).toEqual([
-      ['2026-10-21', '120000', first.reference, null],
-      ['2026-10-22', '-11000', fee.reference, null],
-      ['2026-10-25', '500000', early.reference, null],
-      ['2026-11-19', '75000', late.reference, null],
+      ['2026-10-21', '120000', first.reference_number, null],
+      ['2026-10-22', '-11000', fee.reference_number, null],
+      ['2026-10-25', '500000', early.reference_number, null],
+      ['2026-11-19', '75000', late.reference_number, null],
     ]);
     expect(pulled.lines[0]?.description).toBe(first.transaction_content);
     expect(pulled.more).toEqual([true, true, true, false]);
@@ -194,7 +194,7 @@ describe('pulling the transactions of one account', () => {
     const posted = tx('2026-11-19 22:00:00', '90000');
     const { adapter } = setup({ transactions: [posted] });
     const again = await adapter.pull(credential(), ACCOUNT_ID, '20261119000000');
-    expect(again.transactions.map((l) => l.reference)).toEqual([posted.reference]);
+    expect(again.transactions.map((l) => l.reference)).toEqual([posted.reference_number]);
     expect(again.more).toBe(false);
   });
 
@@ -295,6 +295,25 @@ describe('pulling the transactions of one account', () => {
     expect(error.message).toContain('a single day');
   });
 
+  it('refuses a list that ends before its own total, so a half page is never stored and the cursor stays', async () => {
+    const day = Array.from({ length: 250 }, (_, i) => tx(`2026-10-21 ${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00`, '1000'));
+    const { adapter } = setup({
+      transactions: day,
+      wrap: (f) =>
+        changed(f.fetch, (body) => {
+          const pagination = (body.meta as { pagination: Record<string, unknown> }).pagination;
+          if (pagination.current_page === 2) pagination.has_more = false;
+        }),
+    });
+    expect(await failure(() => adapter.pull(credential(), ACCOUNT_ID, null))).toMatchObject({ kind: 'upstream' });
+  });
+
+  it('reads a NAPAS static QR transfer (no balance, no code) like any other line', async () => {
+    const qr = tx('2026-10-21 09:00:00', '50000', 'in', { accumulated: 0, code: null, reference_number: 'QR0001' });
+    const { adapter } = setup({ transactions: [qr] });
+    expect((await adapter.pull(credential(), ACCOUNT_ID, null)).transactions).toEqual([{ date: '2026-10-21', description: qr.transaction_content, amount: '50000', balance: null, reference: 'QR0001' }]);
+  });
+
   it('refuses a cursor or an account id it cannot read', async () => {
     const { adapter, fake } = setup();
     for (const cursor of ['yesterday', '2026-11-19', '20261340000000', '20261119250000']) expect(await failure(() => adapter.pull(credential(), ACCOUNT_ID, cursor)), cursor).toMatchObject({ kind: 'config' });
@@ -314,6 +333,11 @@ describe('refusals and limits', () => {
     }
   });
 
+  it('reads 403 (a plan without the API, a block in front of it) as upstream, not as a refused token', async () => {
+    const forbidden = sepayBankFeed({ fetch: allowlistedFetch(SEPAY_HOSTS, async () => new Response('{}', { status: 403 })), now: () => new Date(NOW), sleep: async () => {} });
+    expect(await failure(() => forbidden.accounts(credential()))).toMatchObject({ kind: 'upstream' });
+  });
+
   it('reads 429 as rate_limited, and with its own pause stays under 3 requests a second', async () => {
     const burst = setup({ spacingMs: 0, still: true });
     for (let i = 0; i < 3; i++) await burst.adapter.check?.(credential());
@@ -330,6 +354,7 @@ describe('refusals and limits', () => {
       ['no data list', async () => new Response(JSON.stringify({ status: 'success' }), { status: 200 })],
       ['huge', async () => new Response('{}', { status: 200, headers: { 'content-length': '3000000' } })],
       ['network', async () => Promise.reject(new Error('down'))],
+      ['huge stream without a declared length', async () => new Response('x'.repeat(2_100_000), { status: 200 })],
     ];
     for (const [what, fetchImpl] of cases) {
       const adapter = sepayBankFeed({ fetch: allowlistedFetch(SEPAY_HOSTS, fetchImpl), now: () => new Date(NOW), sleep: async () => {} });
@@ -357,7 +382,7 @@ describe('refusals and limits', () => {
     const { adapter, fake } = setup({ accounts: [account()], transactions: [tx('2026-10-21 09:00:00', '1000')] });
     await adapter.accounts(credential());
     await adapter.pull(credential(), ACCOUNT_ID, null);
-    expect(JSON.stringify(fake.requests)).not.toContain(TOKEN);
+    expect(fake.requests.every((r) => r.authorization === `Bearer ${TOKEN}` && !JSON.stringify(r.query).includes(TOKEN))).toBe(true);
     expect([...new Set(fake.requests.map((r) => r.path))].sort()).toEqual(['/v2/bank-accounts', '/v2/transactions']);
     expect([...new Set(fake.requests.map((r) => r.host))]).toEqual(['userapi.sepay.vn']);
   });

@@ -4,7 +4,9 @@
 // It reads two endpoints: the bank accounts a token reaches and the transactions of one account in a window. It calls nothing else: the interface has no capability that moves money, and this file names no path of any other SePay product
 // (a test reads this source to keep it so; it is a guard rail, and review is what holds the line: the v2 token has no scopes, so it could reach more than these two paths).
 // Every call goes through the fetch it is given, which the caller binds to the hosts below (allowlistedFetch(SEPAY_HOSTS)).
-// The shape of an answer (a `data` list and `meta.pagination`) is the one the pages show in their examples; the sandbox run (S5) settles what the pages leave open. Those assumptions are marked "to confirm" where they are made.
+// The shape of an answer (a `data` list and `meta.pagination`) is the one the pages show in their examples; the sandbox run (S5) settles what the pages leave open. To confirm there: the `data` and `meta.pagination` (`total`, `has_more`) shape,
+// the names of the filters (`active`, `bank_account_id`, `transaction_date_from`, `transaction_date_to`, `transaction_date_sort`), the date format of the filters and whether the end second is inclusive, that an account's and a transaction's `id`
+// are strings, that `reference_number` is the bank's own reference and never empty, and that `va_only` accounts read nothing on their main number.
 import type { BankFeedAccount, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 import { vietnamStamp } from './tingee.ts';
 
@@ -34,7 +36,7 @@ const DAY_MS = 86_400_000;
 const VIETNAM_OFFSET_MS = 7 * 3_600_000;
 
 export type SepayErrorKind =
-  // The API token was refused (HTTP 401 or 403).
+  // The API token was refused (HTTP 401).
   | 'credentials'
   // Too many calls from this address (HTTP 429): the job retries later.
   | 'rate_limited'
@@ -90,7 +92,8 @@ export function parseSepaySecret(secret: string): Credential {
   }
   const { apiToken, webhookSecret } = (value ?? {}) as Record<string, unknown>;
   const fine = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 200 && v === v.trim() && !hasControlCharacter(v);
-  if (!fine(apiToken) || (webhookSecret !== undefined && !fine(webhookSecret))) throw new SepayError('config', 'sepay: the stored credential is not readable');
+  // The token goes into a header, so it is printable ASCII (anything else would make the header refuse it).
+  if (!fine(apiToken) || !/^[\x21-\x7e]+$/.test(apiToken) || (webhookSecret !== undefined && !fine(webhookSecret))) throw new SepayError('config', 'sepay: the stored credential is not readable');
   return { apiToken, webhookSecret: webhookSecret === undefined ? null : webhookSecret };
 }
 
@@ -208,16 +211,21 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
     if (wait > 0) await sleep(wait);
     let response: Response;
     try {
-      response = await options.fetch(`https://${host}${path}?${new URLSearchParams(query).toString()}`, {
+      // Spaces in a date are written %20 (not the + of a form), as a plain URL.
+      const queryText = Object.entries(query)
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+        .join('&');
+      response = await options.fetch(`https://${host}${path}?${queryText}`, {
         method: 'GET',
         headers: { accept: 'application/json', authorization: `Bearer ${credential.apiToken}` },
       });
     } catch {
       throw new SepayError('upstream', 'sepay: the request did not complete');
     }
-    if (response.status === 401 || response.status === 403) {
+    // Only 401 says the token was refused: a 403 (a plan without the API, a block in front of it) is not cured by a new token, so it is an upstream answer.
+    if (response.status === 401) {
       await response.body?.cancel().catch(() => undefined);
-      throw new SepayError('credentials', `sepay refused the credential (HTTP ${response.status})`);
+      throw new SepayError('credentials', 'sepay refused the credential (HTTP 401)');
     }
     if (response.status === 429) {
       await response.body?.cancel().catch(() => undefined);
@@ -302,6 +310,7 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
         const ordered: Array<{ at: string; id: string; line: BankFeedTransaction }> = [];
         let tooMany = false;
         let seen = 0;
+        let lastTotal = 0;
         for (let page = 1; page <= MAX_PAGES; page++) {
           const answer = await call(credential, TRANSACTIONS_PATH, {
             bank_account_id: externalAccountId,
@@ -318,10 +327,13 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
             ordered.push({ at: String(row.transaction_date), id: typeof row.id === 'string' ? row.id : '', line });
           }
           seen += answer.items.length;
+          lastTotal = answer.total;
           if (answer.total > MAX_LINES_PER_PULL) tooMany = true;
           if (tooMany || !answer.more || answer.items.length === 0) break;
           if (page === MAX_PAGES) throw new SepayError('upstream', 'sepay: the transaction list never ended');
         }
+        // A list that ended before its own total is a half page: nothing is stored and the cursor stays (a later pull reads it whole).
+        if (!tooMany && seen < lastTotal) throw new SepayError('upstream', 'sepay: the transaction list ended before its total');
         if (tooMany) {
           if (days <= 1) throw new SepayError('too_many_lines', 'sepay: a single day has more transactions than one pull may carry');
           days = Math.max(1, Math.floor(days / 2));

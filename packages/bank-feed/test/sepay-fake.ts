@@ -39,6 +39,8 @@ export interface Seen {
   host: string;
   query: Record<string, string>;
   status: number;
+  // The Authorization header as sent.
+  authorization: string | null;
 }
 
 const VIETNAM_OFFSET_MS = 7 * 3_600_000;
@@ -94,7 +96,7 @@ export class FakeSepay {
     const at = this.clock.now.getTime();
     const query: Record<string, string> = Object.fromEntries(url.searchParams.entries());
     const answer = (status: number, body: unknown, extra: Record<string, string> = {}): Response => {
-      this.requests.push({ path: url.pathname, host: url.hostname, query, status });
+      this.requests.push({ path: url.pathname, host: url.hostname, query, status, authorization: headers.get('authorization') });
       return this.json(status, body, extra);
     };
     // 3 requests a second per address, checked before the token as SePay does.
