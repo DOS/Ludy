@@ -10,7 +10,9 @@ SET LOCAL lock_timeout = '2s';
 -- 1. ludy_kernel.file: add 'sign_template_docx' source
 -- ---------------------------------------------------------------------------
 
+-- migration-lint: cross-module add sign_template_docx source to shared ludy_kernel.file CHECK constraint (#5436).
 ALTER TABLE ludy_kernel.file DROP CONSTRAINT IF EXISTS file_source_check;
+-- migration-lint: cross-module see above.
 ALTER TABLE ludy_kernel.file
   ADD CONSTRAINT file_source_check CHECK (
     source IN (

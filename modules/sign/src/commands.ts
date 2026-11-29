@@ -366,7 +366,7 @@ export const envelopeInspectComplete = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', row.id)
         .where('event_type', '=', 'envelope_created')
-        .orderBy('created_at', 'asc')
+        .orderBy('seq', 'asc')
         .executeTakeFirst();
       if (!createdEvt?.payload_json || typeof createdEvt.payload_json !== 'object') return false;
       return (createdEvt.payload_json as { pendingDocxMerge?: unknown }).pendingDocxMerge === true;

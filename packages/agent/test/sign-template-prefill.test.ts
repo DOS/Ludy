@@ -124,7 +124,7 @@ describe('deterministicPrefillTemplateVariables and checkSignTemplatePrefill (#5
 
     const exhaustedMeter: AiMeter = {
       admit: async () => {
-        throw new AiBudgetExhaustedError('sign', 'org', 'monthly limit');
+        throw new AiBudgetExhaustedError('org', null);
       },
       record: async () => {},
     };
