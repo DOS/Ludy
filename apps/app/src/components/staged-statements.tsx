@@ -5,21 +5,56 @@
 // legal entity and the masked account number it is for, the period and totals, a warning for lines whose reference the
 // books already hold with other figures, and the lines themselves, one click away, before Import.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FileStatus } from '@ludy/kernel-contract';
+import { STAGED_STATEMENTS_LIMIT, type FileStatus, type StagedStatementCursor, type StagedStatementsPage } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { SkippedStatementRowsAlert } from './skipped-statement-rows-alert.tsx';
 import { CardSkeleton, DataTable, ErrorText, Spinner } from './ui.tsx';
 
 type Statement = NonNullable<FileStatus['statement']>;
+type StagedStatementFile = FileStatus & { statement: Statement };
+
+function isStagedStatementFile(file: FileStatus): file is StagedStatementFile {
+  return file.status === 'staged' && file.statement !== null;
+}
+
+export function normalizeStagedStatementsPage(
+  data: FileStatus[] | StagedStatementsPage | undefined,
+): StagedStatementsPage | null {
+  if (!data) return null;
+  if (Array.isArray(data)) {
+    const items = data.filter(isStagedStatementFile);
+    return { items, nextCursor: null, totalCount: items.length };
+  }
+  return {
+    items: data.items.filter(isStagedStatementFile),
+    nextCursor: data.nextCursor,
+    totalCount: data.totalCount,
+  };
+}
+
+export function mergeStagedStatementPages(
+  firstPage: readonly FileStatus[],
+  extraItems: readonly FileStatus[],
+): FileStatus[] {
+  if (extraItems.length === 0) return [...firstPage];
+  const seen = new Set(firstPage.map((file) => file.id));
+  const merged = [...firstPage];
+  for (const file of extraItems) {
+    if (seen.has(file.id)) continue;
+    seen.add(file.id);
+    merged.push(file);
+  }
+  return merged;
+}
 
 // One staged statement's lines, asked for when the member opens them.
 function StatementLines({ fileId, shownConflicts, shownFeed }: { fileId: string; shownConflicts: number; shownFeed: Statement['feed'] }) {
@@ -82,19 +117,87 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const t = useTranslations('inbox.staged');
   const tBank = useTranslations('bank');
   const f = useFormat();
+  const statusId = useId();
+  const statusRef = useRef<HTMLParagraphElement | null>(null);
   // The statement whose lines are open (one at a time keeps the page short).
   const [open, setOpen] = useState<string | null>(null);
+  const [extra, setExtra] = useState<{
+    items: FileStatus[];
+    nextCursor: StagedStatementCursor | null;
+    totalCount: number;
+    fetchedAt: number;
+  } | null>(null);
+  const loadEpochRef = useRef(0);
   // Snapshot skippedRowCount when Confirm starts so concurrent SSE refetches cannot clear it before the toast fires.
   const skippedOnConfirm = useRef(new Map<string, number>());
   // Asked apart from the recent files, which show only the newest: a statement waits however many files came since.
-  const listed = useQuery({ ...orpc.files.staged.queryOptions(), refetchInterval: refetchMs });
-  const staged = (listed.data ?? []).filter((file): file is FileStatus & { statement: Statement } => file.status === 'staged' && file.statement !== null);
+  const listed = useQuery({
+    ...orpc.files.staged.queryOptions({ input: { limit: STAGED_STATEMENTS_LIMIT } }),
+    refetchInterval: refetchMs,
+  });
+  const firstPage = normalizeStagedStatementsPage(listed.data);
+  const activeExtra = firstPage?.nextCursor ? extra : null;
+  const staged = mergeStagedStatementPages(firstPage?.items ?? [], activeExtra?.items ?? []).filter(isStagedStatementFile);
+  const activeNextCursor = activeExtra ? activeExtra.nextCursor : (firstPage?.nextCursor ?? null);
+  const totalCount =
+    activeExtra && activeExtra.fetchedAt > listed.dataUpdatedAt
+      ? activeExtra.totalCount
+      : (firstPage?.totalCount ?? staged.length);
+  const hasMore = activeNextCursor !== null;
+  const remaining = Math.max(0, totalCount - staged.length);
+  const loadedExtra = activeExtra !== null && activeExtra.items.length > 0;
+
+  const dropExtraItem = (fileId: string) => {
+    loadEpochRef.current += 1;
+    setExtra((prev) => {
+      if (!prev) return null;
+      const nextItems = prev.items.filter((file) => file.id !== fileId);
+      if (nextItems.length === 0 && prev.nextCursor === null) return null;
+      return {
+        ...prev,
+        items: nextItems,
+        totalCount: Math.max(nextItems.length, prev.totalCount - 1),
+        fetchedAt: Date.now(),
+      };
+    });
+  };
   const settle = () => void queryClient.invalidateQueries();
+  const loadMore = useMutation({
+    mutationFn: (vars: { cursor: StagedStatementCursor; epoch: number }) =>
+      client.files.staged({ cursor: vars.cursor, limit: STAGED_STATEMENTS_LIMIT }),
+    onSuccess: (raw, vars) => {
+      if (loadEpochRef.current !== vars.epoch) return;
+      const page = normalizeStagedStatementsPage(raw);
+      if (!page) return;
+      setExtra((prev) => {
+        const baseItems = prev?.items ?? [];
+        const seen = new Set(baseItems.map((file) => file.id));
+        return {
+          items: [...baseItems, ...page.items.filter((file) => !seen.has(file.id))],
+          nextCursor: page.nextCursor,
+          totalCount: page.totalCount,
+          fetchedAt: Date.now(),
+        };
+      });
+      if (!page.nextCursor) {
+        queueMicrotask(() => statusRef.current?.focus());
+      }
+    },
+  });
+  const resetLoadMore = loadMore.reset;
+  const loadMoreIsError = loadMore.isError;
+  useEffect(() => {
+    if (firstPage?.nextCursor === null && (extra !== null || loadMoreIsError)) {
+      setExtra(null);
+      resetLoadMore();
+    }
+  }, [firstPage?.nextCursor, extra, loadMoreIsError, resetLoadMore]);
   const confirm = useMutation(
     orpc.bank.statementConfirm.mutationOptions({
       onSuccess: (result, variables) => {
         const skippedCount = skippedOnConfirm.current.get(variables.fileId) ?? 0;
         skippedOnConfirm.current.delete(variables.fileId);
+        dropExtraItem(variables.fileId);
         settle();
         const count = result.counts.new + result.counts.ambiguous + result.counts.conflict;
         const base =
@@ -112,7 +215,8 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   );
   const reject = useMutation(
     orpc.bank.statementReject.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_result, variables) => {
+        dropExtraItem(variables.fileId);
         settle();
         toast(t('skipped'), 'success');
       },
@@ -125,7 +229,10 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   // The file is read again, against the books as they are now (a re-read stages it afresh, with its conflicts counted anew).
   const reread = useMutation(
     orpc.files.reextract.mutationOptions({
-      onSuccess: settle,
+      onSuccess: (_result, variables) => {
+        dropExtraItem(variables.fileId);
+        settle();
+      },
       onError: (error) => {
         settle();
         toast(errorMessage(error), 'error');
@@ -137,12 +244,24 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   if (listed.isPending) return <CardSkeleton className="mt-6" />;
   if (staged.length === 0) return null;
   const busy = confirm.isPending || reject.isPending;
+  const showPagingStatus = hasMore || loadedExtra || totalCount > staged.length;
+  const statusText =
+    totalCount > staged.length
+      ? t('waitingCount', { shown: staged.length, total: totalCount, remaining })
+      : hasMore
+        ? t('waitingMore', { shown: staged.length })
+        : t('waitingAll', { shown: staged.length });
   return (
     <section className="mt-6" aria-labelledby="staged-statements" data-testid="staged-statements">
       <h2 id="staged-statements" className="text-sm font-semibold">
         {t('title')}
       </h2>
       <p className="mt-1 text-xs text-subtle-foreground">{t('hint')}</p>
+      {showPagingStatus && (
+        <p id={statusId} ref={statusRef} tabIndex={-1} className="mt-1 text-xs text-muted-foreground tabular-nums outline-none" role="status" data-testid="staged-statements-status">
+          {statusText}
+        </p>
+      )}
       <ul className="mt-3 space-y-2">
         {staged.map((file) => {
           const shown = open === file.id;
@@ -255,6 +374,31 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
           );
         })}
       </ul>
+      {loadMore.isError && (
+        <div className="mt-3" data-testid="staged-statements-load-error">
+          <ErrorText>{errorMessage(loadMore.error)}</ErrorText>
+        </div>
+      )}
+      {hasMore && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            loading={loadMore.isPending}
+            disabled={busy}
+            aria-describedby={showPagingStatus ? statusId : undefined}
+            data-testid="staged-statements-load-more"
+            onClick={() => {
+              if (!activeNextCursor) return;
+              loadMore.mutate({ cursor: activeNextCursor, epoch: loadEpochRef.current });
+            }}
+          >
+            {remaining > 0 ? t('loadOlder', { remaining }) : t('loadOlderMore')}
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

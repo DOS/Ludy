@@ -936,6 +936,34 @@ export const zFileStatus = z.object({
 });
 export type FileStatus = z.infer<typeof zFileStatus>;
 
+// Maximum number of staged bank statements returned in one page (#2142, #2187).
+export const STAGED_STATEMENTS_LIMIT = 100;
+
+// PostgreSQL timestamptz rejects year 0000 and UTC offsets beyond +/-15:59, while Zod's iso.datetime accepts them.
+const PG_STAGED_TIMESTAMPTZ_RANGE = /^(?!0000-)\d{4}-.+(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/i;
+
+export const zStagedStatementCursor = z.strictObject({
+  createdAt: z.iso
+    .datetime({ offset: true })
+    .max(64)
+    .refine((v) => PG_STAGED_TIMESTAMPTZ_RANGE.test(v), 'Timestamp must be within PostgreSQL timestamptz range (year >= 0001, offset within +/-15:59)'),
+  id: zId,
+});
+export type StagedStatementCursor = z.infer<typeof zStagedStatementCursor>;
+
+export const zFilesStagedInput = z.strictObject({
+  cursor: zStagedStatementCursor.optional(),
+  limit: z.number().int().min(1).max(STAGED_STATEMENTS_LIMIT).optional(),
+});
+export type FilesStagedInput = z.infer<typeof zFilesStagedInput>;
+
+export const zStagedStatementsPage = z.strictObject({
+  items: z.array(zFileStatus),
+  nextCursor: zStagedStatementCursor.nullable(),
+  totalCount: z.number().int().nonnegative(),
+});
+export type StagedStatementsPage = z.infer<typeof zStagedStatementsPage>;
+
 // Why an entry of a ZIP archive was not filed (#314): what the sandbox refused (encrypted, a compression other than
 // stored or deflate, an archive inside the archive, larger than a document may be, bytes that do not match the
 // archive's directory), or what the server refused (not XML, PDF, JPG, PNG or WEBP; empty).

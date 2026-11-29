@@ -11752,6 +11752,11 @@ export const vi = {
       decidedBy: '{state, select, imported {Nhập bởi} other {Bỏ qua bởi}} {name} lúc {when}',
       formerMember: 'một người không còn là thành viên',
       skippedBadge: '{count, plural, other {# dòng thiếu ngày bị bỏ qua}}',
+      waitingCount: 'Đang hiển thị {shown, number} trong {total, number} sao kê chờ nhập (còn {remaining, number} sao kê cũ hơn).',
+      waitingMore: 'Đang hiển thị {shown, number} sao kê chờ nhập; vẫn còn sao kê cũ hơn.',
+      waitingAll: 'Đang hiển thị toàn bộ {shown, number} sao kê chờ nhập.',
+      loadOlder: 'Tải sao kê cũ hơn (còn {remaining, number})',
+      loadOlderMore: 'Tải sao kê cũ hơn',
     },
     fileStatus: {
       processing: 'Đang đọc',
