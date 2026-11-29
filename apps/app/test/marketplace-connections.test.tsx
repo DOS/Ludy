@@ -322,6 +322,32 @@ describe('MarketplaceConnectionsCard', () => {
     expect(controlByLabel(form, 'Mã bí mật ứng dụng (App Secret)')).toContain('type="password"');
   });
 
+  it('words Shopee on its own: not authorized yet, refused, the shop failure, the Partner ID as plain text and the Partner Key as a secret, and Authorize opens the retype step (#5471)', () => {
+    const shopee: MarketplaceProviders = { adapters: [{ id: 'shopee', offline: false, push: true, connectFields: ['partnerId', 'partnerKey', 'shopId'], platforms: ['shopee'] }], platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
+    const mine = (over: Partial<MarketplaceConnection>) => connection({ provider: 'marketplace_shopee', platform: 'shopee', displayName: 'shopee (shopee)', ...over });
+    const notYet = card('owner', { providers: shopee, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at, lastPolledAt: at, lastPollState: 'credentials' })] });
+    expect(notYet).toContain(esc(en.marketplaceConnections.testStatesShopee.api_not_enabled));
+    expect(notYet).toContain(esc(en.marketplaceConnections.pollStatesShopee.not_authorized));
+    // The Authorize button is there, and the key field only after it is pressed (nothing is asked at rest).
+    expect(notYet).toContain(`>${en.marketplaceConnections.authorize}<`);
+    expect(notYet).not.toContain('data-testid="shopee-authorize"');
+    const refused = card('owner', { providers: shopee, connections: [mine({ lastTestState: 'wrong_credentials', lastTestedAt: at, lastPolledAt: at, lastPollState: 'credentials' })] });
+    expect(refused).toContain(esc(en.marketplaceConnections.testStatesShopee.wrong_credentials));
+    expect(refused).not.toContain(esc(en.marketplaceConnections.pollStatesShopee.not_authorized));
+    const failed = card('owner', { providers: shopee, connections: [mine({ authorizeState: 'failed' })] });
+    expect(failed).toContain(esc(en.marketplaceConnections.authorizeStatesShopee.failed));
+    expect(authorizeStateKey('shopee', 'failed')).toBe('authorizeStatesShopee.failed');
+    expect(authorizeStateKey('shopee', 'refused')).toBe('authorizeStates.refused');
+    expect(testStateKey('shopee', 'api_not_enabled')).toBe('testStatesShopee.api_not_enabled');
+    expect(testStateKey('shopee', 'unreachable')).toBe('testStates.unreachable');
+    expect(canAuthorize(mine({}), shopee.adapters)).toBe(true);
+    expect(fieldIsSecret('partnerId')).toBe(false);
+    expect(fieldIsSecret('partnerKey')).toBe(true);
+    const form = card('owner', { providers: shopee, connections: [], locale: 'vi' });
+    expect(controlByLabel(form, catalog('vi').marketplaceConnections.fieldLabels.partnerId)).toContain('type="text"');
+    expect(controlByLabel(form, catalog('vi').marketplaceConnections.fieldLabels.partnerKey)).toContain('type="password"');
+  });
+
   it('is in Vietnamese with the same keys', () => {
     const html = card('owner', { locale: 'vi', connections: [connection({ lastTestState: 'works', lastTestedAt: at })] });
     expect(html).toContain('Kết nối dùng được');

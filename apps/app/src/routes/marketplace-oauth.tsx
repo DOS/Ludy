@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Where a marketplace's consent page sends the seller back (/marketplace/oauth/:provider/callback, Lazada S2b, #4238). The code and the state are taken out of the address and the address is cleaned at once
+// Where a marketplace's consent page sends the seller back (/marketplace/oauth/:provider/callback, Lazada S2b, #4238; TikTok Shop, #4269; Shopee, #5471, whose return is read tolerantly: lib/marketplace-return.ts). The code and the state are taken out of the address and the address is cleaned at once
 // (a reload never replays the code); the card that started the authorization remembered the org the same way the other OAuth screens do. The page only hands the two to the API: the code is sealed there and
 // traded by the worker, so the answer is "received", and the card shows how it ended.
 import { useMutation } from '@tanstack/react-query';
@@ -9,22 +9,22 @@ import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { readMarketplaceReturn } from '../lib/marketplace-return.ts';
 import { takeOAuthAttempt } from '../lib/oauth.ts';
 
 // The marketplaces with an authorization step: a fixed list, so an address with any other name finishes nothing.
-const KNOWN = ['lazada', 'tiktok_shop'] as const;
+const KNOWN = ['lazada', 'tiktok_shop', 'shopee'] as const;
 
 type Callback = { kind: 'finish'; slug: string; state: string; code: string } | { kind: 'cancelled'; slug: string | null } | { kind: 'lost' };
 
 // Read once per page load: the address bar is cleaned right after.
 function readCallback(known: boolean): Callback {
-  const params = new URLSearchParams(window.location.search);
+  const returned = readMarketplaceReturn(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
   if (!known) return { kind: 'lost' };
-  const state = params.get('state') ?? '';
+  const { state, code } = returned;
   const slug = state ? takeOAuthAttempt(state) : null;
-  if (params.get('error')) return { kind: 'cancelled', slug };
-  const code = params.get('code');
+  if (returned.error) return { kind: 'cancelled', slug };
   if (!slug || !code) return { kind: 'lost' };
   return { kind: 'finish', slug, state, code };
 }
