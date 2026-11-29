@@ -137,8 +137,18 @@ function matchLabeledValue(
   return null;
 }
 
+function splitInlineFieldLabels(text: string): string {
+  // Reconstruct line breaks when OCR or PDF extractors join distinct Y-positioned labels with spaces.
+  // Preserve bilingual '/' labels (e.g. "Họ và tên / Full name:") by keeping a single space after '/'.
+  const INLINE_LABEL_RE =
+    /(\S)\s+((?:(?:M[ãa]|S[ốo])\s*(?:BHXH|CCCD|CMND|[đd][ịi]nh\s*danh|s[ổo]\s*BHXH)|H[ọo]\s*(?:v[àa]\s*)?t[êe]n|Full\s*name|Ng[àa]y\s*(?:th[áa]ng\s*n[ăa]m\s*)?sinh|Date\s*of\s*birth|N[ơo]i\s*th[ưườ][ờo]ng\s*tr[úu]|Place\s*of\s*residence|[ĐD][ịi]a\s*ch[ỉi]|C[óo]\s*gi[áa]\s*tr[ịi]\s*[đd][ếe]n|Qu[ốo]c\s*t[ịi]ch|Gi[ớo]i\s*t[íi]nh|Qu[êe]\s*qu[áa]n)\b(?:\s*\/\s*[A-Za-zÀ-ỹ\s.]{1,40})?\s*:)/giu;
+  return text.replace(INLINE_LABEL_RE, (_m, prev: string, label: string) =>
+    prev === '/' ? `${prev} ${label}` : `${prev}\n${label}`,
+  );
+}
+
 export function extractVietnameseIdDocumentFields(rawText: string): ExtractedVietnameseIdFields {
-  const cleaned = cleanControlChars(rawText).normalize('NFC').slice(0, 64 * 1024);
+  const cleaned = splitInlineFieldLabels(cleanControlChars(rawText).normalize('NFC').slice(0, 64 * 1024));
   const rawLines = cleaned
     .split(/\r?\n/)
     .map((line) => normalizeWhitespace(line).slice(0, MAX_LINE_LEN))
@@ -283,7 +293,7 @@ export function extractVietnameseIdDocumentFields(rawText: string): ExtractedVie
   }
 
   let documentKind: HrIdDocumentKind = 'unknown';
-  if (hasBhxhMarker && (!hasCccdMarker || (socialInsuranceNo !== null && idNumber === null))) {
+  if (hasBhxhMarker && (socialInsuranceNo !== null || !hasCccdMarker)) {
     documentKind = 'bhxh';
   } else if (hasCccdMarker || idNumber !== null) {
     documentKind = 'cccd';

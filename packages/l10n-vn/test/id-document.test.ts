@@ -77,6 +77,19 @@ describe('extractVietnameseIdDocumentFields', () => {
     expect(parsed.birthDate).toBe('1919-05-01');
   });
 
+  it('parses inline space-joined BHXH and CCCD labels without newlines', () => {
+    const inline =
+      'BAO HIEM XA HOI VIET NAM Ma so BHXH: 7900000001 Ho va ten: Tran Minh Duc Ngay sinh: 10/04/1991 So CCCD: 001091000003';
+    expect(extractVietnameseIdDocumentFields(inline)).toEqual({
+      documentKind: 'bhxh',
+      displayName: 'Tran Minh Duc',
+      idNumber: '001091000003',
+      birthDate: '1991-04-10',
+      address: null,
+      socialInsuranceNo: '7900000001',
+    });
+  });
+
   it('returns empty unknown result for noise or empty text without throwing', () => {
     expect(extractVietnameseIdDocumentFields('   \n  \x00 ')).toEqual({
       documentKind: 'unknown',

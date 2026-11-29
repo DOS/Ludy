@@ -1450,7 +1450,14 @@ export function createRpcHandler(
           ocrAutofill: os.hr.self.onboarding.ocrAutofill.handler(({ context, input }) => {
             if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
             return inHr(context, (orgId, actor) =>
-              runHrIdOcrAutofill({ runtime, orgId, actor, mode: 'self', input, extract }),
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'self',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
             );
           }),
         },
@@ -1679,7 +1686,14 @@ export function createRpcHandler(
           ocrAutofill: os.hr.payroll.employees.ocrAutofill.handler(({ context, input }) => {
             if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
             return inHr(context, (orgId, actor) =>
-              runHrIdOcrAutofill({ runtime, orgId, actor, mode: 'admin', input, extract }),
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'admin',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
             );
           }),
         },

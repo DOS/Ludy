@@ -4,7 +4,7 @@
 // validates/sanitizes a tainted proposal draft via @ludy/agent, records zero-PII audit metadata,
 // and never writes images to disk, BlobStore, outbox, or database.
 import { proposeIdOcrDraft } from '@ludy/agent';
-import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
+import { ExtractServiceError, type ExtractClient, type ExtractResult } from '@ludy/extract-contract';
 import {
   HR_ID_OCR_MAX_BYTES,
   type HrIdOcrAllowedMime,
@@ -78,7 +78,7 @@ export async function runHrIdOcrAutofill(params: {
   actor: UserActor;
   mode: 'self' | 'admin';
   input: HrIdOcrAutofillInput;
-  extract?: ExtractClient;
+  extract?: ExtractClient | undefined;
 }): Promise<HrIdOcrAutofillResult> {
   const authorizeQuery =
     params.mode === 'self' ? 'hr.self.onboarding.ocr_authorize' : 'hr.payroll.employee.ocr_authorize';
@@ -115,7 +115,7 @@ export async function runHrIdOcrAutofill(params: {
       };
     }
 
-    let extracted;
+    let extracted: ExtractResult<'hr_id_ocr'>;
     try {
       extracted = await client.extract('hr_id_ocr', bytes);
     } catch (error) {

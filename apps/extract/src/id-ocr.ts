@@ -312,10 +312,39 @@ function readWebpEmbeddedText(bytes: Uint8Array): string {
 async function readPdfEmbeddedText(bytes: Uint8Array): Promise<string> {
   const { extractText, getDocumentProxy } = await import('unpdf');
   const pdf = await getDocumentProxy(bytes, { isEvalSupported: false } as Parameters<typeof getDocumentProxy>[1]);
-  const { text, totalPages } = await extractText(pdf, { mergePages: false });
+  const totalPages = pdf.numPages;
   if (totalPages < 1 || totalPages > MAX_PDF_PAGES) {
     throw new HrIdOcrError(`ID/BHXH PDF must have 1 to ${MAX_PDF_PAGES} pages`);
   }
+
+  const pageChunks: string[] = [];
+  for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
+    const pageProxy = await pdf.getPage(pageNum);
+    const textContent = await pageProxy.getTextContent();
+    let pageText = '';
+    let lastY: number | null = null;
+    for (const entry of textContent.items) {
+      if ('str' in entry && typeof entry.str === 'string') {
+        const y =
+          Array.isArray(entry.transform) && typeof entry.transform[5] === 'number'
+            ? entry.transform[5]
+            : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !pageText.endsWith('\n')) {
+          pageText += '\n';
+        }
+        pageText += entry.str + (entry.hasEOL ? '\n' : ' ');
+        if (y !== null) lastY = y;
+      }
+    }
+    if (pageText.trim()) pageChunks.push(pageText.trim());
+  }
+
+  const reconstructed = pageChunks.join('\n').trim();
+  if (reconstructed) {
+    return reconstructed.slice(0, EXTRACT_LIMITS.maxTextChars);
+  }
+
+  const { text } = await extractText(pdf, { mergePages: false });
   const joined = Array.isArray(text) ? text.join('\n') : text;
   return joined.slice(0, EXTRACT_LIMITS.maxTextChars);
 }

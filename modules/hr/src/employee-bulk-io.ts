@@ -529,7 +529,7 @@ export const employeeBulkTemplate = defineQuery({
 
     const buf = await workbookToBuffer((wb) => {
       const dataSheet = wb.addWorksheet('NhanVien');
-      dataSheet.columns = headers.map((header) => ({ header: undefined, width: Math.max(18, header.length + 4) }));
+      dataSheet.columns = headers.map((header) => ({ width: Math.max(18, header.length + 4) }));
       writeTextRow(dataSheet, headers, { bold: true });
       dataSheet.commit();
 
@@ -1402,7 +1402,7 @@ export const employeeBulkExport = defineQuery({
             ctx.trx,
             employees.map((e) => e.user_id).filter((id): id is string => id !== null),
           )
-        : new Map();
+        : new Map<string, { displayName: string | null; email: string }>();
 
     const wantId = uniqueColumns.includes('identityNumber');
     const wantAcc = uniqueColumns.includes('accountNumber');
@@ -1508,7 +1508,7 @@ export const employeeBulkExport = defineQuery({
 
     const buf = await workbookToBuffer((wb) => {
       const sheet = wb.addWorksheet('NhanVien');
-      sheet.columns = headers.map((h) => ({ header: undefined, width: Math.max(16, h.length + 4) }));
+      sheet.columns = headers.map((h) => ({ width: Math.max(16, h.length + 4) }));
       writeTextRow(sheet, headers, { bold: true });
       for (const values of rowValues) {
         const cellValues = values.map((val, idx) => {
