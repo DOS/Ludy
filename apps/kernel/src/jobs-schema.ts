@@ -119,7 +119,7 @@ export const QUEUES = {
   misaAmisPush: 'finance-misa-amis-push',
   // Created by the ads core migration (20261115120000): an ad account's sync (ADR-0040, #2217).
   adsSync: 'ads-sync',
-  // Created by the email core migration (20270406140000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
+  // Created by the email core migration (20270406210000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
   // Created by the conversations migration (20261118120000): a reply or a hide of the conversation core, ids only in its data (#2303).
   conversationsReply: 'kernel-conversation-reply',
