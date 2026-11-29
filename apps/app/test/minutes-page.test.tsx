@@ -136,7 +136,12 @@ describe('the shared minutes page (#4822)', () => {
     expect(invalid).toContain('data-testid="minutes-invalid"');
     expect(invalid).toContain(catalog('vi').minutesPage.invalid);
     expect(invalid).toContain(catalog('vi').minutesPage.invalidNext);
-    expect(renderPage('en', null)).toContain(catalog('en').minutesPage.invalid);
+    expect(invalid.match(/<h1\b/g)).toHaveLength(1);
+    expect(invalid).toContain(`>${catalog('vi').minutesPage.heading}</h1>`);
+    const invalidEn = renderPage('en', null);
+    expect(invalidEn).toContain(catalog('en').minutesPage.invalid);
+    expect(invalidEn.match(/<h1\b/g)).toHaveLength(1);
+    expect(invalidEn).toContain(`>${catalog('en').minutesPage.heading}</h1>`);
     // The words do not say why (expired, revoked, never made, switched off): the reader cannot tell them apart.
     expect(catalog('vi').minutesPage.invalid).toContain('hết hạn');
     expect(minutesViewOf(null, { isLoading: false, error: null, data: undefined })).toEqual({ kind: 'invalid' });
@@ -146,6 +151,8 @@ describe('the shared minutes page (#4822)', () => {
   it('waits with a spinner while it loads', () => {
     const html = renderPage('vi', undefined);
     expect(html).toContain('aria-label="Đang tải"');
+    expect(html.match(/<h1\b/g)).toHaveLength(1);
+    expect(html).toContain(`>${catalog('vi').minutesPage.heading}</h1>`);
     expect(html).not.toContain('data-testid="minutes-invalid"');
     expect(html).not.toContain('data-testid="minutes-read-only"');
   });
@@ -153,11 +160,15 @@ describe('the shared minutes page (#4822)', () => {
   it('says to wait for a too-busy answer (429) and to try later for any other failure, each with a retry button', () => {
     const busy = view({ kind: 'rateLimited' }, 'vi', () => undefined);
     expect(busy).toContain('data-testid="minutes-rate-limited"');
+    expect(busy.match(/<h1\b/g)).toHaveLength(1);
+    expect(busy).toContain(`>${catalog('vi').minutesPage.heading}</h1>`);
     expect(busy).toContain(catalog('vi').minutesPage.rateLimited);
     expect(busy).toContain('Thử lại');
     expect(busy).toContain('min-h-11');
     const failed = view({ kind: 'error' }, 'en', () => undefined);
     expect(failed).toContain('data-testid="minutes-error"');
+    expect(failed.match(/<h1\b/g)).toHaveLength(1);
+    expect(failed).toContain(`>${catalog('en').minutesPage.heading}</h1>`);
     expect(failed).toContain(catalog('en').minutesPage.error);
     expect(failed).not.toContain('data-testid="minutes-invalid"');
     // The state of the query as a view.

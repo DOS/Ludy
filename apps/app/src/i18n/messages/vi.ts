@@ -5656,7 +5656,7 @@ export const vi = {
     // "Chia sẻ biên bản" (#4822): liên kết chỉ đọc tới biên bản đã xuất bản cho người ngoài tổ chức, ở trang cuộc họp của người ghi.
     minutesLink: {
       title: 'Chia sẻ biên bản',
-      hint: 'Tạo một liên kết cho người ngoài tổ chức xem phần tóm tắt, các quyết định và việc cần làm đã xuất bản. Họ không cần tài khoản và không sửa được gì. Họ không thấy bản ghi, video, các chương hay bản nháp.',
+      hint: 'Tạo một liên kết cho người ngoài tổ chức xem phần tóm tắt, các quyết định và việc cần làm đã xuất bản. Họ không cần tài khoản và không sửa được gì. Họ không thấy bản ghi lời, bản ghi âm, video, các chương hay bản nháp.',
       managerHint: 'Các liên kết người ghi cuộc họp đã tạo cho người ngoài tổ chức xem biên bản đã xuất bản. Là chủ sở hữu hoặc quản trị viên, bạn thu hồi được một liên kết khi cần; bạn không tạo liên kết ở đây.',
       offNote: 'Tổ chức chưa bật chia sẻ biên bản ra ngoài, nên chưa tạo được liên kết.',
       offAdmin: 'Bạn bật được ở trang Cuộc họp, mục Cài đặt, thẻ "Chia sẻ biên bản ra ngoài".',
@@ -5692,7 +5692,7 @@ export const vi = {
     // "Chia sẻ biên bản ra ngoài" (#4822): thẻ cài đặt của tổ chức; mặc định tắt, chủ sở hữu hoặc quản trị viên đổi.
     minutesLinkSwitch: {
       title: 'Chia sẻ biên bản ra ngoài',
-      hint: 'Khi bật, người ghi cuộc họp tạo được liên kết cho người ngoài tổ chức xem biên bản đã xuất bản. Ai có liên kết chỉ thấy phần tóm tắt, các quyết định và việc cần làm đã xuất bản, không thấy bản ghi, video, bản nháp hay danh sách người dự họp. Mỗi liên kết dùng được tối đa {days, number} ngày và thu hồi được bất cứ lúc nào. Khi tắt, mọi liên kết ngừng mở được cho tới khi bật lại.',
+      hint: 'Khi bật, người ghi cuộc họp tạo được liên kết cho người ngoài tổ chức xem biên bản đã xuất bản. Ai có liên kết chỉ thấy phần tóm tắt, các quyết định và việc cần làm đã xuất bản, không thấy bản ghi lời, bản ghi âm, video, bản nháp hay danh sách người dự họp. Mỗi liên kết dùng được tối đa {days, number} ngày và thu hồi được bất cứ lúc nào. Khi tắt, mọi liên kết ngừng mở được cho tới khi bật lại.',
       stateOn: 'Đang bật',
       stateOff: 'Đang tắt',
       turnOn: 'Bật',
