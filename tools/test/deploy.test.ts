@@ -249,6 +249,31 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
     for (const pin of pins('d')) expect(running()).toContain(pin);
   });
 
+  // #2162: going back from the split pilot layout to one container removes leftover api and worker containers of this project before rolling ludy.
+  it('stops and removes leftover api and worker containers when going back to one container (#2162)', () => {
+    writeFileSync(`${dir}/.env`, PILOT_ENV);
+    writeFileSync(`${root}/compose.pilot.yml`, '# pilot\nservices: {}\n');
+    expect(deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT }).status).toBe(0);
+
+    writeFileSync(`${dir}/.env`, NOT_PILOT_ENV);
+    writeFileSync(log, '');
+    const back = deploy('v1.1.0', 'b', {
+      STUB_ORPHAN_CONTAINERS: 'ludy:api=cid-api ludy:worker=cid-worker ludy:api=cid-api-oneoff:True otherproj:api=cid-other-api',
+    });
+    expect(back.status, back.out).toBe(0);
+    const c = calls();
+    const upLudyIdx = c.findIndex((l) => l.endsWith('compose up --detach --no-build --no-deps --wait --wait-timeout 600 ludy'));
+    expect(upLudyIdx).toBeGreaterThanOrEqual(0);
+    expect(indexOf(c, 'docker stop --time 30 cid-api')).toBeGreaterThanOrEqual(0);
+    expect(indexOf(c, 'docker stop --time 30 cid-api')).toBeLessThan(indexOf(c, 'docker rm cid-api'));
+    expect(indexOf(c, 'docker rm cid-api')).toBeLessThan(upLudyIdx);
+    expect(indexOf(c, 'docker stop --time 30 cid-worker')).toBeGreaterThanOrEqual(0);
+    expect(indexOf(c, 'docker stop --time 30 cid-worker')).toBeLessThan(indexOf(c, 'docker rm cid-worker'));
+    expect(indexOf(c, 'docker rm cid-worker')).toBeLessThan(upLudyIdx);
+    expect(c.some((l) => l.includes('cid-api-oneoff'))).toBe(false);
+    expect(c.some((l) => l.includes('cid-other-api'))).toBe(false);
+  });
+
   // #2120: the database image with WAL archiving is the host's file too; a deploy that dropped it would recreate `db`
   // without pgBackRest while the volume keeps pushing WAL with it.
   it('passes compose.wal.yml after the pins and before compose.host.yml, and refuses a COMPOSE_FILE that names it when it is missing (#2120)', () => {
