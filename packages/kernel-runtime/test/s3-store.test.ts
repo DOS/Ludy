@@ -5,6 +5,7 @@ import {
   GetObjectCommand,
   GetObjectLockConfigurationCommand,
   GetObjectRetentionCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   PutObjectRetentionCommand,
@@ -39,6 +40,7 @@ type Command =
   | PutObjectCommand
   | GetObjectCommand
   | DeleteObjectCommand
+  | HeadObjectCommand
   | ListObjectsV2Command
   | PutObjectRetentionCommand
   | GetObjectRetentionCommand
@@ -956,5 +958,80 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       await expect(store.fetchUrls?.presign({ key: other, generation: `content:${sha256}`, sha256 }, file)).rejects.toThrow();
     }
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+  const stale = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+  const recent = new Date(now.getTime() - 10 * 60 * 1000);
+
+  it('rewrites stale (>= 1h) org/ objects on 412 dedupe and returns the fresh VersionId, while keeping recent ones unchanged', async () => {
+    let puts = 0;
+    const versioned = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) {
+          puts += 1;
+          if (puts === 1) {
+            expect(c.input.IfNoneMatch).toBe('*');
+            throw s3Error('PreconditionFailed', 412);
+          }
+          expect(c.input.IfNoneMatch).toBeUndefined();
+          return { ChecksumSHA256: checksum, VersionId: 'v-refreshed' };
+        }
+        return { Body: body(bytes), VersionId: 'v-stale', LastModified: stale };
+      },
+      { now: () => now },
+    );
+    await expect(versioned.store.put(key, bytes, 'application/xml')).resolves.toBe('s3:v-refreshed');
+    expect(versioned.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
+
+    // Recent (< 1h) org/ object dedupes without rewriting.
+    const fresh = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) throw s3Error('PreconditionFailed', 412);
+        return { Body: body(bytes), VersionId: 'v-recent', LastModified: recent };
+      },
+      { now: () => now },
+    );
+    await expect(fresh.store.put(key, bytes, 'application/xml')).resolves.toBe('s3:v-recent');
+    expect(fresh.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand']);
+  });
+
+  it('refreshes stale org/ objects in place when bucket versioning is off', async () => {
+    let puts = 0;
+    const unversioned = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) {
+          puts += 1;
+          if (puts === 1) throw s3Error('PreconditionFailed', 412);
+          return { ChecksumSHA256: checksum };
+        }
+        return { Body: body(bytes), LastModified: stale };
+      },
+      { versioning: 'off', now: () => now },
+    );
+    await expect(unversioned.store.put(key, bytes, 'application/xml')).resolves.toBe(`content:${sha256}`);
+    expect(unversioned.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
+  });
+
+  it('deletes only when HeadObject LastModified is strictly before cutoff, tagging with retention expire when requested', async () => {
+    const cutoff = new Date(now.getTime() - 6 * 60 * 60 * 1000);
+    const skippedFresh = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: recent };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(skippedFresh.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(skippedFresh.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
+
+    const skippedMissing = fakeStore(() => {
+      throw s3Error('NotFound', 404);
+    });
+    await expect(skippedMissing.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+
+    const aged = new Date(cutoff.getTime() - 60_000);
+    const deletedExpired = fakeStore(() => ({ LastModified: aged }));
+    await expect(deletedExpired.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(true);
+    expect(deletedExpired.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand', 'DeleteObjectCommand']);
   });
 });

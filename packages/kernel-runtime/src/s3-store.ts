@@ -58,6 +58,9 @@ import {
 // example Cloudflare R2), generations are content:<sha256> and integrity rests on the sha256 check alone.
 // Parts of a streamed write (S3 needs at least 5 MiB for all but the last).
 const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
+// Re-uploading matching bytes onto an org/ object older than this refreshes LastModified (and creates a fresh version
+// when versioned) so concurrent orphan GC sweeps cannot reap an object being re-referenced before commit (#5009).
+const ORG_DEDUPE_REFRESH_MS = 60 * 60 * 1000;
 
 export type S3Versioning = 'required' | 'off';
 
@@ -271,6 +274,7 @@ interface Fetched {
   bytes: Uint8Array;
   versionId: string | undefined;
   retainUntil: Date | undefined;
+  lastModified: Date | undefined;
 }
 
 export interface S3BlobStoreOptions {
@@ -447,16 +451,28 @@ export class S3BlobStore implements BlobStore {
           // The object S3 holds is the size that was sent, or it is not recorded.
           const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: staging }));
           if (head.ContentLength !== size) throw new Error(`staged object has ${head.ContentLength} bytes, ${size} were written: ${staging}`);
-          let existing: string | null = null;
+          let existingLastModified: Date | undefined;
+          let hasExisting = false;
           try {
-            existing = (await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }))).VersionId ?? 'unversioned';
+            const currentHead = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+            hasExisting = true;
+            existingLastModified = currentHead.LastModified;
           } catch (error) {
             if (!isMissingObject(error)) throw error;
           }
-          if (existing !== null) {
-            const current = await this.digestCurrent(key, size);
-            if (current.sha256 !== sha256) throw new BlobConflictError(key);
-            return { key, generation: this.generation(key, current.versionId, sha256), sha256, size, created: false };
+          if (hasExisting) {
+            let current: { sha256: string; versionId: string | undefined } | null = null;
+            try {
+              current = await this.digestCurrent(key, size);
+            } catch (error) {
+              if (!(error instanceof BlobNotFoundError)) throw error;
+            }
+            if (current !== null) {
+              if (current.sha256 !== sha256) throw new BlobConflictError(key);
+              if (!this.isStaleOrgDedupe(key, existingLastModified)) {
+                return { key, generation: this.generation(key, current.versionId, sha256), sha256, size, created: false };
+              }
+            }
           }
           const copied = await this.client.send(
             new CopyObjectCommand({
@@ -519,6 +535,7 @@ export class S3BlobStore implements BlobStore {
         // The key already holds an object: accept it only if it has exactly these bytes, and record the version
         // that holds them. If it was deleted between the 412 and the read-back, write it once more.
         if (status === 412) {
+          let staleOrg = false;
           try {
             const current = await this.fetch(key);
             if (sha256Hex(current.bytes) !== sha256) throw new BlobConflictError(key);
@@ -534,7 +551,8 @@ export class S3BlobStore implements BlobStore {
                 }),
               );
             }
-            return this.generation(key, current.versionId, sha256);
+            staleOrg = this.isStaleOrgDedupe(key, current.lastModified);
+            if (!staleOrg) return this.generation(key, current.versionId, sha256);
           } catch (readError) {
             if (!(readError instanceof BlobNotFoundError)) throw readError;
             // Vanished twice: the key is being written and deleted concurrently. That is not a missing blob.
@@ -542,6 +560,18 @@ export class S3BlobStore implements BlobStore {
             retriedMissing = true;
             continue;
           }
+          const refreshed = await this.client.send(
+            new PutObjectCommand({
+              Bucket: this.bucket,
+              Key: key,
+              Body: bytes,
+              ContentType: contentType || 'application/octet-stream',
+              ContentLength: bytes.byteLength,
+              ChecksumSHA256: checksum,
+              ...lock,
+            }),
+          );
+          return this.finishPut(key, sha256, checksum, refreshed.ChecksumSHA256, refreshed.VersionId);
         }
         // Another conditional write to the same key is in flight; retry so one of them wins.
         if (status === 409 && attempt < CONFLICT_RETRIES) {
@@ -550,15 +580,23 @@ export class S3BlobStore implements BlobStore {
         }
         throw error;
       }
-      if (confirmed === checksum) return this.generation(key, versionId, sha256);
-      // The server did not confirm the checksum (or confirmed another one): verify what it stored.
-      if (confirmed === undefined) {
-        const stored = await this.fetch(key, this.versioning === 'off' ? undefined : versionId);
-        if (sha256Hex(stored.bytes) === sha256) return this.generation(key, versionId ?? stored.versionId, sha256);
-      }
-      await this.delete(key);
-      throw new Error(`stored blob failed its sha256 check: ${key}`);
+      return this.finishPut(key, sha256, checksum, confirmed, versionId);
     }
+  }
+
+  private isStaleOrgDedupe(key: string, lastModified: Date | undefined): boolean {
+    return key.startsWith('org/') && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
+  }
+
+  private async finishPut(key: string, sha256: string, checksum: string, confirmed: string | undefined, versionId: string | undefined): Promise<string> {
+    if (confirmed === checksum) return this.generation(key, versionId, sha256);
+    // The server did not confirm the checksum (or confirmed another one): verify what it stored.
+    if (confirmed === undefined) {
+      const stored = await this.fetch(key, this.versioning === 'off' ? undefined : versionId);
+      if (sha256Hex(stored.bytes) === sha256) return this.generation(key, versionId ?? stored.versionId, sha256);
+    }
+    await this.delete(key);
+    throw new Error(`stored blob failed its sha256 check: ${key}`);
   }
 
   // maxBytes: a larger object is refused (BlobTooLargeError) by its declared length, or while it streams, never read
@@ -570,7 +608,7 @@ export class S3BlobStore implements BlobStore {
       const out = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key, ...(versionId ? { VersionId: versionId } : {}) }));
       if (!out.Body) throw new BlobNotFoundError(key);
       const bytes = maxBytes === undefined ? await out.Body.transformToByteArray() : await cappedBytes(out.Body.transformToWebStream(), out.ContentLength, key, maxBytes);
-      return { bytes, versionId: out.VersionId, retainUntil: out.ObjectLockRetainUntilDate };
+      return { bytes, versionId: out.VersionId, retainUntil: out.ObjectLockRetainUntilDate, lastModified: out.LastModified };
     } catch (error) {
       if (error instanceof BlobNotFoundError || error instanceof BlobTooLargeError) throw error;
       if (isMissingObject(error)) throw new BlobNotFoundError(key);
@@ -639,6 +677,22 @@ export class S3BlobStore implements BlobStore {
     } catch (error) {
       if (!isMissingObject(error)) throw error;
     }
+  }
+
+  async deleteIfUnmodifiedBefore(key: string, before: Date, options?: BlobDeleteOptions): Promise<boolean> {
+    assertStorageKey(key);
+    let lastModified: Date | undefined;
+    try {
+      const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+      lastModified = head.LastModified;
+    } catch (error) {
+      if (isMissingObject(error)) return false;
+      if (httpStatus(error) === 403) throw new BlobStoreAccessError(this.bucket, key, error);
+      throw error;
+    }
+    if (lastModified !== undefined && lastModified.getTime() >= before.getTime()) return false;
+    await this.delete(key, options);
+    return true;
   }
 
   // Object Lock on the bucket is what makes per-object retention possible; without it S3 refuses every retention call.

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { createReadStream } from 'node:fs';
-import { link as fsLink, mkdir, open, opendir, readFile, readdir, rename, rm, stat, type FileHandle } from 'node:fs/promises';
+import { link as fsLink, mkdir, open, opendir, readFile, readdir, rename, rm, stat, utimes, type FileHandle } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
 // Object storage adapter. Local disk is the default; S3-compatible stores implement the same interface.
@@ -44,6 +44,9 @@ export interface BlobStore {
   // a lifecycle rule scoped to the tag can expire the noncurrent version the delete leaves behind (#2789). It fails
   // closed: when the tag cannot be set nothing is deleted, and the caller's next run tries again.
   delete(key: string, options?: BlobDeleteOptions): Promise<void>;
+  // Removes the blob only when its store modification time is strictly before `before`. Returns true when this call
+  // removed the object, false when it was missing or had a newer modification time (closing the list -> delete window).
+  deleteIfUnmodifiedBefore?(key: string, before: Date, options?: BlobDeleteOptions): Promise<boolean>;
   // Starts a write whose bytes arrive in pieces and whose content address is known only at the end (sealed meeting
   // media: the key is the sha256 of the ciphertext). Memory is bounded by a piece (local disk) or a multipart part (S3),
   // not by the blob. `directory` is the key's directory, org/<org_id> (or tmp/<org_id> for a temporary seal). A store without it is written through
@@ -602,6 +605,15 @@ export class LocalDiskStore implements BlobStore {
         throw error;
       }
       if (existing !== sha256) throw new BlobConflictError(key);
+      if (key.startsWith('org/')) {
+        const now = new Date();
+        try {
+          await utimes(target, now, now);
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT' && attempt < 2) continue;
+          throw error;
+        }
+      }
       return false;
     }
   }
@@ -639,6 +651,15 @@ export class LocalDiskStore implements BlobStore {
         throw error;
       }
       if (sha256Hex(stored) !== sha256) throw new BlobConflictError(key);
+      if (key.startsWith('org/')) {
+        const now = new Date();
+        try {
+          await utimes(target, now, now);
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT' && attempt < 2) continue;
+          throw error;
+        }
+      }
       return true;
     }
   }
@@ -718,6 +739,20 @@ export class LocalDiskStore implements BlobStore {
 
   async delete(key: string): Promise<void> {
     await rm(this.path(key), { force: true });
+  }
+
+  async deleteIfUnmodifiedBefore(key: string, before: Date): Promise<boolean> {
+    const target = this.path(key);
+    let info;
+    try {
+      info = await stat(target);
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return false;
+      throw error;
+    }
+    if (info.mtime.getTime() >= before.getTime()) return false;
+    await rm(target, { force: true });
+    return true;
   }
 
   // Lists inbound/<id>, export/<org_id>/<sha256>, tmp/<org_id>/<sha256> or org/<org_id>/<sha256> files in key order. The directories are walked once per call and

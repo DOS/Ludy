@@ -452,4 +452,59 @@ suite('safe cross-route & multi-pod org/ orphan blob GC (#5009)', () => {
     expect(swept!.deleted).toBeGreaterThanOrEqual(1);
     expect(await exists(orphanKey)).toBe(false);
   });
+
+  it('keeps an aged (>6h) unreferenced org/ orphan alive when re-uploaded right before sweepOrgOrphanBlobs runs prior to file ingest commit (#5009)', async () => {
+    const agedBytes = makeTaggedPng(`aged-reupload-${randomUUID()}`);
+    const agedSha = sha256Hex(agedBytes);
+    const agedKey = fileKey(org.orgId, agedSha);
+
+    const gen1 = await storeA.put(agedKey, agedBytes);
+    const pastGrace = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS + 2) * 3_600_000);
+    await utimes(join(rootDir, agedKey), pastGrace, pastGrace);
+
+    // Re-upload the identical bytes (dedupe) right before sweepOrgOrphanBlobs runs and before kernel.file.ingest commits.
+    const gen2 = await storeA.put(agedKey, agedBytes);
+    expect(gen2).toBe(gen1);
+
+    const duringReupload = await sweepOrgOrphanBlobs(storeB, workerDb, new Date(), silent);
+    expect(duringReupload).not.toBeNull();
+    expect(await exists(agedKey)).toBe(true);
+
+    // Close the list -> delete TOCTOU window too: even if list() saw the old mtime and a re-upload refreshed mtime
+    // right after list(), deleteIfUnmodifiedBefore skips deletion and leaves the blob readable for kernel.file.ingest.
+    await utimes(join(rootDir, agedKey), pastGrace, pastGrace);
+    const toctouStore: BlobStore = {
+      put: (k, b) => storeB.put(k, b),
+      get: (k, g, m) => storeB.get(k, g, m),
+      delete: (k, o) => storeB.delete(k, o),
+      deleteIfUnmodifiedBefore: (k, before, o) => storeB.deleteIfUnmodifiedBefore(k, before, o),
+      list: async (prefix, after, limit) => {
+        const listing = await storeB.list(prefix, after, limit);
+        if (listing.blobs.some((b) => b.key === agedKey)) {
+          await storeA.put(agedKey, agedBytes);
+        }
+        return listing;
+      },
+    };
+    const racedSweep = await sweepOrgOrphanBlobs(toctouStore, workerDb, new Date(), silent);
+    expect(racedSweep).toEqual({ deleted: 0, kept: expect.any(Number), more: false });
+    expect(await exists(agedKey)).toBe(true);
+
+    await runtimeA.execute(
+      'kernel.file.ingest',
+      {
+        filename: 'reupload-survived.png',
+        contentType: 'image/png',
+        sizeBytes: agedBytes.byteLength,
+        sha256: agedSha,
+        storageKey: agedKey,
+        generation: gen2,
+        source: 'upload',
+      },
+      { actor: asOwner(), orgId: org.orgId },
+    );
+
+    const readBack = await readVerified(storeB, { key: agedKey, generation: gen2, sha256: agedSha });
+    expect(Buffer.from(readBack).equals(Buffer.from(agedBytes))).toBe(true);
+  });
 });

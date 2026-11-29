@@ -4,21 +4,32 @@
 import { PostgresQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import type { Db } from '@ludy/db';
-import { exportKey, fileKey, inboundKey, newInboundBlobId, tmpKey, type BlobListing, type BlobStore, type ListPrefix } from '@ludy/kernel-runtime';
+import type { BlobDeleteOptions, BlobListing, BlobStore, ListPrefix } from '@ludy/kernel-runtime';
+import { exportKey, fileKey, inboundKey, newInboundBlobId, tmpKey } from '@ludy/kernel-runtime';
 import { BLOB_SWEEP_PAGE, ORG_ORPHAN_MAX_AGE_HOURS, TMP_BLOB_MAX_AGE_HOURS, expireExports, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepTmpBlobs } from '../src/retention.ts';
 
 const DAY = 86_400_000;
 const now = new Date('2026-12-01T02:30:00Z');
 
-function fakeStore(blobs: Record<string, Date>) {
+function fakeStore(blobs: Record<string, Date>, options: { afterList?: (listing: BlobListing) => void } = {}) {
   const deleted: string[] = [];
+  const deleteCalls: Array<{ key: string; options: BlobDeleteOptions | undefined }> = [];
   const lists: Array<{ prefix: ListPrefix; after: string | null; limit: number }> = [];
   const store: BlobStore = {
     put: async () => 'content:x',
     get: async () => new Uint8Array(),
-    delete: async (key) => {
+    delete: async (key, delOptions) => {
       deleted.push(key);
+      deleteCalls.push({ key, options: delOptions });
       delete blobs[key];
+    },
+    deleteIfUnmodifiedBefore: async (key, before, delOptions) => {
+      const mtime = blobs[key];
+      if (!mtime || mtime.getTime() >= before.getTime()) return false;
+      deleted.push(key);
+      deleteCalls.push({ key, options: delOptions });
+      delete blobs[key];
+      return true;
     },
     list: async (prefix, after, limit): Promise<BlobListing> => {
       lists.push({ prefix, after, limit });
@@ -26,10 +37,12 @@ function fakeStore(blobs: Record<string, Date>) {
         .filter((k) => k.startsWith(prefix) && (after === null || k > after))
         .sort();
       const page = keys.slice(0, limit);
-      return { blobs: page.map((key) => ({ key, lastModified: blobs[key] as Date })), next: keys.length > limit ? (page.at(-1) ?? null) : null };
+      const listing: BlobListing = { blobs: page.map((key) => ({ key, lastModified: blobs[key] as Date })), next: keys.length > limit ? (page.at(-1) ?? null) : null };
+      options.afterList?.(listing);
+      return listing;
     },
   };
-  return { store, deleted, lists };
+  return { store, deleted, deleteCalls, lists };
 }
 
 function recorder() {
@@ -233,8 +246,9 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
   const HOUR = 3_600_000;
   const sha = (c: string) => c.repeat(64);
 
-  function fakeOrgDb(referencedKeys: string[]) {
+  function fakeOrgDb(referencedKeys: string[], initialCursor: string | null = null) {
     const calls: string[][] = [];
+    let cursor: string | null = initialCursor;
     const compiler = new PostgresQueryCompiler();
     const db = {
       getExecutor: () => ({
@@ -243,7 +257,14 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
           node: Parameters<PostgresQueryCompiler['compileQuery']>[0],
           queryId: Parameters<PostgresQueryCompiler['compileQuery']>[1],
         ) => compiler.compileQuery(node, queryId),
-        executeQuery: async (compiled: { parameters: readonly unknown[] }) => {
+        executeQuery: async (compiled: { sql: string; parameters: readonly unknown[] }) => {
+          if (compiled.sql.includes('storage_gc_cursor_get')) {
+            return { rows: [{ after_key: cursor }] };
+          }
+          if (compiled.sql.includes('storage_gc_cursor_set')) {
+            cursor = (compiled.parameters[0] as string | null | undefined) ?? null;
+            return { rows: [] };
+          }
           const keys = (compiled.parameters[0] as string[] | undefined) ?? [];
           calls.push([...keys]);
           const keep = new Set(referencedKeys);
@@ -252,7 +273,7 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
         withPlugins: () => db.getExecutor(),
       }),
     };
-    return { db: db as unknown as Db, calls };
+    return { db: db as unknown as Db, calls, getCursor: () => cursor };
   }
 
   it('deletes only unreferenced org/ blobs past the grace window and keeps live or young ones', async () => {
@@ -260,7 +281,7 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     const oldOrphan = fileKey(ORG, sha('a'));
     const oldReferenced = fileKey(ORG, sha('b'));
     const youngUnreferenced = fileKey(OTHER_ORG, sha('c'));
-    const { store, deleted, lists } = fakeStore({
+    const { store, deleted, deleteCalls, lists } = fakeStore({
       [oldOrphan]: new Date(now.getTime() - 7 * HOUR),
       [oldReferenced]: new Date(now.getTime() - 30 * DAY),
       [youngUnreferenced]: new Date(now.getTime() - 5 * HOUR),
@@ -272,6 +293,7 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     const r = recorder();
     expect(await sweepOrgOrphanBlobs(store, db, now, r.log)).toEqual({ deleted: 1, kept: 1, more: false });
     expect(deleted).toEqual([oldOrphan]);
+    expect(deleteCalls).toEqual([{ key: oldOrphan, options: { retention: 'expire' } }]);
     expect(lists.every((l) => l.prefix === 'org/')).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.sort()).toEqual([oldOrphan, oldReferenced].sort());
@@ -279,7 +301,7 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     expect(r.errors).toEqual([]);
   });
 
-  it('fails closed without deleting when the database lookup errors, and respects page budget', async () => {
+  it('resumes across runs via persisted cursor without ALERTs or starvation past maxPages, and skips TOCTOU-refreshed keys (#5009)', async () => {
     const oldOrphan = fileKey(ORG, sha('a'));
     const { store, deleted } = fakeStore({ [oldOrphan]: new Date(0) });
     const broken = { getExecutor: () => { throw new Error('db down'); } } as unknown as Db;
@@ -288,13 +310,43 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     expect(deleted).toEqual([]);
     expect(r.errors.join('\n')).toContain('ALERT orphan org blobs sweep failed');
 
-    const blobs: Record<string, Date> = {};
-    for (let i = 0; i < 5; i++) blobs[fileKey(ORG, i.toString(16).padStart(64, '0'))] = new Date(0);
+    // 5 live keys that must NOT starve past pageSize * maxPages, plus 1 orphan at the tail.
+    const liveKeys = Array.from({ length: 5 }, (_, i) => fileKey(ORG, i.toString(16).padStart(64, '0')));
+    const tailOrphan = fileKey(ORG, 'f'.repeat(64));
+    const blobs: Record<string, Date> = { [tailOrphan]: new Date(0) };
+    for (const k of liveKeys) blobs[k] = new Date(0);
     const paged = fakeStore(blobs);
+    const cursorDb = fakeOrgDb(liveKeys);
     const r2 = recorder();
-    expect(await sweepOrgOrphanBlobs(paged.store, fakeOrgDb([]).db, now, r2.log, { pageSize: 2, maxPages: 1 })).toEqual({ deleted: 2, kept: 0, more: true });
-    expect(r2.errors.join('\n')).toContain('ALERT orphan org blobs');
-    expect(await sweepOrgOrphanBlobs(paged.store, fakeOrgDb([]).db, now, recorder().log, { pageSize: 2, maxPages: 10 })).toMatchObject({ deleted: 3, more: false });
-    expect(paged.deleted).toHaveLength(5);
+
+    // Run 1 stops at maxPages=1 (2 keys), persists cursor, does NOT emit ALERT.
+    expect(await sweepOrgOrphanBlobs(paged.store, cursorDb.db, now, r2.log, { pageSize: 2, maxPages: 1 })).toEqual({ deleted: 0, kept: 2, more: true });
+    expect(r2.errors).toEqual([]);
+    expect(cursorDb.getCursor()).toBe(liveKeys[1]);
+
+    // Run 2 advances from saved cursor across 2 more live keys without ALERT.
+    expect(await sweepOrgOrphanBlobs(paged.store, cursorDb.db, now, r2.log, { pageSize: 2, maxPages: 1 })).toEqual({ deleted: 0, kept: 2, more: true });
+    expect(r2.errors).toEqual([]);
+    expect(cursorDb.getCursor()).toBe(liveKeys[3]);
+
+    // Run 3 reaches the tail orphan (key #6), deletes it, and wraps cursor back to null.
+    expect(await sweepOrgOrphanBlobs(paged.store, cursorDb.db, now, r2.log, { pageSize: 2, maxPages: 10 })).toEqual({ deleted: 1, kept: 1, more: false });
+    expect(cursorDb.getCursor()).toBeNull();
+    expect(paged.deleted).toEqual([tailOrphan]);
+    expect(paged.lists.map((l) => l.after)).toEqual([null, liveKeys[1], liveKeys[3]]);
+
+    // Close the list -> delete window: if an orphan's mtime is refreshed after list(), deleteIfUnmodifiedBefore skips it.
+    const raceKey = fileKey(ORG, sha('9'));
+    const raceBlobs: Record<string, Date> = { [raceKey]: new Date(0) };
+    const racedStore = fakeStore(raceBlobs, {
+      afterList: (listing) => {
+        if (listing.blobs.some((b) => b.key === raceKey)) {
+          raceBlobs[raceKey] = now;
+        }
+      },
+    });
+    const raceDb = fakeOrgDb([]);
+    expect(await sweepOrgOrphanBlobs(racedStore.store, raceDb.db, now, recorder().log)).toEqual({ deleted: 0, kept: 0, more: false });
+    expect(racedStore.deleted).toEqual([]);
   });
 });

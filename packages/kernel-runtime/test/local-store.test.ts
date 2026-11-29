@@ -204,4 +204,35 @@ describe('LocalDiskStore', () => {
     await store.put(key, encode('raw again'));
     expect(await store.get(key)).toEqual(encode('raw again'));
   });
+
+  it('refreshes mtime on org/ dedupe and deletes only blobs unmodified before cutoff (#5009)', async () => {
+    const data = encode('aged-org-orphan-content');
+    const sha = sha256Hex(data);
+    const key = fileKey(orgId, sha);
+    await store.put(key, data);
+
+    const old = new Date(Date.now() - 8 * 60 * 60 * 1000);
+    const cutoff = new Date(Date.now() - 6 * 60 * 60 * 1000);
+    await utimes(join(root, key), old, old);
+
+    // Re-uploading the same bytes via put() refreshes mtime so deleteIfUnmodifiedBefore skips it.
+    await store.put(key, data);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(false);
+    expect(await store.get(key)).toEqual(data);
+
+    // Same for beginStagedWrite().commit() dedupe.
+    await utimes(join(root, key), old, old);
+    const staged = await store.beginStagedWrite(`org/${orgId}`);
+    await staged.write(data);
+    const committed = await staged.commit(({ sha256 }) => fileKey(orgId, sha256), 'text/plain');
+    expect(committed.created).toBe(false);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(false);
+    expect(await store.get(key)).toEqual(data);
+
+    // Untouched aged blob strictly before cutoff is removed; a subsequent call returns false.
+    await utimes(join(root, key), old, old);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(true);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(false);
+    await expect(store.get(key)).rejects.toBeInstanceOf(BlobNotFoundError);
+  });
 });

@@ -37,7 +37,8 @@ describe('Database', () => {
       | 'outbox_pending'
       | 'refusal_tally'
       | 'worker_heartbeat'
-      | 'prober_alert_state';
+      | 'prober_alert_state'
+      | 'storage_gc_cursor';
     expectTypeOf<Extract<keyof Database, `ludy_kernel.${ControlPlane | DefinerOnly}`>>().toBeNever();
     expectTypeOf<Extract<keyof G.Database, `ludy_kernel.${ControlPlane | DefinerOnly}`>>().toBeNever();
   });

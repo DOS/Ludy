@@ -3,7 +3,7 @@
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { EXPORT_EXPIRY_GRACE_HOURS } from '@ludy/kernel';
-import type { BlobStore, ListedBlob, ListPrefix, Runtime, StagingSweep } from '@ludy/kernel-runtime';
+import type { BlobDeleteOptions, BlobStore, ListedBlob, ListPrefix, Runtime, StagingSweep } from '@ludy/kernel-runtime';
 import { opsAlert } from './ops-alert.ts';
 
 // Where an ALERT line goes: the operational alerts (log and webhook, #1993) when the job logs to the console, else the
@@ -140,6 +140,11 @@ interface SweepOptions {
   log: Pick<Console, 'log' | 'error'>;
   pageSize: number;
   maxPages: number;
+  initialAfter?: (() => Promise<string | null>) | string | null | undefined;
+  deleteOptions?: BlobDeleteOptions | undefined;
+  recheckBeforeDelete?: boolean | undefined;
+  suppressMaxPagesAlert?: boolean | undefined;
+  onProgress?: ((nextAfter: string | null) => Promise<void>) | undefined;
 }
 
 // Lists a prefix page by page and deletes the blobs older than the cutoff that `referenced` does not keep. A failure is
@@ -151,25 +156,47 @@ async function sweepPrefix(store: BlobStore, options: SweepOptions): Promise<Blo
   }
   let deleted = 0;
   let kept = 0;
-  let after: string | null = null;
   try {
+    let after: string | null = typeof options.initialAfter === 'function' ? await options.initialAfter() : (options.initialAfter ?? null);
     for (let page = 1; ; page++) {
       const listing = await store.list(options.prefix, after, options.pageSize);
       const old = listing.blobs.filter((b) => b.lastModified.getTime() < options.cutoff.getTime());
       const keep = old.length > 0 ? await options.referenced(old) : new Set<string>();
-      const doomed = old.filter((b) => !keep.has(b.key)).map((b) => b.key);
+      let doomed = old.filter((b) => !keep.has(b.key));
       kept += old.length - doomed.length;
+      if (options.recheckBeforeDelete && doomed.length > 0) {
+        const recheckKeep = await options.referenced(doomed);
+        if (recheckKeep.size > 0) {
+          const remaining = doomed.filter((b) => !recheckKeep.has(b.key));
+          kept += doomed.length - remaining.length;
+          doomed = remaining;
+        }
+      }
       for (let i = 0; i < doomed.length; i += BLOB_DELETES_IN_FLIGHT) {
-        const settled = await Promise.allSettled(doomed.slice(i, i + BLOB_DELETES_IN_FLIGHT).map((key) => store.delete(key)));
-        deleted += settled.filter((r) => r.status === 'fulfilled').length;
+        const batch = doomed.slice(i, i + BLOB_DELETES_IN_FLIGHT);
+        const settled = await Promise.allSettled(
+          batch.map(async (b) => {
+            if (store.deleteIfUnmodifiedBefore) {
+              return store.deleteIfUnmodifiedBefore(b.key, options.cutoff, options.deleteOptions);
+            }
+            await store.delete(b.key, options.deleteOptions);
+            return true;
+          }),
+        );
+        for (const result of settled) {
+          if (result.status === 'fulfilled' && result.value) deleted++;
+        }
         const failure = settled.find((r) => r.status === 'rejected');
         if (failure) throw failure.reason;
       }
       after = listing.next;
+      if (options.onProgress) await options.onProgress(after);
       if (after === null || page >= options.maxPages) {
         const more = after !== null;
         options.log.log(`[retention] ${options.label} deleted=${deleted} kept=${kept}`);
-        if (more) alertTo(options.log)(`[retention] ALERT ${options.label}: blobs remain after ${page} pages (deleted ${deleted}); the next run continues`);
+        if (more && !options.suppressMaxPagesAlert) {
+          alertTo(options.log)(`[retention] ALERT ${options.label}: blobs remain after ${page} pages (deleted ${deleted}); the next run continues`);
+        }
         return { deleted, kept, more };
       }
     }
@@ -267,6 +294,18 @@ export async function sweepOrgOrphanBlobs(
     log,
     pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
     maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
+    initialAfter: async () => {
+      const { rows } = await sql<{ after_key: string | null }>`
+        SELECT ludy_kernel.storage_gc_cursor_get('org/') AS after_key
+      `.execute(workerDb);
+      return rows[0]?.after_key ?? null;
+    },
+    deleteOptions: { retention: 'expire' },
+    recheckBeforeDelete: true,
+    suppressMaxPagesAlert: true,
+    onProgress: async (nextAfter) => {
+      await sql`SELECT ludy_kernel.storage_gc_cursor_set('org/', ${nextAfter}::text)`.execute(workerDb);
+    },
   });
 }
 

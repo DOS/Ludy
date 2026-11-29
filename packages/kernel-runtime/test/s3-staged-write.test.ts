@@ -29,7 +29,7 @@ const s3Error = (name: string, status: number) => Object.assign(new Error(name),
 const PART = 8 * 1024 * 1024;
 
 // An S3 that keeps objects and multipart uploads in memory, and records every command.
-function fakeS3(options: { versionId?: string; shortBy?: number; store?: ConstructorParameters<typeof S3BlobStore>[2] } = {}) {
+function fakeS3(options: { versionId?: string; shortBy?: number; lastModified?: Date; copyVersionId?: string; store?: ConstructorParameters<typeof S3BlobStore>[2] } = {}) {
   const objects = new Map<string, Buffer>();
   const uploads = new Map<string, { key: string; parts: Map<number, Buffer>; aborted: boolean }>();
   const sent: string[] = [];
@@ -62,14 +62,18 @@ function fakeS3(options: { versionId?: string; shortBy?: number; store?: Constru
       if (command instanceof HeadObjectCommand) {
         const object = objects.get(command.input.Key!);
         if (!object) throw s3Error('NotFound', 404);
-        return { ContentLength: object.length, VersionId: options.versionId ?? 'v1' };
+        return {
+          ContentLength: object.length,
+          VersionId: options.versionId ?? 'v1',
+          ...(options.lastModified ? { LastModified: options.lastModified } : {}),
+        };
       }
       if (command instanceof CopyObjectCommand) {
         copies.push(command.input);
         const source = objects.get(command.input.CopySource!.split('/').slice(1).join('/'));
         if (!source) throw s3Error('NoSuchKey', 404);
         objects.set(command.input.Key!, Buffer.from(source));
-        return { VersionId: options.versionId ?? 'v1' };
+        return { VersionId: options.copyVersionId ?? options.versionId ?? 'v1' };
       }
       if (command instanceof GetObjectCommand) {
         const object = objects.get(command.input.Key!);
@@ -211,6 +215,33 @@ describe('S3BlobStore streamed write', () => {
 
   it('refuses a directory that is not an org directory', async () => {
     await expect(fakeS3().store.beginStagedWrite('staging')).rejects.toThrow(/invalid storage directory/);
+  });
+
+  it('refreshes stale (>= 1h) org/ objects during staged commit dedupe and returns the new version (#5009)', async () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const staleDate = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    const { store, objects, copies } = fakeS3({
+      versionId: 'v-old',
+      copyVersionId: 'v-fresh',
+      lastModified: staleDate,
+      store: { now: () => now },
+    });
+    const bytes = randomBytes(128);
+    const key = fileKey(orgId, sha256Hex(bytes));
+    objects.set(key, bytes);
+
+    const write = await store.beginStagedWrite(directory);
+    await write.write(bytes);
+    const committed = await write.commit(place, 'application/pdf');
+    expect(committed).toEqual({
+      key,
+      generation: 's3:v-fresh',
+      sha256: sha256Hex(bytes),
+      size: bytes.length,
+      created: true,
+    });
+    expect(copies).toHaveLength(1);
+    expect([...objects.keys()]).toEqual([key]);
   });
 });
 
