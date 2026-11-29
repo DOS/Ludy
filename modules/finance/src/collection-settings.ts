@@ -46,7 +46,7 @@ export async function readCollectionSetting(ctx: Pick<QueryContext, 'trx' | 'org
   return { termsDays: row?.terms_days ?? DEFAULT_TERMS_DAYS, weeklyItem: row?.weekly_item ?? false };
 }
 
-// The kept party of a duplicate group: the settings sit on it, whichever party of the group a caller names. A party of another org, or none, is not found.
+// The kept party of a duplicate group: any party of the org (not only a customer, so custom terms can be set before invoicing) sits its settings here, whichever party of the group a caller names. Callers reading reminder candidates must still join from open 131 receivables rather than treating a row here as a customer. A party of another org, or none, is not found.
 async function keptParty(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<string> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.party')
@@ -214,6 +214,12 @@ export const customerCollectionSet = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'finance.customer_collection', id: input.partyId }),
   handler: async (ctx, input): Promise<CustomerCollection> => {
+    if (ctx.actor.type !== 'system') {
+      const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+      if (scope[0]?.whole !== true) {
+        throw new DomainError('FORBIDDEN', 403, 'Thành viên giới hạn theo pháp nhân không thay đổi được cài đặt nhắc nợ của khách hàng');
+      }
+    }
     if (input.pausedUntil !== undefined && input.pausedUntil !== null) {
       const when = Date.parse(`${input.pausedUntil}T00:00:00Z`);
       // Not before 2000: a date PostgreSQL cannot hold (year 0) is refused here, not by the database.
@@ -229,6 +235,8 @@ export const customerCollectionSet = defineCommand({
     const pausedUntil = input.pausedUntil === undefined ? before.pausedUntil : input.pausedUntil;
     // Nothing to keep and nothing kept, or the same values again: no row is made or touched (who set it and when stay as they were).
     if (termsDays === before.termsDays && pausedUntil === before.pausedUntil) {
+      // Rebind the synchronous target(input) (evaluated post-handler) so audit_event.target_id matches kept and detail.partyId.
+      input.partyId = kept;
       ctx.audit({ partyId: kept, termsDays, pausedUntil, changed: false });
       return before;
     }
@@ -245,6 +253,8 @@ export const customerCollectionSet = defineCommand({
       FROM ludy_kernel.party x
       WHERE c.org_id = ${ctx.orgId} AND x.org_id = c.org_id AND x.id = c.party_id AND x.duplicate_of = ${kept} AND c.party_id <> ${kept}
         AND (c.terms_days IS NOT NULL OR c.paused_until IS NOT NULL)`.execute(ctx.trx);
+    // Rebind the synchronous target(input) (evaluated post-handler) so audit_event.target_id matches kept and detail.partyId.
+    input.partyId = kept;
     ctx.audit({ partyId: kept, termsDays, previousTermsDays: before.termsDays, pausedUntil, previousPausedUntil: before.pausedUntil, changed: true });
     return readCustomer(ctx, kept);
   },
