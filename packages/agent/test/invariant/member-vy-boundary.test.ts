@@ -14861,6 +14861,8 @@ const SCALING_EXPONENT_LIMIT = 1.6;
 const SCALING_LIMIT = SIZE_SPREAD ** SCALING_EXPONENT_LIMIT;
 // Timed runs per size: the best of them is kept, because a pause of the runner (a collection, another job) only ever makes a run slower, never faster.
 const RUNS_PER_SIZE = 3;
+// The smaller of the two input sizes, as a scale of buildPathologicalInputs; the larger is SIZE_SPREAD times it (1, the full size).
+const SCALING_BASE_SCALE = 1 / 4;
 
 // How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test); the larger input is SIZE_SPREAD times the smaller. Each size takes the best of RUNS_PER_SIZE runs,
 // after one smaller warm-up run, and a first answer over the limit is measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit
@@ -14890,7 +14892,9 @@ function buildPathologicalInputs(scale: number) {
     halfMbMeteredParens: r('metered(', 62_500),
     nestedBareParens: `${r('(', 125_000)}x${r(')', 125_000)}`,
     balancedMetered: `${r('metered<', 30_000)}${r('>', 30_000)}`,
-    nestedMeteredParens: `${r('metered(', 20_000)}x${r(')', 20_000)}`,
+    // 40_000 and 30_000 (not 20_000 and 15_000): at the smaller scaling size (1/4) these two sat only 1.55 and 1.11 times above the nesting depth at which ts.createSourceFile throws RangeError on Node 24 and 22 (#5210), too close to
+    // an environment with a slightly deeper stack, where the small input would parse and the large one would not. Now at least 2.2 times above on both.
+    nestedMeteredParens: `${r('metered(', 40_000)}x${r(')', 40_000)}`,
     nestedTemplateMetered: `${r('metered(`notes.${', 24_000)}x${r('}`)', 24_000)}`,
     nestedTemplateCallee: `${r('(`a${', 15_000)}metered${r('}`)(x)', 15_000)}`,
     nestedArrowTemplateDefaults: `${r('((a = `${1, ', 7_500)}1${r('}`) => 1)', 7_500)}`,
@@ -14906,7 +14910,7 @@ function buildPathologicalInputs(scale: number) {
     halfMbGenericConst: r('const x: Foo<', 38_000),
     halfMbFanoutAlias: Array.from({ length: Math.max(1, Math.round(50_000 * scale)) }, (_, idx) => `v${idx}=x;`).join(''),
     nestedArrowParams: `${r('(a = ', 15_000)}1${r(') => 1', 15_000)}`,
-    nestedCommaSeqCall: `${r('(0, ', 15_000)}metered${r(')(x)', 15_000)}`,
+    nestedCommaSeqCall: `${r('(0, ', 30_000)}metered${r(')(x)', 30_000)}`,
     nestedCommaSeqNoCall: `${r('(0, ', 15_000)}otherFn${r(')(x)', 15_000)}`,
     nestedDestructDefault: `${r('({ a = ', 15_000)}1${r(' } = x)', 15_000)}`,
   };
@@ -16831,7 +16835,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
         () => {
           const tFamily = performance.now();
           for (const [label, runCase] of cases) {
-            const ratio = measurePairScalingRatio(runCase, 1 / 4);
+            const ratio = measurePairScalingRatio(runCase, SCALING_BASE_SCALE);
             expect(
               ratio,
               `${family}(${label}): an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
@@ -16843,6 +16847,27 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       );
     }
   });
+
+  it('every input the scaling check parses behaves the same at its two sizes: RangeError at both or at neither (no code-path cliff, #5210)', () => {
+    // A time ratio across a cliff is not a scaling measurement (see SIZE_SPREAD). Deterministic: the parser either throws RangeError on the nesting depth or it does not, and it must do the same at the small and at the large size. If
+    // an environment with a different stack depth moves the threshold between the two sizes, this fails and names the input, instead of the scaling check quietly measuring two different paths.
+    const small = buildPathologicalInputs(SCALING_BASE_SCALE);
+    const large = buildPathologicalInputs(SCALING_BASE_SCALE * SIZE_SPREAD);
+    const parsedInputs = [
+      'nestedArrowTemplateDefaults',
+      'nestedBareParens',
+      'nestedCommaSeqCall',
+      'nestedDestructDefault',
+      'nestedMeteredParens',
+      'nestedTemplateCallee',
+      'nestedTemplateMetered',
+      'halfMbMeteredParens',
+      'halfMbDiv',
+    ] as const;
+    for (const key of parsedInputs) {
+      expect(parseAstCandidates(small[key]).hadRangeError, `${key}: RangeError at the small size and at the large one must agree`).toBe(parseAstCandidates(large[key]).hadRangeError);
+    }
+  }, HANG_GUARD_MS + 30_000);
 
   it('the ratio check fails a scan that is quadratic and passes one that is linear (the check is not vacuous, #5210)', () => {
     // Stand-ins with a counted cost instead of a clock, so this proves the comparison and cannot flake: n steps for a linear scan, n squared for a quadratic one.
