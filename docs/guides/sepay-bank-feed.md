@@ -66,7 +66,7 @@ Không làm bước này cũng được: Ludy vẫn đọc mỗi ngày một l�
 4. Quay lại Ludy, mục **Kết nối SePay**: dán lại **cùng API token** và thêm **Secret Key của webhook**, rồi bấm **Kết nối SePay**. Ludy nhận ra cùng một kết nối và cập nhật nó, không tạo bản thứ hai. Địa chỉ webhook giữ nguyên. **Mỗi lần kết nối lại, hãy dán lại cả Secret Key** (và tên kết nối nếu muốn giữ): Ludy thay toàn bộ thông tin đã lưu bằng những gì bạn vừa nhập, nên kết nối lại không kèm Secret Key sẽ tắt webhook, và để trống tên sẽ đặt lại tên là "SePay".
 5. Bấm **Tôi đã dán xong, ẩn địa chỉ**.
 
-Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ SePay, số thông báo bị từ chối trong giờ này. Kết nối chưa có Secret Key thì Ludy bỏ qua mọi thông báo (không tính là bị từ chối) và vẫn đọc mỗi ngày một lần.
+Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ SePay, số thông báo bị từ chối trong giờ này. Kết nối chưa có Secret Key thì Ludy không kiểm tra được chữ ký nên từ chối mọi thông báo và tính vào số bị từ chối (10 thông báo trong một giờ thì địa chỉ ngừng nhận), nhưng vẫn đọc mỗi ngày một lần; vì vậy dán địa chỉ vào SePay xong, hãy nối lại ngay với Secret Key.
 
 **Địa chỉ là bí mật.** Ai có địa chỉ có thể gửi thông báo thử. Thông báo không có chữ ký đúng không ghi được giao dịch nào, và 10 thông báo bị từ chối trong một giờ làm địa chỉ ngừng nhận (mục Webhook sẽ báo "đã ngừng nhận thông báo"). Nếu địa chỉ bị lộ, hoặc đã ngừng, bấm **Đổi địa chỉ mới**.
 
@@ -130,7 +130,7 @@ SePay signs its webhook with a **Secret Key**, so Ludy accepts a notice only whe
 3. Back in Ludy, **Connect SePay** again with the **same API token** plus the **webhook Secret Key**. Ludy recognises the same connection and updates it, with no second one; the webhook address stays. **Paste the Secret Key every time you connect again** (and the name, to keep it): Ludy replaces everything it saved with what you just typed, so a connect without the Secret Key turns the webhook off, and an empty name resets it to "SePay".
 4. Hide the address in Ludy.
 
-A connection with no Secret Key ignores every notice (not counted as refused) and still reads once a day. The address is a secret: anyone who has it can send test messages. A message without a valid signature stores nothing, and ten refused in an hour stop the address; if it leaks or stops, use **Đổi địa chỉ mới**. Replacing it stops the old one at once, so paste the new one into SePay right away. SePay wants a specific success answer and treats the notice as delivered when it gets it; Ludy answers that way to a well-formed notice. A notice more than 5 minutes older than its timestamp is refused.
+A connection with no Secret Key cannot check a signature, so it refuses every notice and counts it (ten in an hour stop the address) but still reads once a day; so right after you paste the address into SePay, connect again with the Secret Key. The address is a secret: anyone who has it can send test messages. A message without a valid signature stores nothing, and ten refused in an hour stop the address; if it leaks or stops, use **Đổi địa chỉ mới**. Replacing it stops the old one at once, so paste the new one into SePay right away. SePay wants a specific success answer and treats the notice as delivered when it gets it; Ludy answers that way to a well-formed notice. A notice more than 5 minutes older than its timestamp is refused.
 
 ### If something looks wrong
 
