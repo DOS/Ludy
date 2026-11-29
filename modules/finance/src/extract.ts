@@ -123,8 +123,8 @@ export interface InvoiceLookup {
   attachDiffers?: boolean;
   // The document in force of the invoice a replacement or an adjustment corrects (#916), or null.
   relatedDocumentId: string | null;
-  // What the books remember of the vendor of a purchase, for the anomaly flags (#2380); null for a sale and for a vendor not
-  // in the books yet.
+  // What the books remember of the vendor of a purchase, for the anomaly flags (#2380); null for a sale, for a vendor not
+  // in the books yet, or when withHistory is false (#2427).
   history?: VendorHistory | null;
 }
 
@@ -218,6 +218,9 @@ export const purchaseLookup = defineQuery({
     // the invoice's own currency when it is not VND (each side converts at its own rate, so the dong amounts may differ
     // while the invoice is the same), else the amounts booked.
     totals: z.object({ currency: z.string().max(10), subtotal: zAmount, vatTotal: zAmount, total: zAmount }).optional(),
+    // Whether to read the vendor's history for anomaly flags (#2380, #2427): omitted or true on the first-pass reading,
+    // false inside kernel.extraction.record's duplicate guard.
+    withHistory: z.boolean().default(true),
   }),
   access: 'system',
   handler: async (ctx, input): Promise<InvoiceLookup> => {
@@ -359,7 +362,7 @@ export const purchaseLookup = defineQuery({
         document.proposal_id === duplicate.id,
       attachDiffers: document !== undefined && input.totals !== undefined ? amountsDiffer(document, input.totals) : false,
       relatedDocumentId: original?.id ?? null,
-      history: !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, entityId, { series: input.series, number: input.number }) : null,
+      history: input.withHistory !== false && !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, entityId, { series: input.series, number: input.number }) : null,
     };
   },
 });
