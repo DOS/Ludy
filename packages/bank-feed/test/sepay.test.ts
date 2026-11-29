@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The SePay adapter (ADR-0039, S1 of #5492) against a fake SePay: the credential, the two read calls, windows and paging, the cursor, money and dates, bad pages, refusals, and the
 // source scan that keeps the adapter to the two read endpoints.
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BANK_FEED_PROVIDERS, SEPAY_HOSTS, SEPAY_SANDBOX_HOST, SepayError, allowlistedFetch, bankFeedHostedProviders, parseSepaySecret, sepayBankFeed, type BankFeedTransaction, type Fetch } from '../src/index.ts';
+import { BANK_FEED_PROVIDERS, SEPAY_HOSTS, SEPAY_SANDBOX_HOST, SepayError, allowlistedFetch, bankFeedHostedProviders, parseSepaySecret, sepayBankFeed, signSepayWebhook, type BankFeedTransaction, type Fetch } from '../src/index.ts';
 import { FakeSepay, type FakeAccount, type FakeTransaction } from './sepay-fake.ts';
 
 const TOKEN = 'sepay-api-token-for-tests-0123456789abcdef0123456789abcdef';
@@ -103,13 +104,14 @@ describe('the sealed credential and the adapter itself', () => {
     }
   });
 
-  it("is a provider of its own, bound to SePay's production host, and takes no notices yet", () => {
+  it("is a provider of its own, bound to SePay's production host, and takes its signed notices only as hints", () => {
     const { adapter } = setup();
     expect(adapter.id).toBe('bank_sepay');
     expect(BANK_FEED_PROVIDERS).toContain(adapter.id);
     expect(adapter.hosts).toEqual(['userapi.sepay.vn']);
+    // A SePay notice is signed with each seller's own key, so it goes through the per-connection hook, not the deployment-wide webhook.
     expect(adapter.verifyWebhook).toBeUndefined();
-    expect(adapter.verifyHook).toBeUndefined();
+    expect(adapter.verifyHook).toBeDefined();
   });
 
   it('refuses a host that is not SePay\'s, and reads the sandbox host only when it is asked for it', async () => {
@@ -123,6 +125,91 @@ describe('the sealed credential and the adapter itself', () => {
     const sandbox = sepayBankFeed({ fetch: allowlistedFetch([SEPAY_SANDBOX_HOST], fake.fetch), host: SEPAY_SANDBOX_HOST, now: () => clock.now });
     expect(await sandbox.accounts(credential())).toHaveLength(1);
     expect(fake.requests.map((r) => r.host)).toEqual([SEPAY_SANDBOX_HOST]);
+  });
+});
+
+// The webhook (S3 of #5492): SePay signs `<timestamp>.<raw body>` with the seller's own Secret Key (HMAC-SHA256), sends `X-SePay-Signature: sha256=<hex>` and `X-SePay-Timestamp` in Unix seconds, and reads `{"success": true}`.
+describe('the webhook notice', () => {
+  const KEY = 'sepay-webhook-secret-key-for-tests';
+  const hookCredential = credential(TOKEN, KEY);
+  const NOW_S = Math.floor(Date.parse(NOW) / 1000);
+  const body = JSON.stringify({ id: 92704, gateway: 'Vietcombank', transactionDate: '2026-11-20 10:00:00', accountNumber: '0011223344', content: 'Thanh toan hoa don 123', transferType: 'in', transferAmount: 2277000, referenceCode: 'FT26324' });
+  // An independent signer, written from the documentation: HMAC-SHA256 of `<timestamp>.<body>`, hex, behind `sha256=`.
+  const sign = (timestamp: string, text: string, key = KEY) => `sha256=${createHmac('sha256', key).update(`${timestamp}.${text}`, 'utf8').digest('hex')}`;
+  const adapter = setup().adapter;
+  const notice = (over: { timestamp?: string; signature?: string; body?: Uint8Array } = {}) => {
+    const timestamp = over.timestamp ?? String(NOW_S);
+    return { timestamp, signature: over.signature ?? sign(timestamp, body), body: over.body ?? new TextEncoder().encode(body) };
+  };
+
+  it('signs like the documentation says', () => {
+    expect(signSepayWebhook(KEY, String(NOW_S), body)).toBe(sign(String(NOW_S), body));
+    expect(signSepayWebhook(KEY, String(NOW_S), new TextEncoder().encode(body))).toBe(sign(String(NOW_S), body));
+    expect(signSepayWebhook(KEY, String(NOW_S), body)).toMatch(/^sha256=[0-9a-f]{64}$/);
+  });
+
+  it('declares where its notice carries its timestamp and signature, that it has no address check, and what it answers', () => {
+    const signature = sign('1763607600', body);
+    const headers = adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600', 'x-sepay-signature': signature });
+    expect(headers).toMatchObject({ timestamp: '1763607600', signature });
+    // The id a waiting notice is deduplicated by is made from the two, within what the route accepts (1 to 100 characters).
+    expect(headers?.requestId).toMatch(/^[0-9a-f]{64}$/);
+    expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600', 'x-sepay-signature': signature })?.requestId).toBe(headers?.requestId);
+    expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607601', 'x-sepay-signature': signature })?.requestId).not.toBe(headers?.requestId);
+    expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600' })).toEqual({ requestId: undefined, timestamp: '1763607600', signature: undefined });
+    expect(adapter.hookHeaders?.({})).toEqual({ requestId: undefined, timestamp: undefined, signature: undefined });
+    // Another provider's headers mean nothing here.
+    expect(adapter.hookHeaders?.({ 'x-request-id': 'r', 'x-request-timestamp': '1', 'x-signature': 's' })?.requestId).toBeUndefined();
+    expect(adapter.hookIsValidation?.({ 'webhook-type': 'url-validation' })).toBe(false);
+    expect(adapter.hookAck).toEqual({ status: 200, body: { success: true } });
+  });
+
+  it('accepts a timestamp of Unix seconds within 5 minutes of the clock, either way, and nothing else', () => {
+    const at = Date.parse(NOW);
+    const fresh = (timestamp: string) => adapter.hookTimestampFresh?.(timestamp, at);
+    expect(fresh(String(NOW_S))).toBe(true);
+    expect(fresh(String(NOW_S - 300))).toBe(true);
+    expect(fresh(String(NOW_S + 300))).toBe(true);
+    expect(fresh(String(NOW_S - 301))).toBe(false);
+    expect(fresh(String(NOW_S + 301))).toBe(false);
+    for (const bad of ['', '176360760', '17636076000', '1763607600.5', ' 1763607600', '1763607600 ', 'abcdefghij', '2026-11-20']) expect(fresh(bad), bad).toBe(false);
+  });
+
+  it('verifies the signature of the exact bytes with the seller\'s own key, in constant time', () => {
+    expect(adapter.verifyHook?.(hookCredential, notice())).toBe('ok');
+    // A changed byte, another key, another timestamp, the hex in capitals: only the last is the same signature.
+    expect(adapter.verifyHook?.(hookCredential, notice({ body: new TextEncoder().encode(body.replace('2277000', '9277000')) }))).toBe('signature');
+    expect(adapter.verifyHook?.(credential(TOKEN, 'another-secret-key'), notice())).toBe('signature');
+    expect(adapter.verifyHook?.(hookCredential, { ...notice(), timestamp: String(NOW_S + 1) })).toBe('signature');
+    const signature = notice().signature;
+    expect(adapter.verifyHook?.(hookCredential, { ...notice(), signature: `sha256=${signature.slice(7).toUpperCase()}` })).toBe('ok');
+    for (const bad of ['', 'sha256=', 'sha256=zz', signature.slice(7), `sha1=${signature.slice(7)}`, `${signature}00`, `sha256=${signature.slice(7, -1)}`, ` ${signature}`]) {
+      expect(adapter.verifyHook?.(hookCredential, { ...notice(), signature: bad }), bad).toBe('signature');
+    }
+  });
+
+  it('keeps a validly signed body that is not a JSON object apart from a refused signature', () => {
+    for (const text of ['not json', '[1,2]', '"text"', '']) expect(adapter.verifyHook?.(hookCredential, notice({ signature: sign(String(NOW_S), text), body: new TextEncoder().encode(text) })), text).toBe('malformed');
+    const invalid = Uint8Array.from([0x7b, 0xff, 0xfe, 0x7d]);
+    const mac = createHmac('sha256', KEY).update(`${NOW_S}.`, 'utf8').update(invalid).digest('hex');
+    expect(adapter.verifyHook?.(hookCredential, notice({ signature: `sha256=${mac}`, body: invalid }))).toBe('malformed');
+    // A byte order mark is signed with the rest and does not stop a good object from being read.
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(body, 'utf8')]);
+    const bomMac = createHmac('sha256', KEY).update(`${NOW_S}.`, 'utf8').update(bom).digest('hex');
+    expect(adapter.verifyHook?.(hookCredential, notice({ signature: `sha256=${bomMac}`, body: new Uint8Array(bom) }))).toBe('ok');
+  });
+
+  it('throws, rather than refuse the notice, when the credential cannot be read or holds no webhook secret', () => {
+    for (const secret of [credential(), 'not json', JSON.stringify({ apiToken: TOKEN, webhookSecret: '' })]) {
+      let error: unknown;
+      try {
+        adapter.verifyHook?.(secret, notice());
+      } catch (e) {
+        error = e;
+      }
+      expect(error, secret).toBeInstanceOf(SepayError);
+      expect(String((error as Error).message)).not.toContain(TOKEN);
+    }
   });
 });
 
