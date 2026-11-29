@@ -298,6 +298,10 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     expect((await postApp(app, 'lazada', body, deploymentSign(body))).status).toBe(200);
     expect((await postApp(app, 'lazada', body, deploymentSign(body))).status).toBe(200);
     expect(await stored()).toHaveLength(2);
+    // The same push with the signature's hex digits in upper case (the verifier reads it case-insensitively) is the same push: stored once per connection, and the stored header is the lower-case form.
+    expect((await postApp(app, 'lazada', body, deploymentSign(body).toUpperCase())).status).toBe(200);
+    expect(await stored()).toHaveLength(2);
+    expect(await rows("SELECT 1 FROM ludy_finance.marketplace_hook_notice WHERE authorization_header <> lower(authorization_header)")).toHaveLength(0);
     await clearNotices();
     // Ten refusals in an hour stop a key hook; counted on an app hook they do nothing (the database ignores them).
     const hook = (await rows<{ id: string; generation: number }>('SELECT id, generation FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [c.reached1]))[0];
