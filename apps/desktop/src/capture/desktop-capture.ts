@@ -355,21 +355,35 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         });
         activeCleanup.push(offChunk, offLevels, offEnded);
 
-        await raceAbort(
-          new Promise<void>((resolve, reject) => {
-            const offReady = deps.bridge.onWorkerReady((res) => {
-              offReady();
-              if (!res.ok) {
-                reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
-                return;
+        let offReady: (() => void) | null = null;
+        try {
+          await raceAbort(
+            new Promise<void>((resolve, reject) => {
+              let settled = false;
+              const unsubscribe = deps.bridge.onWorkerReady((res) => {
+                settled = true;
+                offReady?.();
+                offReady = null;
+                if (!res.ok) {
+                  reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
+                  return;
+                }
+                if (res.micMissing) options?.onMicMissing?.();
+                resolve();
+              });
+              if (settled) {
+                unsubscribe();
+              } else {
+                offReady = unsubscribe;
               }
-              if (res.micMissing) options?.onMicMissing?.();
-              resolve();
-            });
-            worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
-          }),
-          signal,
-        );
+              worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
+            }),
+            signal,
+          );
+        } finally {
+          offReady?.();
+          offReady = null;
+        }
 
         let stopping: Promise<void> | null = null;
         stopFn = () => {

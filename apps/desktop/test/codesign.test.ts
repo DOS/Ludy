@@ -16,6 +16,7 @@ import {
   APPLE_BUNDLE_ID,
   inspectZipCentralDirectory,
   MAC_APP_BUNDLE_NAME,
+  MAX_ZIP_SYMLINK_STEPS,
   normalizeAppleTeamId,
   parseCodesignDisplayOutput,
   parseCodesignVerifyOutput,
@@ -26,6 +27,7 @@ import {
   verifyMacAppBundle,
   verifyMacDmgPackage,
   verifyMacSignedPackage,
+  verifyZipDecompressedSizeBounds,
   type MacExecCmd,
 } from '../src/codesign.ts';
 
@@ -99,8 +101,21 @@ function validSpctlOutput(teamId = TEAM_ID): string {
 interface SyntheticZipEntry {
   name: string;
   dataSize?: number;
+  payload?: Buffer;
   uncompressedSizeOverride?: number;
   compressedSizeOverride?: number;
+  versionMadeBy?: number;
+  externalFileAttributes?: number;
+  cdExtra?: Buffer;
+  lhExtra?: Buffer;
+}
+
+function buildZipExtraField(headerId: number, data: Buffer): Buffer {
+  const buf = Buffer.alloc(4 + data.length);
+  buf.writeUInt16LE(headerId, 0);
+  buf.writeUInt16LE(data.length, 2);
+  data.copy(buf, 4);
+  return buf;
 }
 
 function buildSyntheticZip(
@@ -119,27 +134,36 @@ function buildSyntheticZip(
 
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8');
-    const size = entry.dataSize ?? 4;
-    const localHeader = Buffer.alloc(30 + nameBuf.length + size);
-    const payloadCrc = size > 0 ? zlibCrc32(localHeader.subarray(30 + nameBuf.length)) >>> 0 : 0;
+    const lhExtra = entry.lhExtra ?? Buffer.alloc(0);
+    const cdExtra = entry.cdExtra ?? Buffer.alloc(0);
+    const payload = entry.payload ?? Buffer.alloc(entry.dataSize ?? 4);
+    const size = payload.length;
+    const localHeader = Buffer.alloc(30 + nameBuf.length + lhExtra.length + size);
+    const payloadCrc = size > 0 ? zlibCrc32(payload) >>> 0 : 0;
     localHeader.writeUInt32LE(0x04034b50, 0);
     localHeader.writeUInt16LE(20, 4);
     localHeader.writeUInt32LE(payloadCrc, 14);
     localHeader.writeUInt32LE(size, 18);
     localHeader.writeUInt32LE(size, 22);
     localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(lhExtra.length, 28);
     nameBuf.copy(localHeader, 30);
+    lhExtra.copy(localHeader, 30 + nameBuf.length);
+    payload.copy(localHeader, 30 + nameBuf.length + lhExtra.length);
 
-    const cdHeader = Buffer.alloc(46 + nameBuf.length);
+    const cdHeader = Buffer.alloc(46 + nameBuf.length + cdExtra.length);
     cdHeader.writeUInt32LE(0x02014b50, 0);
-    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(entry.versionMadeBy ?? 20, 4);
     cdHeader.writeUInt16LE(20, 6);
     cdHeader.writeUInt32LE(payloadCrc, 16);
     cdHeader.writeUInt32LE(entry.compressedSizeOverride ?? size, 20);
     cdHeader.writeUInt32LE(entry.uncompressedSizeOverride ?? size, 24);
     cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt16LE(cdExtra.length, 30);
+    cdHeader.writeUInt32LE(entry.externalFileAttributes ?? 0, 38);
     cdHeader.writeUInt32LE(offset, 42);
     nameBuf.copy(cdHeader, 46);
+    cdExtra.copy(cdHeader, 46 + nameBuf.length);
 
     localChunks.push(localHeader);
     cdChunks.push(cdHeader);
@@ -435,6 +459,163 @@ describe('macOS codesign verification', () => {
     const nonZip = join(dir, 'empty.zip');
     writeFileSync(nonZip, Buffer.from('not-a-zip'));
     expect(() => inspectZipCentralDirectory(nonZip)).toThrow(/Invalid macOS update archive/);
+  });
+
+  it('rejects non-zero upper-16 externalFileAttributes on non-UNIX creatorOs and Info-ZIP 0x7075 extra fields', async () => {
+    const dir = makeTempDir('ludy-zip-hardening-');
+
+    const dosSymlinkAttrsZip = join(dir, 'dos-upper-attrs.zip');
+    writeFileSync(
+      dosSymlinkAttrsZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/Ludy Desktop`,
+          versionMadeBy: 0x0014,
+          externalFileAttributes: (0o120755 << 16) >>> 0,
+        },
+      ]),
+    );
+    expect(() => inspectZipCentralDirectory(dosSymlinkAttrsZip)).toThrow(/Non-zero upper external file attributes/);
+
+    const ntfsSetuidAttrsZip = join(dir, 'ntfs-upper-attrs.zip');
+    writeFileSync(
+      ntfsSetuidAttrsZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/Ludy Desktop`,
+          versionMadeBy: 0x0a14,
+          externalFileAttributes: (0o104755 << 16) >>> 0,
+        },
+      ]),
+    );
+    expect(() => inspectZipCentralDirectory(ntfsSetuidAttrsZip)).toThrow(/Non-zero upper external file attributes/);
+
+    const validOsAttrsZip = join(dir, 'valid-os-attrs.zip');
+    writeFileSync(
+      validOsAttrsZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          versionMadeBy: 0x0014,
+          externalFileAttributes: 0x20,
+        },
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/Ludy Desktop`,
+          versionMadeBy: 0x0315,
+          externalFileAttributes: (0o100755 << 16) >>> 0,
+          cdExtra: buildZipExtraField(0x5855, Buffer.alloc(8)),
+          lhExtra: buildZipExtraField(0x5855, Buffer.alloc(8)),
+        },
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Resources/app.txt`,
+          versionMadeBy: 0x131e,
+          externalFileAttributes: (0o100644 << 16) >>> 0,
+        },
+      ]),
+    );
+    await expect(verifyZipDecompressedSizeBounds(validOsAttrsZip)).resolves.toMatchObject({ entryCount: 3 });
+
+    const cdUnicodePathPayload = Buffer.concat([Buffer.from([1, 0, 0, 0, 0]), Buffer.from('Evil.app/Contents/Info.plist', 'utf8')]);
+    const cdUnicodeZip = join(dir, 'cd-0x7075.zip');
+    writeFileSync(
+      cdUnicodeZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          cdExtra: buildZipExtraField(0x7075, cdUnicodePathPayload),
+        },
+      ]),
+    );
+    expect(() => inspectZipCentralDirectory(cdUnicodeZip)).toThrow(/0x7075/);
+
+    const lhUnicodeZip = join(dir, 'lh-0x7075.zip');
+    writeFileSync(
+      lhUnicodeZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Info.plist`,
+          lhExtra: buildZipExtraField(0x7075, cdUnicodePathPayload),
+        },
+      ]),
+    );
+    await expect(verifyZipDecompressedSizeBounds(lhUnicodeZip)).rejects.toThrow(/0x7075/);
+  });
+
+  it('caps pre-extraction ZIP symlink segment resolution steps across long targets and multi-hop chains', async () => {
+    const dir = makeTempDir('ludy-zip-symcap-');
+
+    const longSingleSymZip = join(dir, 'long-single-sym.zip');
+    writeFileSync(
+      longSingleSymZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Resources/target.txt`,
+          payload: Buffer.from('ok', 'utf8'),
+          versionMadeBy: 0x031e,
+          externalFileAttributes: (0o100644 << 16) >>> 0,
+        },
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/long-sym`,
+          payload: Buffer.from(`${'./'.repeat(MAX_ZIP_SYMLINK_STEPS + 5)}../Resources/target.txt`, 'utf8'),
+          versionMadeBy: 0x031e,
+          externalFileAttributes: (0o120755 << 16) >>> 0,
+        },
+      ]),
+    );
+    await expect(verifyZipDecompressedSizeBounds(longSingleSymZip)).rejects.toThrow(
+      /Excessively long pre-extraction ZIP symlink resolution/,
+    );
+
+    // Crafted 20-hop chain (under MAX_ZIP_SYMLINK_HOPS=40) where each hop expands 30 segments (>512 total steps).
+    const hopPadding = './'.repeat(29);
+    const multiHopEntries: SyntheticZipEntry[] = [
+      {
+        name: `${MAC_APP_BUNDLE_NAME}/Contents/Resources/target.txt`,
+        payload: Buffer.from('ok', 'utf8'),
+        versionMadeBy: 0x031e,
+        externalFileAttributes: (0o100644 << 16) >>> 0,
+      },
+    ];
+    for (let i = 0; i < 20; i += 1) {
+      const nextTarget = i === 19 ? `${hopPadding}../Resources/target.txt` : `${hopPadding}hop${i + 1}`;
+      multiHopEntries.push({
+        name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/hop${i}`,
+        payload: Buffer.from(nextTarget, 'utf8'),
+        versionMadeBy: 0x031e,
+        externalFileAttributes: (0o120755 << 16) >>> 0,
+      });
+    }
+    const multiHopStepBombZip = join(dir, 'multi-hop-step-cap.zip');
+    writeFileSync(multiHopStepBombZip, buildSyntheticZip(multiHopEntries));
+    await expect(verifyZipDecompressedSizeBounds(multiHopStepBombZip)).rejects.toThrow(
+      /Excessively long pre-extraction ZIP symlink resolution/,
+    );
+
+    const boundedValidZip = join(dir, 'bounded-valid-sym.zip');
+    writeFileSync(
+      boundedValidZip,
+      buildSyntheticZip([
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/Resources/target.txt`,
+          payload: Buffer.from('ok', 'utf8'),
+          versionMadeBy: 0x031e,
+          externalFileAttributes: (0o100644 << 16) >>> 0,
+        },
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/hop0`,
+          payload: Buffer.from('././hop1', 'utf8'),
+          versionMadeBy: 0x031e,
+          externalFileAttributes: (0o120755 << 16) >>> 0,
+        },
+        {
+          name: `${MAC_APP_BUNDLE_NAME}/Contents/MacOS/hop1`,
+          payload: Buffer.from('../Resources/./target.txt', 'utf8'),
+          versionMadeBy: 0x031e,
+          externalFileAttributes: (0o120755 << 16) >>> 0,
+        },
+      ]),
+    );
+    await expect(verifyZipDecompressedSizeBounds(boundedValidZip)).resolves.toMatchObject({ entryCount: 3 });
   });
 
   it('verifies extracted bundle symlinks contain no absolute or escaping links', () => {

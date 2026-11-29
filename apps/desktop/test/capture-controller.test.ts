@@ -23,6 +23,7 @@ import {
   type ElectronWorkerBridge,
 } from '../src/capture/desktop-capture.ts';
 import {
+  CaptureCancelledError,
   ProcessLoopbackUnsupportedError,
   type CaptureModule,
   type CaptureStartOptions,
@@ -588,6 +589,102 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('aborts in-flight createDesktopMeeting on cancelConsent so immediate retry does not collide with active capture', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-cancel-rtt-'));
+    try {
+      let running = false;
+      let releaseStop: (() => void) | null = null;
+      const seenSignals: Array<AbortSignal | undefined> = [];
+      let releaseCreateRequest: (() => void) | null = null;
+      let createEnteredResolve: (() => void) | null = null;
+      const createEntered = new Promise<void>((resolve) => {
+        createEnteredResolve = resolve;
+      });
+      let createCalls = 0;
+
+      const capture: CaptureModule = {
+        async start() {
+          if (running) throw new Error('capture already running');
+          running = true;
+        },
+        async stop() {
+          await new Promise<void>((resolve) => {
+            releaseStop = () => {
+              running = false;
+              resolve();
+            };
+          });
+        },
+        pieces: (async function* () {})(),
+      };
+
+      const fetchImpl: FetchLike = async (url, init) => {
+        const u = String(url);
+        if (u.endsWith('/api/rpc/meetings/create')) {
+          createCalls += 1;
+          seenSignals.push(init?.signal ?? undefined);
+          if (createCalls === 1) {
+            createEnteredResolve?.();
+            return await new Promise<Response>((resolve, reject) => {
+              const sig = init?.signal;
+              if (sig?.aborted) {
+                reject(new DOMException('Aborted', 'AbortError'));
+                return;
+              }
+              const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+              sig?.addEventListener('abort', onAbort, { once: true });
+              releaseCreateRequest = () => {
+                sig?.removeEventListener('abort', onAbort);
+                resolve(json(200, { json: { meetingId: 'mtg-stale' } }));
+              };
+            });
+          }
+          return json(200, { json: { meetingId: 'mtg-retry' } });
+        }
+        return json(200, { json: { open: true } });
+      };
+
+      const controller = createCaptureController({
+        capture,
+        recordingStore: createDiskRecordingStore(root),
+        fetch: fetchImpl,
+        listWindows: async () => [],
+        getSession: () => makeSession({ uploads: 'direct' }),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const firstAttempt = controller.startCapture(makeDraft({ title: 'First Attempt' }));
+      await createEntered;
+
+      controller.cancelConsent();
+      expect(seenSignals[0]?.aborted).toBe(true);
+
+      // Immediately retry before the first attempt's async capture.stop() finishes.
+      const secondAttempt = controller.startCapture(makeDraft({ title: 'Retry Attempt' }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      releaseStop?.();
+
+      const [firstOutcome, secondOutcome] = await Promise.all([firstAttempt, secondAttempt]);
+      expect(firstOutcome).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+      expect(secondOutcome).toEqual({ ok: true, meetingId: 'mtg-retry' });
+      releaseCreateRequest?.();
+
+      const stopPromise = controller.stopCapture('user');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      releaseStop?.();
+      await stopPromise;
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & MediaRecorder flush', () => {
@@ -746,6 +843,69 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
     expect(sentPcm.every((b) => b.byteLength % 4 === 0)).toBe(true);
     expect(Array.from(Buffer.concat(sentPcm))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     await startPromise.stop();
+  });
+
+  it('removes onWorkerReady listener immediately when cancelled mid-wait without waiting for worker-ready', async () => {
+    const readyHandlers = new Set<(res: { ok: boolean; error?: string; micMissing?: boolean }) => void>();
+    const stopHandlers = new Set<() => void>();
+    let workerClosed = 0;
+    let disarmed = 0;
+    let sendStartResolve: (() => void) | null = null;
+    const sendStartCalled = new Promise<void>((resolve) => {
+      sendStartResolve = resolve;
+    });
+
+    const bridge: ElectronWorkerBridge = {
+      async openWorkerWindow() {
+        return {
+          webContentsId: 88,
+          sendStart: () => {
+            sendStartResolve?.();
+          },
+          sendStop: () => {
+            queueMicrotask(() => stopHandlers.forEach((cb) => cb()));
+          },
+          sendPcm: () => undefined,
+          close: () => {
+            workerClosed += 1;
+          },
+        };
+      },
+      armSystemFallback: () => undefined,
+      disarmSystemFallback: () => {
+        disarmed += 1;
+      },
+      onWorkerReady: (cb) => {
+        readyHandlers.add(cb);
+        return () => readyHandlers.delete(cb);
+      },
+      onWorkerStopped: (cb) => {
+        stopHandlers.add(cb);
+        return () => stopHandlers.delete(cb);
+      },
+      onWorkerChunk: () => () => undefined,
+      onWorkerLevels: () => () => undefined,
+      onWorkerEnded: () => () => undefined,
+    };
+
+    const mod = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      bridge,
+    });
+
+    const ac = new AbortController();
+    const startPromise = mod.start('microphone', '', { signal: ac.signal });
+    await sendStartCalled;
+    expect(readyHandlers.size).toBe(1);
+
+    ac.abort();
+    await expect(startPromise).rejects.toBeInstanceOf(CaptureCancelledError);
+    // Listener must be removed immediately upon cancel, before any worker-ready event arrives.
+    expect(readyHandlers.size).toBe(0);
+    expect(workerClosed).toBe(1);
+    expect(disarmed).toBe(1);
   });
 
   it('awaits pending Blob.arrayBuffer() before firing workerStopped (NB2)', async () => {
