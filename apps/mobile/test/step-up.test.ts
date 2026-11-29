@@ -136,19 +136,27 @@ describe('step-up gate', () => {
   });
 
   it('aborts server MFA retry cleanly if reset() fires while OAuth step-up browser is open', async () => {
+    let markStarted: () => void = () => undefined;
+    const stepUpStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     let finishStepUp: (r: { ok: true }) => void = () => undefined;
     let attempts = 0;
     const g = createStepUpGate({
       localAuth: fakeLocalAuth(),
       now: () => 1000,
-      serverStepUp: () => new Promise((resolve) => (finishStepUp = resolve)),
+      serverStepUp: () => {
+        markStarted();
+        return new Promise((resolve) => {
+          finishStepUp = resolve;
+        });
+      },
     });
     const pending = g.run('Duyệt', async () => {
       attempts += 1;
       throw Object.assign(new Error('Need MFA'), { code: 'STEP_UP_REQUIRED', status: 403 });
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await stepUpStarted;
     g.reset();
     finishStepUp({ ok: true });
     expect(await pending).toEqual({ ok: false, reason: 'biometric' });
