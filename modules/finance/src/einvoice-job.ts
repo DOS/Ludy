@@ -485,6 +485,8 @@ export const einvoiceJobFiles = defineCommand({
       return { ok: true, ref: draft.provider_ref, signedFileId: null };
     }
     if (step.kind === 'failed') {
+      // Files already linked (the error came after they were stored): nothing is left to wait for, and no stale code is put on the draft.
+      if (draft.signed_file_id) return { ok: false, ref: draft.provider_ref, signedFileId: draft.signed_file_id };
       // The call is ended only when one is on record (the worker also reports here when it could not start a fetch at all: an adapter this deployment has off).
       await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: step.code ?? FILES_UNAVAILABLE });
       // Fetched again after a wait, not on every sweep.
