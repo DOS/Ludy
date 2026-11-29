@@ -47,11 +47,7 @@ interface Account { subject: string; email: string; session: string; userId: str
 const account = (name: string): Account => ({ subject: randomUUID(), email: `${name}@cal-caldav-flow.test`, session: randomUUID(), userId: '' });
 
 interface Call { method: string; host: string; path: string; headers: Record<string, string>; body: string | null }
-const multistatus = (props: string) =>
-  `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>${CAL_PATH}</d:href><d:propstat><d:prop>${props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`;
-const CALENDAR_PROPS = '<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Lịch của Lan</d:displayname><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set><d:current-user-privilege-set><d:privilege><d:all/></d:privilege></d:current-user-privilege-set>';
-
-// A CalDAV server, as a script: the calendar and its free-busy answer, and PUT and DELETE of booking resources, all behind the one password. An address or a method it does not know is logged apart AND thrown.
+// A CalDAV server, as a script: the calendar's free-busy answer, and PUT and DELETE of booking resources, all behind the one password. An address or a method it does not know is logged apart AND thrown.
 function caldavServer() {
   const calls: Call[] = [];
   const unexpected: string[] = [];
@@ -74,7 +70,6 @@ function caldavServer() {
     }
     if (hooks.failWith) return reply(hooks.failWith.status, hooks.failWith.body);
     if (headers.authorization !== BASIC) return reply(401, `<error>${SERVER_WORDS} ${USERNAME}@${HOST}</error>`);
-    if (call.method === 'PROPFIND' && u.pathname === CAL_PATH) return reply(207, multistatus(CALENDAR_PROPS));
     if (call.method === 'REPORT' && u.pathname === CAL_PATH) {
       const periods = hooks.busy.map(([a, b]) => `FREEBUSY:${stampOf(a)}/${stampOf(b)}`);
       return reply(200, ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VFREEBUSY', ...periods, 'END:VFREEBUSY', 'END:VCALENDAR', ''].join('\r\n'), 'text/calendar');
@@ -237,10 +232,10 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     const done = await connectCaldav(member);
     expect(done.status).toBe(200);
     expect(Object.keys(done.body).sort()).toEqual(['connectionId', 'displayName', 'reconnected']);
-    expect(done.body).toMatchObject({ displayName: 'Lịch của Lan (cal.example.test)', reconnected: false });
+    expect(done.body).toMatchObject({ displayName: 'Lan (cal.example.test)', reconnected: false });
     connectionId = String(done.body.connectionId);
-    // The server was asked to find the calendar and for the busy times, with the credential in the header only.
-    expect(calls().map((c) => `${c.method} ${c.path}`)).toEqual([`PROPFIND ${CAL_PATH}`, `REPORT ${CAL_PATH}`]);
+    // The server was asked once, for the busy times of the next day, with the credential in the header only.
+    expect(calls().map((c) => `${c.method} ${c.path}`)).toEqual([`REPORT ${CAL_PATH}`]);
     for (const c of calls()) {
       expect(c.headers.authorization).toBe(BASIC);
       expect(c.path).not.toContain(PASSWORD);

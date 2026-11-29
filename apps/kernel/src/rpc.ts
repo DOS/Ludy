@@ -575,7 +575,8 @@ function caldavFailure(error: unknown): DomainError {
   const code = error instanceof ConnectorError ? error.code : undefined;
   console.warn(`[calendar] CalDAV connect refused: ${error instanceof ConnectorError ? `${error.kind}${code ? ` (${code})` : ''}` : error instanceof Error ? error.name : typeof error}`);
   if (code === 'UNAUTHORIZED') return new DomainError('CALDAV_UNAUTHORIZED', 422, 'Máy chủ lịch từ chối tên đăng nhập hoặc mật khẩu ứng dụng này, hãy kiểm tra và thử lại');
-  if (code === 'NO_CALENDAR') return new DomainError('CALDAV_NO_CALENDAR', 422, 'Không tìm thấy lịch nào ở địa chỉ này, hãy dán địa chỉ CalDAV của lịch hoặc của máy chủ');
+  if (code === 'NO_CALENDAR') return new DomainError('CALDAV_NO_CALENDAR', 422, 'Không tìm thấy lịch nào ở địa chỉ này, hãy dán đúng địa chỉ CalDAV của một lịch');
+  if (code === 'NO_FREEBUSY') return new DomainError('CALDAV_NO_FREEBUSY', 422, 'Địa chỉ này chưa phải là một lịch cho xem giờ bận, hãy dán địa chỉ CalDAV của một lịch (không phải trang chủ của dịch vụ)');
   if (code === 'NOT_HTTPS' || code === 'BAD_URL') return new DomainError('CALDAV_BAD_URL', 422, 'Địa chỉ máy chủ phải bắt đầu bằng https://, dùng cổng mặc định và không kèm tên đăng nhập');
   if (code === 'REDIRECT' || code === 'OFF_ORIGIN') return new DomainError('CALDAV_REDIRECT', 422, 'Máy chủ chuyển sang một địa chỉ khác; Ludy không đi theo, hãy dán địa chỉ cuối cùng của lịch');
   if (code === 'blocked' || code === 'invalid_url' || code === 'dns') return new DomainError('CALDAV_UNREACHABLE', 422, 'Không kết nối được tới địa chỉ này (chỉ nhận máy chủ công khai trên internet)');

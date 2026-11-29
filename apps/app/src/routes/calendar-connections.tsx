@@ -107,13 +107,9 @@ function ConnectionRow({
             <More>
               <p>{writeBackHint}</p>
             </More>
-            {caldav ? (
-              <p className="mt-1">{t('externalCaldavReadOnly')}</p>
-            ) : (
-              <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onAllowWriteBack}>
-                {t('externalAllowWriteBack')}
-              </Button>
-            )}
+            <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onAllowWriteBack}>
+              {t('externalAllowWriteBack')}
+            </Button>
           </div>
         ))}
       {writeBack.error && <ErrorText>{errorMessage(writeBack.error)}</ErrorText>}

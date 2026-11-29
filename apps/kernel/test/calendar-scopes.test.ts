@@ -48,7 +48,8 @@ describe('the Microsoft calendar write scope (C6c, #2125)', () => {
   it('is the write scope of a Microsoft connection and no one else\'s, and Google keeps its own', () => {
     expect(calendarWriteScope('microsoft')).toBe(CHECKED_MICROSOFT_WRITE);
     expect(calendarWriteScope('google')).toBe(CHECKED);
-    expect(calendarWriteScope('caldav')).toBeNull();
+    // CalDAV has no provider grant, only its own label (below).
+    expect(calendarWriteScope('caldav')).toBe(CHECKED_CALDAV_WRITE);
     expect(canWriteBackWith('microsoft', ['openid', CHECKED_MICROSOFT_WRITE])).toBe(true);
     // The read does not write, and a grant of the other provider's scope opens nothing.
     expect(canWriteBackWith('microsoft', [CHECKED_MICROSOFT])).toBe(false);
