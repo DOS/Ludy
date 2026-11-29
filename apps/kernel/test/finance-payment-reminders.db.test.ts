@@ -698,4 +698,108 @@ suite('customer payment reminders (#2488)', () => {
     );
     expect(mixed.status).toBe('queued');
   });
+
+  it('ignores non-customer parties with customer_collection rows across list, draft, send, and weekly item (#2496)', async () => {
+    const o = await org();
+    const supplier = await customer(o, 'Công ty Nhà Cung Cấp', 'ncc@nhacungcap.test');
+    const plain = await customer(o, 'Công ty Đối Tác Chưa Giao Dịch', 'plain@doitac.test');
+    const dueCustomer = await customer(o, 'Công ty Khách Quá Hạn', 'kh@quahan.test');
+
+    // Supplier owes nothing on 131: only a purchase invoice (Dr 6422, Cr 331).
+    await admin(async (c) => {
+      const doc = randomUUID();
+      const entry = randomUUID();
+      const invoiceDate = dated(15);
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', 'P001', $4, 'VND', 800000, 0, 800000, 'purchase', $5)`,
+        [o.orgId, doc, supplier, invoiceDate, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, 'HĐ mua P001', 'finance.purchase_document', $4, $5)`,
+        [o.orgId, entry, invoiceDate, doc, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 800000, 0, NULL, $4), ($1, $2, 2, '331', 0, 800000, $3, $4)`,
+        [o.orgId, entry, supplier, o.entity],
+      );
+      await c.query('COMMIT');
+    });
+    await sale(o, dueCustomer, 'S1', dated(10), '500000');
+
+    // Both non-customer parties hold customer_collection settings; only dueCustomer has open 131 receivables.
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: true });
+    await execute(o, 'finance.customer_collection.set', { partyId: supplier, termsDays: 10, pausedUntil: null });
+    await execute(o, 'finance.customer_collection.set', { partyId: plain, termsDays: 10, pausedUntil: null });
+
+    const reminders = await list(o);
+    expect(reminders.customers.map((c) => c.partyId)).toEqual([dueCustomer]);
+    expect(reminders.paused).toEqual([]);
+
+    const dummySend = (partyId: string) => ({
+      partyId,
+      level: 1 as const,
+      total: '500000',
+      invoiceKey: '0'.repeat(64),
+      subject: 'Nhắc thanh toán',
+      greeting: 'Kính gửi Quý đối tác,',
+      lead: 'Nhắc thanh toán hóa đơn quá hạn.',
+      closing: 'Trân trọng cảm ơn.',
+      payToId: null,
+    });
+    for (const nonCustomer of [supplier, plain]) {
+      await expect(draft(o, nonCustomer)).rejects.toMatchObject({ code: 'NOTHING_OVERDUE' });
+      await expect(execute(o, 'finance.payment_reminder.send', dummySend(nonCustomer))).rejects.toMatchObject({ code: 'NOTHING_OVERDUE' });
+    }
+    const weekly = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {})).filter((i) => i.title.key === 'financeRemindersDue');
+    expect(weekly.map((i) => i.count)).toEqual([1]);
+  });
+
+  it('applies custom terms from a merged duplicate party across list, draft, send, and weekly item, and lets a legal-entity-scoped member read, draft, and send (#2496)', async () => {
+    const o = await org();
+    const kept = await customer(o, 'Công ty Giữ Lại Điều Khoản', 'gl@dieukhoan.test');
+    const dup = await customer(o, 'Công ty Bị Gộp Điều Khoản', 'bg@dieukhoan.test');
+    const scoped = await identity('scoped');
+    const branch = await admin(async (c) => {
+      const id = (await c.query<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Đọc Nhắc Nợ', 'branch', $2) RETURNING id", [o.orgId, o.owner])).rows[0]?.id as string;
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, scoped]);
+      await c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [o.orgId, scoped, id, o.owner]);
+      return id;
+    });
+
+    // Custom 10-day terms sit on `dup` before merging into `kept`; an invoice 15 days old is overdue under those terms (not org's 30).
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: true });
+    await execute(o, 'finance.customer_collection.set', { partyId: dup, termsDays: 10, pausedUntil: null });
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dup, kept]));
+    await sale(o, dup, 'D1', addDays(TODAY, -15), '600000', undefined, branch);
+
+    const listed = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', { legalEntityId: branch }, scoped);
+    expect(listed.customers.map((c) => [c.partyId, c.daysOverdue, c.level, c.total])).toEqual([[kept, 5, 1, '600000']]);
+
+    const draftViaDup = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: dup, legalEntityId: branch }, scoped);
+    const draftViaKept = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: kept, legalEntityId: branch }, scoped);
+    expect(draftViaDup).toMatchObject({ partyId: kept, termsDays: 10, ownTermsDays: 10, total: '600000', level: 1 });
+    expect(draftViaKept).toMatchObject({ partyId: kept, termsDays: 10, ownTermsDays: 10, total: '600000', level: 1 });
+
+    const weeklyBefore = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {}, scoped)).filter((i) => i.title.key === 'financeRemindersDue');
+    expect(weeklyBefore.map((i) => i.count)).toEqual([1]);
+
+    const sent = await execute<PaymentReminderSent>(
+      o,
+      'finance.payment_reminder.send',
+      { ...sendInput(draftViaDup), partyId: dup, legalEntityId: branch },
+      scoped,
+    );
+    expect(sent).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, kept)).toHaveLength(1);
+    const sendAudits = await admin(async (c) =>
+      (await c.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'ok' ORDER BY occurred_at", [o.orgId])).rows.map((r) => r.detail),
+    );
+    expect(sendAudits).toMatchObject([{ party_id: kept, legal_entity_id: branch, status: 'queued' }]);
+    const weeklyAfter = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {}, scoped)).filter((i) => i.title.key === 'financeRemindersDue');
+    expect(weeklyAfter).toEqual([]);
+  });
 });

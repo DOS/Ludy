@@ -66,6 +66,8 @@ suite('payment reminder settings (#2488)', () => {
   const customer = async (o: Org, name: string) => (await execute<{ partyId: string }>(o, 'kernel.party.create', { kind: 'organization', name })).partyId;
   const auditOf = (o: Org, command: string) =>
     admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' ORDER BY occurred_at`, [o.orgId, command])).rows.map((r) => r.detail));
+  const auditTargetsOf = (o: Org, command: string) =>
+    admin(async (c) => (await c.query<{ target_type: string | null; target_id: string | null; detail: Record<string, unknown> }>(`SELECT target_type, target_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' ORDER BY occurred_at`, [o.orgId, command])).rows);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -173,15 +175,24 @@ suite('payment reminder settings (#2488)', () => {
     expect(await admin(async (c) => (await c.query('SELECT 1 FROM ludy_finance.customer_collection WHERE org_id = $1', [o.orgId])).rowCount)).toBe(0);
   });
 
-  it('sits on the kept party of a duplicate group, whichever party is named', async () => {
+  it('sits on the kept party of a duplicate group, whichever party is named, and points audit target and facts at kept', async () => {
     const o = await org();
     const kept = await customer(o, 'Công ty Giữ Lại');
     const dup = await customer(o, 'Công ty Trùng');
     await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dup, kept]));
     expect(await execute<Customer>(o, 'finance.customer_collection.set', { partyId: dup, termsDays: 21, pausedUntil: null })).toMatchObject({ partyId: kept, termsDays: 21 });
+    // Repeating the same values through the duplicate name takes the unchanged branch; audit target_id must still name kept.
+    expect(await execute<Customer>(o, 'finance.customer_collection.set', { partyId: dup, termsDays: 21, pausedUntil: null })).toMatchObject({ partyId: kept, termsDays: 21 });
     expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: kept })).toMatchObject({ partyId: kept, termsDays: 21 });
     expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dup })).toMatchObject({ partyId: kept, termsDays: 21 });
     expect(await admin(async (c) => (await c.query('SELECT party_id FROM ludy_finance.customer_collection WHERE org_id = $1', [o.orgId])).rows)).toEqual([{ party_id: kept }]);
+    const audits = await auditTargetsOf(o, 'finance.customer_collection.set');
+    expect(audits).toMatchObject([
+      { target_type: 'finance.customer_collection', target_id: kept, detail: { partyId: kept, termsDays: 21, changed: true } },
+      { target_type: 'finance.customer_collection', target_id: kept, detail: { partyId: kept, termsDays: 21, changed: false } },
+    ]);
+    expect(JSON.stringify(audits)).not.toContain('Giữ Lại');
+    expect(JSON.stringify(audits)).not.toContain('Trùng');
   });
 
   // The runtime refuses a role before the database is asked; these go straight to SQL as ludy_app, in the context of each role's user, so the row policies and the
@@ -213,9 +224,16 @@ suite('payment reminder settings (#2488)', () => {
       expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 9 WHERE org_id = $1', [o.orgId]), who).toBe(0);
       await refused(who, 'INSERT INTO ludy_finance.collection_setting (org_id) VALUES ($1)', [o.orgId], 'row-level security');
     }
-    // A customer's: a member and an owner insert and update, a viewer does neither.
-    expect(await changed(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 21 WHERE org_id = $1 AND party_id = $2', [o.orgId, p])).toBe(1);
+    // A customer's: a member and an owner insert and update (with set_by bound to themselves or NULL), cannot spoof another user's set_by, and a viewer does neither.
+    expect(await changed(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 21, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, o.member])).toBe(1);
+    expect(await changed(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 22, set_by = NULL WHERE org_id = $1 AND party_id = $2', [o.orgId, p])).toBe(1);
     expect(await changed(o.member, 'INSERT INTO ludy_finance.customer_collection (org_id, party_id, terms_days) VALUES ($1, $2, 45)', [o.orgId, other])).toBe(1);
+    expect(await changed(o.member, 'INSERT INTO ludy_finance.customer_collection (org_id, party_id, terms_days, set_by) VALUES ($1, $2, 45, $3)', [o.orgId, other, o.member])).toBe(1);
+    await refused(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 21 WHERE org_id = $1 AND party_id = $2', [o.orgId, p], 'row-level security');
+    await refused(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 21, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, o.owner], 'row-level security');
+    await refused(o.member, 'INSERT INTO ludy_finance.customer_collection (org_id, party_id, terms_days, set_by) VALUES ($1, $2, 45, $3)', [o.orgId, other, o.owner], 'row-level security');
+    await refused(o.owner, 'UPDATE ludy_finance.customer_collection SET terms_days = 21, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, o.member], 'row-level security');
+    await refused(o.owner, 'INSERT INTO ludy_finance.customer_collection (org_id, party_id, terms_days, set_by) VALUES ($1, $2, 45, $3)', [o.orgId, other, o.member], 'row-level security');
     expect(await changed(o.viewer, 'UPDATE ludy_finance.customer_collection SET terms_days = 9 WHERE org_id = $1 AND party_id = $2', [o.orgId, p])).toBe(0);
     await refused(o.viewer, 'INSERT INTO ludy_finance.customer_collection (org_id, party_id, terms_days) VALUES ($1, $2, 9)', [o.orgId, other], 'row-level security');
     // Nobody deletes, whatever the role: there is no DELETE grant.
@@ -230,6 +248,39 @@ suite('payment reminder settings (#2488)', () => {
     // Another org's owner cannot even enter this org's context, so none of it is reached.
     const b = await org();
     await expect(inContext(b.owner, async (c) => c.query('SELECT 1 FROM ludy_finance.collection_setting'))).rejects.toMatchObject({ message: 'NOT_A_MEMBER' });
+  });
+
+  it('refuses a legal-entity-scoped member from changing customer collection settings in commands and SQL, while keeping reads open (#2496)', async () => {
+    const o = await org();
+    const scoped = await identity('scoped');
+    await admin(async (c) => {
+      const branch = (await c.query<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [o.orgId, o.owner])).rows[0]?.id as string;
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, scoped]);
+      await c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [o.orgId, scoped, branch, o.owner]);
+    });
+    const p = await customer(o, 'Công ty Phạm Vi Pháp Nhân');
+    const other = await customer(o, 'Công ty Phạm Vi Hai');
+    await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 42, pausedUntil: null });
+
+    expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: p }, scoped)).toMatchObject({ partyId: p, termsDays: 42 });
+    const listed = await query<CustomerCollectionList>(o, 'finance.customer_collection.list', {}, scoped);
+    expect(listed.customers.some((c) => c.partyId === p)).toBe(true);
+
+    await expect(execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 15, pausedUntil: null }, scoped)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await enterUser(client, scoped, o.orgId);
+      const updated = await client.query('UPDATE ludy_finance.customer_collection SET terms_days = 15, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, scoped]);
+      expect(updated.rowCount).toBe(0);
+      await expect(
+        client.query('INSERT INTO ludy_finance.customer_collection (org_id, party_id, terms_days, set_by) VALUES ($1, $2, 15, $3)', [o.orgId, other, scoped]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('row-level security') });
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
   });
 
   it('does not find another org\'s party, and keeps each org\'s settings apart', async () => {
