@@ -133,7 +133,7 @@ describe('generateExecutiveDigest (#5380)', () => {
 
     const budgetRes = await generateExecutiveDigest(sampleInput({ language: 'en' }), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('exhausted');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetRes.ai).toEqual({ ok: false, reason: 'budget' });
