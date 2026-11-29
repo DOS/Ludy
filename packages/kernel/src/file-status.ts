@@ -145,6 +145,7 @@ const NON_DOCUMENT_SOURCES = [
   'sign_certificate',
   'sign_attachment',
   'sign_deposit_qr',
+  'sign_template_docx',
   'agreement',
 ] as const;
 

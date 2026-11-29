@@ -90,8 +90,11 @@ import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-
 import {
   SIGN_DOCX_RETRY_LIMIT,
   isSignDocxConvertJob,
+  isSignDocxMergeJob,
   runSignDocxConvertJob,
+  runSignDocxMergeJob,
   type SignDocxConvertJob,
+  type SignDocxMergeJob,
 } from './sign-docx-worker.ts';
 import {
   SIGN_CLEANUP_CRON,
@@ -547,6 +550,23 @@ async function enqueueSignDocxConvert(
     { orgId, targetKind: 'docx_convert', ...item } satisfies SignDocxConvertJob,
     {
       singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-${item.jobId}`),
+      retryLimit: SIGN_DOCX_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignDocxMerge(
+  boss: JobSender,
+  orgId: string,
+  item: Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>,
+): Promise<void> {
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'docx_merge', ...item } satisfies SignDocxMergeJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-merge-${item.envelopeId}`),
       retryLimit: SIGN_DOCX_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
@@ -1660,7 +1680,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // stale secret cleanup sweeps run across all active orgs regardless of whether the org turned Sign off.
   if (sign) {
     const signConcurrency = extractWorkers(deps.extract);
-    await boss.work<SignPdfInspectJob | SignDocxConvertJob>(
+    await boss.work<SignPdfInspectJob | SignDocxConvertJob | SignDocxMergeJob>(
       QUEUES.signPdfInspect,
       { batchSize: 1, localConcurrency: signConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
       async ([job]) => {
@@ -1673,6 +1693,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           );
           if (done.status !== 'skipped_app_off') {
             console.log(`[sign-docx] ${job.data.jobId.slice(0, 8)}: ${done.status}`);
+          }
+          return;
+        }
+        if (isSignDocxMergeJob(job.data)) {
+          const done = await runSignDocxMergeJob(
+            { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+            job.data,
+            job.retryCount ?? 0,
+          );
+          if (done.status !== 'skipped_app_off') {
+            console.log(`[sign-docx-merge] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
           }
           return;
         }
@@ -3675,6 +3706,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   sizeBytes: Number(row.payload.sizeBytes),
                 });
               }
+              if (sign && row.type === 'sign.docx_merge.queued') {
+                await enqueueSignDocxMerge(boss, row.org_id, {
+                  envelopeId: String(row.payload.envelopeId),
+                  templateId: String(row.payload.templateId),
+                  sourceDocxFileId: String(row.payload.sourceDocxFileId),
+                  sourceDocxStorageKey: String(row.payload.sourceDocxStorageKey),
+                  sourceDocxGeneration: String(row.payload.sourceDocxGeneration),
+                  sourceDocxSha256: String(row.payload.sourceDocxSha256),
+                });
+              }
               let signDocxRecoveryError: unknown;
               let signKycRecoveryError: unknown;
               if (sign && row.type === 'kernel.org.apps_changed' && row.payload.module === 'sign' && row.payload.enabled === true) {
@@ -3703,19 +3744,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   signKycRecoveryError = error;
                   console.error('[relay] sign pending kyc on apps_changed', error);
                 });
-                await deps.runtime.query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
-                  'sign.docx_convert.pending',
-                  {},
-                  { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
-                )
-                  .then((pendingDocx) =>
-                    Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
-                  )
-                  .catch((error: unknown) => {
-                    // sign.docx_convert_queued is not parked while sign is off, so preserve failure to retry after releaseHeldOfOrg.
-                    signDocxRecoveryError = error;
-                    console.error('[relay] sign pending docx on apps_changed', error);
-                  });
+                await Promise.all([
+                  deps.runtime
+                    .query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
+                      'sign.docx_convert.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
+                    )
+                    .then((pendingDocx) =>
+                      Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
+                    ),
+                  deps.runtime
+                    .query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind' | 'mergeValues'>>>(
+                      'sign.docx_merge.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: row.org_id },
+                    )
+                    .then((pendingMerges) =>
+                      Promise.all(pendingMerges.map((item) => enqueueSignDocxMerge(boss, row.org_id, item))),
+                    ),
+                ]).catch((error: unknown) => {
+                  // sign.docx_convert_queued / sign.docx_merge.queued skipped while sign is off are re-queued here on re-enable.
+                  signDocxRecoveryError = error;
+                  console.error('[relay] sign pending docx on apps_changed', error);
+                });
               }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.
