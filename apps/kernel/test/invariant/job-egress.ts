@@ -920,10 +920,14 @@ const NOT_RUN_VALUES: ReadonlySet<string> = new Set([
 ]);
 
 const CONTEXT_TYPE_NAMES: ReadonlySet<string> = new Set(['CommandContext', 'Runtime']);
-const TYPE_WRAPPERS: ReadonlySet<string> = new Set(['Pick', 'Omit', 'Readonly', 'Partial']);
+const TYPE_WRAPPERS: ReadonlySet<string> = new Set(['Pick', 'Omit', 'Readonly', 'Partial', 'Required']);
 
 const unwrapCallee = (e: N): N =>
-  e.type === 'ChainExpression' || e.type === 'ParenthesizedExpression' || VALUE_TS.has(e.type) ? unwrapCallee(e.expression) : e;
+  e.type === 'ChainExpression' || e.type === 'ParenthesizedExpression' || VALUE_TS.has(e.type)
+    ? unwrapCallee(e.expression)
+    : e.type === 'SequenceExpression' && e.expressions.length > 0
+      ? unwrapCallee(e.expressions.at(-1) as N)
+      : e;
 
 // Static property name of a MemberExpression or ObjectPattern Property, or null when dynamic.
 function staticKeyName(key: N, computed: boolean): string | null {
@@ -953,15 +957,23 @@ function isCallee(node: N): boolean {
   return false;
 }
 
+const typeRefName = (typeName: N | undefined): string | null =>
+  typeName?.type === 'Identifier'
+    ? typeName.name
+    : typeName?.type === 'TSQualifiedName' && typeName.right?.type === 'Identifier'
+      ? typeName.right.name
+      : null;
+
 function typeReferencesContext(typeNode: N | undefined): boolean {
   if (!typeNode) return false;
   if (typeNode.type === 'TSTypeAnnotation' || typeNode.type === 'TSParenthesizedType') return typeReferencesContext(typeNode.typeAnnotation);
   // CommandContext['trx'] and CommandContext['actor'] are field types, not CommandContext itself.
   if (typeNode.type === 'TSIndexedAccessType') return false;
   if (typeNode.type === 'TSUnionType' || typeNode.type === 'TSIntersectionType') return (typeNode.types as N[]).some(typeReferencesContext);
-  if (typeNode.type === 'TSTypeReference' && typeNode.typeName?.type === 'Identifier') {
-    if (CONTEXT_TYPE_NAMES.has(typeNode.typeName.name)) return true;
-    if (TYPE_WRAPPERS.has(typeNode.typeName.name)) return typeReferencesContext(typeNode.typeArguments?.params?.[0]);
+  if (typeNode.type === 'TSTypeReference') {
+    const name = typeRefName(typeNode.typeName);
+    if (name && CONTEXT_TYPE_NAMES.has(name)) return true;
+    if (name && TYPE_WRAPPERS.has(name)) return typeReferencesContext(typeNode.typeArguments?.params?.[0]);
   }
   return false;
 }
@@ -1122,14 +1134,24 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
     });
     return found;
   };
-  const isContextParam = (decl: N, seen: Set<N>): boolean => {
-    if (typeReferencesContext(decl.typeAnnotation)) return true;
+  const contextDeclCache = new Map<N, boolean>();
+  const isContextParam = (decl: N, state: { seen: Set<N>; cycled: boolean }): boolean => {
+    if (contextDeclCache.has(decl)) return contextDeclCache.get(decl) as boolean;
+    const p = parentOf(decl);
+    if (typeReferencesContext(decl.typeAnnotation) || (p?.type === 'AssignmentPattern' && p.left === decl && typeReferencesContext(p.typeAnnotation))) {
+      contextDeclCache.set(decl, true);
+      return true;
+    }
     const owned = topParamOf(decl);
     if (!owned) return false;
-    if (owned.index === 0 && isCommandHandler(owned.fn)) return true;
-    // Explicit non-context annotations (like PageContext or QueryContext) are not command/runtime contexts.
-    if (decl.typeAnnotation) return false;
-    if (decl.type === 'Identifier' && (decl.name === 'ctx' || decl.name === 'runtime')) return true;
+    if (owned.index === 0 && isCommandHandler(owned.fn)) {
+      contextDeclCache.set(decl, true);
+      return true;
+    }
+    if (!decl.typeAnnotation && decl.type === 'Identifier' && (decl.name === 'ctx' || decl.name === 'runtime')) {
+      contextDeclCache.set(decl, true);
+      return true;
+    }
     const holder = functionHolder(owned.fn);
     if (!holder) return false;
     const defined = fileOf(holder);
@@ -1143,45 +1165,78 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
         const target = declarationOf(id);
         const matches =
           target === holder ||
-          (target?.type === 'ImportSpecifier' && importTarget(target).name === holder.id.name && importTarget(target).path === defined);
+          (target?.type === 'ImportSpecifier' && importTarget(target).name === holder.id.name && (importTarget(target).path === null || importTarget(target).path === defined));
         if (!matches) return;
         const call = parentOf(id);
         const arg = call?.type === 'CallExpression' && call.callee === id ? (call.arguments[owned.index] as N | undefined) : undefined;
-        if (arg && isContextExpr(arg, seen)) passed = true;
+        if (arg && isContextExpr(arg, state)) passed = true;
       });
-      if (passed) return true;
+      if (passed) {
+        contextDeclCache.set(decl, true);
+        return true;
+      }
     }
+    if (!state.cycled) contextDeclCache.set(decl, false);
     return false;
   };
-  const isContextExpr = (expr: N, seen: Set<N> = new Set()): boolean => {
+  const isContextExpr = (expr: N, outerState?: { seen: Set<N>; cycled: boolean }): boolean => {
     const e = unwrapCallee(expr);
     if (e.type === 'MemberExpression') return memberName(e) === 'runtime';
     if (e.type !== 'Identifier') return false;
     const decl = declarationOf(e);
-    if (!decl || seen.has(decl)) return false;
-    seen.add(decl);
-    if (decl.type === 'VariableDeclarator') {
-      if (typeReferencesContext(decl.id.typeAnnotation)) return true;
-      if (decl.id.type === 'Identifier' && decl.init) return isContextExpr(decl.init, seen);
-      if (decl.id.type === 'ObjectPattern' && decl.init && (isContextExpr(decl.init, seen) || depsPath(decl.init)?.length === 0)) {
-        for (const prop of decl.id.properties as N[]) {
-          if (prop.type !== 'Property') continue;
-          const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
-          if (val.type === 'Identifier' && val.name === e.name && staticKeyName(prop.key, prop.computed) === 'runtime') return true;
-        }
-      }
+    if (!decl) return false;
+    if (contextDeclCache.has(decl)) return contextDeclCache.get(decl) as boolean;
+    const state = outerState ?? { seen: new Set<N>(), cycled: false };
+    if (state.seen.has(decl)) {
+      state.cycled = true;
       return false;
     }
-    return isContextParam(decl, seen);
+    state.seen.add(decl);
+    let result = false;
+    if (decl.type === 'VariableDeclarator') {
+      if (typeReferencesContext(decl.id.typeAnnotation)) {
+        result = true;
+      } else if (decl.id.type === 'Identifier') {
+        if (decl.init && isContextExpr(decl.init, state)) {
+          result = true;
+        } else if (parentOf(decl)?.kind !== 'const') {
+          let scope = parentOf(decl) as N;
+          while (!['Program', 'BlockStatement', 'StaticBlock', 'SwitchCase'].includes(scope.type)) scope = parentOf(scope) as N;
+          each(scope, (n) => {
+            if (!result && n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'Identifier' && declarationOf(n.left) === decl && isContextExpr(n.right, state)) {
+              result = true;
+            }
+          });
+        }
+      } else if (decl.id.type === 'ObjectPattern' && decl.init) {
+        const initIsContext = isContextExpr(decl.init, state);
+        const initIsRuntimeHolder = initIsContext || depsPath(decl.init)?.length === 0;
+        for (const prop of decl.id.properties as N[]) {
+          if (prop.type === 'RestElement') {
+            if (initIsContext && prop.argument.type === 'Identifier' && prop.argument.name === e.name) {
+              result = true;
+              break;
+            }
+            continue;
+          }
+          if (prop.type !== 'Property' || !initIsRuntimeHolder) continue;
+          const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+          if (val.type === 'Identifier' && val.name === e.name && staticKeyName(prop.key, prop.computed) === 'runtime') {
+            result = true;
+            break;
+          }
+        }
+      }
+      if (decl.id.type === 'Identifier' && (result || !state.cycled)) contextDeclCache.set(decl, result);
+      return result;
+    }
+    return isContextParam(decl, state);
   };
   const isContextPattern = (pattern: N): boolean => {
-    if (typeReferencesContext(pattern.typeAnnotation)) return true;
     const p = parentOf(pattern);
-    if (p?.type === 'AssignmentPattern' && p.left === pattern && typeReferencesContext(p.typeAnnotation)) return true;
     if (p?.type === 'VariableDeclarator' && p.id === pattern && p.init) return isContextExpr(p.init);
     if (p?.type === 'AssignmentExpression' && p.left === pattern) return isContextExpr(p.right);
-    const owned = topParamOf(pattern);
-    return owned !== null && owned.index === 0 && isCommandHandler(owned.fn);
+    return isContextParam(pattern, { seen: new Set<N>(), cycled: false });
   };
   const usedNotRuns = new Set<string>();
   const usedNotRunValues = new Set<string>();
@@ -1189,7 +1244,7 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
     each(sources.get(file).program, (node) => {
       if (isNestedRun(node)) {
         const site = `${file}: ${textOf(unwrapCallee(node.callee))}`;
-        const allowlisted = NOT_RUNS.has(site) ? site : NOT_RUN_ALIASES[site];
+        const allowlisted = NOT_RUNS.has(site) ? site : Object.hasOwn(NOT_RUN_ALIASES, site) ? NOT_RUN_ALIASES[site] : undefined;
         if (allowlisted) usedNotRuns.add(allowlisted);
         else nested(node);
         return;
