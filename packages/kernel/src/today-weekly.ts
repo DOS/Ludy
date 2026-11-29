@@ -3,8 +3,9 @@
 // from a read a line already exposes, run through ctx.query in the member's own transaction and role, so each line's own rules decide what the member sees and no
 // table of any app is read here:
 //   - Engage's CRM: `crm.signals.won_deals` (deals won in the window: their number and the sum of their amounts) and `crm.signals.open_deals` (deals still open);
-//   - Accounting: `finance.overview` run twice (as of today and as of the day before the window): cash, receivables and payables, now and a week ago;
-//   - the kernel's own `kernel.task.list`, the member's own seats: open tasks past their due time.
+//   - Accounting: `finance.overview` run twice (as of today and as of the day before the window): cash, receivables and payables, now and a week ago; plus `finance.cash_flows` for inflows and outflows on 111, 112 in [from, to];
+//   - the kernel's own `kernel.task.list` (open tasks past their due time) and `kernel.task.done_count` (tasks done in [from, to]), for the member's own seats;
+//   - Social: `social.post.published_count` (posts published in [from, to] across the channels the member can open).
 // A group is null when its read is not registered, its module is off, it refuses the member (no right to the books, or several entities and no default one) or it answers outside its contract,
 // (a member who can open only one non-default entity gets that entity's books: it is what they can open, and the deal and task figures are the org's own),
 // and also when the answer was cut by the read's own cap so the figure would be an undercount: a figure the member cannot see, or cannot trust, is never shown as 0.
@@ -14,12 +15,18 @@ import { z } from 'zod';
 import {
   CRM_OPEN_DEALS_SIGNALS_READ,
   CRM_WON_DEALS_SIGNALS_READ,
+  FINANCE_CASH_FLOWS_READ,
   SIGNALS_MAX_CRM,
+  SOCIAL_PUBLISHED_COUNT_READ,
+  TASK_DONE_COUNT_READ,
   WEEKLY_DAYS,
   vietnamToday,
   zCrmOpenDealSignals,
   zCrmWonDealSignals,
+  zFinanceCashFlows,
   zFinanceOverview,
+  zSocialPublishedCount,
+  zTaskDoneCount,
   type WeeklyFigures,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -70,25 +77,33 @@ async function dealFigures(ctx: QueryContext, from: string, to: string): Promise
   return { won: { count: inWindow.length, amount: total }, open: open !== null && open.length < SIGNALS_MAX_CRM ? open.length : null };
 }
 
-async function moneyFigures(ctx: QueryContext, to: string, before: string): Promise<WeeklyFigures['money']> {
+async function moneyFigures(ctx: QueryContext, from: string, to: string, before: string): Promise<WeeklyFigures['money']> {
   const now = await readOne(ctx, 'finance.overview', zFinanceOverview, { range: 'last_30_days', asOf: to });
   // Books that hold no entry at all have nothing to compare; the screen of Kế toán points at the first steps instead.
   if (now === null || now.empty) return null;
   const then = await readOne(ctx, 'finance.overview', zFinanceOverview, { range: 'last_30_days', asOf: before });
   if (then === null) return null;
+  const flows = await readOne(ctx, FINANCE_CASH_FLOWS_READ, zFinanceCashFlows, { from, to });
   return {
     cash: { amount: now.cash.amount, previous: then.cash.amount },
     receivables: { amount: now.receivables.amount, previous: then.receivables.amount },
     payables: { amount: now.payables.amount, previous: then.payables.amount },
+    flows: flows !== null && !flows.empty && flows.legalEntityId === now.legalEntityId ? { in: flows.cashIn, out: flows.cashOut } : null,
   };
 }
 
-async function taskFigures(ctx: QueryContext, now: Date): Promise<WeeklyFigures['tasks']> {
+async function taskFigures(ctx: QueryContext, from: string, to: string, now: Date): Promise<WeeklyFigures['tasks']> {
   const open = await readOne(ctx, 'kernel.task.list', zOpenTasks, { mine: true, status: [...OPEN_TASK_STATUSES] });
   // The list is cut at its cap, newest first, so the cut ones are the oldest and likeliest to be late: a full list gives no count.
-  if (open === null || open.tasks.length >= TASK_LIST_LIMIT) return null;
-  const late = open.tasks.filter((t) => t.due !== null && Date.parse(t.due) < now.getTime()).length;
-  return { late };
+  const late = open !== null && open.tasks.length < TASK_LIST_LIMIT ? open.tasks.filter((t) => t.due !== null && Date.parse(t.due) < now.getTime()).length : null;
+  const done = await readOne(ctx, TASK_DONE_COUNT_READ, zTaskDoneCount, { from, to });
+  if (late === null && done === null) return null;
+  return { late, done: done?.count ?? null };
+}
+
+async function postFigures(ctx: QueryContext, from: string, to: string): Promise<WeeklyFigures['posts']> {
+  const res = await readOne(ctx, SOCIAL_PUBLISHED_COUNT_READ, zSocialPublishedCount, { from, to });
+  return res === null ? null : { published: res.count };
 }
 
 export function todayWeeklyQuery(options: { today?: () => string; now?: () => Date } = {}) {
@@ -104,9 +119,10 @@ export function todayWeeklyQuery(options: { today?: () => string; now?: () => Da
       const before = addDays(to, -WEEKLY_DAYS);
       // One group after the other: they share the member's transaction.
       const deals = await dealFigures(ctx, from, to);
-      const money = await moneyFigures(ctx, to, before);
-      const tasks = await taskFigures(ctx, clock());
-      return { from, to, before, deals, money, tasks };
+      const money = await moneyFigures(ctx, from, to, before);
+      const tasks = await taskFigures(ctx, from, to, clock());
+      const posts = await postFigures(ctx, from, to);
+      return { from, to, before, deals, money, tasks, posts };
     },
   });
 }

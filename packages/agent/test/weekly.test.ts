@@ -10,11 +10,13 @@ const facts = (over: Partial<WeeklyFacts> = {}): WeeklyFacts => ({
     cash: { amount: '120000000', previous: '100000000' },
     receivables: { amount: '30000000', previous: '35500000' },
     payables: { amount: '8000000', previous: '8000000' },
+    flows: { in: '50000000', out: '30000000' },
   },
-  tasks: { late: 2 },
+  tasks: { late: 2, done: 4 },
+  posts: { published: 5 },
   ...over,
 });
-const none: WeeklyFacts = { language: 'vi', deals: null, money: null, tasks: null };
+const none: WeeklyFacts = { language: 'vi', deals: null, money: null, tasks: null, posts: null };
 const writer = (answer: string[] | null | Error) =>
   new WeeklyWriter({ baseURL: 'http://model.invalid', model: 'stub', apiKey: 'unit-test' }, async () => {
     if (answer instanceof Error) throw answer;
@@ -35,15 +37,21 @@ describe('the figures text', () => {
     expect(text).toContain('Tiền mặt và tiền gửi (111, 112) hiện nay: 120.000.000 đồng (7 ngày trước: 100.000.000 đồng); tăng 20.000.000 đồng');
     expect(text).toContain('Phải thu của khách hàng (131) hiện nay: 30.000.000 đồng (7 ngày trước: 35.500.000 đồng); giảm 5.500.000 đồng');
     expect(text).toContain('Phải trả người bán (331) hiện nay: 8.000.000 đồng (7 ngày trước: 8.000.000 đồng); không đổi');
+    expect(text).toContain('Tiền thu trong 7 ngày qua (111, 112): 50.000.000 đồng; tiền chi trong 7 ngày qua (111, 112): 30.000.000 đồng');
+    expect(text).toContain('Việc của người xem đã xong trong 7 ngày qua: 4');
     expect(text).toContain('Việc của người xem đã quá hạn: 2');
+    expect(text).toContain('Bài đăng đã xuất bản trong 7 ngày qua: 5');
   });
 
   it('leaves a group out entirely when the member cannot open what it reads, and an open count that was cut', () => {
-    const text = weeklyFactsText(facts({ deals: { won: { count: 0, amount: '0' }, open: null }, money: null, tasks: null }));
+    const text = weeklyFactsText(facts({ deals: { won: { count: 0, amount: '0' }, open: null }, money: null, tasks: null, posts: null }));
     expect(text).toContain('Deal thắng trong 7 ngày qua: 0');
     expect(text).not.toContain('đang mở');
     expect(text).not.toContain('Tiền mặt');
+    expect(text).not.toContain('Tiền thu');
     expect(text).not.toContain('quá hạn');
+    expect(text).not.toContain('đã xong');
+    expect(text).not.toContain('Bài đăng');
   });
 
   it('uses the English grouping in English', () => {
@@ -63,13 +71,17 @@ describe('the template (AI off)', () => {
     expect(templateWeekly(facts())).toEqual([
       'Trong 7 ngày qua có 3 deal thắng, tổng 45.000.000 đồng.',
       'Hiện có 12 deal đang mở.',
-      'So với 7 ngày trước: tiền mặt và tiền gửi 120.000.000 đồng (tăng 20.000.000 đồng); phải thu 30.000.000 đồng (giảm 5.500.000 đồng); phải trả 8.000.000 đồng (không đổi).',
-      'Bạn có 2 việc đã quá hạn.',
+      'So với 7 ngày trước: tiền mặt và tiền gửi 120.000.000 đồng (tăng 20.000.000 đồng); phải thu 30.000.000 đồng (giảm 5.500.000 đồng); phải trả 8.000.000 đồng (không đổi); tiền thu 50.000.000 đồng, tiền chi 30.000.000 đồng.',
+      'Bạn đã xong 4 việc và còn 2 việc đã quá hạn.',
+      'Đã xuất bản 5 bài đăng.',
     ]);
   });
 
   it('says so when nothing was won or is late, and writes nothing for a group the member cannot see', () => {
-    expect(templateWeekly(facts({ deals: { won: { count: 0, amount: '0' }, open: null }, money: null, tasks: { late: 0 } }))).toEqual(['Trong 7 ngày qua chưa có deal nào thắng.', 'Bạn không có việc nào quá hạn.']);
+    expect(templateWeekly(facts({ deals: { won: { count: 0, amount: '0' }, open: null }, money: null, tasks: { late: 0, done: null }, posts: null }))).toEqual([
+      'Trong 7 ngày qua chưa có deal nào thắng.',
+      'Bạn không có việc nào quá hạn.',
+    ]);
     expect(templateWeekly(none)).toEqual([]);
   });
 
@@ -99,8 +111,18 @@ describe('sentences', () => {
     }
   });
 
-  it('drops a number said in words before the units of the week (deal, việc, khách), which the shared check does not know', () => {
-    for (const s of ['Tuần qua có chín deal thắng.', 'Bạn có chín việc đã quá hạn.', 'Có ba deal thắng.', 'Có hai mươi lăm khách hàng.', 'Có năm việc quá hạn.', 'Có một đơn hàng mới.', 'Có mười hai deal đang mở.']) {
+  it('drops a number said in words before the units of the week (deal, việc, khách, bài), which the shared check does not know', () => {
+    for (const s of [
+      'Tuần qua có chín deal thắng.',
+      'Bạn có chín việc đã quá hạn.',
+      'Có ba deal thắng.',
+      'Có hai mươi lăm khách hàng.',
+      'Có năm việc quá hạn.',
+      'Có một đơn hàng mới.',
+      'Có mười hai deal đang mở.',
+      'Đã xuất bản ba bài đăng.',
+      'Đã đăng một bài viết mới.',
+    ]) {
       expect(checkedWeeklySentences([s], facts()).kept, s).toEqual([]);
     }
   });

@@ -198,17 +198,50 @@ export function weeklyShownByDefault(day: string): boolean {
   return WEEKLY_DEFAULT_WEEKDAYS.includes(weekday);
 }
 
+// Narrow R0 member-context reads composed by `kernel.today_weekly.figures` (#3262, Vy plan C5 follow-up): each runs in the member's
+// own transaction and role and returns ids, dates, counts or amounts only, never free text.
+export const TASK_DONE_COUNT_READ = 'kernel.task.done_count';
+export const zTaskDoneCountInput = z.strictObject({ from: zLocalDate, to: zLocalDate });
+export type TaskDoneCountInput = z.infer<typeof zTaskDoneCountInput>;
+export const zTaskDoneCount = z.strictObject({ count: z.number().int().nonnegative() });
+export type TaskDoneCount = z.infer<typeof zTaskDoneCount>;
+
+export const FINANCE_CASH_FLOWS_READ = 'finance.cash_flows';
+export const zFinanceCashFlowsInput = z.strictObject({ from: zLocalDate, to: zLocalDate, legalEntityId: zId.optional() });
+export type FinanceCashFlowsInput = z.infer<typeof zFinanceCashFlowsInput>;
+export const zFinanceCashFlows = z.strictObject({
+  legalEntityId: zId,
+  from: zLocalDate,
+  to: zLocalDate,
+  empty: z.boolean(),
+  cashIn: zMoney.refine((v) => !v.startsWith('-'), 'not negative'),
+  cashOut: zMoney.refine((v) => !v.startsWith('-'), 'not negative'),
+});
+export type FinanceCashFlows = z.infer<typeof zFinanceCashFlows>;
+
+export const SOCIAL_PUBLISHED_COUNT_READ = 'social.post.published_count';
+export const zSocialPublishedCountInput = z.strictObject({ from: zLocalDate, to: zLocalDate });
+export type SocialPublishedCountInput = z.infer<typeof zSocialPublishedCountInput>;
+export const zSocialPublishedCount = z.strictObject({ count: z.number().int().nonnegative() });
+export type SocialPublishedCount = z.infer<typeof zSocialPublishedCount>;
+
 const zWeeklyBalance = z.strictObject({ amount: zMoney, previous: zMoney });
+const zWeeklyCashFlows = z.strictObject({
+  in: zMoney.refine((v) => !v.startsWith('-'), 'not negative'),
+  out: zMoney.refine((v) => !v.startsWith('-'), 'not negative'),
+});
 export const zWeeklyFigures = z.strictObject({
   from: zLocalDate,
   to: zLocalDate,
   before: zLocalDate,
   // Deals won in the window (their number and the sum of their amounts) and deals still open now; `open` is null alone when the list was cut by its cap.
   deals: z.strictObject({ won: z.strictObject({ count: z.number().int().nonnegative(), amount: zMoney }), open: z.number().int().nonnegative().nullable() }).nullable(),
-  // Cash (111, 112), receivables from customers (131) and payables to suppliers (331) at the end of `to`, and at the end of `before`, in the book currency.
-  money: z.strictObject({ cash: zWeeklyBalance, receivables: zWeeklyBalance, payables: zWeeklyBalance }).nullable(),
-  // The member's own open tasks that are past their due time now.
-  tasks: z.strictObject({ late: z.number().int().nonnegative() }).nullable(),
+  // Cash (111, 112), receivables from customers (131) and payables to suppliers (331) at the end of `to`, and at the end of `before`, plus cash inflows and outflows in the window, in the book currency.
+  money: z.strictObject({ cash: zWeeklyBalance, receivables: zWeeklyBalance, payables: zWeeklyBalance, flows: zWeeklyCashFlows.nullable() }).nullable(),
+  // The member's own tasks: open tasks past their due time now (`late`), and tasks completed in the window (`done`).
+  tasks: z.strictObject({ late: z.number().int().nonnegative().nullable(), done: z.number().int().nonnegative().nullable() }).nullable(),
+  // Posts published in the window across the channels the member can open.
+  posts: z.strictObject({ published: z.number().int().nonnegative() }).nullable(),
 });
 export type WeeklyFigures = z.infer<typeof zWeeklyFigures>;
 

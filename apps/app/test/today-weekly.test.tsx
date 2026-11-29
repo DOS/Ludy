@@ -37,8 +37,9 @@ const FIGURES: Weekly['figures'] = {
   to: '2026-11-16',
   before: '2026-11-09',
   deals: { won: { count: 3, amount: '45000000' }, open: 12 },
-  money: { cash: { amount: '120000000', previous: '100000000' }, receivables: { amount: '30000000', previous: '35500000' }, payables: { amount: '8000000', previous: '8000000' } },
-  tasks: { late: 2 },
+  money: { cash: { amount: '120000000', previous: '100000000' }, receivables: { amount: '30000000', previous: '35500000' }, payables: { amount: '8000000', previous: '8000000' }, flows: { in: '50000000', out: '30000000' } },
+  tasks: { late: 2, done: 4 },
+  posts: { published: 5 },
 };
 const answer = (over: Partial<Weekly> = {}): Weekly => ({ figures: FIGURES, writtenBy: 'vy', sentences: ['Tuần qua có 3 deal thắng.'], budgetSpent: false, final: true, ...over });
 
@@ -84,7 +85,7 @@ describe('TodayWeekly', () => {
     expect(html).toContain('border-dashed');
     expect(html).toContain('From Vy');
     expect(html).toContain(catalog('en').today.weekly.byVy);
-    for (const key of ['dealsWon', 'dealsOpen', 'cash', 'receivables', 'payables', 'tasksLate']) expect(html).toContain(`data-testid="weekly-${key}"`);
+    for (const key of ['dealsWon', 'dealsOpen', 'cash', 'cashIn', 'cashOut', 'receivables', 'payables', 'tasksDone', 'tasksLate', 'postsPublished']) expect(html).toContain(`data-testid="weekly-${key}"`);
     expect(html).not.toContain('data-testid="today-weekly-ask"');
   });
 
@@ -113,10 +114,11 @@ describe('TodayWeekly', () => {
   });
 
   it('shows no figure of a group the member cannot open, and no card when they can open none', () => {
-    const partial = render({ now: MONDAY, data: answer({ figures: { ...FIGURES, money: null, deals: null } }) });
+    const partial = render({ now: MONDAY, data: answer({ figures: { ...FIGURES, money: null, deals: null, posts: null } }) });
+    expect(partial).toContain('data-testid="weekly-tasksDone"');
     expect(partial).toContain('data-testid="weekly-tasksLate"');
-    for (const key of ['dealsWon', 'dealsOpen', 'cash', 'receivables', 'payables']) expect(partial).not.toContain(`data-testid="weekly-${key}"`);
-    const none = render({ now: MONDAY, data: answer({ figures: { ...FIGURES, money: null, deals: null, tasks: null }, writtenBy: null, sentences: [] }) });
+    for (const key of ['dealsWon', 'dealsOpen', 'cash', 'cashIn', 'cashOut', 'receivables', 'payables', 'postsPublished']) expect(partial).not.toContain(`data-testid="weekly-${key}"`);
+    const none = render({ now: MONDAY, data: answer({ figures: { ...FIGURES, money: null, deals: null, tasks: null, posts: null }, writtenBy: null, sentences: [] }) });
     expect(none).not.toContain('data-testid="today-weekly"');
   });
 
@@ -135,23 +137,25 @@ describe('the cache', () => {
 
 describe('weeklyTiles', () => {
   const ZERO_BALANCE = { amount: '0', previous: '0.00' };
+  const ZERO_FLOWS = { in: '0', out: '0' };
   it('lists the figures in order and leaves out an open count that was cut', () => {
-    expect(weeklyTiles(FIGURES).map((t) => t.key)).toEqual(['dealsWon', 'dealsOpen', 'cash', 'receivables', 'payables', 'tasksLate']);
+    expect(weeklyTiles(FIGURES).map((t) => t.key)).toEqual(['dealsWon', 'dealsOpen', 'cash', 'cashIn', 'cashOut', 'receivables', 'payables', 'tasksDone', 'tasksLate', 'postsPublished']);
     // Nothing won and the open count cut: a deals tile would only say 0, so there is none (#3591).
-    expect(weeklyTiles({ ...FIGURES, deals: { won: { count: 0, amount: '0' }, open: null } }).map((t) => t.key)).toEqual(['cash', 'receivables', 'payables', 'tasksLate']);
+    expect(weeklyTiles({ ...FIGURES, deals: { won: { count: 0, amount: '0' }, open: null } }).map((t) => t.key)).toEqual(['cash', 'cashIn', 'cashOut', 'receivables', 'payables', 'tasksDone', 'tasksLate', 'postsPublished']);
     // Deals still open show with 0 won.
-    expect(weeklyTiles({ ...FIGURES, deals: { won: { count: 0, amount: '0' }, open: 4 } }).map((t) => t.key)).toEqual(['dealsWon', 'dealsOpen', 'cash', 'receivables', 'payables', 'tasksLate']);
+    expect(weeklyTiles({ ...FIGURES, deals: { won: { count: 0, amount: '0' }, open: 4 } }).map((t) => t.key)).toEqual(['dealsWon', 'dealsOpen', 'cash', 'cashIn', 'cashOut', 'receivables', 'payables', 'tasksDone', 'tasksLate', 'postsPublished']);
   });
 
-  it('shows no zeros for an org that does not use the app: no deal, an empty ledger, no late task (#3591)', () => {
+  it('shows no zeros for an org that does not use the app: no deal, an empty ledger, no late or done task, no published post (#3591)', () => {
     const empty: Weekly['figures'] = {
       ...FIGURES,
       deals: { won: { count: 0, amount: '0' }, open: 0 },
-      money: { cash: ZERO_BALANCE, receivables: ZERO_BALANCE, payables: ZERO_BALANCE },
-      tasks: { late: 0 },
+      money: { cash: ZERO_BALANCE, receivables: ZERO_BALANCE, payables: ZERO_BALANCE, flows: ZERO_FLOWS },
+      tasks: { late: 0, done: 0 },
+      posts: { published: 0 },
     };
     expect(weeklyTiles(empty)).toEqual([]);
-    // One balance that moved brings the three money tiles back, so the card does not show a lone figure.
-    expect(weeklyTiles({ ...empty, money: { ...empty.money!, cash: { amount: '0', previous: '500000' } } }).map((t) => t.key)).toEqual(['cash', 'receivables', 'payables']);
+    // One balance that moved brings the money tiles back, so the card does not show a lone figure.
+    expect(weeklyTiles({ ...empty, money: { ...empty.money!, cash: { amount: '0', previous: '500000' } } }).map((t) => t.key)).toEqual(['cash', 'cashIn', 'cashOut', 'receivables', 'payables']);
   });
 });

@@ -8,7 +8,7 @@ import { type DraftTicket } from './ai-draft-limit.ts';
 
 /** What the sentences are written from: the figures and the language, nothing else. */
 export function weeklyFactsOf(figures: WeeklyFigures, language: 'vi' | 'en'): WeeklyFacts {
-  return { language, deals: figures.deals, money: figures.money, tasks: figures.tasks };
+  return { language, deals: figures.deals, money: figures.money, tasks: figures.tasks, posts: figures.posts };
 }
 
 // Vy's status of a member's week. No figure at all (the member can open none of what it reads): nothing to say, and nobody is asked. No model, or the per-member AI rate limit (`take` says

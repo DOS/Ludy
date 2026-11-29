@@ -8,8 +8,9 @@ import { AiBudgetExhaustedError, WeeklyWriter, templateWeekly, withAiScope, type
 const FACTS: WeeklyFacts = {
   language: 'vi',
   deals: { won: { count: 3, amount: '45000000' }, open: 12 },
-  money: { cash: { amount: '120000000', previous: '100000000' }, receivables: { amount: '30000000', previous: '35500000' }, payables: { amount: '8000000', previous: '8000000' } },
-  tasks: { late: 2 },
+  money: { cash: { amount: '120000000', previous: '100000000' }, receivables: { amount: '30000000', previous: '35500000' }, payables: { amount: '8000000', previous: '8000000' }, flows: { in: '50000000', out: '30000000' } },
+  tasks: { late: 2, done: 4 },
+  posts: { published: 5 },
 };
 const completion = (content: unknown) => ({ id: 'x', object: 'chat.completion', created: 1, model: 'test', choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(content) }, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 21, total_tokens: 61 } });
 

@@ -13,6 +13,7 @@ import { vietnamToday, zWeeklyFigures, type Deal, type PipelineStage, type Weekl
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
+import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -61,20 +62,54 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
       await rows("UPDATE ludy_crm.deal SET closed_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - make_interval(days => $3) + interval '9 hours' WHERE org_id = $1 AND id = $2", [orgId, deal.id, days]);
     }
     // One balanced entry of the books: `debit` account against `credit` account, on a day, in an entity.
-    async function entry(date: string, debit: string, credit: string, amount: string, legalEntity: string = entity, partyId: string | null = null): Promise<void> {
+    async function entry(
+      date: string,
+      debit: string,
+      credit: string,
+      amount: string,
+      legalEntity: string = entity,
+      partyId: string | null = null,
+      opts: { sourceType?: string; reversesEntryId?: string } = {},
+    ): Promise<string> {
+      const id = randomUUID();
       await admin(async (c) => {
-        const id = randomUUID();
         await c.query('BEGIN');
-        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'weekly test', 'finance.purchase_document', $4, $5)`, [orgId, id, date, randomUUID(), legalEntity]);
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
+           VALUES ($1, $2, $3, 'weekly test', $4, $5, $6, $7)`,
+          [orgId, id, date, opts.sourceType ?? 'finance.journal_voucher', randomUUID(), legalEntity, opts.reversesEntryId ?? null],
+        );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, CASE WHEN $3 = '131' THEN $6::uuid END, $7), ($1, $2, 2, $4, 0, $5, CASE WHEN $4 = '131' THEN $6::uuid END, $7)`,
           [orgId, id, debit, credit, amount, partyId, legalEntity],
         );
         await c.query('COMMIT');
       });
+      return id;
+    }
+    async function channel(name: string, provider = 'facebook') {
+      const id = randomUUID();
+      await rows(
+        'INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)',
+        [orgId, id, provider, `acct-${id.slice(0, 8)}`, name, owner],
+      );
+      return id;
+    }
+    async function publishedPost(channels: string[], daysAgo: number, status: 'published' | 'removed' | 'draft' = 'published') {
+      const { postId } = await exec<{ postId: string }>(owner, 'social.post.create', {
+        body: `Post ${randomUUID().slice(0, 6)}`,
+        channels: channels.map((connectionId) => ({ connectionId })),
+      });
+      if (status !== 'draft') {
+        await rows(
+          "UPDATE ludy_social.post_variant SET status = $2, published_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - make_interval(days => $3) + interval '9 hours' WHERE org_id = $1 AND post_id = $4",
+          [orgId, status, daysAgo, postId],
+        );
+      }
+      return postId;
     }
     const task = (title: string, due: string | undefined) => exec<{ taskId: string }>(owner, 'kernel.task.create', { title, assigneePositionId: null, ...(due ? { due } : {}) });
-    return { orgId, owner, member, branchMember, entity, branch, weekly, party, newDeal, wonDeal, entry, task };
+    return { orgId, owner, member, branchMember, entity, branch, exec, weekly, party, newDeal, wonDeal, entry, channel, publishedPost, task };
   }
 
   beforeAll(async () => {
@@ -93,8 +128,8 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     pool = createPool({ connectionString: url.toString(), max: 4 });
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...crmCommands, ...financeCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries],
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...socialQueries],
     });
   });
 
@@ -107,7 +142,7 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     await root.end();
   });
 
-  it('computes the week from the lines’ own reads: wins in the window, open deals, the books now against a week ago, tasks past due', async () => {
+  it('computes the week from the lines’ own reads: wins in the window, open deals, the books and flows now against a week ago, tasks done and past due, posts published', async () => {
     const o = await org();
     const [a, b, c, d] = [await o.party('A'), await o.party('B'), await o.party('C'), await o.party('D')];
     // Won 2 and 6 days ago (inside the window of 7 days), and 7 days ago (outside it: the window is today and the 6 days before). One deal still open.
@@ -115,18 +150,39 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     await o.wonDeal(b, 6, '4000000');
     await o.wonDeal(c, 7, '9000000');
     await o.newDeal(d);
-    // The books: a sale of 10 million 12 days ago and one of 4 million 2 days ago (receivables), 3 million received 3 days ago (cash).
+    // The books: a sale of 10 million 12 days ago and one of 4 million 2 days ago (receivables),
+    // 3 million received 3 days ago (cash), 500k paid out 1 day ago (bank), an internal 111<->112 transfer (nets to 0),
+    // and a receipt posted & reversed inside the window (nets to 0).
     await o.entry(addDays(TODAY, -12), '131', '511', '10000000', o.entity, a);
     await o.entry(addDays(TODAY, -2), '131', '511', '4000000', o.entity, a);
     await o.entry(addDays(TODAY, -3), '111', '131', '3000000', o.entity, a);
-    // Tasks on the owner's seat: one past due, one in the future, one with no due time, one done that was due.
+    await o.entry(addDays(TODAY, -1), '642', '112', '500000', o.entity, null);
+    await o.entry(addDays(TODAY, -1), '111', '112', '200000', o.entity, null);
+    const revTarget = await o.entry(addDays(TODAY, -2), '112', '131', '900000', o.entity, a);
+    await o.entry(addDays(TODAY, -1), '131', '112', '900000', o.entity, a, { reversesEntryId: revTarget });
+    // Tasks on the owner's seat: one past due, one in the future, one with no due time,
+    // one completed inside the window via kernel.task.set_status, one completed and reopened (done_at cleared), one completed 9 days ago (outside window).
     const past = new Date(Date.now() - 2 * 86_400_000).toISOString();
     const future = new Date(Date.now() + 5 * 86_400_000).toISOString();
     await o.task('Quá hạn', past);
     await o.task('Còn hạn', future);
     await o.task('Không hạn', undefined);
     const done = await o.task('Đã xong', past);
-    await rows("UPDATE ludy_kernel.task SET status = 'done' WHERE org_id = $1 AND id = $2", [o.orgId, done.taskId]);
+    await o.exec(o.owner, 'kernel.task.set_status', { id: done.taskId, status: 'done' });
+    const reopened = await o.task('Mở lại', undefined);
+    await o.exec(o.owner, 'kernel.task.set_status', { id: reopened.taskId, status: 'done' });
+    await o.exec(o.owner, 'kernel.task.set_status', { id: reopened.taskId, status: 'todo' });
+    const oldDone = await o.task('Xong tuần trước', undefined);
+    await o.exec(o.owner, 'kernel.task.set_status', { id: oldDone.taskId, status: 'done' });
+    await rows("UPDATE ludy_kernel.task SET done_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - interval '9 days' WHERE org_id = $1 AND id = $2", [o.orgId, oldDone.taskId]);
+
+    // Social: two posts published inside the window (one across two channels counts as 1 post), one 8 days ago (outside), one draft (unpublished).
+    const ch1 = await o.channel('Page 1', 'facebook');
+    const ch2 = await o.channel('Page 2', 'instagram');
+    await o.publishedPost([ch1, ch2], 1, 'published');
+    await o.publishedPost([ch1], 6, 'removed');
+    await o.publishedPost([ch2], 8, 'published');
+    await o.publishedPost([ch1], 0, 'draft');
 
     const figures = await o.weekly(o.owner);
     expect(zWeeklyFigures.safeParse(figures).success).toBe(true);
@@ -136,37 +192,63 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
       before: addDays(TODAY, -7),
       deals: { won: { count: 2, amount: '19000000.50' }, open: 1 },
       money: {
-        cash: { amount: '3000000', previous: '0' },
+        cash: { amount: '2500000', previous: '0' },
         receivables: { amount: '11000000', previous: '10000000' },
         payables: { amount: '0', previous: '0' },
+        flows: { in: '3000000', out: '500000' },
       },
-      tasks: { late: 1 },
+      tasks: { late: 1, done: 1 },
+      posts: { published: 2 },
     });
   });
 
-  it('leaves a group null, never 0, when there is nothing to read it from: books with no entry at all, and no deals module data', async () => {
+  it('leaves a group null, never 0, when there is nothing to read it from: books with no entry at all, and no deals or social data', async () => {
     const o = await org();
     const figures = await o.weekly(o.owner);
-    // The books hold no entry, so there is nothing to compare; deals and tasks read fine and are really 0.
+    // The books hold no entry, so there is nothing to compare; deals, tasks and posts read fine and are really 0.
     expect(figures.money).toBeNull();
     expect(figures.deals).toEqual({ won: { count: 0, amount: '0' }, open: 0 });
-    expect(figures.tasks).toEqual({ late: 0 });
+    expect(figures.tasks).toEqual({ late: 0, done: 0 });
+    expect(figures.posts).toEqual({ published: 0 });
   });
 
-  it('shows a member limited to one entity the figures of that entity only, and no task of the owner’s seat', async () => {
+  it('shows a member limited to one entity or channel only what they can open, and null when Finance or Social is off', async () => {
     const o = await org();
     const p = await o.party('A');
     // The default entity's books and the branch's books differ; a member who may open only the branch sees the branch's figures, never the head office's.
     await o.entry(addDays(TODAY, -2), '131', '511', '40000000', o.entity, p);
+    await o.entry(addDays(TODAY, -2), '111', '131', '12000000', o.entity, p);
     await o.entry(addDays(TODAY, -2), '131', '511', '7000000', o.branch, p);
+    await o.entry(addDays(TODAY, -1), '112', '131', '2500000', o.branch, p);
+    await o.entry(addDays(TODAY, -1), '642', '112', '750000', o.branch, null);
     await o.task('Quá hạn', new Date(Date.now() - 86_400_000).toISOString());
+    const ownerDone = await o.task('Xong trên ghế chủ sở hữu', undefined);
+    await o.exec(o.owner, 'kernel.task.set_status', { id: ownerDone.taskId, status: 'done' });
+
+    const chA = await o.channel('Kênh A', 'facebook');
+    const chB = await o.channel('Kênh B', 'instagram');
+    await o.publishedPost([chA], 1, 'published');
+    await o.publishedPost([chB], 1, 'published');
+    await o.exec(o.owner, 'social.channel_access.set', { userId: o.branchMember, channelConnectionIds: [chA] });
+
     const owner = await o.weekly(o.owner);
     const branch = await o.weekly(o.branchMember);
-    expect(owner.money?.receivables).toEqual({ amount: '40000000', previous: '0' });
-    expect(branch.money?.receivables).toEqual({ amount: '7000000', previous: '0' });
-    // The task is on the owner's seat (the root of the chart): a member holds none.
-    expect(owner.tasks).toEqual({ late: 1 });
-    expect(branch.tasks).toEqual({ late: 0 });
+    expect(owner.money?.receivables).toEqual({ amount: '28000000', previous: '0' });
+    expect(owner.money?.flows).toEqual({ in: '12000000', out: '0' });
+    expect(branch.money?.receivables).toEqual({ amount: '4500000', previous: '0' });
+    expect(branch.money?.flows).toEqual({ in: '2500000', out: '750000' });
+    // The tasks are on the owner's seat (the root of the chart): a member holds none.
+    expect(owner.tasks).toEqual({ late: 1, done: 1 });
+    expect(branch.tasks).toEqual({ late: 0, done: 0 });
+    // Channel-scoped member counts only posts on channel A.
+    expect(owner.posts).toEqual({ published: 2 });
+    expect(branch.posts).toEqual({ published: 1 });
+
+    // Switching off Finance and Social hides those figures (null, never 0) for every member.
+    await rows("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance', 'social'] WHERE org_id = $1", [o.orgId]);
+    const whenOff = await o.weekly(o.owner);
+    expect(whenOff.money).toBeNull();
+    expect(whenOff.posts).toBeNull();
   });
 
   it('shows a member with no right to a book no figure of it', async () => {

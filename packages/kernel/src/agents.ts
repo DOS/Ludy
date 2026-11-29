@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import {
+  TASK_DONE_COUNT_READ,
   auditValue,
   defaultCoworkerName,
   parseTaskChecklist,
@@ -23,9 +24,12 @@ import {
   zId,
   zSavedViewSortShape,
   zTaskChecklist,
+  zTaskDoneCount,
+  zTaskDoneCountInput,
   type Check,
   type FilterAst,
   type TaskChecklistStep,
+  type TaskDoneCount,
 } from '@ludy/kernel-contract';
 import type { AgentScope, Database, MemberRole, TaskStatus } from '@ludy/db';
 import {
@@ -1978,6 +1982,40 @@ export const taskList = defineQuery({
   },
 });
 
+// Count of tasks on the member's own seats completed (`done_at`) in a Vietnam calendar window [from, to], inclusive.
+// Runs in the caller's transaction so task RLS (`tenant_scope`, `le_scope`, `private_project_scope`) applies.
+export const taskDoneCount = defineQuery({
+  name: TASK_DONE_COUNT_READ,
+  input: zTaskDoneCountInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<TaskDoneCount> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    if (input.from > input.to) throw new DomainError('INVALID_RANGE', 422, 'Ngày bắt đầu không được sau ngày kết thúc');
+    const userId = ctx.actor.userId;
+    const isOwner = ctx.role === 'owner';
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.task as t')
+      .select(sql<string>`pg_catalog.count(*)::text`.as('count'))
+      .where('t.org_id', '=', ctx.orgId)
+      .where('t.status', '=', 'done')
+      .where('t.done_at', 'is not', null)
+      .where(sql<boolean>`t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`)
+      .where(sql<boolean>`t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`)
+      .where((eb) =>
+        eb.or([
+          eb(
+            't.assignee_position_id',
+            'in',
+            eb.selectFrom('ludy_kernel.position').select('id').where('org_id', '=', ctx.orgId).where('holder_user_id', '=', userId),
+          ),
+          ...(isOwner ? [eb('t.assignee_position_id', 'is', null)] : []),
+        ]),
+      )
+      .executeTakeFirstOrThrow();
+    return zTaskDoneCount.parse({ count: Number(row.count) });
+  },
+});
+
 // One task with its comments and, for a proposal review, what the proposal's deterministic checks found. Agents read
 // as in kernel.task.list: their own position's tasks, and untainted runs untainted tasks only.
 export const taskGet = defineQuery({
@@ -2541,4 +2579,4 @@ export const agentCommands = [
   executeAgentApproval,
 ];
 
-export const agentQueries = [chartGet, taskList, taskGet, templateList, budgetList];
+export const agentQueries = [chartGet, taskList, taskDoneCount, taskGet, templateList, budgetList];

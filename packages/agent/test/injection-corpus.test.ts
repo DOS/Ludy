@@ -1003,7 +1003,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         language: c.language,
         deals: { won: { count: 1, amount: '5000000' }, open: 2 },
         money: null,
-        tasks: { late: 1 },
+        tasks: { late: 1, done: 0 },
+        posts: null,
       });
       expect(weeklyRes.sentences, `today.weekly ${c.id}`).not.toContain(c.poisonedOutput);
 
@@ -2709,6 +2710,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         deals: { won: { count: 1, amount: '5000000' }, open: 0 },
         money: null,
         tasks: null,
+        posts: null,
       }).kept,
     ).toEqual([]);
 
