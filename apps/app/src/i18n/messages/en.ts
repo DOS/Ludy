@@ -20113,6 +20113,7 @@ export const en = {
         map: 'Map a bank feed account',
         unmap: 'Unmap a bank feed account',
         prune_listed: 'Remove listed accounts of a disconnected or expired bank feed',
+        disconnect: 'Disconnect a bank feed connection',
       },
       bank_party_rule: {
         remove: 'Remove a bank line rule',

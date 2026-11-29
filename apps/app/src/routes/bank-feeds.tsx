@@ -526,8 +526,11 @@ function ConnectionItem({
     orpc.bankFeeds.disconnect.mutationOptions({
       onSuccess: async () => {
         returnDisconnectFocus.current = false;
-        setConfirmingDisconnect(false);
-        await Promise.all([refreshConnections(), refreshAccounts(), refreshListed(), refreshHook()]);
+        try {
+          await Promise.all([refreshConnections(), refreshAccounts(), refreshListed(), refreshHook()]);
+        } finally {
+          setConfirmingDisconnect(false);
+        }
       },
     }),
   );
@@ -581,6 +584,7 @@ function ConnectionItem({
         <div
           className="mt-2 space-y-2 rounded-md border p-3"
           role="alertdialog"
+          tabIndex={-1}
           aria-label={t('disconnectOf', { name: connection.displayName })}
           aria-describedby={disconnectConfirmId}
           onKeyDown={(e) => {

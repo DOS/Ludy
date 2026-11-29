@@ -20113,6 +20113,7 @@ export const vi = {
         map: 'Liên kết tài khoản của nguồn giao dịch ngân hàng',
         unmap: 'Gỡ liên kết tài khoản của nguồn giao dịch ngân hàng',
         prune_listed: 'Xóa danh sách tài khoản đã đọc của kết nối nguồn giao dịch ngân hàng đã ngắt hoặc hết hạn',
+        disconnect: 'Ngắt kết nối nguồn giao dịch ngân hàng',
       },
       bank_party_rule: {
         remove: 'Xóa quy tắc khớp dòng sao kê',
