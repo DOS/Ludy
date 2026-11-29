@@ -126,19 +126,19 @@ const MACHINERY = new Set([
 const PENDING_TABLES = new Set<string>([
   // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
   'crove_hr.business_trip_expense',
+  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.interview_scorecard',
+  'crove_hr.job_offer',
   'crove_hr.kpi_commission_entry',
   'crove_hr.offboarding_task',
   'crove_hr.one_on_one_note',
+  // #5382 (Stage 7E): internal payslip publishing receipts and handbook/policy read acknowledgements (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.payslip_receipt',
+  'crove_hr.policy_acknowledgement',
   'crove_hr.pulse_response',
   'crove_hr.pulse_survey',
   'crove_hr.recurring_allowance',
   'crove_hr.workplace_geofence',
-  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
-  'crove_hr.interview_scorecard',
-  'crove_hr.job_offer',
-  // #5382 (Stage 7E): internal payslip publishing receipts and handbook/policy read acknowledgements (org_id, le_scope, apply_tenant_rls).
-  'crove_hr.payslip_receipt',
-  'crove_hr.policy_acknowledgement',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
 ]);
