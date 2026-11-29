@@ -268,7 +268,8 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
           const keys = (compiled.parameters[0] as string[] | undefined) ?? [];
           calls.push([...keys]);
           const keep = new Set(referencedKeys);
-          return { rows: keys.filter((k) => keep.has(k)).map((key) => ({ key })) };
+          const canonical = /^org\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{64}$/;
+          return { rows: keys.filter((k) => keep.has(k) || !canonical.test(k)).map((key) => ({ key })) };
         },
         withPlugins: () => db.getExecutor(),
       }),
