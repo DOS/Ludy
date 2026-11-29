@@ -521,7 +521,13 @@ DROP POLICY IF EXISTS template_document_confidential_source_insert ON ludy_sign.
 CREATE POLICY template_document_confidential_source_insert ON ludy_sign.template_document AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR ludy_sign.can_attach_template_source(org_id, template_id, file_id, storage_key)
+    OR (
+      ludy_sign.can_attach_template_source(org_id, template_id, file_id, storage_key)
+      AND (
+        source_docx_file_id IS NULL
+        OR ludy_sign.can_attach_template_source(org_id, template_id, source_docx_file_id, source_docx_storage_key)
+      )
+    )
   );
 
 -- ---------------------------------------------------------------------------
@@ -773,6 +779,9 @@ BEGIN
 
   IF TG_OP = 'INSERT' THEN
     IF NEW.source_docx_file_id IS NOT NULL THEN
+      IF NOT ludy_sign.can_attach_template_source(NEW.org_id, NEW.template_id, NEW.source_docx_file_id, NEW.source_docx_storage_key) THEN
+        RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'confidential source files cannot be attached to templates';
+      END IF;
       IF NOT EXISTS (
         SELECT 1 FROM ludy_kernel.file f
         WHERE f.org_id = NEW.org_id
@@ -915,9 +924,44 @@ BEGIN
     IF OLD.doc_index <> 1 OR NEW.doc_index <> 1 THEN
       RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_IMMUTABLE' USING ERRCODE = '42501', DETAIL = 'template document source file columns are immutable';
     END IF;
-    IF (NEW.file_id IS DISTINCT FROM OLD.file_id OR NEW.storage_key IS DISTINCT FROM OLD.storage_key)
-       AND NOT ludy_sign.can_attach_template_source(NEW.org_id, NEW.template_id, NEW.file_id, NEW.storage_key) THEN
-      RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'confidential source files cannot be attached to templates';
+    IF NEW.inspect_status = 'failed' OR NEW.inspect_error IS NOT NULL THEN
+      RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY' USING ERRCODE = '42501', DETAIL = 'template document inspection errors are system-managed';
+    END IF;
+    IF (NEW.source_docx_file_id, NEW.source_docx_storage_key, NEW.source_docx_generation, NEW.source_docx_sha256)
+       IS DISTINCT FROM (OLD.source_docx_file_id, OLD.source_docx_storage_key, OLD.source_docx_generation, OLD.source_docx_sha256)
+       AND NEW.source_docx_file_id IS NOT NULL THEN
+      IF NOT ludy_sign.can_attach_template_source(NEW.org_id, NEW.template_id, NEW.source_docx_file_id, NEW.source_docx_storage_key) THEN
+        RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'confidential source files cannot be attached to templates';
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.file f
+        WHERE f.org_id = NEW.org_id
+          AND f.id = NEW.source_docx_file_id
+          AND f.source = 'sign_template_docx'
+          AND f.storage_key = NEW.source_docx_storage_key
+          AND f.generation IS NOT DISTINCT FROM NEW.source_docx_generation
+          AND f.sha256 = NEW.source_docx_sha256
+      ) THEN
+        RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_INVALID_FILE' USING ERRCODE = '42501', DETAIL = 'source docx must match an uploaded sign_template_docx file row';
+      END IF;
+    END IF;
+    IF (NEW.file_id, NEW.storage_key, NEW.generation, NEW.source_sha256)
+       IS DISTINCT FROM (OLD.file_id, OLD.storage_key, OLD.generation, OLD.source_sha256) THEN
+      IF NOT ludy_sign.can_attach_template_source(NEW.org_id, NEW.template_id, NEW.file_id, NEW.storage_key) THEN
+        RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'confidential source files cannot be attached to templates';
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.file f
+        WHERE f.org_id = NEW.org_id
+          AND f.id = NEW.file_id
+          AND f.source = 'sign_document'
+          AND f.content_type = 'application/pdf'
+          AND f.storage_key = NEW.storage_key
+          AND f.generation IS NOT DISTINCT FROM NEW.generation
+          AND f.sha256 = NEW.source_sha256
+      ) THEN
+        RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_INVALID_FILE' USING ERRCODE = '42501', DETAIL = 'template document must match an uploaded PDF sign_document file row';
+      END IF;
     END IF;
     IF (NEW.inspect_status, NEW.inspect_error, NEW.page_count, NEW.page_dimensions_json, NEW.detected_tags_json)
        IS DISTINCT FROM (OLD.inspect_status, OLD.inspect_error, OLD.page_count, OLD.page_dimensions_json, OLD.detected_tags_json) THEN

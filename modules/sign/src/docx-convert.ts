@@ -425,37 +425,49 @@ export const signDocxMergePending = defineQuery({
     }>`
       SELECT
         e.id::text AS envelope_id,
-        t.id::text AS template_id,
-        ed.id::text AS document_id,
-        ed.doc_index AS doc_index,
-        COALESCE(td.source_docx_file_id, t.source_docx_file_id)::text AS source_docx_file_id,
-        COALESCE(td.source_docx_storage_key, t.source_docx_storage_key) AS source_docx_storage_key,
-        COALESCE(td.source_docx_generation, t.source_docx_generation) AS source_docx_generation,
-        COALESCE(td.source_docx_sha256, t.source_docx_sha256) AS source_docx_sha256
+        ev.payload_json ->> 'templateId' AS template_id,
+        COALESCE(snap."documentId", ed.id::text) AS document_id,
+        COALESCE(snap."docIndex", ed.doc_index) AS doc_index,
+        COALESCE(snap."sourceDocxFileId", t.source_docx_file_id::text) AS source_docx_file_id,
+        COALESCE(snap."sourceDocxStorageKey", t.source_docx_storage_key) AS source_docx_storage_key,
+        COALESCE(snap."sourceDocxGeneration", t.source_docx_generation) AS source_docx_generation,
+        COALESCE(snap."sourceDocxSha256", t.source_docx_sha256) AS source_docx_sha256
       FROM ludy_sign.envelope e
       JOIN ludy_sign.signing_event ev
         ON ev.org_id = e.org_id
        AND ev.envelope_id = e.id
        AND ev.event_type = 'envelope_created'
        AND ev.payload_json ->> 'pendingDocxMerge' = 'true'
-      JOIN ludy_sign.template t
+      LEFT JOIN LATERAL pg_catalog.jsonb_to_recordset(
+        CASE
+          WHEN pg_catalog.jsonb_typeof(ev.payload_json -> 'pendingDocxMergeDocs') = 'array'
+            THEN ev.payload_json -> 'pendingDocxMergeDocs'
+          ELSE '[]'::jsonb
+        END
+      ) AS snap(
+        "documentId" text,
+        "docIndex" integer,
+        "sourceDocxFileId" text,
+        "sourceDocxStorageKey" text,
+        "sourceDocxGeneration" text,
+        "sourceDocxSha256" text
+      ) ON true
+      LEFT JOIN ludy_sign.template t
         ON t.org_id = e.org_id
        AND t.id::text = ev.payload_json ->> 'templateId'
       LEFT JOIN ludy_sign.envelope_document ed
         ON ed.org_id = e.org_id
        AND ed.envelope_id = e.id
+       AND ed.inspect_status = 'pending'
        AND (
          CASE
+           WHEN pg_catalog.jsonb_typeof(ev.payload_json -> 'pendingDocxMergeDocs') = 'array'
+             THEN ed.id::text = snap."documentId"
            WHEN ev.payload_json ? 'pendingDocxMergeDocIds'
              THEN (ev.payload_json -> 'pendingDocxMergeDocIds') ? ed.id::text
            ELSE ed.doc_index = 1
          END
        )
-       AND ed.inspect_status = 'pending'
-      LEFT JOIN ludy_sign.template_document td
-        ON td.org_id = t.org_id
-       AND td.template_id = t.id
-       AND td.doc_index = ed.doc_index
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.status = 'draft'
         AND e.inspect_status = 'pending'
@@ -464,11 +476,11 @@ export const signDocxMergePending = defineQuery({
           NOT (ev.payload_json ? 'pendingDocxMergeDocIds')
           OR ed.id IS NOT NULL
         )
-        AND COALESCE(td.source_docx_file_id, t.source_docx_file_id) IS NOT NULL
-        AND COALESCE(td.source_docx_storage_key, t.source_docx_storage_key) IS NOT NULL
-        AND COALESCE(td.source_docx_generation, t.source_docx_generation) IS NOT NULL
-        AND COALESCE(td.source_docx_sha256, t.source_docx_sha256) IS NOT NULL
-      ORDER BY e.updated_at ASC, e.id ASC, COALESCE(ed.doc_index, 1) ASC
+        AND COALESCE(snap."sourceDocxFileId", t.source_docx_file_id::text) IS NOT NULL
+        AND COALESCE(snap."sourceDocxStorageKey", t.source_docx_storage_key) IS NOT NULL
+        AND COALESCE(snap."sourceDocxGeneration", t.source_docx_generation) IS NOT NULL
+        AND COALESCE(snap."sourceDocxSha256", t.source_docx_sha256) IS NOT NULL
+      ORDER BY e.updated_at ASC, e.id ASC, COALESCE(snap."docIndex", ed.doc_index, 1) ASC
       LIMIT 50
     `.execute(ctx.trx);
 

@@ -19822,6 +19822,7 @@ export const en = {
       SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED: 'Templates with Word merge variables cannot use direct signing links or the Public Hub.',
       SIGN_DIRECT_LINK_MULTI_DOC_UNSUPPORTED: 'Multi-document template bundles cannot use direct signing links or the Public Hub.',
       SIGN_DIRECT_LINK_SINGLE_ROLE_REQUIRED: 'Direct signing links require an active template with exactly 1 non-CC role.',
+      SIGN_DOCX_TOO_MANY_MERGE_VARS: 'Total unique Word merge variables across the template bundle exceed the 40-variable limit.',
       SIGN_DUPLICATE_ROLE_ID: 'Duplicate template role id in the submitted role list.',
       SIGN_DUPLICATE_ROLE_KEY: 'Duplicate template role key in the submitted role list.',
       SIGN_OTP_EMAIL_MISMATCH: 'The submitted email does not match the OTP-verified email address.',

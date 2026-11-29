@@ -1241,6 +1241,12 @@ import {
   zSignEnvelopeDocumentReorderResult,
   zSignPacketConsistencyCheckInput,
   zSignPacketConsistencyCheckResult,
+  zSignTemplateDocumentAddInput,
+  zSignTemplateDocumentAddResult,
+  zSignTemplateDocumentRemoveInput,
+  zSignTemplateDocumentRemoveResult,
+  zSignTemplateDocumentReorderInput,
+  zSignTemplateDocumentReorderResult,
 } from './sign.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry

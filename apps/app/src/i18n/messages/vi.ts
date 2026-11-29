@@ -19822,6 +19822,7 @@ export const vi = {
       SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED: 'Mẫu Word có biến trộn không hỗ trợ liên kết ký trực tiếp hoặc cổng công khai',
       SIGN_DIRECT_LINK_MULTI_DOC_UNSUPPORTED: 'Bộ mẫu nhiều tài liệu không hỗ trợ liên kết ký trực tiếp hoặc cổng công khai',
       SIGN_DIRECT_LINK_SINGLE_ROLE_REQUIRED: 'Liên kết ký trực tiếp chỉ bật cho mẫu đang hoạt động có đúng 1 vai trò ký hoặc duyệt',
+      SIGN_DOCX_TOO_MANY_MERGE_VARS: 'Tổng số biến trộn Word phân biệt trên bộ mẫu vượt quá giới hạn tối đa 40 biến',
       SIGN_DUPLICATE_ROLE_ID: 'Mã định danh vai trò bị trùng trong mẫu tài liệu',
       SIGN_DUPLICATE_ROLE_KEY: 'Mã vai trò bị trùng trong mẫu tài liệu',
       SIGN_OTP_EMAIL_MISMATCH: 'Địa chỉ email không khớp với email đã xác thực mã OTP',

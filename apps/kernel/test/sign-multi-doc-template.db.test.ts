@@ -484,17 +484,80 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       rt.execute('sign.template.document.add', { templateId: created.templateId, sourceFileId: pdf6.fileId }, { actor: asUser(o.member), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'SIGN_PACKET_DOC_LIMIT', status: 422 });
 
-    // Distinct-file 25 MiB aggregate cap check + 200-page aggregate cap check.
-    const bigRow = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Large']]), 'big-stub.pdf');
-    await withAdmin((c) => c.query(`UPDATE ludy_kernel.file SET size_bytes = $1 WHERE org_id = $2 AND id = $3`, [25 * 1024 * 1024, o.orgId, bigRow.fileId]));
+    // Non-deduplicated 25 MiB cap check: attaching two 13 MiB copies of the same file fails.
+    const mediumRow = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Medium']]), 'medium-stub.pdf');
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.file SET size_bytes = $1 WHERE org_id = $2 AND id = $3`, [13 * 1024 * 1024, o.orgId, mediumRow.fileId]));
     const capTpl = await rt.execute<{ templateId: string }>(
       'sign.template.create',
-      { title: 'Cap check', sourceFileId: bigRow.fileId },
+      { title: 'Cap check', sourceFileId: mediumRow.fileId },
       { actor: asUser(o.member), orgId: o.orgId },
     );
     await expect(
-      rt.execute('sign.template.document.add', { templateId: capTpl.templateId, sourceFileId: pdf1.fileId }, { actor: asUser(o.member), orgId: o.orgId }),
+      rt.execute('sign.template.document.add', { templateId: capTpl.templateId, sourceFileId: mediumRow.fileId }, { actor: asUser(o.member), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'SIGN_PACKET_SIZE_LIMIT', status: 422 });
+
+    // Malicious direct SQL UPDATE at doc_index = 1 cannot swap in non-PDF/non-sign_template_docx or confidential files.
+    const nonPdfKey = fileKey(o.orgId, 'e'.repeat(64));
+    const badFileId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, size_bytes, filename, content_type, source, created_by)
+         VALUES ($1, $2, $3, 'g1', $4, 128, 'note.txt', 'text/plain', 'upload', $5)`,
+        [o.orgId, badFileId, nonPdfKey, 'e'.repeat(64), o.member],
+      ),
+    );
+    const tenantConn = await pool.connect();
+    try {
+      await tenantConn.query('BEGIN');
+      await tenantConn.query(`SELECT set_config('ludy.org_id', $1, true), set_config('ludy.actor_type', 'user', true), set_config('ludy.user_id', $2, true)`, [
+        o.orgId,
+        o.member,
+      ]);
+      await expect(
+        tenantConn.query(
+          `UPDATE ludy_sign.template_document
+           SET file_id = $1, storage_key = $2, generation = 'g1', source_sha256 = $3
+           WHERE org_id = $4 AND template_id = $5 AND doc_index = 1`,
+          [badFileId, nonPdfKey, 'e'.repeat(64), o.orgId, capTpl.templateId],
+        ),
+      ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_INVALID_FILE/);
+      await tenantConn.query('ROLLBACK');
+
+      await tenantConn.query('BEGIN');
+      await tenantConn.query(`SELECT set_config('ludy.org_id', $1, true), set_config('ludy.actor_type', 'user', true), set_config('ludy.user_id', $2, true)`, [
+        o.orgId,
+        o.member,
+      ]);
+      await expect(
+        tenantConn.query(
+          `UPDATE ludy_sign.template_document
+           SET source_docx_file_id = $1, source_docx_storage_key = $2, source_docx_generation = 'g1', source_docx_sha256 = $3
+           WHERE org_id = $4 AND template_id = $5 AND doc_index = 1`,
+          [badFileId, nonPdfKey, 'e'.repeat(64), o.orgId, capTpl.templateId],
+        ),
+      ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_INVALID_FILE/);
+      await tenantConn.query('ROLLBACK');
+    } finally {
+      tenantConn.release();
+    }
+
+    // Union > 40 Word merge variables across documents throws clean 422 SIGN_DOCX_TOO_MANY_MERGE_VARS.
+    const varsA = Array.from({ length: 25 }, (_, i) => `{{var_a_${i}}}`).join(' ');
+    const varsB = Array.from({ length: 20 }, (_, i) => `{{var_b_${i}}}`).join(' ');
+    const docxA = await uploadAndConvertDocx(o.member, o.orgId, o.slug, buildDocx(`<w:p><w:r><w:t>${varsA}</w:t></w:r></w:p>`), 'vars-a.docx');
+    const docxB = await uploadAndConvertDocx(o.member, o.orgId, o.slug, buildDocx(`<w:p><w:r><w:t>${varsB}</w:t></w:r></w:p>`), 'vars-b.docx');
+    const varTpl = await rt.execute<{ templateId: string }>(
+      'sign.template.create',
+      { title: 'Var Cap', sourceFileId: docxA.fileId, sourceDocxFileId: docxA.sourceDocxFileId!, sourceDocxSha256: docxA.sourceDocxSha256 },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    await expect(
+      rt.execute(
+        'sign.template.document.add',
+        { templateId: varTpl.templateId, sourceFileId: docxB.fileId, sourceDocxFileId: docxB.sourceDocxFileId!, sourceDocxSha256: docxB.sourceDocxSha256 },
+        { actor: asUser(o.member), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_DOCX_TOO_MANY_MERGE_VARS', status: 422 });
 
     // Archive rejects document mutations with 409.
     await rt.execute('sign.template.archive', { templateId: created.templateId }, { actor: asUser(o.member), orgId: o.orgId });
@@ -628,12 +691,36 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     );
     expect(mergeOutbox.rows).toHaveLength(2);
 
+    // Reordering template documents AFTER instantiation must NOT corrupt sign.docx_merge.pending recovery triples.
+    const tplDocsBeforeReorder = await rt.query<{ documents: Array<{ id: string }> }>(
+      'sign.template.get',
+      { templateId: tpl.templateId },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    await rt.execute(
+      'sign.template.document.reorder',
+      {
+        templateId: tpl.templateId,
+        documentIds: [
+          tplDocsBeforeReorder.documents[2]!.id,
+          tplDocsBeforeReorder.documents[1]!.id,
+          tplDocsBeforeReorder.documents[0]!.id,
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+
     const pendingJobs = await workerRt.query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>>>(
       'sign.docx_merge.pending',
       {},
       { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: o.orgId },
     );
-    expect(pendingJobs.filter((j) => j.envelopeId === inst.envelopeId)).toHaveLength(2);
+    const pendingForEnv = pendingJobs.filter((j) => j.envelopeId === inst.envelopeId);
+    expect(pendingForEnv).toHaveLength(2);
+    expect(pendingForEnv.map((j) => [j.docIndex, j.sourceDocxFileId])).toEqual([
+      [2, docx2.sourceDocxFileId],
+      [3, docx3.sourceDocxFileId],
+    ]);
 
     // Completing doc 2 preserves pending_merge_values_json for doc 3.
     const merge2 = await runSignDocxMergeJob(

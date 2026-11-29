@@ -66,14 +66,7 @@ export function SignTemplatePacketManager({
   const [removeTarget, setRemoveTarget] = useState<SignTemplateDocumentSummary | null>(null);
 
   const totalPages = documents.reduce((sum, d) => sum + (d.pageCount ?? 0), 0);
-  const seenFiles = new Set<string>();
-  let totalBytes = 0;
-  for (const d of documents) {
-    if (!seenFiles.has(d.fileId)) {
-      seenFiles.add(d.fileId);
-      totalBytes += d.sizeBytes ?? 0;
-    }
-  }
+  const totalBytes = documents.reduce((sum, d) => sum + (d.sizeBytes ?? 0), 0);
   const maxMbLabel = String(Math.round(SIGN_PACKET_MAX_BYTES / (1024 * 1024)));
 
   const fieldCountForDoc = (docIndex: number): number =>

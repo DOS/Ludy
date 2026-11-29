@@ -156,6 +156,27 @@ async function assertNonConfidentialTemplateFile(
   }
 }
 
+function assertTemplateMergeVarUnionWithinLimit(varLists: readonly (readonly string[])[]): string[] {
+  const union: string[] = [];
+  const seen = new Set<string>();
+  for (const list of varLists) {
+    for (const v of list) {
+      if (!seen.has(v)) {
+        seen.add(v);
+        union.push(v);
+        if (union.length > SIGN_DOCX_MAX_MERGE_VARS) {
+          throw new DomainError(
+            'SIGN_DOCX_TOO_MANY_MERGE_VARS',
+            422,
+            `Total unique Word merge variables across template documents cannot exceed ${SIGN_DOCX_MAX_MERGE_VARS}`,
+          );
+        }
+      }
+    }
+  }
+  return union;
+}
+
 type DirectLinkDetail = z.infer<typeof zSignTemplateDirectLinkDetail>;
 type DirectLinkSummary = z.infer<typeof zSignTemplateDirectLinkSummary>;
 
@@ -1718,7 +1739,15 @@ export const templateUpdate = defineCommand({
       .leftJoin('ludy_kernel.file as f', (join) =>
         join.onRef('f.org_id', '=', 'td.org_id').onRef('f.id', '=', 'td.file_id'),
       )
-      .select(['td.id', 'td.doc_index', 'td.file_id', 'td.inspect_status', 'td.page_count', 'f.size_bytes'])
+      .select([
+        'td.id',
+        'td.doc_index',
+        'td.file_id',
+        'td.merge_variables_json',
+        'td.inspect_status',
+        'td.page_count',
+        'f.size_bytes',
+      ])
       .where('td.org_id', '=', ctx.orgId)
       .where('td.template_id', '=', row.id)
       .orderBy('td.doc_index', 'asc')
@@ -1735,15 +1764,8 @@ export const templateUpdate = defineCommand({
         'Confidential HR contract or meeting minutes documents cannot be used in organization-wide templates',
       );
       if (siblingDocs.length > 0) {
-        const seenFiles = new Set<string>([file.id]);
-        let distinctBytes = file.sizeBytes;
-        for (const sib of siblingDocs) {
-          if (!seenFiles.has(sib.file_id)) {
-            seenFiles.add(sib.file_id);
-            distinctBytes += Number(sib.size_bytes ?? 0);
-          }
-        }
-        if (distinctBytes > EXTRACT_LIMITS.maxFileBytes) {
+        const siblingBytes = siblingDocs.reduce((acc, s) => acc + Number(s.size_bytes ?? 0), 0);
+        if (file.sizeBytes + siblingBytes > EXTRACT_LIMITS.maxFileBytes) {
           throw new DomainError(
             'SIGN_PACKET_SIZE_LIMIT',
             422,
@@ -1799,6 +1821,10 @@ export const templateUpdate = defineCommand({
         sourceDocxFileId: input.sourceDocxFileId,
         pdfSha256: nextPdfSha256,
       });
+      assertTemplateMergeVarUnionWithinLimit([
+        docxMeta.mergeVariables,
+        ...siblingDocs.map((s) => parseMergeVariables(s.merge_variables_json)),
+      ]);
       sourcePatch = {
         ...sourcePatch,
         source_docx_file_id: docxMeta.fileId,
@@ -2275,13 +2301,21 @@ export const templateDocumentAdd = defineCommand({
       .innerJoin('ludy_kernel.file as f', (join) =>
         join.onRef('f.org_id', '=', 'td.org_id').onRef('f.id', '=', 'td.file_id'),
       )
-      .select(['td.id', 'td.doc_index', 'td.file_id', 'td.page_count', 'f.size_bytes'])
+      .select(['td.id', 'td.doc_index', 'td.file_id', 'td.merge_variables_json', 'td.page_count', 'f.size_bytes'])
       .where('td.org_id', '=', ctx.orgId)
       .where('td.template_id', '=', row.id)
       .orderBy('td.doc_index', 'asc')
       .orderBy('td.id', 'asc')
       .forUpdate('td')
       .execute();
+
+    if (docxMeta.mergeVariables.length > 0) {
+      const existingVarLists =
+        existingDocs.length > 0
+          ? existingDocs.map((d) => parseMergeVariables(d.merge_variables_json))
+          : [parseMergeVariables(row.merge_variables_json)];
+      assertTemplateMergeVarUnionWithinLimit([...existingVarLists, docxMeta.mergeVariables]);
+    }
 
     const reused = await findPassedInspectForFile(ctx, file);
 
@@ -2294,8 +2328,7 @@ export const templateDocumentAdd = defineCommand({
         .where('id', '=', row.source_file_id)
         .executeTakeFirst();
       const baseBytes = baseFile ? Number(baseFile.size_bytes) : 0;
-      const totalBytes = row.source_file_id === file.id ? baseBytes : baseBytes + file.sizeBytes;
-      if (totalBytes > EXTRACT_LIMITS.maxFileBytes) {
+      if (baseBytes + file.sizeBytes > EXTRACT_LIMITS.maxFileBytes) {
         throw new DomainError(
           'SIGN_PACKET_SIZE_LIMIT',
           422,
@@ -2346,16 +2379,8 @@ export const templateDocumentAdd = defineCommand({
           `A template bundle can contain at most ${SIGN_MAX_PACKET_DOCS} documents`,
         );
       }
-      const seenFiles = new Set<string>();
-      let existingBytes = 0;
-      for (const doc of existingDocs) {
-        if (!seenFiles.has(doc.file_id)) {
-          seenFiles.add(doc.file_id);
-          existingBytes += Number(doc.size_bytes);
-        }
-      }
-      const totalBytes = seenFiles.has(file.id) ? existingBytes : existingBytes + file.sizeBytes;
-      if (totalBytes > EXTRACT_LIMITS.maxFileBytes) {
+      const existingBytes = existingDocs.reduce((acc, doc) => acc + Number(doc.size_bytes), 0);
+      if (existingBytes + file.sizeBytes > EXTRACT_LIMITS.maxFileBytes) {
         throw new DomainError(
           'SIGN_PACKET_SIZE_LIMIT',
           422,
@@ -3283,15 +3308,8 @@ export const templateInstantiate = defineCommand({
           `Total PDF pages (${totalPages}) exceed ${SIGN_MAX_PAGES} page limit`,
         );
       }
-      const seenFiles = new Set<string>();
-      let distinctBytes = 0;
-      for (const d of docSpecs) {
-        if (!seenFiles.has(d.fileId)) {
-          seenFiles.add(d.fileId);
-          distinctBytes += d.sizeBytes;
-        }
-      }
-      if (distinctBytes > EXTRACT_LIMITS.maxFileBytes) {
+      const totalBytes = docSpecs.reduce((acc, d) => acc + d.sizeBytes, 0);
+      if (totalBytes > EXTRACT_LIMITS.maxFileBytes) {
         throw new DomainError(
           'SIGN_PACKET_SIZE_LIMIT',
           422,
@@ -3358,10 +3376,23 @@ export const templateInstantiate = defineCommand({
       .execute();
 
     const envDocByIndex = new Map(insertedEnvDocs.map((ed) => [ed.doc_index, ed.id]));
-    const pendingDocxMergeDocIds = docSpecs
+    const pendingDocxMergeDocs = docSpecs
       .filter((d) => d.needsDocxMerge)
-      .map((d) => envDocByIndex.get(d.docIndex)!)
-      .filter(Boolean);
+      .flatMap((d) => {
+        const documentId = envDocByIndex.get(d.docIndex);
+        if (!documentId) return [];
+        return [
+          {
+            documentId,
+            docIndex: d.docIndex,
+            sourceDocxFileId: d.sourceDocxFileId!,
+            sourceDocxStorageKey: d.sourceDocxStorageKey!,
+            sourceDocxGeneration: d.sourceDocxGeneration!,
+            sourceDocxSha256: d.sourceDocxSha256!,
+          },
+        ];
+      });
+    const pendingDocxMergeDocIds = pendingDocxMergeDocs.map((d) => d.documentId);
 
     await appendSigningEvent(ctx.trx, {
       orgId: ctx.orgId,
@@ -3378,7 +3409,7 @@ export const templateInstantiate = defineCommand({
         templateId: tpl.id,
         documentCount: docSpecs.length,
         ...(anyNeedsDocxMerge
-          ? { pendingDocxMerge: true, pendingDocxMergeDocIds }
+          ? { pendingDocxMerge: true, pendingDocxMergeDocIds, pendingDocxMergeDocs }
           : {}),
       },
       occurredAt: ctx.now,
@@ -3638,13 +3669,16 @@ export const docxMergeComplete = defineCommand({
     }
 
     const envDocs = await ctx.trx
-      .selectFrom('ludy_sign.envelope_document')
-      .select(['id', 'doc_index', 'inspect_status', 'page_count'])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', row.id)
-      .orderBy('doc_index', 'asc')
-      .orderBy('id', 'asc')
-      .forUpdate()
+      .selectFrom('ludy_sign.envelope_document as ed')
+      .leftJoin('ludy_kernel.file as f', (join) =>
+        join.onRef('f.org_id', '=', 'ed.org_id').onRef('f.id', '=', 'ed.file_id'),
+      )
+      .select(['ed.id', 'ed.doc_index', 'ed.inspect_status', 'ed.page_count', 'f.size_bytes'])
+      .where('ed.org_id', '=', ctx.orgId)
+      .where('ed.envelope_id', '=', row.id)
+      .orderBy('ed.doc_index', 'asc')
+      .orderBy('ed.id', 'asc')
+      .forUpdate('ed')
       .execute();
 
     const targetDoc = input.documentId
@@ -3718,7 +3752,7 @@ export const docxMergeComplete = defineCommand({
 
       const fileRow = await ctx.trx
         .selectFrom('ludy_kernel.file')
-        .select(['id', 'storage_key', 'generation', 'sha256', 'source'])
+        .select(['id', 'storage_key', 'generation', 'sha256', 'source', 'size_bytes'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.fileId)
         .executeTakeFirst();
@@ -3732,11 +3766,17 @@ export const docxMergeComplete = defineCommand({
         throw new DomainError('SIGN_INVALID_SOURCE_FILE', 422, 'Merged PDF file triple does not match verified kernel file record');
       }
 
-      const siblingPages = envDocs
-        .filter((d) => d.id !== targetDoc?.id)
-        .reduce((acc, d) => acc + (d.page_count ?? 0), 0);
-      if (targetDoc && siblingPages + input.pageCount > SIGN_MAX_PAGES) {
-        const limitErr = `Total PDF pages (${siblingPages + input.pageCount}) exceed ${SIGN_MAX_PAGES} page limit`;
+      const siblingDocs = envDocs.filter((d) => d.id !== targetDoc?.id);
+      const siblingPages = siblingDocs.reduce((acc, d) => acc + (d.page_count ?? 0), 0);
+      const siblingBytes = siblingDocs.reduce((acc, d) => acc + Number(d.size_bytes ?? 0), 0);
+      const mergedPdfBytes = Number(fileRow.size_bytes ?? 0);
+      const limitErr =
+        targetDoc && siblingPages + input.pageCount > SIGN_MAX_PAGES
+          ? `Total PDF pages (${siblingPages + input.pageCount}) exceed ${SIGN_MAX_PAGES} page limit`
+          : targetDoc && siblingBytes + mergedPdfBytes > EXTRACT_LIMITS.maxFileBytes
+            ? 'Total PDF size across packet documents exceeds 25 MiB limit'
+            : null;
+      if (targetDoc && limitErr !== null) {
         await ctx.trx
           .updateTable('ludy_sign.envelope_document')
           .set({
