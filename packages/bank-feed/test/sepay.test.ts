@@ -156,6 +156,9 @@ describe('the webhook notice', () => {
     expect(headers?.requestId).toMatch(/^[0-9a-f]{64}$/);
     expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600', 'x-sepay-signature': signature })?.requestId).toBe(headers?.requestId);
     expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607601', 'x-sepay-signature': signature })?.requestId).not.toBe(headers?.requestId);
+    // Two spellings of one signature (the hex in capitals) are one notice: the same id, so the second is not pulled for again; the signature itself is kept as it came.
+    const shouting = `sha256=${signature.slice('sha256='.length).toUpperCase()}`;
+    expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600', 'x-sepay-signature': shouting })).toMatchObject({ requestId: headers?.requestId, signature: shouting });
     expect(adapter.hookHeaders?.({ 'x-sepay-timestamp': '1763607600' })).toEqual({ requestId: undefined, timestamp: '1763607600', signature: undefined });
     expect(adapter.hookHeaders?.({})).toEqual({ requestId: undefined, timestamp: undefined, signature: undefined });
     // Another provider's headers mean nothing here.
@@ -199,8 +202,8 @@ describe('the webhook notice', () => {
     expect(adapter.verifyHook?.(hookCredential, notice({ signature: `sha256=${bomMac}`, body: new Uint8Array(bom) }))).toBe('ok');
   });
 
-  it('throws, rather than refuse the notice, when the credential cannot be read or holds no webhook secret', () => {
-    for (const secret of [credential(), 'not json', JSON.stringify({ apiToken: TOKEN, webhookSecret: '' })]) {
+  it('throws, rather than refuse the notice, when the credential cannot be read', () => {
+    for (const secret of ['not json', JSON.stringify({ apiToken: TOKEN, webhookSecret: '' })]) {
       let error: unknown;
       try {
         adapter.verifyHook?.(secret, notice());
@@ -210,6 +213,12 @@ describe('the webhook notice', () => {
       expect(error, secret).toBeInstanceOf(SepayError);
       expect(String((error as Error).message)).not.toContain(TOKEN);
     }
+  });
+
+  it('refuses, and so counts against the hook, a notice of a connection that holds no webhook secret yet', () => {
+    expect(adapter.verifyHook?.(credential(), notice())).toBe('signature');
+    // Whatever the notice says: nothing can be checked, so a well-signed one (under some key) is refused too.
+    expect(adapter.verifyHook?.(credential(), notice({ signature: sign(String(NOW_S), body) }))).toBe('signature');
   });
 });
 
