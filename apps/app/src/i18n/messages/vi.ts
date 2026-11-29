@@ -9462,6 +9462,9 @@ export const vi = {
     domainLabel: 'Tên miền',
     domainHint: 'Tên miền doanh nghiệp bạn dùng cho thư, ví dụ congty.vn.',
     domainNeeded: 'Hãy nhập tên miền',
+    managersOnly: 'Chỉ chủ sở hữu hoặc quản trị viên mới xem và thay đổi được các tên miền gửi thư.',
+    checkNowFor: 'Kiểm tra {domain} ngay',
+    removeFor: 'Gỡ {domain}',
     add: 'Thêm tên miền',
     addedToast: 'Đã thêm tên miền. Hãy khai báo các bản ghi bên dưới, sau đó hệ thống sẽ kiểm tra trong vòng một phút.',
     emptyTitle: 'Chưa có tên miền nào',
@@ -13063,6 +13066,7 @@ export const vi = {
       hr: { candidate: 'Ứng viên', contract_addendum: 'Phụ lục hợp đồng', employee_asset_handover: 'Bàn giao tài sản', leave_request: 'Đơn xin nghỉ phép', attendance_log: 'Chấm công', attendance_qr_config: 'Mã QR chấm công', onboarding_submission: 'Phiếu xác nhận nhận việc', overtime_request: 'Đơn làm thêm giờ', probation_review: 'Đánh giá thử việc', salary_advance_request: 'Đơn tạm ứng lương', payroll_adjustment_item: 'Khoản truy lĩnh / bù trừ lương', business_trip_request: 'Đơn xin đi công tác', okr_objective: 'Mục tiêu OKR', okr_key_result: 'Kết quả then chốt OKR', shift_template: 'Mẫu ca làm việc', shift_assignment: 'Lịch phân ca', shift_swap_request: 'Yêu cầu đổi ca', payslip_receipt: 'Phiếu lương đã phát hành', policy_acknowledgement: 'Xác nhận đọc nội quy' },
       social: { post: 'Bài đăng', post_comment: 'Bình luận', feed: 'Nguồn tin', idea: 'Ý tưởng' },
       ads: { ad_account: 'Tài khoản quảng cáo', ad_launch: 'Lần chạy quảng cáo' },
+      email: { sender_domain: 'Tên miền gửi thư' },
     },
   },
   settings: {
@@ -20011,6 +20015,16 @@ export const vi = {
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
   commands: {
+    email: {
+      sender: { from: 'Tra địa chỉ gửi mà một thư được phép dùng' },
+      sender_domain: {
+        add: 'Thêm tên miền mà tổ chức gửi thư từ đó',
+        check: 'Yêu cầu kiểm tra lại DNS của một tên miền gửi thư',
+        list: 'Xem các tên miền gửi thư và kết quả kiểm tra gần nhất',
+        record_check: 'Ghi kết quả kiểm tra DNS của một tên miền gửi thư',
+        remove: 'Gỡ một tên miền gửi thư',
+      },
+    },
     ads: {
       account: {
         configure: 'Đặt tài khoản chi phí, kết quả và pháp nhân của tài khoản quảng cáo',

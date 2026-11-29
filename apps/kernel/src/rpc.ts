@@ -11,7 +11,7 @@ import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
-import { newDomainMaterial, normalizeDomain } from '@ludy/mod-email';
+import { MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeDomain } from '@ludy/mod-email';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
@@ -5424,6 +5424,10 @@ export function createRpcHandler(
           const domain = normalizeDomain(input.domain);
           if (!domain) throw new DomainError('SENDER_DOMAIN_INVALID', 422, 'Hãy nhập tên miền công khai của doanh nghiệp, ví dụ congty.vn (không phải địa chỉ thư, đường dẫn hay tên nội bộ)');
           if (!channels || channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          // A repeat and the cap are refused before a 2048-bit key is made, so repeated calls cost no CPU (the command checks them again in its transaction).
+          const have = await runtime.query<{ domains: Array<{ domain: string }> }>('email.sender_domain.list', {}, { actor, orgId });
+          if (have.domains.some((d) => d.domain === domain)) throw new DomainError('SENDER_DOMAIN_EXISTS', 409, 'Tên miền này đã có trong danh sách của bạn');
+          if (have.domains.length >= MAX_SENDER_DOMAINS_PER_ORG) throw new DomainError('SENDER_DOMAIN_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_SENDER_DOMAINS_PER_ORG} tên miền gửi thư`);
           const material = await newDomainMaterial();
           const sealed = channels.broker.seal(material.privateKeyPem, { orgId, provider: 'email_dkim', externalAccountId: domain });
           return runtime.execute(

@@ -110,6 +110,9 @@ describe('evaluateReads', () => {
 
   it('says nothing about a domain when the resolver did not answer a lookup', () => {
     expect(evaluateReads({ ...allGood, dkim: { ok: false } }, facts, null).unavailable).toBe(true);
+    expect(evaluateReads({ ...allGood, spf: { ok: false } }, facts, null).unavailable).toBe(true);
+    // DMARC alone cannot freeze the status: a broken DMARC lookup reads as no record.
+    expect(evaluateReads({ ...allGood, dmarc: { ok: false } }, facts, null)).toMatchObject({ unavailable: false, dmarcPresent: false, txtOk: true });
     expect(evaluateReads({ ...allGood, verify: { ok: false } }, facts, null)).toMatchObject({ unavailable: true, txtOk: false });
     expect(evaluateReads(allGood, facts, null).unavailable).toBe(false);
   });
@@ -128,7 +131,7 @@ describe('nextStatus', () => {
   });
 
   it('turns a verified domain failing when its records go away, and back when they return', () => {
-    expect(nextStatus('verified', { ...good, txtOk: false }, false).status).toBe('failing');
+    expect(nextStatus('verified', { ...good, txtOk: false }, false)).toMatchObject({ status: 'failing', nextCheckSeconds: 3600 });
     expect(nextStatus('verified', { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: false }, false).status).toBe('failing');
     expect(nextStatus('verified', { ...good, spfOk: false, dkimOk: false }, false).status).toBe('failing');
     expect(nextStatus('failing', { ...good, txtOk: false }, false).status).toBe('failing');

@@ -21,7 +21,7 @@ export const MAX_SENDER_DOMAINS_PER_ORG = 20;
 // A recheck is refused within this many seconds of the last one: the person waits for DNS to spread, and the resolver is not hammered.
 export const RECHECK_MIN_SECONDS = 60;
 
-// The next check after a recorded result: an hour while the domain waits to be proven (the org is publishing records now), a day after (the
+// The next check after a recorded result: an hour while the domain waits to be proven (the org is publishing records now) or is failing, a day after (the
 // daily check of the plan), a quarter of an hour when the resolver did not answer.
 export const NEXT_CHECK_SECONDS = { pending: 3600, settled: 86_400, unavailable: 900 } as const;
 
@@ -97,7 +97,7 @@ export interface DomainEvaluation {
   spfOk: boolean;
   dkimOk: boolean;
   dmarcPresent: boolean;
-  // A lookup the resolver did not answer: the other fields are not to be trusted, and the status does not move.
+  // A lookup that decides the status (the proof, SPF or DKIM) the resolver did not answer: the other fields are not to be trusted, and the status does not move.
   unavailable: boolean;
 }
 
@@ -114,7 +114,8 @@ const tagsOf = (record: string): Map<string, string> => {
 // deployment's include (when there is one) and does not allow everyone (`+all` or a bare `all`), the DKIM record carries Ludy's public key, and a DMARC
 // record exists.
 export function evaluateReads(reads: DomainReads, facts: DomainFacts, include: string | null = spfInclude): DomainEvaluation {
-  const unavailable = !reads.verify.ok || !reads.spf.ok || !reads.dkim.ok || !reads.dmarc.ok;
+  // DMARC does not decide the status, so a DMARC lookup the resolver could not answer reads as "no record" (marketing stays off) and never freezes the others.
+  const unavailable = !reads.verify.ok || !reads.spf.ok || !reads.dkim.ok;
   const values = (a: TxtAnswer): readonly string[] => (a.ok ? a.values : []);
   const txtOk = values(reads.verify).some((v) => v.trim() === `ludy-verify=${facts.verifyToken}`);
   const spfRecords = values(reads.spf).filter((v) => /^v=spf1(\s|$)/i.test(v.trim()));
@@ -152,7 +153,8 @@ export function nextStatus(previous: SenderDomainStatus, evaluation: DomainEvalu
     return { status: 'verified', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.settled };
   }
   if (previous === 'pending') return { status: 'pending', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
-  return { status: 'failing', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.settled };
+  // A failing domain is read again within the hour, so a one-off bad read does not stop marketing for a day.
+  return { status: 'failing', heldElsewhere: false, nextCheckSeconds: NEXT_CHECK_SECONDS.pending };
 }
 
 export const MAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;

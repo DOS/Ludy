@@ -9464,6 +9464,9 @@ export const en = {
     domainLabel: 'Domain',
     domainHint: 'The domain your business uses for email, for example company.com.',
     domainNeeded: 'Enter a domain',
+    managersOnly: 'Only an owner or admin can see and change the sender domains.',
+    checkNowFor: 'Check {domain} now',
+    removeFor: 'Remove {domain}',
     add: 'Add domain',
     addedToast: 'Domain added. Publish the records below, then it is checked within a minute.',
     emptyTitle: 'No domain yet',
@@ -13066,6 +13069,7 @@ export const en = {
       hr: { candidate: 'Candidate', contract_addendum: 'Contract addendum', employee_asset_handover: 'Asset handover', leave_request: 'Leave request', attendance_log: 'Attendance', attendance_qr_config: 'Office QR stamp', onboarding_submission: 'Onboarding confirmation', overtime_request: 'Overtime request', probation_review: 'Probation review', salary_advance_request: 'Salary advance request', payroll_adjustment_item: 'Payroll adjustment item', business_trip_request: 'Business trip request', okr_objective: 'OKR objective', okr_key_result: 'OKR key result', shift_template: 'Shift template', shift_assignment: 'Shift assignment', shift_swap_request: 'Shift swap request', payslip_receipt: 'Published payslip receipt', policy_acknowledgement: 'Policy read acknowledgement' },
       social: { post: 'Post', post_comment: 'Comment', feed: 'Feed', idea: 'Idea' },
       ads: { ad_account: 'Ad account', ad_launch: 'Ad run' },
+      email: { sender_domain: 'Sender domain' },
     },
   },
   settings: {
@@ -20011,6 +20015,16 @@ export const en = {
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
   commands: {
+    email: {
+      sender: { from: 'Look up the sender address a mail may go out from' },
+      sender_domain: {
+        add: 'Add a domain the organization sends email from',
+        check: 'Ask for a new DNS check of a sender domain',
+        list: 'List the sender domains and what their last check found',
+        record_check: 'Record what the DNS check of a sender domain found',
+        remove: 'Remove a sender domain',
+      },
+    },
     ads: {
       account: {
         configure: "Set an ad account's expense account, result and legal entity",

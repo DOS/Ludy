@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Email screen (email plan docs/plan/email.md section 3.4, issue #540), an item of the Marketing group of the Engage app, with the email module: the
 // domains the org sends from. An owner or admin adds a domain, publishes the four DNS records the screen shows (proof of control, SPF, the DKIM key Ludy made,
-// DMARC), and the worker's check turns it verified. A verified domain whose records go away turns failing and stops marketing from it. Every member reads
-// the list; the server and the row policies decide who writes, the screen only offers what can succeed and shows the server's reason otherwise.
+// DMARC), and the worker's check turns it verified. A verified domain whose records go away turns failing and stops marketing from it. Owners and admins read
+// and change the list; a member is told so. The server and the row policies decide who writes, the screen only offers what can succeed and shows the server's reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { EmailSenderDomain } from '@ludy/kernel-contract';
@@ -24,8 +25,10 @@ const STATUS_VARIANT = { pending: 'outline', verified: 'secondary', failing: 'de
 
 // A domain waiting for its first check, or for the check the person asked for, is read again soon; one that is settled is not polled.
 const POLL_MS = 15_000;
+// How long the list is read again after a person asks for a check (the worker's sweep runs every minute).
+const WATCH_MS = 90_000;
 
-function DomainCard({ domain }: { domain: EmailSenderDomain }) {
+function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecked: () => void }) {
   const t = useTranslations('email');
   const { dateTime } = useFormat();
   const [asking, setAsking] = useState(false);
@@ -33,6 +36,7 @@ function DomainCard({ domain }: { domain: EmailSenderDomain }) {
     orpc.email.checkDomain.mutationOptions({
       onSuccess: async () => {
         toast(t('checkQueued'));
+        onChecked();
         await refresh();
       },
     }),
@@ -55,10 +59,10 @@ function DomainCard({ domain }: { domain: EmailSenderDomain }) {
           {domain.marketingReady && <Badge variant="outline">{t('marketingReady')}</Badge>}
         </div>
         <div className="flex gap-2">
-          <Button type="button" variant="outline" className={TOUCH_BUTTON} disabled={check.isPending} onClick={() => check.mutate({ id: domain.id, idempotencyKey: crypto.randomUUID() })}>
+          <Button type="button" variant="outline" className={TOUCH_BUTTON} aria-label={t('checkNowFor', { domain: domain.domain })} disabled={check.isPending} onClick={() => check.mutate({ id: domain.id, idempotencyKey: crypto.randomUUID() })}>
             {t('checkNow')}
           </Button>
-          <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setAsking(true)}>
+          <Button type="button" variant="outline" className={TOUCH_BUTTON} aria-label={t('removeFor', { domain: domain.domain })} onClick={() => setAsking(true)}>
             {t('remove')}
           </Button>
         </div>
@@ -137,7 +141,7 @@ function AddDomain() {
   return (
     <form ref={form} className="space-y-3" onSubmit={submit} noValidate>
       <h2 className="text-sm font-medium text-muted-foreground">{t('addTitle')}</h2>
-      <div className="flex flex-wrap items-start gap-3">
+      <div className="flex flex-wrap items-end gap-3">
         <Field label={t('domainLabel')} hint={t('domainHint')} error={fields.of('domain')} className="min-w-56 flex-1">
           {(control) => (
             <Input
@@ -156,7 +160,7 @@ function AddDomain() {
             />
           )}
         </Field>
-        <Button type="submit" className={`mt-6 ${TOUCH_BUTTON}`} disabled={add.isPending}>
+        <Button type="submit" className={TOUCH_BUTTON} disabled={add.isPending}>
           {t('add')}
         </Button>
       </div>
@@ -167,10 +171,27 @@ function AddDomain() {
 
 export function EmailPage() {
   const t = useTranslations('email');
+  const { slug } = useParams({ strict: false });
+  const me = useQuery(orpc.me.get.queryOptions());
+  const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
+  const canManage = role === 'owner' || role === 'admin';
+  const [watchUntil, setWatchUntil] = useState(0);
   const domains = useQuery({
     ...orpc.email.domains.queryOptions(),
-    refetchInterval: (query) => (query.state.data?.domains.some((d) => d.checkedAt === null) ? POLL_MS : false),
+    enabled: canManage,
+    refetchInterval: (query) => (query.state.data?.domains.some((d) => d.checkedAt === null) || Date.now() < watchUntil ? POLL_MS : false),
   });
+  if (!me.data) return <CardSkeleton />;
+  if (!canManage) {
+    return (
+      <div className="mx-auto max-w-4xl space-y-6">
+        <PageHeader title={t('title')} subtitle={t('subtitle')} />
+        <p className="text-sm text-muted-foreground" role="status">
+          {t('managersOnly')}
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
@@ -186,7 +207,7 @@ export function EmailPage() {
       ) : (
         <div className="space-y-4">
           {domains.data.domains.map((domain) => (
-            <DomainCard key={domain.id} domain={domain} />
+            <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
           ))}
         </div>
       )}
