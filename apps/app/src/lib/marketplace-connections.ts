@@ -77,8 +77,10 @@ export const canPollNow = (connection: Pick<MarketplaceConnection, 'provider' | 
 // Whether the screen offers "Authorize": the connection is live and its adapter is authorized on the platform's own page (Lazada). The adapter list does not say so, so the one adapter that has the step is named here;
 // the server refuses the start for any other (MARKETPLACE_AUTHORIZE_UNSUPPORTED).
 export const AUTHORIZED_ADAPTERS: readonly string[] = ['lazada', 'tiktok_shop', 'shopee'];
-export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
-  connection.status === 'active' && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
+// A partner connection whose Ludy app changed (`partnerAppChanged`, #5565) is not offered it either (and so no Shopee key retype step): the server refuses it (MARKETPLACE_PARTNER_APP_CHANGED), the only way out is to
+// disconnect and connect again, which the card says.
+export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status' | 'partnerAppChanged'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
+  connection.status === 'active' && connection.partnerAppChanged !== true && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
 
 // Whether Authorize of this connection signs Shopee's consent address in this browser (the seller types the partner key again, #5471): a Shopee connection that is NOT on Ludy's own partner app. One on the partner app
 // (the API says so per connection, from the public id the server picks the consent address by, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.

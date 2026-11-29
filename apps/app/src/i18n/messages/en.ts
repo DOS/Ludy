@@ -19426,6 +19426,7 @@ export const en = {
       MARKETPLACE_TEST_RECENT: 'This connection was just tested; wait a minute and test again.',
       MARKETPLACE_AUTHORIZE_INVALID: 'The authorization link is not valid, has expired or was already used; press Authorize again.',
       MARKETPLACE_AUTHORIZE_UNSUPPORTED: 'This connection does not need to be authorized on the marketplace.',
+      MARKETPLACE_PARTNER_APP_CHANGED: "Ludy's app for this marketplace has changed, so this connection cannot be authorized. Disconnect it and connect again.",
       MARKETPLACE_APP_KEY_MISSING: 'This connection has no App Key saved; disconnect it and connect again.',
       MARKETPLACE_TOO_MANY_STAGED: 'There are too many reports waiting to discard at once; confirm or discard some in the inbox, then disconnect again.',
       MARKETPLACE_NOT_STAGED: 'This report was already handled or was read again; reload the list.',

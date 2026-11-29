@@ -19440,6 +19440,7 @@ export const vi = {
       MARKETPLACE_TEST_RECENT: 'Vừa kiểm tra kết nối này xong; hãy đợi một phút rồi kiểm tra lại.',
       MARKETPLACE_AUTHORIZE_INVALID: 'Đường dẫn cấp quyền không hợp lệ, đã hết hạn hoặc đã dùng rồi; hãy bấm Cấp quyền lại.',
       MARKETPLACE_AUTHORIZE_UNSUPPORTED: 'Kết nối này không cần cấp quyền trên sàn.',
+      MARKETPLACE_PARTNER_APP_CHANGED: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên không cấp quyền được cho kết nối này. Hãy ngắt kết nối rồi kết nối lại.',
       MARKETPLACE_APP_KEY_MISSING: 'Kết nối này chưa lưu App Key; hãy ngắt kết nối rồi kết nối lại.',
       MARKETPLACE_TOO_MANY_STAGED: 'Có quá nhiều báo cáo đang chờ để bỏ một lần; hãy xác nhận hoặc bỏ bớt trong hộp thư đến rồi ngắt kết nối lại.',
       MARKETPLACE_NOT_STAGED: 'Báo cáo này đã được xử lý hoặc đã được đọc lại; hãy tải lại danh sách.',
