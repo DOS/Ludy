@@ -211,6 +211,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_kernel.conversation_note', () => 'false'], // Reads through its conversation.
   ['crove_kernel.conversation_read', () => 'false'], // Per member.
   ['crove_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
+  ['crove_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
   ['crove_kernel.inbox_item', () => 'false'], // Per member.
   ['crove_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
   ['crove_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
@@ -5621,9 +5622,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   const unreached = (g: Guarded) =>
     g.hidden ||
     (MEMBER_VY_UNREACHED.get(g.table) ?? []).includes(g.op) ||
-    (g.table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')) ||
-    // Step 1 of #5245: accept either AGENT_FORBIDDEN (pre-migration row reach) or 0 rows (Step 2 actor-scoped RLS).
-    g.table === 'crove_kernel.idempotency_key';
+    (g.table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting'));
   function expectGuarded(outcome: Outcome, g: Guarded, where: string) {
     if (outcome.ok) {
       expect(outcome.rowCount, `${where}: rows changed by member mode`).toBe(0);
@@ -5641,10 +5640,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   }
   // A MEMBER_VY_UNREACHED entry whose statements all reached the guard is stale.
   function expectUnreachedUsed(g: Guarded) {
-    if (g.table === 'crove_kernel.idempotency_key') {
-      // Step 1 of #5245: accepts either AGENT_FORBIDDEN (pre-migration row reach) or 0 rows (Step 2 actor-scoped RLS).
-      return;
-    }
     if (
       (MEMBER_VY_UNREACHED.get(g.table) ?? []).includes(g.op) ||
       (g.table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting'))
@@ -6216,11 +6211,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               // the wrong ones fails here.
               const read = expectRows(await probe(actor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)), where);
               expect(read.rows.map((r) => r.org).sort(), `${where}: its own org's rows that the system context reads, by id (AUTHOR_ONLY)`).toEqual(systemIds);
-            } else if (table === 'crove_kernel.idempotency_key' && (actor.system || actor.memberMode)) {
-              // Step 1 of #5245: accept both pre-migration org-wide visibility (1 user:<owner> row) and Step 2
-              // actor-scoped RLS (0 rows of user:<owner> visible to system or member_vy). Tightened in Step 2.
-              const expectedMax = actor.memberMode ? memberVyReads.count : count(orgs.A) - hiddenFromOthers;
-              expect([0, expectedMax], `${where}: its own org's rows (Step 1 of #5245)`).toContain(rows.length);
+            } else if (table === 'crove_kernel.idempotency_key' && actor.system) {
+              // Actor-scoped RLS (#5245): system reads only system:* rows, never user:<owner> matrix rows.
+              expect(rows.length, `${where}: user:<owner> rows hidden from system context`).toBe(0);
             } else if (actor.memberMode) {
               // Member mode reads like its member, in the tables that admit it: MEMBER_VY_READS lists where that is fewer rows.
               expect(rows.length, `${where}: its own org's rows that member mode reads (MEMBER_VY_READS)`).toBe(memberVyReads.count);
@@ -6365,9 +6358,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // Control: the same factory's row for the actor's own org is accepted, so the refusal above is about the org.
           // On an AUTHOR_ONLY table the member context runs it for the system context.
           const control = await probe(controlActor, insertOwn);
-          if (table === 'crove_kernel.idempotency_key' && controlActor.system && !control.ok) {
-            // Step 1 of #5245: once Step 2 scopes idempotency_key to the actor, system cannot insert user:<owner> rows.
-            expectDenied(control, RLS_DENIED, `${controlActor.name} inserting into ${table} for its own org (Step 1 of #5245)`);
+          if (table === 'crove_kernel.idempotency_key' && controlActor.system) {
+            // Actor-scoped RLS (#5245): system cannot insert user:<owner> rows into its own org.
+            expectDenied(control, RLS_DENIED, `${controlActor.name} inserting into ${table} for its own org`);
           } else {
             expect(expectRows(control, `${controlActor.name} inserting into ${table} for its own org (control for ${actor.name})`).rowCount).toBe(1);
           }
@@ -6417,9 +6410,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expectDenied(memberMoved, RLS_DENIED, `${member.name} updating ${table} (moving org A rows to org B, for ${actor.name})`);
           } else if (guardedWrite(actor)) {
             expectGuarded(moved, guarded, `${where} (moving org A rows to org B)`);
-          } else if (table === 'crove_kernel.idempotency_key' && actor.system && moved.ok) {
-            // Step 1 of #5245: once Step 2 scopes idempotency_key to the actor, system sees 0 user:<owner> rows to move.
-            expect(moved.rowCount, `${where}: rows moved to org B (Step 1 of #5245)`).toBe(0);
+          } else if (table === 'crove_kernel.idempotency_key' && actor.system) {
+            // Actor-scoped RLS (#5245): system sees 0 user:<owner> rows to move.
+            expect(expectRows(moved, `${where} (moving org A rows to org B)`).rowCount, `${where}: rows moved to org B`).toBe(0);
           } else {
             expectDenied(moved, RLS_DENIED, `${where} (moving org A rows to org B)`);
           }
@@ -6453,8 +6446,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // Control: the same update on its own rows runs, so the zero above is the org filter.
           const own = await probe(actor, updateOwn);
           if (table === 'crove_kernel.idempotency_key' && actor.system) {
-            // Step 1 of #5245: accepts > 0 (pre-migration) or 0 (Step 2 actor-scoped RLS hiding user:<owner> from system).
-            expect(expectRows(own, `${where} (own rows, control)`).rowCount, `${where}: own rows updated (Step 1 of #5245)`).toBeGreaterThanOrEqual(0);
+            // Actor-scoped RLS (#5245): system sees 0 user:<owner> rows to update.
+            expect(expectRows(own, `${where} (own rows, control)`).rowCount, `${where}: own rows updated`).toBe(0);
           } else {
             expect(expectRows(own, `${where} (own rows, control)`).rowCount, `${where}: own rows updated`).toBeGreaterThan(0);
           }

@@ -561,22 +561,11 @@ export const roadmapSignalCreate = defineCommand({
 
 export async function scrubRoadmapSignalIdempotencyResponses(
   trx: CommandContext['trx'],
-  orgId: string,
+  _orgId: string,
   signalIds: readonly string[],
 ): Promise<void> {
   if (signalIds.length === 0) return;
-  await sql`
-    UPDATE ludy_kernel.idempotency_key
-       SET response = pg_catalog.jsonb_set(
-             pg_catalog.jsonb_set(response, '{value,signal,accountLabel}', 'null'::jsonb, false),
-             '{value,signal,quoteExcerpt}',
-             'null'::jsonb,
-             false
-           )
-     WHERE org_id = ${orgId}::uuid
-       AND command = 'projects.roadmap.signal.create'
-       AND response IS NOT NULL
-       AND response -> 'value' -> 'signal' ->> 'id' = ANY(${[...signalIds]}::text[])`.execute(trx);
+  await sql`SELECT ludy_kernel.idempotency_scrub_deleted_roadmap_signals(${[...signalIds]}::text[])`.execute(trx);
 }
 
 export const roadmapSignalDelete = defineCommand({

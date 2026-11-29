@@ -331,49 +331,7 @@ export const supplierBankAccountErase = defineCommand({
     const counts = tombstoned.rows[0] ?? { accounts: 0, changes: 0, payments: 0, proposals: 0 };
     // Scrub cached last4 copies from idempotency_key.response (both {value,last4} and prepare's {value,payload,last4}) so replays after erase cannot return pre-erasure digits.
     const { rows: scrubbed } = await sql<{ n: number }>`
-      WITH direct AS (
-        UPDATE ludy_kernel.idempotency_key k
-           SET response = pg_catalog.jsonb_set(k.response, '{value,last4}', pg_catalog.to_jsonb('****'::text), false)
-         WHERE k.org_id = ${ctx.orgId}::uuid
-           AND pg_catalog.jsonb_typeof(k.response) = 'object'
-           AND pg_catalog.jsonb_typeof(k.response -> 'value') = 'object'
-           AND k.response -> 'value' ? 'last4'
-           AND k.response -> 'value' ->> 'last4' IS DISTINCT FROM '****'
-           AND pg_catalog.lower(k.response -> 'value' ->> 'partyId') = ${partyId}
-           AND (
-             k.command IN (
-               'finance.supplier_bank_account.add',
-               'finance.supplier_bank_account.replace',
-               'finance.supplier_bank_account.retire',
-               'finance.supplier_payment.confirm_account',
-               'finance.supplier_payment.cancel',
-               'finance.supplier_payment.record'
-             )
-             OR (
-               k.command = 'kernel.proposal.approve'
-               AND EXISTS (
-                 SELECT 1 FROM ludy_finance.supplier_payment p
-                 WHERE p.org_id = k.org_id
-                   AND p.party_id = ${partyId}::uuid
-                   AND p.id::text = pg_catalog.lower(k.response -> 'value' ->> 'id')
-               )
-             )
-           )
-         RETURNING 1
-      ), prepared AS (
-        UPDATE ludy_kernel.idempotency_key k
-           SET response = pg_catalog.jsonb_set(k.response, '{value,payload,last4}', pg_catalog.to_jsonb('****'::text), false)
-         WHERE k.org_id = ${ctx.orgId}::uuid
-           AND k.command = 'finance.supplier_payment.prepare'
-           AND pg_catalog.jsonb_typeof(k.response) = 'object'
-           AND pg_catalog.jsonb_typeof(k.response -> 'value') = 'object'
-           AND pg_catalog.jsonb_typeof(k.response -> 'value' -> 'payload') = 'object'
-           AND k.response -> 'value' -> 'payload' ? 'last4'
-           AND k.response -> 'value' -> 'payload' ->> 'last4' IS DISTINCT FROM '****'
-           AND pg_catalog.lower(k.response -> 'value' -> 'payload' ->> 'partyId') = ${partyId}
-         RETURNING 1
-      )
-      SELECT ((SELECT pg_catalog.count(*)::int FROM direct) + (SELECT pg_catalog.count(*)::int FROM prepared)) AS n`.execute(ctx.trx);
+      SELECT ludy_kernel.idempotency_scrub_supplier_bank_last4(${partyId}::uuid) AS n`.execute(ctx.trx);
     const scrubbedIdempotencyKeys = Number(scrubbed[0]?.n ?? 0);
     ctx.audit({
       partyId,
