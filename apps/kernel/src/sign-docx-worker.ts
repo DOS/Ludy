@@ -49,7 +49,7 @@ export interface SignDocxMergeJob {
   sourceDocxStorageKey: string;
   sourceDocxGeneration: string;
   sourceDocxSha256: string;
-  mergeValues: Record<string, string>;
+  mergeValues?: Record<string, string>;
 }
 
 export function isSignDocxConvertJob(job: unknown): job is SignDocxConvertJob {
@@ -239,7 +239,7 @@ function describeMergeFailureCode(code: string): string {
 }
 
 export async function runSignDocxMergeJob(
-  deps: { runtime: Pick<Runtime, 'execute' | 'appOn'>; store: BlobStore; extract: ExtractClient },
+  deps: { runtime: Pick<Runtime, 'execute' | 'query' | 'appOn'>; store: BlobStore; extract: ExtractClient },
   job: SignDocxMergeJob,
   retryCount = 0,
 ): Promise<{ status: 'skipped_app_off' | 'completed' | 'failed'; pdfSha256?: string; errorCode?: string }> {
@@ -253,6 +253,17 @@ export async function runSignDocxMergeJob(
       throw new DomainError('INVALID_STORAGE_KEY', 400, 'Khóa lưu trữ tệp Word nguồn không hợp lệ');
     }
 
+    const mergeValues =
+      job.mergeValues !== undefined
+        ? job.mergeValues
+        : (
+            await deps.runtime.query<{ pendingMergeValues: Record<string, string> }>(
+              'sign.docx_merge.payload',
+              { envelopeId: job.envelopeId },
+              { actor: MERGE_SYSTEM, orgId: job.orgId },
+            )
+          ).pendingMergeValues;
+
     const docxBytes = await readVerified(
       deps.store,
       {
@@ -265,7 +276,7 @@ export async function runSignDocxMergeJob(
 
     const payloadBytes = encodeDocxMergeToPdfInput({
       docxBase64: Buffer.from(docxBytes.buffer, docxBytes.byteOffset, docxBytes.byteLength).toString('base64'),
-      variables: job.mergeValues,
+      variables: mergeValues,
     });
 
     const extracted = await deps.extract.extract('docx_merge_to_pdf', payloadBytes);

@@ -1858,6 +1858,7 @@ export const templateInstantiate = defineCommand({
       'detected_tags_json',
       'share_summary_with_signers',
       'shared_summary_json',
+      'pending_merge_values_json',
       'expires_at',
       'sent_at',
       'version',
@@ -2083,6 +2084,7 @@ export const templateInstantiate = defineCommand({
           inspect_status: 'pending',
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
+          pending_merge_values_json: needsDocxMerge ? JSON.stringify(input.mergeValues ?? {}) : null,
           expires_at: expiresAt,
           created_by: userId,
           created_at: ctx.now,
@@ -2208,7 +2210,6 @@ export const templateInstantiate = defineCommand({
         sourceDocxStorageKey: tpl.source_docx_storage_key!,
         sourceDocxGeneration: tpl.source_docx_generation!,
         sourceDocxSha256: tpl.source_docx_sha256!,
-        mergeValues: input.mergeValues ?? {},
         createdBy: userId,
       });
     } else if (effectiveInspectStatus !== 'passed') {
@@ -2296,6 +2297,7 @@ export const docxMergeComplete = defineCommand({
       'page_count',
       'page_dimensions_json',
       'detected_tags_json',
+      'pending_merge_values_json',
       'version',
       'updated_at',
     ]),
@@ -2409,6 +2411,7 @@ export const docxMergeComplete = defineCommand({
           page_count: input.pageCount,
           page_dimensions_json: JSON.stringify(input.pageDimensions),
           detected_tags_json: JSON.stringify(input.detectedTags),
+          pending_merge_values_json: null,
           version: nextVersion,
           updated_at: ctx.now,
         })
@@ -2471,6 +2474,7 @@ export const docxMergeComplete = defineCommand({
         page_count: null,
         page_dimensions_json: null,
         detected_tags_json: null,
+        pending_merge_values_json: null,
         version: nextVersion,
         updated_at: ctx.now,
       })
@@ -2558,6 +2562,35 @@ export const templateSharedSummarySet = defineCommand({
   },
 });
 
+export const docxMergePayload = defineQuery({
+  name: 'sign.docx_merge.payload',
+  input: z.strictObject({ envelopeId: zId }),
+  risk: 'R1',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ pendingMergeValues: Record<string, string> }> => {
+    assertSystemQuery(ctx);
+    const row = await ctx.db
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'pending_merge_values_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    const raw = row.pending_merge_values_json;
+    const pendingMergeValues: Record<string, string> = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          pendingMergeValues[k] = v;
+        }
+      }
+    }
+    return { pendingMergeValues };
+  },
+});
+
 export const signTemplateCommands = [
   templateCreate,
   templateInspectComplete,
@@ -2572,4 +2605,4 @@ export const signTemplateCommands = [
   docxMergeComplete,
 ];
 
-export const signTemplateQueries = [templateList, templateGet, templateInspectJobData];
+export const signTemplateQueries = [templateList, templateGet, templateInspectJobData, docxMergePayload];

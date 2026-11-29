@@ -4966,6 +4966,7 @@ export interface SignEnvelopeTable {
   retained_org_visible: boolean | null;
   retained_reader_ids: string[] | null;
   source_revision: string | null;
+  pending_merge_values_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.field */

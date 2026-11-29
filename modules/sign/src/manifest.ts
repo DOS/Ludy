@@ -50,6 +50,7 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'shared_summary_json',
   'retained_org_visible',
   'retained_reader_ids',
+  'pending_merge_values_json',
   'version',
   'created_by',
   'created_at',

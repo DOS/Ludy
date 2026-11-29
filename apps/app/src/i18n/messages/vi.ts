@@ -22337,6 +22337,7 @@ export const vi = {
       },
       docx_merge: {
         complete: 'Ghi nhận kết quả trộn biến tệp Word (.docx) sang PDF từ hộp cát worker',
+        payload: 'Đọc giá trị biến trộn đang chờ xử lý của hồ sơ ký (hệ thống)',
       },
       drafter: {
         ai_source: 'Kiểm tra trạng thái AI trước khi gợi ý điều khoản hợp đồng mẫu',

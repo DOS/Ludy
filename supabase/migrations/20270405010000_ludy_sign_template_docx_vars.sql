@@ -101,6 +101,24 @@ BEGIN
   END IF;
 END $$;
 
+ALTER TABLE ludy_sign.envelope
+  ADD COLUMN IF NOT EXISTS pending_merge_values_json jsonb;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_sign.envelope'::regclass
+      AND conname = 'envelope_pending_merge_values_json_check'
+  ) THEN
+    ALTER TABLE ludy_sign.envelope
+      ADD CONSTRAINT envelope_pending_merge_values_json_check CHECK (
+        pending_merge_values_json IS NULL
+        OR pg_catalog.jsonb_typeof(pending_merge_values_json) = 'object'
+      );
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS template_source_docx_file_idx
   ON ludy_sign.template (org_id, source_docx_file_id)
   WHERE source_docx_file_id IS NOT NULL;

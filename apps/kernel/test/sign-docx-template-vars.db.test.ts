@@ -472,13 +472,16 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
         inspect_status: string;
         source_sha256: string;
         detected_tags_json: Array<{ fieldType: string; roleKey: string }>;
+        pending_merge_values_json: unknown;
       }>(
-        `SELECT inspect_status, source_sha256, detected_tags_json FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2`,
+        `SELECT inspect_status, source_sha256, detected_tags_json, pending_merge_values_json
+         FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2`,
         [o.orgId, inst.envelopeId],
       ),
     );
     expect(envRow.rows[0]?.inspect_status).toBe('passed');
     expect(envRow.rows[0]?.source_sha256).toBe(mergeDone.pdfSha256);
     expect(envRow.rows[0]?.detected_tags_json.map((t) => [t.fieldType, t.roleKey])).toEqual([['signature', 'r1']]);
+    expect(envRow.rows[0]?.pending_merge_values_json).toBeNull();
   }, 60_000);
 });

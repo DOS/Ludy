@@ -3707,13 +3707,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 });
               }
               if (sign && row.type === 'sign.docx_merge.queued') {
-                const rawVars = row.payload.mergeValues;
-                const mergeValues: Record<string, string> = {};
-                if (rawVars && typeof rawVars === 'object' && !Array.isArray(rawVars)) {
-                  for (const [k, v] of Object.entries(rawVars as Record<string, unknown>)) {
-                    if (typeof v === 'string') mergeValues[k] = v;
-                  }
-                }
                 await enqueueSignDocxMerge(boss, row.org_id, {
                   envelopeId: String(row.payload.envelopeId),
                   templateId: String(row.payload.templateId),
@@ -3721,7 +3714,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   sourceDocxStorageKey: String(row.payload.sourceDocxStorageKey),
                   sourceDocxGeneration: String(row.payload.sourceDocxGeneration),
                   sourceDocxSha256: String(row.payload.sourceDocxSha256),
-                  mergeValues,
                 });
               }
               let signDocxRecoveryError: unknown;
