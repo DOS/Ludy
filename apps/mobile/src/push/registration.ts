@@ -99,7 +99,7 @@ export async function unregisterNativePushOnSignOut(options: {
   makeClient?: (serverUrl: string, accessToken: string, orgSlug: string) => NativePushRpc;
 }): Promise<number> {
   const factory = options.makeClient ?? createNativePushClient;
-  const uniqueSlugs = [...new Set(options.orgSlugs.map((s) => s.trim()).filter(Boolean))];
+  const uniqueSlugs = [...new Set(options.orgSlugs.map((s) => s.trim().toLowerCase()).filter(Boolean))];
   let removed = 0;
   for (const slug of uniqueSlugs) {
     try {
