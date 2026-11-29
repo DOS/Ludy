@@ -166,7 +166,7 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
   }
 
   // A marketplace connection with its secret SEALED by the vault under the binding the worker opens it with, the public app key and the seller in the clear beside it (as the finance commands keep them).
-  async function connect(orgId: string, provider: 'lazada' | 'shopee', secret: object, appKey: string, sellerRef: string) {
+  async function connect(orgId: string, provider: 'lazada' | 'shopee', secret: object, appKey: string, sellerRef: string, platform: 'lazada' | 'shopee' | 'tiktok_shop' = provider) {
     const channelProvider = `marketplace_${provider}`;
     const externalAccountId = `acct-${randomUUID().slice(0, 8)}`;
     const sealed = vault.seal(JSON.stringify(secret), { orgId, provider: channelProvider, externalAccountId });
@@ -176,7 +176,7 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
       { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
     );
     const connectionId = randomUUID();
-    await rows('INSERT INTO ludy_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform, app_key, seller_ref) VALUES ($1, $2, $3, $4, $5, $6, $7)', [orgId, connectionId, channel.connectionId, channelProvider, provider, appKey, sellerRef]);
+    await rows('INSERT INTO ludy_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform, app_key, seller_ref) VALUES ($1, $2, $3, $4, $5, $6, $7)', [orgId, connectionId, channel.connectionId, channelProvider, platform, appKey, sellerRef]);
     return { channelId: channel.connectionId, connectionId };
   }
   const partnerSecret = (sellerId: string) => ({ app: 'partner', appKey: DEPLOYMENT.key, accessToken: 'at', refreshToken: 'rt', sellerId });
@@ -238,18 +238,18 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     c.reached1 = (await connect(org1, 'lazada', partnerSecret(SELLER), DEPLOYMENT.key, SELLER)).connectionId;
     c.reached2 = (await connect(org2, 'lazada', partnerSecret(SELLER), DEPLOYMENT.key, SELLER)).connectionId;
     // Never reached: another seller, a stopped hook, an inactive channel, another provider with the same seller and app key, and an own-app Lazada connection of the same seller (with a key hook of its own).
-    c.otherSeller = (await connect(org1, 'lazada', partnerSecret(OTHER_SELLER), DEPLOYMENT.key, OTHER_SELLER)).connectionId;
-    c.stopped = (await connect(org1, 'lazada', partnerSecret(SELLER), DEPLOYMENT.key, SELLER)).connectionId;
-    const expired = await connect(org1, 'lazada', partnerSecret(SELLER), DEPLOYMENT.key, SELLER);
+    c.otherSeller = (await connect(org1, 'lazada', partnerSecret(OTHER_SELLER), DEPLOYMENT.key, OTHER_SELLER, 'shopee')).connectionId;
+    c.stopped = (await connect(org1, 'lazada', partnerSecret(SELLER), DEPLOYMENT.key, SELLER, 'tiktok_shop')).connectionId;
+    const expired = await connect(org2, 'lazada', partnerSecret(SELLER), DEPLOYMENT.key, SELLER, 'shopee');
     c.expired = expired.connectionId;
     c.shopee = (await connect(org1, 'shopee', { partnerId: DEPLOYMENT.key, partnerKey: 'k', shopId: SELLER, accessToken: 'at' }, DEPLOYMENT.key, SELLER)).connectionId;
-    const own = await connect(org1, 'lazada', { ...OWN, accessToken: 'at', sellerId: SELLER }, OWN.appKey, SELLER);
+    const own = await connect(org2, 'lazada', { ...OWN, accessToken: 'at', sellerId: SELLER }, OWN.appKey, SELLER, 'tiktok_shop');
     c.own = own.connectionId;
-    await rows("UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2", [org1, expired.channelId]);
+    await rows("UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2", [org2, expired.channelId]);
     // The stopped connection already has an app hook, stopped.
     await rows("INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, kind, stopped_at) VALUES ($1, $2, 'app', pg_catalog.now())", [org1, c.stopped]);
     // The own-app connection has the key hook it always had.
-    c.ownHookId = (await rows<{ id: string }>('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id', [org1, c.own, sha(c.ownKey)]))[0]?.id ?? '';
+    c.ownHookId = (await rows<{ id: string }>('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id', [org2, c.own, sha(c.ownKey)]))[0]?.id ?? '';
   }, 240_000);
 
   afterAll(async () => {
@@ -414,7 +414,7 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
   it('never converts or purges the key hook of a connection whose channel is not active, whatever the seller and app key say', async () => {
     await clearNotices();
     // The connection whose channel expired has a key hook (as a reconnect would leave) and a push waiting for it: a push for its seller must leave both as they are, not turn the hook into an app hook.
-    await rows('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3)', [org1, c.expired, sha('expired-address-key')]);
+    await rows('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3)', [org2, c.expired, sha('expired-address-key')]);
     await rows("INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body) SELECT org_id, id, $2, 'x', 'old'::bytea FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1", [c.expired, sha('waiting-on-expired')]);
     const body = lazadaBody(41);
     expect((await postApp(app, 'lazada', body, deploymentSign(body))).status).toBe(200);
