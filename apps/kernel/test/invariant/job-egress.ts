@@ -906,11 +906,116 @@ const RUNS: ReadonlySet<string> = new Set(['run', 'tryRun']);
 const NOT_RUNS: ReadonlySet<string> = new Set([
   // The stream's admission gate runs the bounded read.
   'apps/kernel/src/stream.ts: gate.run',
+  // AsyncLocalStorage.run in the structured logger (#2181).
+  'apps/kernel/src/log.ts: store.run',
 ]);
-const memberName = (n: N): string | null => (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' ? n.property.name : null);
+// Non-call `.run` property reads that are not command contexts, by '<file>: <member>'.
+const NOT_RUN_VALUES: ReadonlySet<string> = new Set([
+  // HrRunSheet['run'] header object in the payroll coworker read (#2534).
+  "apps/kernel/src/payroll-coworker-ai.ts: sheet['run']",
+]);
 
-// A call of .run() or .tryRun(), whatever the context is called.
-const isNestedRun = (node: N): boolean => node.type === 'CallExpression' && RUNS.has(memberName(node.callee) ?? '');
+const CONTEXT_TYPE_NAMES: ReadonlySet<string> = new Set(['CommandContext', 'Runtime']);
+const WORKER_DEPS_TYPE_NAMES: ReadonlySet<string> = new Set(['WorkerDeps']);
+const TYPE_WRAPPERS: ReadonlySet<string> = new Set(['Pick', 'Omit', 'Readonly', 'Partial', 'Required']);
+
+const unwrapCallee = (e: N): N =>
+  e.type === 'ChainExpression' || e.type === 'ParenthesizedExpression' || VALUE_TS.has(e.type)
+    ? unwrapCallee(e.expression)
+    : e.type === 'SequenceExpression' && e.expressions.length > 0
+      ? unwrapCallee(e.expressions.at(-1) as N)
+      : e;
+
+// Static property name of a MemberExpression or ObjectPattern Property, or null when dynamic.
+function staticKeyName(key: N, computed: boolean): string | null {
+  if (!computed) {
+    if (key.type === 'Identifier') return key.name;
+    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+    return null;
+  }
+  const k = strip(key);
+  if (k.type === 'Literal' && typeof k.value === 'string') return k.value;
+  if (k.type === 'TemplateLiteral' && k.expressions.length === 0) return k.quasis[0]?.value?.cooked ?? null;
+  return null;
+}
+
+const memberName = (n: N): string | null => (n.type === 'MemberExpression' ? staticKeyName(n.property, n.computed) : null);
+
+// A call of .run() or .tryRun(), including computed string-literal forms like ['run'] or [`run`].
+const isNestedRun = (node: N): boolean => node.type === 'CallExpression' && RUNS.has(memberName(unwrapCallee(node.callee)) ?? '');
+
+function isCallee(node: N): boolean {
+  let cur = node;
+  for (let p = parentOf(cur); p; cur = p, p = parentOf(cur)) {
+    if (p.type === 'CallExpression' && p.callee === cur) return true;
+    if (p.type === 'ParenthesizedExpression' || p.type === 'ChainExpression' || VALUE_TS.has(p.type)) continue;
+    return false;
+  }
+  return false;
+}
+
+const typeRefName = (typeName: N | undefined): string | null =>
+  typeName?.type === 'Identifier'
+    ? typeName.name
+    : typeName?.type === 'TSQualifiedName' && typeName.right?.type === 'Identifier'
+      ? typeName.right.name
+      : null;
+
+function typeReferencesNames(typeNode: N | undefined, names: ReadonlySet<string>): boolean {
+  if (!typeNode) return false;
+  if (typeNode.type === 'TSTypeAnnotation' || typeNode.type === 'TSParenthesizedType') return typeReferencesNames(typeNode.typeAnnotation, names);
+  // CommandContext['trx'] and CommandContext['actor'] are field types, not CommandContext itself.
+  if (typeNode.type === 'TSIndexedAccessType') return false;
+  if (typeNode.type === 'TSUnionType' || typeNode.type === 'TSIntersectionType') return (typeNode.types as N[]).some((t) => typeReferencesNames(t, names));
+  if (typeNode.type === 'TSTypeReference') {
+    const name = typeRefName(typeNode.typeName);
+    if (name && names.has(name)) return true;
+    if (name && TYPE_WRAPPERS.has(name)) return typeReferencesNames(typeNode.typeArguments?.params?.[0], names);
+  }
+  return false;
+}
+
+const typeReferencesContext = (typeNode: N | undefined): boolean => typeReferencesNames(typeNode, CONTEXT_TYPE_NAMES);
+const typeReferencesWorkerDeps = (typeNode: N | undefined): boolean => typeReferencesNames(typeNode, WORKER_DEPS_TYPE_NAMES);
+
+function enclosingVariableDeclarator(node: N): N | null {
+  for (let cur = node, p = parentOf(cur); p; cur = p, p = parentOf(cur)) {
+    if (p.type === 'VariableDeclarator' && p.id === cur) return p;
+    if (p.type === 'AssignmentPattern' || p.type === 'RestElement' || p.type === 'Property' || p.type === 'ObjectPattern' || p.type === 'ArrayPattern') continue;
+    return null;
+  }
+  return null;
+}
+
+const isCommandDef = (obj: N): boolean => {
+  if (obj.type !== 'ObjectExpression') return false;
+  const keys = new Set(
+    (obj.properties as N[])
+      .filter((p) => p.type === 'Property')
+      .map((p) => staticKeyName(p.key, p.computed))
+      .filter((k): k is string => k !== null),
+  );
+  return keys.has('name') && keys.has('handler') && keys.has('risk');
+};
+
+function topParamOf(node: N): { fn: N; index: number } | null {
+  let cur = node;
+  let p = parentOf(cur);
+  if (p?.type === 'AssignmentPattern' && p.left === cur) {
+    cur = p;
+    p = parentOf(cur);
+  }
+  if (!p || !isFunction(p)) return null;
+  const index = (p.params as N[]).indexOf(cur);
+  return index >= 0 ? { fn: p, index } : null;
+}
+
+function functionHolder(fn: N): Declaration | null {
+  if (fn.type === 'FunctionDeclaration' && fn.id) return fn;
+  const p = parentOf(fn);
+  if ((fn.type === 'ArrowFunctionExpression' || fn.type === 'FunctionExpression') && p?.type === 'VariableDeclarator' && p.init === fn && p.id.type === 'Identifier') return p;
+  return null;
+}
 
 // The commands that emit each of the events, with the emit sites under the directories, and every command that runs
 // one of those as a nested command, transitively.
@@ -1018,27 +1123,244 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
       runs.set(caller, to);
     }
   };
+  const isCommandHandler = (fn: N): boolean => {
+    if (!isFunction(fn)) return false;
+    const p = parentOf(fn);
+    if (p?.type === 'Property' && p.value === fn && staticKeyName(p.key, p.computed) === 'handler') {
+      const obj = parentOf(p);
+      if (obj && isCommandDef(obj)) return true;
+    }
+    const holder = functionHolder(fn);
+    if (!holder) return false;
+    let found = false;
+    eachReference(sources.get(fileOf(holder)).program, (id) => {
+      if (found || id.name !== holder.id.name || declarationOf(id) !== holder) return;
+      const prop = parentOf(id);
+      if (prop?.type === 'Property' && prop.value === id && staticKeyName(prop.key, prop.computed) === 'handler') {
+        const obj = parentOf(prop);
+        if (obj && isCommandDef(obj)) found = true;
+      }
+    });
+    return found;
+  };
+  const contextNodeCache = new Map<N, boolean>();
+  const isWorkerDepsPattern = (pattern: N): boolean => {
+    if (typeReferencesWorkerDeps(pattern.typeAnnotation)) return true;
+    const p = parentOf(pattern);
+    if (p?.type === 'AssignmentPattern' && p.left === pattern && typeReferencesWorkerDeps(p.typeAnnotation)) return true;
+    if (p?.type === 'VariableDeclarator' && p.id === pattern && p.init && depsPath(p.init)?.length === 0) return true;
+    return false;
+  };
+  const patternAssignsBinding = (pat: N, varDecl: N, targetName: string, isCtx: boolean, isRuntimeHolder: boolean): boolean => {
+    if (pat.type === 'AssignmentPattern') return patternAssignsBinding(pat.left, varDecl, targetName, isCtx, isRuntimeHolder);
+    if (pat.type === 'Identifier') return isCtx && declarationOf(pat) === varDecl && pat.name === targetName;
+    if (pat.type !== 'ObjectPattern') return false;
+    for (const prop of pat.properties as N[]) {
+      if (prop.type === 'RestElement') {
+        if (isCtx && patternAssignsBinding(prop.argument, varDecl, targetName, true, isRuntimeHolder)) return true;
+        continue;
+      }
+      if (prop.type === 'Property' && isRuntimeHolder && staticKeyName(prop.key, prop.computed) === 'runtime') {
+        if (patternAssignsBinding(prop.value, varDecl, targetName, true, true)) return true;
+      }
+    }
+    return false;
+  };
+  const isBindingContext = (bindingNode: N, state: { seen: Set<N>; cycled: boolean }): boolean => {
+    if (contextNodeCache.has(bindingNode)) return contextNodeCache.get(bindingNode) as boolean;
+    if (state.seen.has(bindingNode)) {
+      state.cycled = true;
+      return false;
+    }
+    state.seen.add(bindingNode);
+    try {
+      let result = false;
+      const directParent = parentOf(bindingNode);
+      const effectiveNode = directParent?.type === 'AssignmentPattern' && directParent.left === bindingNode ? directParent : bindingNode;
+      const outer = parentOf(effectiveNode);
+      if (
+        typeReferencesContext(bindingNode.typeAnnotation) ||
+        (effectiveNode !== bindingNode && (typeReferencesContext(effectiveNode.typeAnnotation) || isContextExpr(effectiveNode.right, state)))
+      ) {
+        result = true;
+      } else if (outer?.type === 'RestElement' && outer.argument === effectiveNode) {
+        const outerPattern = parentOf(outer);
+        if (outerPattern?.type === 'ObjectPattern' && isBindingContext(outerPattern, state)) result = true;
+      } else if (outer?.type === 'Property' && outer.value === effectiveNode) {
+        const outerPattern = parentOf(outer);
+        if (
+          outerPattern?.type === 'ObjectPattern' &&
+          staticKeyName(outer.key, outer.computed) === 'runtime' &&
+          (isBindingContext(outerPattern, state) || isWorkerDepsPattern(outerPattern))
+        ) {
+          result = true;
+        }
+      } else if (outer?.type === 'VariableDeclarator' && outer.id === effectiveNode) {
+        if (outer.init && isContextExpr(outer.init, state)) result = true;
+      } else if (outer?.type === 'AssignmentExpression' && outer.left === effectiveNode && ['=', '??=', '||=', '&&='].includes(outer.operator)) {
+        if (isContextExpr(outer.right, state)) result = true;
+      }
+
+      if (!result && bindingNode.type === 'Identifier') {
+        const varDecl = enclosingVariableDeclarator(bindingNode);
+        if (varDecl && parentOf(varDecl)?.kind !== 'const') {
+          let scope = parentOf(varDecl) as N;
+          while (!['Program', 'BlockStatement', 'StaticBlock', 'SwitchCase'].includes(scope.type)) scope = parentOf(scope) as N;
+          each(scope, (n) => {
+            if (result || n.type !== 'AssignmentExpression') return;
+            if (['=', '??=', '||=', '&&='].includes(n.operator) && n.left.type === 'Identifier' && declarationOf(n.left) === varDecl && n.left.name === bindingNode.name) {
+              if (isContextExpr(n.right, state)) result = true;
+            } else if (n.operator === '=' && n.left.type === 'ObjectPattern') {
+              const rhsCtx = isContextExpr(n.right, state);
+              const rhsRuntime = rhsCtx || depsPath(n.right)?.length === 0;
+              if ((rhsCtx || rhsRuntime) && patternAssignsBinding(n.left, varDecl, bindingNode.name, rhsCtx, rhsRuntime)) result = true;
+            }
+          });
+        }
+      }
+
+      if (!result) {
+        const owned = topParamOf(bindingNode);
+        if (owned) {
+          if (owned.index === 0 && isCommandHandler(owned.fn)) {
+            result = true;
+          } else if (bindingNode.type === 'Identifier' && !bindingNode.typeAnnotation && (bindingNode.name === 'ctx' || bindingNode.name === 'runtime')) {
+            result = true;
+          } else {
+            // Check inline IIFE calls such as ((c) => c[k](...))(ctx).
+            let cur = owned.fn;
+            for (let p = parentOf(cur); p; cur = p, p = parentOf(cur)) {
+              if (p.type === 'ParenthesizedExpression' || VALUE_TS.has(p.type)) continue;
+              if (p.type === 'CallExpression' && p.callee === cur) {
+                const arg = p.arguments[owned.index] as N | undefined;
+                if (arg && isContextExpr(arg, state)) result = true;
+              }
+              break;
+            }
+            if (!result) {
+              const holder = functionHolder(owned.fn);
+              if (holder) {
+                const defined = fileOf(holder);
+                const searchFiles = isExported(holder, sources) ? files : [defined];
+                for (const searchFile of searchFiles) {
+                  const source = sources.get(searchFile);
+                  if (searchFile !== defined && !source.text.includes(holder.id.name)) continue;
+                  eachReference(source.program, (id) => {
+                    if (result) return;
+                    const target = declarationOf(id);
+                    const matches =
+                      target === holder ||
+                      (target?.type === 'ImportSpecifier' && importTarget(target).name === holder.id.name && (importTarget(target).path === null || importTarget(target).path === defined));
+                    if (!matches) return;
+                    const call = parentOf(id);
+                    const arg = call?.type === 'CallExpression' && call.callee === id ? (call.arguments[owned.index] as N | undefined) : undefined;
+                    if (arg && isContextExpr(arg, state)) result = true;
+                  });
+                  if (result) break;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (result || !state.cycled) contextNodeCache.set(bindingNode, result);
+      return result;
+    } finally {
+      state.seen.delete(bindingNode);
+    }
+  };
+  const isContextExpr = (expr: N, outerState?: { seen: Set<N>; cycled: boolean }): boolean => {
+    const state = outerState ?? { seen: new Set<N>(), cycled: false };
+    const e = unwrapCallee(expr);
+    if (e.type === 'AwaitExpression') return isContextExpr(e.argument, state);
+    if (e.type === 'AssignmentExpression') {
+      if (e.operator === '=' || e.operator === '&&=') return isContextExpr(e.right, state);
+      if (e.operator === '||=' || e.operator === '??=') return isContextExpr(e.left, state) || isContextExpr(e.right, state);
+    }
+    if (e.type === 'ConditionalExpression') return isContextExpr(e.consequent, state) || isContextExpr(e.alternate, state);
+    if (e.type === 'LogicalExpression') {
+      if (e.operator === '&&') return isContextExpr(e.right, state);
+      if (e.operator === '||' || e.operator === '??') return isContextExpr(e.left, state) || isContextExpr(e.right, state);
+      return false;
+    }
+    if (e.type === 'ObjectExpression') return (e.properties as N[]).some((p) => p.type === 'SpreadElement' && isContextExpr(p.argument, state));
+    if (e.type === 'CallExpression') {
+      const callee = unwrapCallee(e.callee);
+      if (
+        callee.type === 'MemberExpression' &&
+        unwrapCallee(callee.object).type === 'Identifier' &&
+        unwrapCallee(callee.object).name === 'Object' &&
+        memberName(callee) === 'assign'
+      ) {
+        return (e.arguments as N[]).some((arg) => (arg.type === 'SpreadElement' ? isContextExpr(arg.argument, state) : isContextExpr(arg, state)));
+      }
+      return false;
+    }
+    if (e.type === 'MemberExpression') return memberName(e) === 'runtime';
+    if (e.type !== 'Identifier') return false;
+    const decl = declarationOf(e);
+    if (!decl) return false;
+    if (decl.type === 'VariableDeclarator') {
+      const bindingNode = decl.id.type === 'Identifier' ? decl.id : patternNames(decl.id).find((id) => id.name === e.name);
+      return bindingNode ? isBindingContext(bindingNode, state) : false;
+    }
+    return isBindingContext(decl, state);
+  };
+  const isContextPattern = (pattern: N): boolean => isBindingContext(pattern, { seen: new Set<N>(), cycled: false });
   const usedNotRuns = new Set<string>();
+  const usedNotRunValues = new Set<string>();
   for (const file of files) {
     each(sources.get(file).program, (node) => {
       if (isNestedRun(node)) {
-        const site = `${file}: ${textOf(node.callee)}`;
+        const site = `${file}: ${textOf(unwrapCallee(node.callee))}`;
         if (NOT_RUNS.has(site)) usedNotRuns.add(site);
         else nested(node);
         return;
       }
-      // A run taken off its context (`const { run } = ctx`, `const go = ctx.run`) is called out of sight.
-      if (node.type === 'Property' && parentOf(node)?.type === 'ObjectPattern' && !node.computed && RUNS.has(node.key.name ?? '')) {
-        problems.push(`${at(node)}: ${node.key.name} destructured from its context; call it on the context`);
+      // A run taken off its context (`const { run } = ctx`, `const { ['run']: r } = ctx`, `const go = ctx['run']`) is called out of sight.
+      if (node.type === 'Property' && parentOf(node)?.type === 'ObjectPattern') {
+        const pattern = parentOf(node) as N;
+        const key = staticKeyName(node.key, node.computed);
+        if (key !== null && RUNS.has(key)) {
+          problems.push(`${at(node)}: ${key} destructured from its context; call it on the context`);
+          return;
+        }
+        if (node.computed && key === null && isContextPattern(pattern)) {
+          problems.push(`${at(node)}: computed destructuring ${textOf(node)} on a command or runtime context`);
+          return;
+        }
+      }
+      if (node.type === 'MemberExpression' && node.computed && staticKeyName(node.property, true) === null && isContextExpr(node.object)) {
+        problems.push(`${at(node)}: computed member access ${textOf(node)} on a command or runtime context`);
         return;
+      }
+      if (node.type === 'CallExpression') {
+        const reflectCallee = unwrapCallee(node.callee);
+        if (
+          reflectCallee.type === 'MemberExpression' &&
+          unwrapCallee(reflectCallee.object).type === 'Identifier' &&
+          unwrapCallee(reflectCallee.object).name === 'Reflect' &&
+          memberName(reflectCallee) === 'get' &&
+          node.arguments.length >= 2 &&
+          isContextExpr(node.arguments[0] as N)
+        ) {
+          const keyArg = node.arguments[1] as N;
+          const staticKey = staticKeyName(keyArg, true);
+          if (staticKey === null || RUNS.has(staticKey) || staticKey === 'emit') {
+            problems.push(`${at(node)}: Reflect.get on a command or runtime context`);
+            return;
+          }
+        }
       }
       const member = memberName(node);
-      const called = parentOf(node)?.type === 'CallExpression' && parentOf(node)?.callee === node;
-      if (member && RUNS.has(member) && !called) {
-        problems.push(`${at(node)}: ${textOf(node)} is taken as a value; call it on the context`);
+      if (member && RUNS.has(member) && !isCallee(node)) {
+        const site = `${file}: ${textOf(node)}`;
+        if (NOT_RUN_VALUES.has(site)) usedNotRunValues.add(site);
+        else problems.push(`${at(node)}: ${textOf(node)} is taken as a value; call it on the context`);
         return;
       }
-      if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.computed || node.callee.property.name !== 'emit' || node.arguments.length < 2) return;
+      if (node.type !== 'CallExpression' || memberName(unwrapCallee(node.callee)) !== 'emit' || node.arguments.length < 2) return;
       const type = node.arguments[0] as N;
       const types = typesOf(type);
       if (types === null) {
@@ -1059,6 +1381,7 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
   // An entry under the scanned directories that matched nothing, its file moved or deleted included.
   const scanned = (file: string) => dirs.some((dir) => file.startsWith(`${dir}/`));
   for (const site of NOT_RUNS) if (scanned(site.slice(0, site.indexOf(': '))) && !usedNotRuns.has(site)) problems.push(`${site} is no longer in the sources (NOT_RUNS)`);
+  for (const site of NOT_RUN_VALUES) if (scanned(site.slice(0, site.indexOf(': '))) && !usedNotRunValues.has(site)) problems.push(`${site} is no longer in the sources (NOT_RUN_VALUES)`);
   // A command that runs an emitter, or a command that runs one, emits what it emits.
   for (const by of commands.values()) {
     for (let grown = true; grown; ) {

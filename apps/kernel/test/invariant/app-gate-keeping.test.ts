@@ -68,6 +68,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
       'meetings.chat.reseal',
+      'meetings.live.stop',
       'meetings.media.discard',
       'meetings.media_key.reseal',
       'meetings.meeting.delete',
@@ -75,6 +76,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.meeting.owner_list',
       'meetings.retention.shred',
       'meetings.shred.replay',
+      'meetings.translation.transcript_stop',
       'notes.member_items.purge',
       'notes.trash.empty',
       'social.calendar_feed.revoke',
@@ -83,24 +85,24 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #3361): meetings.live.stop and meetings.translation.transcript_stop stop AI spend for an active meeting/transcript while Meetings is off.
-    // Accepted present or absent here so the feature PR that declares runsWhenOff can pass this file from the base branch and tighten the list back.
-    const pending = new Set(['meetings.live.stop', 'meetings.translation.transcript_stop']);
-    expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
+    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {
-    const current = ['ads.pause.pending', 'finance.marketplace_retention.key', 'meetings.chat.target', 'meetings.media.orphan_keys', 'social.chat_alert.target'];
-    // Step 1 of 2 (Refs #3361): keeping reads of live links, ad accounts, and ad launches (ids and state only, owner/admin only) for apps switched off.
-    // Accepted present or absent here so the feature PR that adds them can pass this file from the base branch and tighten the list back.
-    const pending = new Set([
-      'ads.account.live',
-      'ads.launch.live',
-      'crm.quote.live_links',
-      'social.report_link.live',
-      'social.review_link.live',
-    ]);
-    expect(named(queries).filter((name) => !pending.has(name))).toEqual(current);
+    expect(named(queries)).toEqual(
+      [
+        'ads.account.live',
+        'ads.launch.live',
+        'ads.pause.pending',
+        'crm.quote.live_links',
+        'finance.marketplace_retention.key',
+        'meetings.chat.target',
+        'meetings.media.orphan_keys',
+        'social.chat_alert.target',
+        'social.report_link.live',
+        'social.review_link.live',
+      ].sort(),
+    );
   });
 
   it('each give a one-line reason, and none is a kernel definition', () => {

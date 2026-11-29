@@ -67,6 +67,13 @@ WAL_STANZA="${WAL_STANZA:-ludy}"
   echo '[wal] WAL_STANZA must start with a lowercase letter or digit and use only lowercase letters, digits, _ or - (max 64 chars)' >&2
   exit 2
 }
+valid_wal_db_image() {
+  [ "$1" = ludy-db:local ] || [ "$1" = crove-db:local ] || [[ "$1" =~ ^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$ ]]
+}
+if [ -n "${WAL_DB_IMAGE:-}" ] && ! valid_wal_db_image "$WAL_DB_IMAGE"; then
+  echo "[wal] WAL_DB_IMAGE must be ludy-db:local, crove-db:local, or pinned by digest (name@sha256:...): '$WAL_DB_IMAGE'" >&2
+  exit 2
+fi
 
 # pgBackRest inside the db container, as the postgres user.
 pgbr() { dc exec -T -u postgres db pgbackrest "$@"; }
