@@ -430,14 +430,19 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
       expect(mentioned).not.toContain(GOOD_CODE);
       expect(mentioned).not.toContain('Failing row contains');
 
-      const audit = await admin(async (c) =>
-        (await c.query<{ row: string }>(`SELECT to_jsonb(a)::text AS row FROM ludy_kernel.audit_event a WHERE org_id = $1 AND command = 'kernel.inbound.receive' ORDER BY id DESC LIMIT 5`, [orgId])).rows.map((r) => r.row),
+      const auditRows = await admin(async (c) =>
+        (
+          await c.query<{ row: string; detail: Record<string, unknown> | null }>(
+            `SELECT to_jsonb(a)::text AS row, a.detail FROM ludy_kernel.audit_event a WHERE org_id = $1 AND command = 'kernel.inbound.receive' ORDER BY id DESC LIMIT 5`,
+            [orgId],
+          )
+        ).rows,
       );
-      const auditText = audit.join('\n');
+      const auditText = auditRows.map((r) => r.row).join('\n');
       expect(auditText).not.toContain(BAD_CODE);
       expect(auditText).not.toContain(GOOD_CODE);
-      expect(audit.some((r) => r.includes('"originalNeeded":1'))).toBe(true);
-      expect(audit.some((r) => r.includes('"originalNeeded":0'))).toBe(true);
+      expect(auditRows.some((r) => r.detail?.originalNeeded === 1)).toBe(true);
+      expect(auditRows.some((r) => r.detail?.originalNeeded === 0)).toBe(true);
     } finally {
       for (const spy of logged) spy.mockRestore();
       await admin((c) => c.query(`ALTER TABLE ludy_kernel.inbox_item DROP CONSTRAINT IF EXISTS test_2319_hint_check`));
