@@ -13,6 +13,9 @@
 // counted all the same (#1878), apart: they reseal only once Social is on again, so the previous key must stay until
 // then, or those targets never open again.
 //
+// The DKIM private keys of sender domains (E3, #540, ludy_email.dkim_key) go through the same pass when the Email module is on, and are counted whatever is
+// installed: with Email left out they wait for it, so the previous key must stay until then.
+//
 // The opposite mistake, the previous key retired too early, is reported too (#1888): each pass names the key ids that
 // still seal usable credentials or waiting chat alert targets but that the broker cannot open, with their counts. The
 // worker logs it as an error; nothing stops, since a lost key is a runbook path (reconnect), not an outage.
@@ -22,6 +25,7 @@ import type { Db } from '@ludy/db';
 import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type CredentialBroker, type MediaKind, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { SUBJECT_KEY_RESEAL_BATCH, type SealedChannelCredential } from '@ludy/kernel';
 import { MEETING_CHAT_PROVIDER, type ChatTarget } from '@ludy/kernel-contract';
+import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
 import type { SubjectKeyResealDeps, SubjectKeyResealOutcome } from './subject-key-reseal.ts';
 
@@ -110,6 +114,12 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
           console.error('[credential-reseal] chat alert pass', error instanceof Error ? error.name : typeof error);
         });
       }
+      const email = deps.runtime.installed('email');
+      if (email) {
+        await resealDkimKeys(deps, db, current, outcome).catch((error: unknown) => {
+          console.error('[credential-reseal] dkim key pass', error instanceof Error ? error.name : typeof error);
+        });
+      }
       const meetings = deps.runtime.installed('meetings');
       if (meetings) {
         await resealMediaKeys(deps, db, current, outcome).catch((error: unknown) => {
@@ -126,6 +136,7 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
       const { rows: chatCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_social.chat_alert_target_key_counts()`.execute(db);
       const { rows: mediaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.media_key_counts()`.execute(db);
       const { rows: minutesCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.chat_target_key_counts()`.execute(db);
+      const { rows: dkimCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_email.dkim_key_key_counts()`.execute(db);
       const openable = openableKeysOf(deps.broker);
       const unopenable = new Map<string, UnopenableKey>();
       const lost = (keyId: string, active: number, waiting: number) => {
@@ -161,6 +172,13 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         else outcome.leftWaiting += Number(c.active);
         outcome.leftInactive += Number(c.inactive);
         lost(c.key_id, meetings ? Number(c.active) : 0, meetings ? 0 : Number(c.active));
+      }
+      for (const c of dkimCounts) {
+        if (c.key_id === current) continue;
+        if (email) outcome.leftActive += Number(c.active);
+        else outcome.leftWaiting += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, email ? Number(c.active) : 0, email ? 0 : Number(c.active));
       }
       outcome.unopenable = [...unopenable.values()].sort((a, b) => a.keyId.localeCompare(b.keyId));
       return outcome;
@@ -264,6 +282,44 @@ async function resealChatAlert(deps: ResealDeps, row: { org_id: string; alert_id
     options,
   );
   return stored.resealed;
+}
+
+// The DKIM keys of sender domains still under an older key, page after page as the credentials.
+async function resealDkimKeys(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string; id: string; sender_domain_id: string; key_id: string; sealed_at: Date }>`
+      SELECT org_id, id, sender_domain_id, key_id, sealed_at FROM ludy_email.dkim_key_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)`.execute(db);
+    for (const row of rows) {
+      const done = await resealDkimKey(deps, row).catch((error: unknown) => {
+        // The key's row id only: never the envelope or what it holds.
+        console.error(`[credential-reseal] dkim key ${row.id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.id };
+  }
+}
+
+// The sealed key and the domain name the broker binds it to come from the worker-only definer, and the new envelope is stored by another that checks the
+// stored one is still the one read. No command: see the migration 20270406120000 for why.
+async function resealDkimKey(deps: ResealDeps, row: { org_id: string; sender_domain_id: string }): Promise<boolean> {
+  const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${row.org_id}::uuid, ${row.sender_domain_id}::uuid)`.execute(deps.workerDb);
+  const sealed = rows[0];
+  // The domain was removed, or its org closed, since the scan: its key went with it.
+  if (!sealed) return false;
+  const binding = { orgId: row.org_id, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain };
+  const envelope = Buffer.from(sealed.envelope);
+  let secret: string | null = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
+  const next = deps.broker.seal(secret, binding);
+  secret = null;
+  const { rows: stored } = await sql<{ resealed: boolean }>`
+    SELECT ludy_email.dkim_key_reseal(${row.org_id}::uuid, ${row.sender_domain_id}::uuid, ${sealed.key_id}, ${createHash('sha256').update(envelope).digest('hex')}, ${next.keyId}, decode(${next.envelope.toString('base64')}, 'base64')) AS resealed`.execute(deps.workerDb);
+  return stored[0]?.resealed === true;
 }
 
 // The addresses of minutes channels (B4, #3168) still under an older key, page after page as the credentials.

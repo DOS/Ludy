@@ -17,10 +17,9 @@ export const zEmailSenderDomainRef = z.strictObject({ id: zId });
 export const zEmailSenderDomainAddCall = z.strictObject({ domain: zEmailDomainName });
 export const zEmailSenderDomainRefCall = z.strictObject({ id: zId, idempotencyKey: zId });
 
-// What the API hands the add command after it made the proof token and the DKIM key and sealed the private half (the credential broker, ADR-0025).
+// What the API hands the add command after it made the DKIM key and sealed the private half (the credential broker, ADR-0025). The command makes the proof token itself.
 export const zEmailSenderDomainAdd = z.strictObject({
   domain: zEmailDomainName,
-  verifyToken: z.string().regex(/^[0-9a-f]{32}$/),
   dkimSelector: z.string().regex(/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/),
   dkimPublicKey: z.string().regex(/^[A-Za-z0-9+/]{100,1000}={0,2}$/),
   credential: z.strictObject({ keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), envelope: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/).max(90_000) }),

@@ -3,6 +3,7 @@ import { senderCommands, senderQueries } from './senders.ts';
 
 export * from './check.ts';
 export * from './dkim.ts';
+export * from './dkim-reseal.ts';
 export * from './domain.ts';
 export * from './senders.ts';
 export * from './settings.ts';

@@ -13,7 +13,8 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { EmailFrom, EmailSenderDomain, EmailSenderDomainList } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
-import { configureEmail, dnsNames, emailCommands, emailQueries, expectedRecords, newDomainMaterial, type DnsTxtReader, type NewDomainMaterial } from '@ludy/mod-email';
+import { EMAIL_DKIM_PROVIDER, configureEmail, dnsNames, emailCommands, emailQueries, newDomainMaterial, type DnsTxtReader, type NewDomainMaterial } from '@ludy/mod-email';
+import { resealCredentials } from '../src/credential-reseal.ts';
 import { claimDueDomains, runEmailDomainChecks } from '../src/email-domain-check.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -38,6 +39,7 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   let api: Runtime;
   let worker: Runtime;
   let vault: CredentialVault;
+  const vaultKeys: Array<ReturnType<typeof parseVaultKey>> = [];
   let a: Owner;
   let b: Owner;
   // The material of each domain added through add(), by domain, so a test can serve its records from a fake resolver.
@@ -65,10 +67,10 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   async function add(who: Owner, domain: string): Promise<EmailSenderDomain> {
     const material = await newDomainMaterial();
     materials.set(`${who.orgId}:${domain}`, material);
-    const sealed = vault.seal(material.privateKeyPem, { orgId: who.orgId, provider: 'email_dkim', externalAccountId: domain });
+    const sealed = vault.seal(material.privateKeyPem, { orgId: who.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: domain });
     return api.execute<EmailSenderDomain>(
       'email.sender_domain.add',
-      { domain, verifyToken: material.verifyToken, dkimSelector: material.dkimSelector, dkimPublicKey: material.dkimPublicKey, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      { domain, dkimSelector: material.dkimSelector, dkimPublicKey: material.dkimPublicKey, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
       { actor: asUser(who.userId), orgId: who.orgId },
     );
   }
@@ -108,7 +110,8 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     const registered = { commands: [...kernelCommands, ...emailCommands], queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries] };
     api = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(registered);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
-    vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    vaultKeys.push(parseVaultKey(randomBytes(32).toString('base64')));
+    vault = new CredentialVault(vaultKeys);
     configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
     a = await newOwner('a');
     b = await newOwner('b');
@@ -140,7 +143,7 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(keys[0]?.envelope.includes(Buffer.from('PRIVATE KEY'))).toBe(false);
     expect(JSON.stringify(domain)).not.toContain('PRIVATE KEY');
     expect(pem).toContain('PRIVATE KEY');
-    expect(vault.open({ keyId: vault.keyId, envelope: keys[0]?.envelope as Buffer }, { orgId: a.orgId, provider: 'email_dkim', externalAccountId: 'example.com' })).toBe(pem);
+    expect(vault.open({ keyId: vault.keyId, envelope: keys[0]?.envelope as Buffer }, { orgId: a.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: 'example.com' })).toBe(pem);
     // No login role holds a grant on the key table, and the tenant role cannot call the definer's check-result writes either.
     const grants = await admin<{ n: string }>(
       "SELECT count(*)::text AS n FROM information_schema.role_table_grants WHERE table_schema = 'ludy_email' AND table_name = 'dkim_key' AND grantee IN ('ludy_tenant', 'ludy_app', 'ludy_worker', 'PUBLIC')",
@@ -156,7 +159,7 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     await expect(add(a, 'Example.com.')).rejects.toMatchObject({ code: 'SENDER_DOMAIN_EXISTS', status: 409 });
     // Nobody but the org's own owners and admins adds a domain to it.
     const stranger = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `stranger-${randomUUID().slice(0, 8)}`, email: `stranger-${randomUUID().slice(0, 8)}@example.com`, name: null });
-    await expect(api.execute('email.sender_domain.add', { domain: 'x.vn', verifyToken: '0'.repeat(32), dkimSelector: 'ludy1', dkimPublicKey: 'A'.repeat(120), credential: { keyId: 'k', envelope: 'AAAA' } }, { actor: asUser(stranger), orgId: a.orgId })).rejects.toBeDefined();
+    await expect(api.execute('email.sender_domain.add', { domain: 'x.vn', dkimSelector: 'ludy1', dkimPublicKey: 'A'.repeat(120), credential: { keyId: 'k', envelope: 'AAAA' } }, { actor: asUser(stranger), orgId: a.orgId })).rejects.toBeDefined();
   });
 
   it('verifies a domain whose records are found, and marketing may use it only with DMARC and SPF or DKIM', async () => {
@@ -249,12 +252,12 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     // The lease holds: a second sweep does not read it again.
     expect(await claimDueDomains(workerDb, 100)).toEqual([]);
     // The worker's check reads the four names through the resolver and records the result.
-    const material = materials.get(`${a.orgId}:moi.vn`)!;
-    const names = dnsNames('moi.vn', material.dkimSelector);
+    const names = dnsNames('moi.vn', materials.get(`${a.orgId}:moi.vn`)!.dkimSelector);
     const dns = (served: Record<string, string[]>): DnsTxtReader => ({ readTxt: async (name) => ({ ok: true, values: served[name] ?? [] }) });
-    const [verifyRecord, , dkimRecord, dmarcRecord] = expectedRecords({ domain: 'moi.vn', verifyToken: material.verifyToken, dkimSelector: material.dkimSelector, dkimPublicKey: material.dkimPublicKey }, null);
+    // The proof token is the command's own: the org reads it from the records the answer lists.
+    const published = (purpose: string) => fresh.records.find((r) => r.purpose === purpose)!.value;
     await admin('UPDATE ludy_email.sender_domain SET next_check_at = now() WHERE id = $1', [fresh.id]);
-    expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: dns({ [names.verify]: [verifyRecord!.value], [names.spf]: ['v=spf1 ip4:203.0.113.5 -all'], [names.dkim]: [dkimRecord!.value], [names.dmarc]: [dmarcRecord!.value] }) })).toEqual({ checked: 1, failed: 0 });
+    expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: dns({ [names.verify]: [published('verify')], [names.spf]: ['v=spf1 ip4:203.0.113.5 -all'], [names.dkim]: [published('dkim')], [names.dmarc]: [published('dmarc')] }) })).toEqual({ checked: 1, failed: 0 });
     expect(await find(a, 'moi.vn')).toMatchObject({ status: 'verified', marketingReady: true });
     // A domain with no records yet stays pending and is checked again in an hour.
     const empty = await add(a, 'chua.vn');
@@ -274,6 +277,30 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(await claimDueDomains(workerDb, 100)).toEqual([]);
     await api.execute('kernel.org.set_app', { module: 'email', enabled: true }, { actor: asUser(a.userId), orgId: a.orgId });
     expect((await claimDueDomains(workerDb, 100)).map((c) => c.id)).toEqual([empty.id]);
+  });
+
+  it('reseals the DKIM keys under the current credential key after a rotation, and counts the ones left', async () => {
+    const before = await admin<{ key_id: string; n: string }>('SELECT key_id, count(*)::text AS n FROM ludy_email.dkim_key GROUP BY key_id');
+    expect(before.map((r) => r.key_id)).toEqual([vault.keyId]);
+    expect(Number(before[0]?.n)).toBeGreaterThan(0);
+    // The deployment rotates: a new key seals, the old one is kept as the previous key.
+    const rotated = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64')), ...[...vaultKeys]]);
+    const done = await resealCredentials({ runtime: worker, broker: rotated, workerDb });
+    expect(done).toMatchObject({ failed: 0, leftActive: 0, unopenable: [] });
+    expect(done.resealed).toBe(Number(before[0]?.n));
+    const after = await admin<{ key_id: string; sender_domain_id: string; envelope: Buffer; domain: string }>(
+      'SELECT k.key_id, k.sender_domain_id, k.envelope, d.domain FROM ludy_email.dkim_key k JOIN ludy_email.sender_domain d ON d.org_id = k.org_id AND d.id = k.sender_domain_id',
+    );
+    expect(after.every((r) => r.key_id === rotated.keyId)).toBe(true);
+    // Each key opens under the new vault for its own org and domain, and is still the private key that was made.
+    for (const row of after) {
+      const orgs = await admin<{ org_id: string }>('SELECT org_id FROM ludy_email.dkim_key WHERE sender_domain_id = $1', [row.sender_domain_id]);
+      const pem = rotated.open({ keyId: row.key_id, envelope: row.envelope }, { orgId: orgs[0]!.org_id, provider: EMAIL_DKIM_PROVIDER, externalAccountId: row.domain });
+      expect(pem).toContain('PRIVATE KEY');
+    }
+    // A vault that does not hold the old key reports what it cannot open: nothing is left under it now, so nothing is reported.
+    const lonely = await resealCredentials({ runtime: worker, broker: new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]), workerDb });
+    expect(lonely.unopenable).toEqual([{ keyId: rotated.keyId, active: after.length, waiting: 0 }]);
   });
 
   it('refuses the claim to every login but the worker', async () => {

@@ -9,6 +9,7 @@
 //   when the org proves it controls the domain and SPF or DKIM is set, failing when a verified domain stops proving, pending while it never has.
 // - email.sender_domain.list: what the Email screen reads.
 // - email.sender.from: the From a mail of a stream may carry (domain.ts resolveFrom), for the other modules that send mail.
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -115,7 +116,7 @@ export const emailSenderDomainAdd = defineCommand({
     if (have.length >= MAX_SENDER_DOMAINS_PER_ORG) throw new DomainError('SENDER_DOMAIN_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_SENDER_DOMAINS_PER_ORG} tên miền gửi thư`);
     const inserted = await ctx.trx
       .insertInto('ludy_email.sender_domain')
-      .values({ org_id: ctx.orgId, domain, verify_token: input.verifyToken, dkim_selector: input.dkimSelector, dkim_public_key: input.dkimPublicKey, created_by: ctx.actor.userId })
+      .values({ org_id: ctx.orgId, domain, verify_token: randomBytes(16).toString('hex'), dkim_selector: input.dkimSelector, dkim_public_key: input.dkimPublicKey, created_by: ctx.actor.userId })
       .returning(COLUMNS)
       .executeTakeFirstOrThrow();
     await sql`SELECT ludy_email.dkim_key_put(${inserted.id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`.execute(ctx.trx);
