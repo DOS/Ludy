@@ -9250,6 +9250,11 @@ export const en = {
     shopeeCancel: 'Cancel',
     shopeeConsentFailed: 'The Shopee address could not be signed. Press Cancel, then Authorize, and try again; if it fails again, tell the system administrator.',
     shopeeNoCrypto: 'This browser cannot sign the address here, because the page is not opened over a secure (https) connection. Open Ludy at its https address and try again.',
+    // A connection made on Ludy's own app, when Ludy's app is no longer the one this deployment uses (#5500): there is no key of the seller's to fix.
+    partnerAppChanged: {
+      test: 'Ludy\'s app for this marketplace has changed, so this connection no longer works. Disconnect it and connect again.',
+      poll: 'Ludy\'s app for this marketplace has changed, so no orders can be read. Disconnect this connection and connect again.',
+    },
     pollStates: {
       ok: 'Orders pulled',
       unreachable: 'Could not reach the marketplace',

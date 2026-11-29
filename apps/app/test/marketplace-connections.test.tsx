@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LegalEntity, MarketplaceConnection, MarketplaceProviders } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, marketplaceCardShown, pollStateKey, REAUTHORIZE_NOTICE_DAYS, reauthorizeNotice, reauthorizeNoticeKey, signsShopeeInBrowser, testStateKey } from '../src/lib/marketplace-connections.ts';
+import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, incomePollStateKey, marketplaceCardShown, pollStateKey, REAUTHORIZE_NOTICE_DAYS, reauthorizeNotice, reauthorizeNoticeKey, signsShopeeInBrowser, testStateKey } from '../src/lib/marketplace-connections.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -392,6 +392,42 @@ describe('MarketplaceConnectionsCard', () => {
     // Another platform never does, partner app or not.
     expect(signsShopeeInBrowser(connection({ provider: 'marketplace_lazada', platform: 'lazada' }))).toBe(false);
     expect(signsShopeeInBrowser(connection({ provider: 'marketplace_tiktok_shop', platform: 'tiktok_shop', partnerApp: true }))).toBe(false);
+    // A partner connection whose app is no longer the deployment's is not on the current app: it reads as before #5500 (the retype step), and the card tells the seller to reconnect.
+    expect(signsShopeeInBrowser(shopee({ partnerApp: true, partnerAppChanged: true }))).toBe(true);
+  });
+
+  it('words a refusal of a connection on Ludy\'s own app whose app changed as "Ludy\'s app changed, connect again", and keeps the wrong-key words for a connection with the seller\'s own app (#5500)', () => {
+    // The word keys: only a refusal of a partner connection whose app changed, nothing else.
+    expect(testStateKey('lazada', 'wrong_credentials', true)).toBe('partnerAppChanged.test');
+    expect(testStateKey('lazada', 'wrong_credentials', false)).toBe('testStatesLazada.wrong_credentials');
+    expect(testStateKey('lazada', 'wrong_credentials')).toBe('testStatesLazada.wrong_credentials');
+    expect(testStateKey('lazada', 'unreachable', true)).toBe('testStates.unreachable');
+    expect(testStateKey('shopee', 'api_not_enabled', true)).toBe('testStatesShopee.api_not_enabled');
+    const lz = (over: Partial<MarketplaceConnection>) => ({ provider: 'marketplace_lazada', lastTestState: null, ...over });
+    expect(pollStateKey(lz({ partnerAppChanged: true }), 'credentials')).toBe('partnerAppChanged.poll');
+    expect(pollStateKey(lz({}), 'credentials')).toBe('pollStates.credentials');
+    expect(pollStateKey(lz({ partnerAppChanged: true }), 'unreachable')).toBe('pollStates.unreachable');
+    expect(incomePollStateKey('credentials', true)).toBe('partnerAppChanged.poll');
+    expect(incomePollStateKey('credentials')).toBe('pollStates.credentials');
+    // On the card, in both languages and both modes.
+    const providers: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
+    const refused = (over: Partial<MarketplaceConnection>) => connection({ provider: 'marketplace_lazada', platform: 'lazada', displayName: 'lazada (lazada)', lastTestState: 'wrong_credentials', lastTestedAt: at, lastPolledAt: at, lastPollState: 'credentials', ...over });
+    const partner = card('owner', { providers, connections: [refused({ partnerApp: true, partnerAppChanged: true })] });
+    expect(partner).toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
+    expect(partner).toContain(esc(en.marketplaceConnections.partnerAppChanged.poll));
+    expect(partner).not.toContain(esc(en.marketplaceConnections.testStatesLazada.wrong_credentials));
+    expect(partner).not.toContain(esc(en.marketplaceConnections.pollStates.credentials));
+    const own = card('owner', { providers, connections: [refused({})] });
+    expect(own).toContain(esc(en.marketplaceConnections.testStatesLazada.wrong_credentials));
+    expect(own).toContain(esc(en.marketplaceConnections.pollStates.credentials));
+    expect(own).not.toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
+    // A partner connection whose app is current keeps the generic words (nothing changed for it).
+    const current = card('owner', { providers, connections: [refused({ partnerApp: true })] });
+    expect(current).not.toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
+    // Vietnamese, in plain words.
+    const vi = card('owner', { providers, connections: [refused({ partnerApp: true, partnerAppChanged: true })], locale: 'vi' });
+    expect(vi).toContain('Ứng dụng của Ludy cho sàn này đã thay đổi nên kết nối này không còn dùng được. Hãy ngắt kết nối rồi kết nối lại.');
+    expect(vi).toContain('Hãy ngắt kết nối này rồi kết nối lại.');
   });
 
   it('is in Vietnamese with the same keys', () => {

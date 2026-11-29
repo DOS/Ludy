@@ -28,7 +28,10 @@ const OWN_WORDS: Readonly<Record<string, { test: string; poll: string; authorize
   shopee: { test: 'testStatesShopee', poll: 'pollStatesShopee', authorize: 'authorizeStatesShopee' },
 };
 const OWN_TEST_STATES: readonly MarketplaceConnectionState[] = ['wrong_credentials', 'api_not_enabled'];
-export const testStateKey = (adapterId: string, state: MarketplaceConnectionState): string => {
+// `partnerAppChanged` (#5500): a connection made on Ludy's own partner app whose app is no longer the deployment's. A partner seller has no key to fix, so a refusal reads "Ludy's app has changed, connect again" and never
+// "wrong key"; a connection the seller made with their own app keeps the wrong-key words.
+export const testStateKey = (adapterId: string, state: MarketplaceConnectionState, partnerAppChanged = false): string => {
+  if (partnerAppChanged && state === 'wrong_credentials') return 'partnerAppChanged.test';
   const own = OWN_WORDS[adapterId];
   return own && OWN_TEST_STATES.includes(state) ? `${own.test}.${state}` : TEST_STATE_KEYS[state];
 };
@@ -41,7 +44,8 @@ export const authorizeStateKey = (adapterId: string, state: 'pending' | 'authori
 };
 
 // The words for how a poll ended. A poll of an authorized adapter refused as `credentials` whose last test said the app is not authorized yet reads as that (not as a refused login); everything else is generic.
-export const pollStateKey = (connection: Pick<MarketplaceConnection, 'provider' | 'lastTestState'>, state: MarketplacePollState): string => {
+export const pollStateKey = (connection: Pick<MarketplaceConnection, 'provider' | 'lastTestState' | 'partnerAppChanged'>, state: MarketplacePollState): string => {
+  if (state === 'credentials' && connection.partnerAppChanged === true) return 'partnerAppChanged.poll';
   const own = OWN_WORDS[adapterIdOf(connection)];
   return state === 'credentials' && own && connection.lastTestState === 'api_not_enabled' ? `${own.poll}.not_authorized` : POLL_STATE_KEYS[state];
 };
@@ -55,7 +59,7 @@ export const INCOME_POLL_STATE_KEYS = {
   not_recognized: 'incomePollStates.not_recognized',
 } as const satisfies Record<MarketplacePollState, string>;
 
-export const incomePollStateKey = (state: MarketplacePollState): string => INCOME_POLL_STATE_KEYS[state];
+export const incomePollStateKey = (state: MarketplacePollState, partnerAppChanged = false): string => (partnerAppChanged && state === 'credentials' ? 'partnerAppChanged.poll' : INCOME_POLL_STATE_KEYS[state]);
 
 export const PLATFORM_KEYS = { shopee: 'platforms.shopee', tiktok_shop: 'platforms.tiktok_shop', lazada: 'platforms.lazada' } as const;
 
@@ -78,7 +82,8 @@ export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' 
 
 // Whether Authorize of this connection signs Shopee's consent address in this browser (the seller types the partner key again, #5471): a Shopee connection that is NOT on Ludy's own partner app. One on the partner app
 // (the API says so per connection, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.
-export const signsShopeeInBrowser = (connection: Pick<MarketplaceConnection, 'provider' | 'partnerApp'>): boolean => adapterIdOf(connection) === 'shopee' && connection.partnerApp !== true;
+export const signsShopeeInBrowser = (connection: Pick<MarketplaceConnection, 'provider' | 'partnerApp' | 'partnerAppChanged'>): boolean =>
+  adapterIdOf(connection) === 'shopee' && !(connection.partnerApp === true && connection.partnerAppChanged !== true);
 
 // The notice on a connection whose seller authorization is running out (#4240 S3b): `soon` from this many days before `reauthorizeBy` (the end of the refresh token, a date the server keeps in the clear),
 // `ended` once it has passed (the sweep has then stopped renewing it). Only a connection that was authorized and has a date, and that was not disconnected, has one.

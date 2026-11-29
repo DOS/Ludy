@@ -87,6 +87,8 @@ export const marketplaceConnectionConnect = defineCommand({
     credential: zChannelConnect.shape.credential,
     // The App Key of an adapter that has one (a public identifier, never the secret): kept in the clear so the authorize address can be built without opening the sealed secret.
     appKey: z.string().regex(/^[!-~]{1,100}$/).nullable().optional(),
+    // Set by the API only when it sealed a connection on the deployment's own partner app (#5500): the card then tells a partner seller to reconnect when Ludy's app changes. Not an input of the public contract.
+    partnerApp: z.boolean().optional(),
   }),
   // It names which seller account the org's orders will be read from and stores that account's login (sealed); nothing is read, written or changed at the platform.
   risk: 'R2',
@@ -113,7 +115,7 @@ export const marketplaceConnectionConnect = defineCommand({
     try {
       const row = await ctx.trx
         .insertInto('ludy_finance.marketplace_connection')
-        .values({ org_id: ctx.orgId, legal_entity_id: entityId, channel_connection_id: channel.connectionId, provider: channelProvider, platform: input.platform, created_by: userId, app_key: input.appKey ?? null })
+        .values({ org_id: ctx.orgId, legal_entity_id: entityId, channel_connection_id: channel.connectionId, provider: channelProvider, platform: input.platform, created_by: userId, app_key: input.appKey ?? null, partner_app: input.partnerApp === true })
         // Two connects of one account at once: the channel connection's own lock serialises them, and the second finds the first's row and answers with it.
         .onConflict((conflict) => conflict.columns(['org_id', 'channel_connection_id']).doNothing())
         .returning('id')
@@ -135,6 +137,8 @@ export const marketplaceConnectionConnect = defineCommand({
             last_tested_at: null,
             // A new secret may belong to another app: its key replaces the old one, and any authorization of the old one (pending or done) is gone with it.
             app_key: input.appKey ?? null,
+            // ... and its mode with it: the same account may move between its own app and Ludy's.
+            partner_app: input.partnerApp === true,
             authorize_state: null,
             authorize_state_hash: null,
             authorize_expires_at: null,
@@ -729,6 +733,7 @@ export const marketplaceConnectionList = defineQuery({
         'c.authorize_pending_at',
         'c.reauthorize_by',
         'c.app_key',
+        'c.partner_app',
         'ch.display_name',
         'ch.status',
         'ch.refresh_last_error',
@@ -777,6 +782,8 @@ export const marketplaceConnectionList = defineQuery({
       refreshFailures: r.refresh_failures,
       refreshNextAt: iso(r.refresh_next_at),
       appKey: r.app_key,
+      // Only when it is so: an own-app connection carries no flag.
+      ...(r.partner_app ? { partnerApp: true } : {}),
     }));
   },
 });

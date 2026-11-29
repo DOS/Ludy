@@ -100,14 +100,14 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
         <span className="text-xs text-muted-foreground">{connection.displayName}</span>
       </div>
       <p className="mt-1 text-sm text-muted-foreground">
-        {connection.lastTestState ? `${t(testStateKey(adapterIdOf(connection), connection.lastTestState) as never)}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
+        {connection.lastTestState ? `${t(testStateKey(adapterIdOf(connection), connection.lastTestState, connection.partnerAppChanged === true) as never)}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
       </p>
       <p className="mt-1 text-sm text-muted-foreground">
         {connection.lastPolledAt ? `${t('polledAt', { when: f.dateTime(connection.lastPolledAt) })}${connection.lastPollState ? ` · ${t(pollStateKey(connection, connection.lastPollState) as never)}` : ''}` : t('neverPolled')}
       </p>
       {connection.lastIncomePolledAt && (
         <p className="mt-1 text-sm text-muted-foreground">
-          {`${t('incomePolledAt', { when: f.dateTime(connection.lastIncomePolledAt) })}${connection.lastIncomePollState ? ` · ${t(incomePollStateKey(connection.lastIncomePollState) as never)}` : ''}`}
+          {`${t('incomePolledAt', { when: f.dateTime(connection.lastIncomePolledAt) })}${connection.lastIncomePollState ? ` · ${t(incomePollStateKey(connection.lastIncomePollState, connection.partnerAppChanged === true) as never)}` : ''}`}
         </p>
       )}
       {connection.ordersWaiting > 0 && <p className="mt-1 text-sm text-muted-foreground">{t('ordersWaiting', { count: connection.ordersWaiting })}</p>}

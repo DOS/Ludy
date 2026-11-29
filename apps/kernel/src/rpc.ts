@@ -4640,10 +4640,13 @@ export function createRpcHandler(
         list: os.marketplace.connections.list.handler(({ context }) =>
           inFinance(context, async (orgId, actor) => {
             const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
-            // A connection on Ludy's own partner app (#5491) is the one whose public id is the deployment's (the card draws the flow by connection, not by adapter).
+            // A connection made on Ludy's own partner app says so (the `partner_app` column, #5500). It is CHANGED when its adapter is offered here and Ludy's app is no longer the deployment's: the public id it keeps
+            // is not the deployment's current one, or the deployment has no partner app for the adapter any more. A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
             return rows.map((row) => {
-              const app = marketplaceProviderOf(row.provider.slice('marketplace_'.length))?.partnerApp;
-              return app !== undefined && row.appKey === app.publicId ? { ...row, partnerApp: true } : row;
+              if (row.partnerApp !== true) return row;
+              const provider = marketplaceProviderOf(row.provider.slice('marketplace_'.length));
+              if (provider === undefined) return row;
+              return provider.partnerApp === undefined || row.appKey !== provider.partnerApp.publicId ? { ...row, partnerAppChanged: true } : row;
             });
           }),
         ),
@@ -4678,6 +4681,8 @@ export function createRpcHandler(
                 credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
                 // The App Key is a public identifier, stored in the clear beside the sealed secret it belongs to (the same handler makes both, so they never disagree).
                 ...(isMarketplaceAuthorized(input.adapter) ? { appKey: partner ? partner.publicId : input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
+                // The connection says it runs on Ludy's own app (#5500); the seller cannot send this (it is not in the public input).
+                ...(partner ? { partnerApp: true } : {}),
               },
               { actor, orgId },
             );
