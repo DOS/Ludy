@@ -1493,7 +1493,8 @@ export function assertExportKey(config: Pick<Config, 'PUBLIC_URL' | 'EXPORT_ENCR
 // The same goes for the other logins that are not the API's (#2162): ADMIN_DATABASE_URL, the postgres login that only migrate and the operator's tools
 // hold (whether in ADMIN_DATABASE_URL, DATABASE_URL or DATABASE_LISTEN_URL), and the worker login in DATABASE_URL or DATABASE_LISTEN_URL.
 // A LISTEN url on the app login is the API's own (its SSE stream reads it), so only the worker and postgres logins in it are refused;
-// the login is read from the URL's user name (or ?user=), and no message carries a value.
+// candidate logins are extracted matching pg-connection-string's URL normalization and ?user= precedence, unparseable URLs fail closed,
+// and no message carries a value.
 const WORKER_DB_LOGINS = new Set(['ludy_worker', 'crove_worker']);
 
 export function assertSplitRoles(
@@ -1519,48 +1520,68 @@ export function assertSplitRoles(
           'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
       );
     }
-    const dbLogin = databaseLogin(config.DATABASE_URL);
-    if (dbLogin === 'postgres') {
-      throw new Error(
-        'the api role must not hold the postgres login in DATABASE_URL on a public PUBLIC_URL: only migrate and the operator\'s tools need it; ' +
-          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
-      );
-    }
-    if (dbLogin !== null && WORKER_DB_LOGINS.has(dbLogin)) {
-      throw new Error(
-        'the api role must not hold the worker login in DATABASE_URL on a public PUBLIC_URL: that login enters the system context of every org; ' +
-          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
-      );
-    }
-    const listenLogin = config.DATABASE_LISTEN_URL !== undefined ? databaseLogin(config.DATABASE_LISTEN_URL) : undefined;
-    if (listenLogin === 'postgres') {
-      throw new Error(
-        'the api role must not hold a DATABASE_LISTEN_URL on the postgres login on a public PUBLIC_URL: only migrate and the operator\'s tools need it; ' +
-          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
-      );
-    }
-    if (listenLogin !== undefined && listenLogin !== null && WORKER_DB_LOGINS.has(listenLogin)) {
-      throw new Error(
-        'the api role must not hold a DATABASE_LISTEN_URL on the worker login on a public PUBLIC_URL: that login enters the system context of every org; ' +
-          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
-      );
+    assertApiDatabaseSetting('DATABASE_URL', config.DATABASE_URL);
+    if (config.DATABASE_LISTEN_URL !== undefined) {
+      assertApiDatabaseSetting('DATABASE_LISTEN_URL', config.DATABASE_LISTEN_URL);
     }
   }
 }
 
-// The user name of a database URL (or its `?user=` query parameter), or null when it does not parse.
-function databaseLogin(url: string): string | null {
+function assertApiDatabaseSetting(setting: 'DATABASE_URL' | 'DATABASE_LISTEN_URL', url: string): void {
+  const logins = databaseLogins(url);
+  if (logins === null) {
+    throw new Error(
+      `the api role requires a valid ${setting} on a public PUBLIC_URL (docs/runbooks/deploy.md, "The pilot layout")`,
+    );
+  }
+  const target = (role: 'postgres' | 'worker') =>
+    setting === 'DATABASE_URL' ? `the ${role} login in ${setting}` : `a ${setting} on the ${role} login`;
+  if (logins.includes('postgres')) {
+    throw new Error(
+      `the api role must not hold ${target('postgres')} on a public PUBLIC_URL: only migrate and the operator's tools need it; ` +
+        'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+    );
+  }
+  if (logins.some((login) => WORKER_DB_LOGINS.has(login))) {
+    throw new Error(
+      `the api role must not hold ${target('worker')} on a public PUBLIC_URL: that login enters the system context of every org; ` +
+        'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+    );
+  }
+}
+
+// Extracts candidate logins matching pg-connection-string's normalization (encodeURI fixup, relative base URL,
+// @___DUMMY___/ Unix-socket fallback, and all ?user= parameters without double-decoding), or null when it does not parse.
+function databaseLogins(url: string): string[] | null {
+  if (url.startsWith('/')) return [];
+  let parsed: URL;
   try {
-    const parsed = new URL(url);
-    const raw = parsed.username || parsed.searchParams.get('user') || '';
+    let normalized = url;
+    if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(normalized)) {
+      normalized = encodeURI(normalized).replace(/%25(\d\d)/g, '%$1');
+    }
     try {
-      return decodeURIComponent(raw);
+      parsed = new URL(normalized, 'postgres://base');
     } catch {
-      return raw;
+      parsed = new URL(normalized.replace('@/', '@___DUMMY___/'), 'postgres://base');
     }
   } catch {
     return null;
   }
+  const logins: string[] = [];
+  if (parsed.username !== '') {
+    let user = parsed.username;
+    try {
+      user = decodeURIComponent(user);
+    } catch {
+      // Keep the raw spelling when percent-decoding fails.
+    }
+    logins.push(user.toLowerCase());
+  }
+  for (const param of parsed.searchParams.getAll('user')) {
+    if (param !== '') logins.push(param.toLowerCase());
+  }
+  return logins;
 }
 
 export function isLocalUrl(url: string): boolean {

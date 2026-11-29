@@ -176,19 +176,53 @@ describe('configuration guards', () => {
     const admin = { ADMIN_DATABASE_URL: 'postgres://postgres:admin-ref@db:5432/postgres' };
     const dbPostgres = { DATABASE_URL: 'postgres://postgres:db-pg-ref@db:5432/postgres' };
     const dbPostgresQuery = { DATABASE_URL: 'postgres://db:5432/postgres?user=postgres&password=db-pgq-ref' };
+    const dbOverrideQuery = { DATABASE_URL: 'postgres://ludy_app:db-ov-ref@db:5432/postgres?user=postgres' };
+    const dbDuplicateQuery = { DATABASE_URL: 'postgres://ludy_app:db-dup-ref@db:5432/postgres?user=ludy_app&user=postgres' };
+    const dbDuplicateWorker = { DATABASE_URL: 'postgres://ludy_app:db-dupw-ref@db:5432/postgres?user=ludy_app&user=ludy_worker' };
+    const dbEncodedPostgres = { DATABASE_URL: 'postgres://%70ostgres:db-enc-ref@db:5432/postgres' };
+    const dbSchemeless = { DATABASE_URL: 'postgres?user=postgres&host=db&password=db-rel-ref' };
+    const dbUnixSocket = { DATABASE_URL: 'postgres://postgres:db-sock-ref@/postgres?host=/var/run/postgresql' };
+    const dbInvalid = { DATABASE_URL: 'postgres://ludy_app:db-bad-ref@:5432/postgres' };
     const dbWorker = { DATABASE_URL: 'postgres://ludy_worker:db-wrk-ref@db:5432/postgres' };
     const dbApp = { DATABASE_URL: 'postgres://ludy_app:db-app-ref@db:5432/postgres' };
     const listenWorker = { DATABASE_LISTEN_URL: 'postgres://ludy_worker:listen-ref@db:5432/postgres' };
+    const listenOverrideWorker = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-ov-ref@db:5432/postgres?user=ludy_worker' };
     const listenPostgres = { DATABASE_LISTEN_URL: 'postgres://postgres:listen-pg-ref@db:5432/postgres' };
+    const listenUnixSocket = { DATABASE_LISTEN_URL: 'postgres://postgres:listen-sock-ref@/postgres?host=/var/run/postgresql' };
+    const listenInvalid = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-bad-ref@:5432/postgres' };
     const listenApp = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-ref@db:5432/postgres' };
     expect(() => assertSplitRoles(publicConfig(admin), 'api')).toThrow(/api role must not hold ADMIN_DATABASE_URL/);
-    expect(() => assertSplitRoles(publicConfig(dbPostgres), 'api')).toThrow(/postgres login in DATABASE_URL/);
-    expect(() => assertSplitRoles(publicConfig(dbPostgresQuery), 'api')).toThrow(/postgres login in DATABASE_URL/);
-    expect(() => assertSplitRoles(publicConfig(dbWorker), 'api')).toThrow(/worker login in DATABASE_URL/);
+    for (const extra of [dbPostgres, dbPostgresQuery, dbOverrideQuery, dbDuplicateQuery, dbEncodedPostgres, dbSchemeless, dbUnixSocket]) {
+      expect(() => assertSplitRoles(publicConfig(extra), 'api')).toThrow(/postgres login in DATABASE_URL/);
+    }
+    for (const extra of [dbWorker, dbDuplicateWorker]) {
+      expect(() => assertSplitRoles(publicConfig(extra), 'api')).toThrow(/worker login in DATABASE_URL/);
+    }
+    expect(() => assertSplitRoles(publicConfig(dbInvalid), 'api')).toThrow(/api role requires a valid DATABASE_URL/);
     expect(() => assertSplitRoles(publicConfig(listenWorker), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the worker login/);
+    expect(() => assertSplitRoles(publicConfig(listenOverrideWorker), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the worker login/);
     expect(() => assertSplitRoles(publicConfig(listenPostgres), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the postgres login/);
+    expect(() => assertSplitRoles(publicConfig(listenUnixSocket), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the postgres login/);
+    expect(() => assertSplitRoles(publicConfig(listenInvalid), 'api')).toThrow(/api role requires a valid DATABASE_LISTEN_URL/);
     // The message names the setting and never a value.
-    for (const extra of [admin, dbPostgres, dbPostgresQuery, dbWorker, listenWorker, listenPostgres]) {
+    for (const extra of [
+      admin,
+      dbPostgres,
+      dbPostgresQuery,
+      dbOverrideQuery,
+      dbDuplicateQuery,
+      dbDuplicateWorker,
+      dbEncodedPostgres,
+      dbSchemeless,
+      dbUnixSocket,
+      dbInvalid,
+      dbWorker,
+      listenWorker,
+      listenOverrideWorker,
+      listenPostgres,
+      listenUnixSocket,
+      listenInvalid,
+    ]) {
       expect(() => assertSplitRoles(publicConfig(extra), 'api')).not.toThrow(/-ref/);
     }
     // App login in DATABASE_URL / DATABASE_LISTEN_URL stays allowed (SSE stream), and an empty value (a compose `${VAR:-}`) is unset.
