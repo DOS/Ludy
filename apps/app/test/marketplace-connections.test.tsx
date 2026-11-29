@@ -398,7 +398,7 @@ describe('MarketplaceConnectionsCard', () => {
     const form = card('owner', { providers: partner, connections: [] });
     expect(form).not.toContain('type="password"');
     expect(form).toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
-    const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
+    const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at, appMode: 'partner' })] });
     expect(listed).toContain(esc(en.marketplaceConnections.partnerPollNote));
     expect(listed).toContain(`>${en.marketplaceConnections.authorize}<`);
     expect(card('owner', { providers: ownApp, connections: [mine()] })).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
