@@ -19984,6 +19984,7 @@ export const vi = {
         link: 'Liên kết tài khoản quảng cáo đã kết nối',
         link_write: 'Gắn kết nối chạy quảng cáo vào một tài khoản quảng cáo',
         list: 'Xem các tài khoản quảng cáo',
+        live: 'Xem các tài khoản quảng cáo (mã và trạng thái) khi tắt Quảng cáo',
         prepare_enable_write: 'Đề nghị cho phép chạy quảng cáo trên một tài khoản',
         write_ready: 'Xem tài khoản quảng cáo nào đã đọc được số liệu để tạo kết nối chạy quảng cáo',
         write_target: 'Xem tài khoản quảng cáo cần tạo kết nối chạy quảng cáo',
@@ -20041,6 +20042,7 @@ export const vi = {
       launch: {
         begin: 'Quyết định lần gọi tiếp theo của một lần chạy quảng cáo đã duyệt',
         cancel: 'Hủy một lần chạy chưa bắt đầu và trả lại số tiền của nó',
+        live: 'Xem các lần chạy quảng cáo đang mở (mã và trạng thái) khi tắt Quảng cáo',
         record: 'Ghi kết quả một lần gọi nền tảng của lần chạy quảng cáo',
         retry: 'Chạy lại một lần chạy quảng cáo đang chờ người xem xét',
         stop: 'Dừng một lần chạy quảng cáo đã bắt đầu',
@@ -20213,6 +20215,7 @@ export const vi = {
         document: 'Đọc báo giá cùng thông tin bên bán và bên mua để làm PDF',
         get: 'Xem một báo giá',
         list: 'Xem danh sách báo giá',
+        live_links: 'Xem các liên kết báo giá công khai còn hạn (mã và trạng thái) khi tắt CRM',
         report: 'Xem số báo giá và giá trị theo trạng thái',
         revise: 'Tạo bản sửa đổi của báo giá đã gửi',
         save: 'Tạo báo giá từ cơ hội hoặc lưu báo giá nháp',
@@ -22831,6 +22834,7 @@ export const vi = {
       report_link: {
         create: 'Tạo liên kết báo cáo',
         list: 'Xem danh sách liên kết báo cáo',
+        live: 'Xem các liên kết báo cáo còn hạn (mã và trạng thái) khi tắt Hộp thư & Bài đăng',
         revoke: 'Thu hồi liên kết báo cáo',
       },
       report_schedule: {
@@ -22861,6 +22865,7 @@ export const vi = {
         create_plan: 'Tạo liên kết duyệt kế hoạch',
         list: 'Xem danh sách liên kết duyệt bài',
         list_plans: 'Xem danh sách liên kết duyệt kế hoạch',
+        live: 'Xem các liên kết duyệt còn hạn (mã và trạng thái) khi tắt Hộp thư & Bài đăng',
         revoke: 'Thu hồi liên kết duyệt',
       },
       saved_view: {
