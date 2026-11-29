@@ -174,7 +174,7 @@ import { streamedBody } from './owner-run-export.ts';
 import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts';
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
-import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook } from './bank-feed-hook.ts';
+import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
 import { MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import {
   GITHUB_DELIVERY_HEADER,
@@ -1482,8 +1482,13 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.raw.headers.forEach((value, header) => {
             headers[header.toLowerCase()] = value;
           });
-          const outcome = await acceptBankFeedHook(runtime, bankFeedHooks[c.req.param('provider')] as BankFeedProvider, { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) }, hookBudget);
-          if (outcome.status === 200) return c.json({ code: '00', message: 'Success' }, 200);
+          const hookProvider = bankFeedHooks[c.req.param('provider')] as BankFeedProvider;
+          const outcome = await acceptBankFeedHook(runtime, hookProvider, { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) }, hookBudget);
+          if (outcome.status === 200) {
+            // The provider's own success answer (its adapter declares it; Tingee's is {"code":"00","message":"Success"} with 200).
+            const ack = bankFeedHookAckOf(hookProvider);
+            return c.json(ack.body, ack.status);
+          }
           if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
           if (outcome.status === 429) {
             c.header('retry-after', String(outcome.retryAfterSeconds));

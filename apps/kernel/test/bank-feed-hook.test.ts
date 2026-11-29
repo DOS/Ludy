@@ -133,6 +133,45 @@ describe('the hook route of a bank feed (Tingee webhook)', () => {
     expect(on.authenticate).not.toHaveBeenCalled();
   });
 
+  it("reads the headers, the address check and the success answer from the provider's adapter when it declares them, so another provider's notice needs no change to the route (S0 of #5492)", async () => {
+    const other: BankFeedProvider = {
+      ...tingee,
+      hookHeaders: (h) => ({ requestId: h['x-acme-id'], timestamp: h['x-acme-time'], signature: h['x-acme-sig'] }),
+      hookIsValidation: (h) => h['x-acme-check'] === '1',
+      hookAck: { status: 201, body: { success: true } },
+    };
+    const on = fixture({ bankFeedHooks: { bank_tingee: other } });
+    const stamp = vietnamStamp(new Date(), true);
+    const acme = { 'content-type': 'application/json', 'x-acme-id': 'acme-1', 'x-acme-time': stamp, 'x-acme-sig': 'f'.repeat(128) };
+    const stored = await on.post({ headers: acme });
+    expect(stored.status).toBe(201);
+    expect(await stored.json()).toEqual({ success: true });
+    expect(on.seen).toHaveLength(2);
+    expect(on.seen[1]?.parameters).toEqual([HOOK, createHash('sha256').update(KEY).digest('hex'), 'acme-1', stamp, 'f'.repeat(128), on.body]);
+    // The headers Tingee uses mean nothing to this provider: the notice is malformed, nothing is looked up.
+    const tingeeShaped = fixture({ bankFeedHooks: { bank_tingee: other } });
+    const refused = await tingeeShaped.post();
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ code: 'WEBHOOK_MALFORMED' });
+    expect(tingeeShaped.seen).toEqual([]);
+    // Its own address check is answered with its own success body for a known key, and stores nothing.
+    const check = fixture({ bankFeedHooks: { bank_tingee: other } });
+    const checked = await check.post({ headers: { 'content-type': 'application/json', 'x-acme-check': '1' }, body: '{}' });
+    expect(checked.status).toBe(201);
+    expect(await checked.json()).toEqual({ success: true });
+    expect(check.seen).toHaveLength(1);
+    expect(check.seen[0]?.sql).toContain('bank_feed_hook_lookup');
+  });
+
+  it('keeps the shape Tingee\'s notices have for an adapter that declares none of these', async () => {
+    const bare = { id: tingee.id, hosts: tingee.hosts, accounts: tingee.accounts, pull: tingee.pull, hookTimestampFresh: tingee.hookTimestampFresh, verifyHook: tingee.verifyHook } as BankFeedProvider;
+    const on = fixture({ bankFeedHooks: { bank_tingee: bare } });
+    const response = await on.post();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ code: '00', message: 'Success' });
+    expect((await on.post({ headers: { 'content-type': 'application/json', 'webhook-type': 'url-validation' }, body: '{}' })).status).toBe(200);
+  });
+
   it('takes the org from its own hook row: a body that names another client or account changes nothing in what is stored', async () => {
     const on = fixture();
     const forged = JSON.stringify({ clientId: 'another-merchant', accountNumber: '9999', orgId: '11111111-1111-1111-1111-111111111111' });
