@@ -3,8 +3,9 @@
 // overlay gives the `db` service the bucket's settings and refuses to start without them, and wal.sh parses. The restore
 // itself is proved by tools/backup/wal-drill.mjs (CI job "Backup and restore drill").
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const repo = resolve(import.meta.dirname, '../..');
@@ -52,6 +53,49 @@ describe.skipIf(!hasBash)('wal.sh', () => {
       expect(res.stderr, bad).toContain('WAL_STANZA');
     }
   });
+
+  it('accepts only ludy-db:local, crove-db:local, or digest-pinned WAL_DB_IMAGE before calling docker (#2156)', () => {
+    const digest = 'a'.repeat(64);
+    const accepted = [undefined, '', 'ludy-db:local', 'crove-db:local', `ghcr.io/example/ludy-db@sha256:${digest}`, `ghcr.io/example/ludy-db:17@sha256:${'b'.repeat(64)}`];
+    for (const value of accepted) {
+      const env: NodeJS.ProcessEnv = { ...process.env, LUDY_DIR: repo, BACKUP_ALERT: 'off' };
+      if (value === undefined) delete env['WAL_DB_IMAGE'];
+      else env['WAL_DB_IMAGE'] = value;
+      const res = spawnSync('bash', [resolve(repo, 'tools/backup/wal.sh'), 'restore'], { env, encoding: 'utf8' });
+      expect(res.status, String(value)).toBe(2);
+      expect(res.stderr, String(value)).toContain('--to "<timestamp with time zone>" or --latest');
+      expect(res.stderr, String(value)).not.toContain('WAL_DB_IMAGE');
+    }
+
+    const rejected = [
+      'postgres:17',
+      'ludy-db:other',
+      'ludy-db:latest',
+      'ghcr.io/example/ludy-db:17',
+      'ghcr.io/example/ludy-db@sha256:short',
+      `ghcr.io/example/ludy-db@sha256:${'A'.repeat(64)}`,
+      `Ludy-db@sha256:${digest}`,
+      'ludy-db:local extra',
+    ];
+    for (const bad of rejected) {
+      const env: NodeJS.ProcessEnv = { ...process.env, LUDY_DIR: repo, BACKUP_ALERT: 'off', WAL_DB_IMAGE: bad };
+      const res = spawnSync('bash', [resolve(repo, 'tools/backup/wal.sh'), 'check'], { env, encoding: 'utf8' });
+      expect(res.status, bad).toBe(2);
+      expect(res.stderr, bad).toContain('WAL_DB_IMAGE');
+    }
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'ludy-wal-env-'));
+    try {
+      writeFileSync(join(tempDir, '.env'), 'WAL_DB_IMAGE=postgres:17\n');
+      const env: NodeJS.ProcessEnv = { ...process.env, LUDY_DIR: tempDir, BACKUP_ALERT: 'off' };
+      delete env['WAL_DB_IMAGE'];
+      const res = spawnSync('bash', [resolve(repo, 'tools/backup/wal.sh'), 'check'], { env, encoding: 'utf8' });
+      expect(res.status).toBe(2);
+      expect(res.stderr).toContain('WAL_DB_IMAGE');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 const version = spawnSync('docker', ['compose', 'version', '--short'], { encoding: 'utf8' });
@@ -83,7 +127,9 @@ describe.skipIf(!hasCompose)('compose.wal.yml', { timeout: 60_000 }, () => {
   it('gives db the bucket, the encryption and the retention, and builds the image from tools/wal', () => {
     const db = services(settings)['db'];
     expect(db?.image).toBe('ludy-db:local');
-    expect(services({ ...settings, WAL_DB_IMAGE: 'ludy-db:other' })['db']?.image).toBe('ludy-db:other');
+    expect(services({ ...settings, WAL_DB_IMAGE: 'crove-db:local' })['db']?.image).toBe('crove-db:local');
+    const pinned = `ghcr.io/example/ludy-db@sha256:${'a'.repeat(64)}`;
+    expect(services({ ...settings, WAL_DB_IMAGE: pinned })['db']?.image).toBe(pinned);
     expect(db?.build?.context?.replaceAll('\\', '/')).toMatch(/\/tools\/wal$/);
     expect(db?.environment).toMatchObject({
       PGBACKREST_STANZA: 'ludy',

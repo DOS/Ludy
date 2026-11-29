@@ -21,6 +21,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WAL_ARCHIVE_MODE_SQL, WAL_ARCHIVE_QUERY_SQL } from '../../apps/kernel/src/prober-wal-query.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/');
 const KEEP = process.argv.includes('--keep');
@@ -46,8 +47,6 @@ const settings = {
   BACKUP_ALERT: 'off',
   LUDY_DIR: DIR,
   WAL_BUILD_CONTEXT: `${ROOT}tools/wal`,
-  // The drill's own image tag: it never builds over, or removes, the ludy-db:local of a stack on the same machine.
-  WAL_DB_IMAGE: `ludy-db:${PREFIX}`,
 };
 const env = {
   ...process.env,
@@ -55,9 +54,10 @@ const env = {
   DRILL_PROJECT: PREFIX,
   MSYS_NO_PATHCONV: '1',
   MSYS2_ARG_CONV_EXCL: '*',
-  // Both files by absolute path; the image is built from the checkout.
+  // The drill's own image tag (wal-drill-image.compose.yml) comes after compose.wal.yml so it never builds over or
+  // removes ludy-db:local, while keeping WAL_DB_IMAGE unset so wal.sh's pin check stays strict.
   COMPOSE_PATH_SEPARATOR: ',',
-  COMPOSE_FILE: `${DIR}/docker-compose.yml,${ROOT}tools/backup/compose.wal.yml`,
+  COMPOSE_FILE: `${DIR}/docker-compose.yml,${ROOT}tools/backup/compose.wal.yml,${DIR}/wal-drill-image.compose.yml`,
   COMPOSE_PROJECT_NAME: PREFIX,
   // The overlay's build context (tools/wal) is outside the drill's directory: compose's bake would ask for the filesystem entitlement.
   BUILDX_BAKE_ENTITLEMENTS_FS: '0',
@@ -76,8 +76,36 @@ function wal(args) {
   assert(result.status === 0, `wal.sh ${args.join(' ')} exited ${result.status}`);
   return `${result.stdout}${result.stderr}`;
 }
-const psql = (sql) => compose(['exec', '-T', 'db', 'psql', '-X', '-At', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', sql]).trim();
+const psqlAs = (user, sql, extraArgs = []) =>
+  compose(['exec', '-T', 'db', 'psql', '-X', '-At', ...extraArgs, '-v', 'ON_ERROR_STOP=1', '-U', user, '-c', sql]).trim();
+const psql = (sql) => psqlAs('postgres', sql);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Unprivileged prober role (matching the kernel migrations) so the drill runs the prober's archive SQL as ludy_prober.
+function ensureProberRole() {
+  psql(
+    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'ludy_prober') THEN " +
+      'CREATE ROLE ludy_prober LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION; ' +
+      'END IF; END $$; ' +
+      'ALTER ROLE ludy_prober SET search_path = pg_catalog, pg_temp;',
+  );
+  const who = psqlAs('ludy_prober', 'SELECT current_user, (rolsuper OR rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname = current_user', ['-F', '|']);
+  assert(who === 'ludy_prober|f', `expected unprivileged ludy_prober role, got ${who}`);
+}
+
+function assertProberWalQuery(expectedMinWal) {
+  ensureProberRole();
+  assert(psqlAs('ludy_prober', WAL_ARCHIVE_MODE_SQL) === 'on', 'ludy_prober did not see archive_mode=on');
+  const row = psqlAs('ludy_prober', WAL_ARCHIVE_QUERY_SQL, ['-F', '|']);
+  const parts = row.split('|');
+  assert(parts.length === 5, `ludy_prober WAL archive query returned unexpected columns: ${row}`);
+  const [lastArchived, currentWal, sinceSeconds, failing, segmentBytes] = parts;
+  assert(lastArchived >= expectedMinWal, `ludy_prober saw last_archived_wal=${lastArchived}, expected >= ${expectedMinWal}`);
+  assert(/^[0-9A-F]{24}$/i.test(currentWal), `ludy_prober saw invalid current_wal=${currentWal}`);
+  assert(Number.isFinite(Number(sinceSeconds)) && Number(sinceSeconds) >= 0, `ludy_prober saw invalid since_archived_seconds=${sinceSeconds}`);
+  assert(failing === 'f', `ludy_prober saw failing=${failing}`);
+  assert(Number.isFinite(Number(segmentBytes)) && Number(segmentBytes) > 0, `ludy_prober saw invalid segment_bytes=${segmentBytes}`);
+}
 
 async function waitFor(what, timeoutMs, probe) {
   const deadline = Date.now() + timeoutMs;
@@ -125,11 +153,13 @@ function teardown() {
 
 async function main() {
   copyFileSync(`${ROOT}tools/backup/wal-drill.compose.yml`, `${DIR}/docker-compose.yml`);
+  writeFileSync(`${DIR}/wal-drill-image.compose.yml`, `services:\n  db:\n    image: ludy-db:${PREFIX}\n`);
   writeFileSync(`${DIR}/.env`, Object.entries(settings).filter(([k]) => k !== 'LUDY_DIR').map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
 
   log('starting the database and the bucket');
   compose(['up', '-d', '--build', '--wait', 'db', 'minio']);
   compose(['run', '--rm', '-T', 'minio-init']);
+  ensureProberRole();
 
   log('wal.sh setup');
   const setup = wal(['setup']);
@@ -146,7 +176,8 @@ async function main() {
   // The segment holding both writes is closed and must reach the archive before the database is thrown away.
   const closed = psql('SELECT pg_walfile_name(pg_switch_wal())');
   await waitFor('the archive to hold the closed WAL segment', 180_000, () => psql('SELECT last_archived_wal FROM pg_stat_archiver') >= closed);
-  log(`archive holds ${closed}; the restore target is ${between}`);
+  assertProberWalQuery(closed);
+  log(`archive holds ${closed}; ludy_prober archive query passed; the restore target is ${between}`);
   const info = wal(['info']);
   assert(/full backup/.test(info) && /wal archive min\/max/.test(info), 'wal.sh info does not show a base backup and a WAL range');
   // The cron path (a differential backup on top of the full one), pgBackRest's own check, and that what sits in the bucket is
@@ -171,6 +202,7 @@ async function main() {
   assert(psql("SELECT count(*) FROM pitr WHERE note = 'first'") === '1', 'the first row is missing after the point-in-time restore');
   assert(psql("SELECT count(*) FROM pitr WHERE note = 'second'") === '0', 'the second row is there although it was written after the restore target');
   assert(psql('SHOW archive_mode') === 'off', 'the restored cluster archives (it would push into the bucket it came from)');
+  assert(psqlAs('ludy_prober', WAL_ARCHIVE_MODE_SQL) === 'off', 'ludy_prober did not see archive_mode=off on restored cluster');
   log('ok: the first write is there, the second is not, and the restored cluster does not archive');
 
   // The real thing after a restore: archiving starts again on the new timeline, with a full base backup of it, so that a
@@ -186,7 +218,8 @@ async function main() {
   const closedAgain = psql('SELECT pg_walfile_name(pg_switch_wal())');
   assert(closedAgain.startsWith('00000002'), `the new WAL is on timeline 2 (${closedAgain})`);
   await waitFor('the archive to hold the new timeline segment', 180_000, () => psql('SELECT last_archived_wal FROM pg_stat_archiver') >= closedAgain);
-  log('ok: archiving runs again on timeline 2, with a full base backup of it');
+  assertProberWalQuery(closedAgain);
+  log('ok: archiving runs again on timeline 2, with a full base backup of it, and ludy_prober archive query passed');
 }
 
 try {

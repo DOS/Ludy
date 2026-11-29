@@ -264,6 +264,46 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
     expect(res.out).toContain('lists compose.wal.yml but');
   });
 
+  it('refuses an unpinned WAL_DB_IMAGE when compose.wal.yml is active, and accepts local or digest-pinned images (#2156)', () => {
+    writeFileSync(`${dir}/compose.wal.yml`, 'services: {}\n');
+    const rejected = [
+      'postgres:17',
+      'ludy-db:other',
+      'ludy-db:latest',
+      'ghcr.io/example/ludy-db:17',
+      'ghcr.io/example/ludy-db@sha256:short',
+      `ghcr.io/example/ludy-db@sha256:${'A'.repeat(64)}`,
+      `Ludy-db@sha256:${digest('a')}`,
+      '${OTHER_VAR}',
+    ];
+    for (const bad of rejected) {
+      writeFileSync(`${dir}/.env`, `POSTGRES_PASSWORD=x\nWAL_DB_IMAGE=${bad}\n`);
+      const res = deploy('v1.1.0', 'b');
+      expect(res.status, bad).toBe(2);
+      expect(res.out, bad).toContain('WAL_DB_IMAGE');
+    }
+    expect(calls().some((l) => l.startsWith('pull '))).toBe(false);
+
+    // Process env overrides .env, matching Docker Compose interpolation.
+    writeFileSync(`${dir}/.env`, 'POSTGRES_PASSWORD=x\nWAL_DB_IMAGE=ludy-db:local\n');
+    const badEnv = deploy('v1.1.1', 'b', { WAL_DB_IMAGE: 'postgres:17' });
+    expect(badEnv.status, badEnv.out).toBe(2);
+    expect(badEnv.out).toContain('WAL_DB_IMAGE');
+    expect(calls().some((l) => l.startsWith('pull '))).toBe(false);
+
+    const accepted = ['', 'ludy-db:local', 'crove-db:local', `ghcr.io/example/ludy-db@sha256:${digest('a')}`, `ghcr.io/example/ludy-db:17@sha256:${digest('b')}`];
+    for (let i = 0; i < accepted.length; i++) {
+      const val = accepted[i]!;
+      writeFileSync(`${dir}/.env`, `POSTGRES_PASSWORD=x\n${val === '' ? 'WAL_DB_IMAGE=""\n' : `WAL_DB_IMAGE=${val}\n`}`);
+      const ok = deploy(`v1.0.${i}`, 'a');
+      expect(ok.status, `${val}: ${ok.out}`).toBe(0);
+    }
+
+    writeFileSync(`${dir}/.env`, 'POSTGRES_PASSWORD=x\nWAL_DB_IMAGE=postgres:17\n');
+    const goodEnv = deploy('v1.1.2', 'b', { WAL_DB_IMAGE: 'ludy-db:local' });
+    expect(goodEnv.status, goodEnv.out).toBe(0);
+  });
+
   it('stops before pulling when COMPOSE_FILE lists compose.pilot.yml and neither the release nor the host has the file, rather than roll the all-in-one ludy (#2118, #2133)', () => {
     writeFileSync(`${dir}/.env`, PILOT_ENV);
     const res = deploy('v1.0.0', 'a', { STUB_SERVICES: 'db migrate auth auth-grants ludy-extract mailpit ludy' });
