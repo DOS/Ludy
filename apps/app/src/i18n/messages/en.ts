@@ -19937,6 +19937,7 @@ export const en = {
       inbound_rotate_busy: 'The invoice address is being changed. Try again later.',
       inbound_rotate_total: 'The organization has changed its invoice address the maximum number of times.',
       inbound_rotate_per_day: 'The invoice address was changed too many times in the last 24 hours. Try again later.',
+      misa_item_lookup_busy: 'You asked for the MISA item list a moment ago. Wait a minute, then try again, or type the code.',
       invite_busy: 'Invites are busy being sent. Try again later.',
       invite_org_per_day: 'The organization sent too many invites in the last 24 hours. Try again later.',
       invite_email_per_day: 'The organization invited this email too many times in the last 24 hours. Try again later.',

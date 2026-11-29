@@ -59,8 +59,8 @@ CREATE INDEX IF NOT EXISTS misa_amis_connection_item_lookup_by_idx ON ludy_finan
 -- The columns a tenant role may update (an owner or admin asks and empties through the commands, the worker records through its command); the table's own update policy already allows only owners, admins and the system.
 GRANT UPDATE (item_lookup_state, item_lookup_term, item_lookup_requested_by, item_lookup_requested_at, item_lookup_expires_at, item_lookup_failure, item_lookup_result) ON ludy_finance.misa_amis_connection TO ludy_tenant;
 
--- The guard: a tenant role (a person's command or the worker's) moves the lookup columns only along the states above. An update that changes none of them (the matrix's probe) passes; so does a superuser (a restore)
--- and the table's owner (the foreign key's own SET NULL).
+-- The guard: a tenant role (a person's command or the worker's) moves the lookup columns only along the states above, and inserts a row with none of them filled. An update that changes none of them (the matrix's probe)
+-- passes; so does a superuser (a restore) and the table's owner (the foreign key's own SET NULL).
 CREATE OR REPLACE FUNCTION ludy_finance.misa_amis_item_lookup_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -70,6 +70,14 @@ DECLARE
 BEGIN
   IF NOT v_tenant THEN
     RETURN NEW;
+  END IF;
+  -- A new connection row starts with no list: a tenant role may not insert one with any lookup column filled (an owner or admin asks only by updating the row, through the command).
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.item_lookup_state IS NULL AND NEW.item_lookup_term IS NULL AND NEW.item_lookup_requested_by IS NULL AND NEW.item_lookup_requested_at IS NULL
+       AND NEW.item_lookup_expires_at IS NULL AND NEW.item_lookup_failure IS NULL AND NEW.item_lookup_result IS NULL THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'MISA_AMIS_ITEM_LOOKUP_STATE' USING ERRCODE = '42501';
   END IF;
   IF (NEW.item_lookup_state, NEW.item_lookup_term, NEW.item_lookup_requested_by, NEW.item_lookup_requested_at, NEW.item_lookup_expires_at, NEW.item_lookup_failure, NEW.item_lookup_result)
      IS NOT DISTINCT FROM
@@ -107,11 +115,11 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION ludy_finance.misa_amis_item_lookup_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DROP TRIGGER IF EXISTS misa_amis_item_lookup_guard ON ludy_finance.misa_amis_connection;
-CREATE TRIGGER misa_amis_item_lookup_guard BEFORE UPDATE OF item_lookup_state, item_lookup_term, item_lookup_requested_by, item_lookup_requested_at, item_lookup_expires_at, item_lookup_failure, item_lookup_result
+CREATE TRIGGER misa_amis_item_lookup_guard BEFORE INSERT OR UPDATE OF item_lookup_state, item_lookup_term, item_lookup_requested_by, item_lookup_requested_at, item_lookup_expires_at, item_lookup_failure, item_lookup_result
   ON ludy_finance.misa_amis_connection FOR EACH ROW EXECUTE FUNCTION ludy_finance.misa_amis_item_lookup_guard();
 ALTER TABLE ludy_finance.misa_amis_connection ENABLE ALWAYS TRIGGER misa_amis_item_lookup_guard;
 
--- The worker's queues: the lookup (one read of the item catalogue per press; the command refuses a second press within a minute, and the job answers only the request it was queued for) and its delayed
+-- The worker's queues: the lookup (one read of the item catalogue per press; the command returns the waiting request for the same member and term within a minute and refuses any other press by that member on that connection within a minute, and the job answers only the request it was queued for) and its delayed
 -- expiry (one per request, which empties the list if it is still there). Ids only in either job. Dead-lettered like the others.
 SELECT ludy_jobs.create_queue('finance-misa-amis-item-lookup', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 SELECT ludy_jobs.create_queue('finance-misa-amis-item-lookup-expire', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);

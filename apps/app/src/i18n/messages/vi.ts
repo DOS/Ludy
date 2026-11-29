@@ -19937,6 +19937,7 @@ export const vi = {
       inbound_rotate_busy: 'Địa chỉ nhận hóa đơn đang được đổi, hãy thử lại sau',
       inbound_rotate_total: 'Tổ chức đã đổi địa chỉ nhận hóa đơn đủ số lần tối đa',
       inbound_rotate_per_day: 'Tổ chức đã đổi địa chỉ nhận hóa đơn quá nhiều lần trong 24 giờ qua, hãy thử lại sau',
+      misa_item_lookup_busy: 'Bạn vừa yêu cầu danh sách mặt hàng MISA, hãy đợi một phút rồi thử lại, hoặc gõ mã mặt hàng',
       invite_busy: 'Hệ thống đang bận gửi lời mời; hãy thử lại sau',
       invite_org_per_day: 'Tổ chức đã gửi quá nhiều lời mời trong 24 giờ qua; hãy thử lại sau',
       invite_email_per_day: 'Tổ chức đã mời email này quá nhiều lần trong 24 giờ qua; hãy thử lại sau',

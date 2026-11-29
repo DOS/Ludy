@@ -180,6 +180,21 @@ suite('MISA AMIS item lookup (#4153)', () => {
   const events = async () => (await rows<{ payload: { connection_id?: string } }>("SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.misa_amis_item_lookup.requested' ORDER BY id", [orgId])).map((r) => r.payload);
   const requestedAt = async () => new Date((await row()).requested!).toISOString();
   const record = async (input: Record<string, unknown>, at?: string) => worker.execute('finance.misa_amis_item_lookup.record', { connectionId, requestedAt: at ?? (await requestedAt()), ...input }, { actor: SYSTEM, orgId });
+  // Requests are limited to one a minute per member and connection (counted from the audit rows of the earlier requests), so a test that asks again as the same member first moves those rows back in time: the
+  // append-only trigger is switched off for that one statement, in the test's own database, by the database's owner.
+  const unthrottle = () =>
+    admin(async (c) => {
+      await c.query('ALTER TABLE ludy_kernel.audit_event DISABLE TRIGGER append_only_row');
+      try {
+        await c.query("UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '5 minutes' WHERE org_id = $1 AND command = 'finance.misa_amis_item_lookup.request'", [orgId]);
+      } finally {
+        await c.query('ALTER TABLE ludy_kernel.audit_event ENABLE TRIGGER append_only_row');
+      }
+    });
+  const ask = async (who: Account, input: unknown) => {
+    await unthrottle();
+    return call('itemLookups/request', who, input);
+  };
   const get = (who: Account) => api.query<{ state: string; failure: string | null; term: string | null; other: boolean; items: Array<{ code: string; name: string | null }>; truncated: boolean }>('finance.misa_amis_item_lookup.get', { id: connectionId }, { actor: asUser(who), orgId });
   const columnsEmpty = async () => {
     const r = await row();
@@ -196,7 +211,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
   it('files a request for an owner or admin only, queues the worker once, and answers a second press with the one that waits', async () => {
     for (const who of [member, viewer]) expect((await call('itemLookups/request', who, { id: connectionId })).status).toBe(403);
     expect((await row()).state).toBeNull();
-    expect(await call('itemLookups/request', adminUser, { id: connectionId, term: 'cà phê' })).toMatchObject({ status: 200, body: { queued: true, running: false } });
+    expect(await ask(adminUser, { id: connectionId, term: 'cà phê' })).toMatchObject({ status: 200, body: { queued: true, running: false } });
     expect(await row()).toMatchObject({ state: 'requested', term: 'cà phê', by: adminUser.userId, failure: null, result: null });
     // The event carries the connection id and nothing else (no term).
     expect(await events()).toEqual([{ connection_id: connectionId }]);
@@ -204,7 +219,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
     expect(await call('itemLookups/request', adminUser, { id: connectionId, term: 'cà phê' })).toMatchObject({ status: 200, body: { queued: false, running: true } });
     expect(await events()).toHaveLength(1);
     // Another term, or another member, files anew and replaces it.
-    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ status: 200, body: { queued: true, running: false } });
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ status: 200, body: { queued: true, running: false } });
     expect(await row()).toMatchObject({ state: 'requested', term: null, by: owner.userId });
     expect(await events()).toHaveLength(2);
     // The expiry is at most ten minutes after the request.
@@ -273,7 +288,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
   });
 
   it('records a fixed failure reason and no list, and a record of a request that was closed meanwhile is dropped', async () => {
-    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
     const at = await requestedAt();
     expect(await record({ state: 'failed', failure: 'catalogue_too_large', list: null }, at)).toEqual({ recorded: true });
     expect(await get(owner)).toMatchObject({ state: 'failed', failure: 'catalogue_too_large', items: [] });
@@ -283,7 +298,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
   });
 
   it('shows nothing of a list past its time, and the expire job and any next request empty it', async () => {
-    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
     await record({ state: 'ready', failure: null, list: LIST });
     // Time passes: the time is moved back by the owner of the database (a tenant login cannot).
     await rows("UPDATE ludy_finance.misa_amis_connection SET item_lookup_expires_at = now() - interval '1 second' WHERE org_id = $1 AND id = $2", [orgId, connectionId]);
@@ -292,12 +307,12 @@ suite('MISA AMIS item lookup (#4153)', () => {
     expect(await worker.execute('finance.misa_amis_item_lookup.expire', {}, { actor: SYSTEM, orgId })).toEqual({ expired: 1 });
     expect(await columnsEmpty()).toBe(true);
     // A list that is still within its time is left by the expire job.
-    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
     expect(await worker.execute('finance.misa_amis_item_lookup.expire', {}, { actor: SYSTEM, orgId })).toEqual({ expired: 0 });
     expect((await row()).state).toBe('requested');
     // The next request of another member empties an expired list first and files its own.
     await rows("UPDATE ludy_finance.misa_amis_connection SET item_lookup_expires_at = now() - interval '1 second' WHERE org_id = $1 AND id = $2", [orgId, connectionId]);
-    expect(await call('itemLookups/request', adminUser, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await ask(adminUser, { id: connectionId })).toMatchObject({ body: { queued: true } });
     expect(await row()).toMatchObject({ state: 'requested', by: adminUser.userId });
     await call('itemLookups/close', adminUser, { id: connectionId });
   });
@@ -329,12 +344,57 @@ suite('MISA AMIS item lookup (#4153)', () => {
     // Its own new request, short, with no list, is what the guard lets through; clearing every column is allowed too.
     expect(await attempt("item_lookup_state = 'requested', item_lookup_requested_by = '" + owner.userId + "', item_lookup_requested_at = now(), item_lookup_expires_at = now() + interval '5 minutes'")).toEqual({ updated: 1 });
     expect(await attempt('item_lookup_state = NULL, item_lookup_term = NULL, item_lookup_requested_by = NULL, item_lookup_requested_at = NULL, item_lookup_expires_at = NULL, item_lookup_failure = NULL, item_lookup_result = NULL')).toEqual({ updated: 1 });
+    // A new row: the tenant role may insert a connection with no list, never one with a list or a request filled in (the guard also fires on INSERT).
+    const insert = (extra: string) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          const entity = randomUUID();
+          const channel = randomUUID();
+          await c.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhánh thử danh sách', 'branch', $3)", [orgId, entity, owner.userId]);
+          await c.query("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'accounting_misa_amis', $3, 'AMIS thử', $4)", [orgId, channel, `a-${entity}`, owner.userId]);
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(owner.userId, orgId)]);
+          await c.query('SET LOCAL ROLE ludy_tenant');
+          const columns = extra === '' ? '' : `, ${extra.split('=')[0]!.trim()}`;
+          const values = extra === '' ? '' : `, ${extra.split('=').slice(1).join('=').trim()}`;
+          const done = await c.query(`INSERT INTO ludy_finance.misa_amis_connection (org_id, legal_entity_id, channel_connection_id${columns}) VALUES ($1, $2, $3${values})`, [orgId, entity, channel]);
+          return { inserted: done.rowCount };
+        } catch (error) {
+          return { error: (error as { message?: string }).message ?? 'error' };
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      });
+    expect(await insert('')).toEqual({ inserted: 1 });
+    expect((await insert("item_lookup_state = 'requested'")).error).toBeDefined();
+    expect((await insert("item_lookup_term = 'x'")).error).toMatch(/MISA_AMIS_ITEM_LOOKUP_STATE/);
+    expect((await insert("item_lookup_result = '{\"items\":[],\"truncated\":false}'::jsonb")).error).toBeDefined();
     // Nothing of the attempts stayed.
     expect(await columnsEmpty()).toBe(true);
   });
 
+  it('lets a member file one real request a minute per connection whatever the term, closing the list or a press that only returned the waiting request does not change that, and another member is not held back', async () => {
+    await unthrottle();
+    expect(await call('itemLookups/request', owner, { id: connectionId, term: 'một' })).toMatchObject({ status: 200, body: { queued: true } });
+    const events = async () => (await rows("SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.misa_amis_item_lookup.requested'", [orgId])).length;
+    const before = await events();
+    // The same press again returns the one that waits; another term, or the same one after the list is closed, is refused.
+    expect(await call('itemLookups/request', owner, { id: connectionId, term: 'một' })).toMatchObject({ status: 200, body: { queued: false, running: true } });
+    const other = await call('itemLookups/request', owner, { id: connectionId, term: 'hai' });
+    expect(other).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+    expect(await call('itemLookups/close', owner, { id: connectionId })).toMatchObject({ body: { closed: true } });
+    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+    expect(await events()).toBe(before);
+    // Another member asks at once: the limit is per member.
+    expect(await call('itemLookups/request', adminUser, { id: connectionId })).toMatchObject({ status: 200, body: { queued: true } });
+    // A minute later the first member may ask again.
+    await unthrottle();
+    expect(await call('itemLookups/request', owner, { id: connectionId, term: 'hai' })).toMatchObject({ status: 200, body: { queued: true } });
+    expect(await call('itemLookups/close', owner, { id: connectionId })).toMatchObject({ body: { closed: true } });
+  });
+
   it('keeps a planted catalogue name out of every audit row, event, idempotency key and job, and leaves no column holding it once the list is closed (the key test)', async () => {
-    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
     expect(await record({ state: 'ready', failure: null, list: LIST })).toEqual({ recorded: true });
     // While the list is open the name is in the connection row's list column and in no other table the system keeps.
     expect(JSON.stringify((await get(owner)).items)).toContain(NAME);
@@ -360,7 +420,7 @@ suite('MISA AMIS item lookup (#4153)', () => {
   });
 
   it('empties the list with the connection (a disconnect), and another org reads none', async () => {
-    expect(await call('itemLookups/request', owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
+    expect(await ask(owner, { id: connectionId })).toMatchObject({ body: { queued: true } });
     await record({ state: 'ready', failure: null, list: LIST });
     expect(await api.query('finance.misa_amis_item_lookup.get', { id: connectionId }, { actor: asUser(outsider), orgId: otherOrgId })).toMatchObject({ state: 'none', items: [] });
     expect((await call('connections/disconnect', owner, { id: connectionId })).status).toBe(200);

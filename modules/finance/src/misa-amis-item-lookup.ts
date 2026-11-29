@@ -2,13 +2,14 @@
 // Browsing the items of a MISA connection's catalogue to pick its default item (#4153, follow-up of S3b #4124 of #4103; plan accounting-software-sync.md step 5).
 // The access code is sealed and only the worker opens it, so the API never reads the catalogue: a person asks, the worker reads the item catalogue in its memory and records the active entries for that person to
 // pick from, and the list is emptied when they close it, after 10 minutes, or when the connection is disconnected. It sits on the connection row (no new table), and nothing of it is audited, put in an event, a job or a log.
-// - finance.misa_amis_item_lookup.request (owners and admins; R2 external): files the request in the member's own name and queues the worker's job. A second press within a minute of one that still waits returns it.
+// - finance.misa_amis_item_lookup.request (owners and admins; R2 external): files the request in the member's own name and queues the worker's job. A second press for the same term within a minute of one that still waits returns it; any other press by that member on that connection within a minute of their last request is refused (RATE_LIMITED, rule misa_item_lookup_busy).
 // - finance.misa_amis_item_lookup.target (system; query): what the worker needs for one connection, or why it must not read.
 // - finance.misa_amis_item_lookup.record (system only): the list, or a fixed reason, for the request the worker took.
 // - finance.misa_amis_item_lookup.get (owners and admins; query): the state of the signed-in member's own list and the list once it is there; another member's list is never shown.
 // - finance.misa_amis_item_lookup.close (owners and admins): empties the member's own list.
 // - finance.misa_amis_item_lookup.expire (system only): empties every list of the org that is past its time (the delayed job queued with each request, and any request, record or close does the same first).
 // The audit detail of each is booleans and a fixed code, never an entry. `record`'s input holds the entries, so its audit row's `input_sha256` is a SHA-256 of that input (a hash, not a name).
+import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   MISA_AMIS_ITEM_LOOKUP_TTL_MS,
@@ -29,7 +30,8 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
 export const MISA_AMIS_ITEM_LOOKUP_REQUESTED = 'finance.misa_amis_item_lookup.requested';
 
-// A press while the same member's request still waits and is younger than this returns that request and queues nothing (a lost job must not block the connection: later than that a press asks again).
+// A press while the same member's request for the same term still waits and is younger than this returns that request and queues nothing (a lost job must not block the connection: later than that a press asks again).
+// Any other press by that member on that connection within this long of their last real request is refused (rule `misa_item_lookup_busy`): each request is one read of the firm's catalogue by MISA's own rate.
 const RUNNING_MS = 60 * 1000;
 
 const iso = (value: Date | string): string => new Date(value).toISOString();
@@ -94,6 +96,20 @@ export const misaAmisItemLookupRequest = defineCommand({
       ctx.audit({ requested: false, running: true });
       return { queued: false, running: true };
     }
+    // One real request a minute per member and connection, whatever the term (closing the list does not reset it: the audit rows of the earlier requests are the count). A press that only returned the waiting request is not one.
+    const recent = await ctx.trx
+      .selectFrom('ludy_kernel.audit_event')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('command', '=', 'finance.misa_amis_item_lookup.request')
+      .where('actor_id', '=', by)
+      .where('target_id', '=', input.id)
+      .where('outcome', '=', 'ok')
+      .where('occurred_at', '>', new Date(ctx.now.getTime() - RUNNING_MS))
+      .where(sql<boolean>`detail ->> 'requested' = 'true'`)
+      .limit(1)
+      .executeTakeFirst();
+    if (recent) throw new DomainError('RATE_LIMITED', 429, 'Bạn vừa yêu cầu danh sách mặt hàng, hãy thử lại sau một phút', { rule: 'misa_item_lookup_busy', retryAfterSeconds: 60 });
     // One list at a time per connection: a new request replaces whatever list is there, another member's included.
     await ctx.trx
       .updateTable('ludy_finance.misa_amis_connection')
