@@ -506,7 +506,7 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
     const expStrings = zipEntry(expBuf, 'xl/sharedStrings.xml') ?? '';
     const expSheet = zipEntry(expBuf, 'xl/worksheets/sheet1.xml') ?? '';
     expect(expSheet).not.toMatch(/<f[\s>]/);
-    expect(`${expStrings}\n${expSheet}`).toContain("'=Nguyễn Công Thức");
+    expect(`${expStrings}\n${expSheet}`).toMatch(/(?:'|&apos;)=Nguyễn Công Thức/);
 
     // 7. RBAC: member and viewer cannot export, read templates, or authorize admin OCR; owner succeeds
     await expect(
