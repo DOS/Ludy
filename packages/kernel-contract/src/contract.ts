@@ -384,6 +384,14 @@ import {
 import { zPayrollSettlement, zPayrollSettlementRef, zHrCoworkerAsk, zHrCoworkerExplained, zHrCoworkerFlagged, zHrCoworkerPayslipAsk, zHrCoworkerPrepared, zHrLineAdjust, zHrLineInputsSet, zHrPayrollDiffExplainAsk, zHrPayrollDiffExplained, zHrPayrollPreviewDiff, zHrPayrollPreviewDiffAsk, zHrPayslip, zHrPaymentRequest, zHrPostingRequest, zHrPayslipRef, zHrRunApplyThirteenthMonth, zHrRunApprove, zHrRunImportTimekeeping, zHrRunList, zHrRunOpen, zHrRunRecalculate, zHrRunRef, zHrRunSheet, zHrRunSummary, zHrRunSyncStage6b, zHrRunThirteenthMonthPreview, zHrRunWritten, zHrThirteenthMonthPreviewResult } from './hr-payroll.ts';
 import { zHrBankTemplate, zHrBankTemplateCreate, zHrBankTemplateEdit, zHrBankTemplateList, zHrBankTemplateRef, zHrBankTemplateWritten } from './hr-bank-template.ts';
 import {
+  zHrExecutiveDashboardAsk,
+  zHrExecutiveDashboardResult,
+  zHrExecutiveDigestAsk,
+  zHrExecutiveDigestResult,
+  zHrExecutiveExportAsk,
+  zHrExecutiveExportResult,
+} from './hr-executive.ts';
+import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
   zHrLeaveDelete,
@@ -1654,6 +1662,11 @@ export const contract = {
     },
     employee: {
       contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+    },
+    executive: {
+      dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
+      exportFile: oc.input(zHrExecutiveExportAsk).output(zHrExecutiveExportResult),
+      digest: oc.input(zHrExecutiveDigestAsk).output(zHrExecutiveDigestResult),
     },
     self: {
       profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
