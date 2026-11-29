@@ -10,7 +10,7 @@ import { BlueskyPublisher, FacebookPagePublisher, SandboxPublisher, TelegramPubl
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { BlobIntegrityError, CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobWrongOrgError, CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import { captureKey, runCommentJob, runGateJob, runPinJob, runPlaylistJob, runPublishJob, runThreadJob, METRICS_INTERVAL_SECONDS, socialCommands, socialQueries, STORY_EXPIRED_KEY, STORY_FINAL_KEY, storyCapture, sweepMetrics, type BeginResult, type MetricsRow, type PostView } from '@ludy/mod-social';
 import { shortLinkTarget } from '../src/short-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -1680,6 +1680,16 @@ suite('social publishing on PostgreSQL (S4)', () => {
     const outageStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(refusedBy('ServiceUnavailable')) } } as unknown as BlobStore;
     await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: outageStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, (await due()).id, 'sandbox');
     expect(alerts).toHaveLength(1);
+    // The publisher names the org it signs for, and a key of another org (a bug upstream, the same on a retry) is a failure, not a transient outage.
+    const asked: unknown[] = [];
+    const capturing = await due();
+    const captureStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async (_ref: unknown, _file: unknown, _signal: unknown, orgArg: unknown) => (asked.push(orgArg), 'https://files.example.test/x') } } as unknown as BlobStore;
+    await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: captureStore, callTimeoutMs: 2_000 }, o.orgId, capturing.id, 'sandbox');
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((x) => x === o.orgId)).toBe(true);
+    const foreign = await due();
+    const foreignStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(new BlobWrongOrgError()) } } as unknown as BlobStore;
+    expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: foreignStore, callTimeoutMs: 2_000 }, o.orgId, foreign.id, 'sandbox')).toEqual({ action: 'call', status: 'failed' });
     const reading = await due();
     const reader = new FakePlatform();
     reader.publish = async (input) => {

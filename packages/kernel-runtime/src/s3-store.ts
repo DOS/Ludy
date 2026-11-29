@@ -25,6 +25,7 @@ import {
   BlobIntegrityError,
   BlobNotFoundError,
   BlobTooLargeError,
+  BlobWrongOrgError,
   DOWNLOAD_TTL_SECONDS,
   UPLOAD_TTL_SECONDS,
   assertContentAddress,
@@ -1011,7 +1012,7 @@ export class S3BlobStore implements BlobStore {
     assertStorageKey(ref.key);
     if (!ref.key.startsWith('org/')) throw new Error('only org files are signed for a platform');
     // Defense in depth (#2208): the caller names the org it signs for, and a key of another org is refused before any request.
-    if (orgId !== undefined && !ref.key.startsWith(`org/${orgId}/`)) throw new Error('the file is not this org\'s');
+    if (orgId !== undefined && !ref.key.startsWith(`org/${orgId}/`)) throw new BlobWrongOrgError();
     let versionId = this.pinned(ref.generation);
     if (!versionId) {
       const read = await this.digestCurrent(ref.key, FETCH_VERIFY_MAX_BYTES, callerSignal);

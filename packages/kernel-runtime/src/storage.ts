@@ -247,6 +247,14 @@ export class BlobIntegrityError extends Error {
 // A staged upload is larger than its grant allows. S3 enforces the presigned POST's content-length-range; the
 // server checks again while it streams, so a store that ignores the condition cannot pass a larger file.
 // Also a stored object larger than a capped read allows (readVerified with maxBytes, #1126).
+// A signed address was asked for a file of another org than the caller's (#2208): a bug upstream, never a store outage, and the same on a retry.
+export class BlobWrongOrgError extends Error {
+  constructor() {
+    super('the file is not this org\'s');
+    this.name = 'BlobWrongOrgError';
+  }
+}
+
 export class BlobTooLargeError extends Error {
   readonly key: string;
   constructor(key: string, maxBytes: number) {

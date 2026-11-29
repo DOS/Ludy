@@ -99,6 +99,8 @@ describe('storage configuration', () => {
     const store = createBlobStore(loadConfig(r2));
     expect(store.direct).toBeUndefined();
     expect(store.fetchUrls).toBeDefined();
+    // Only the two words are accepted; anything else stops start-up.
+    expect(() => loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'false' })).toThrow();
     // The explicit opt-out never signs a platform address, on the same https endpoint (#2208).
     expect(createBlobStore(loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'off' })).fetchUrls).toBeUndefined();
     expect(createBlobStore(loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'auto' })).fetchUrls).toBeDefined();

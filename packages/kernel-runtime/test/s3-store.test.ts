@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BlobConflictError,
   BlobIntegrityError,
+  BlobWrongOrgError,
   BlobNotFoundError,
   BlobStoreAccessError,
   BlobStoreVersioningError,
@@ -964,7 +965,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
   it('signs only for the org the caller names, before any request (#2208)', async () => {
     const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });
     const ref = { key, generation: `content:${sha256}`, sha256 };
-    await expect(store.fetchUrls?.presign(ref, file, undefined, randomUUID())).rejects.toThrow(/not this org/);
+    await expect(store.fetchUrls?.presign(ref, file, undefined, randomUUID())).rejects.toBeInstanceOf(BlobWrongOrgError);
     expect(sent).toHaveLength(0);
     // Prefix lookalikes of the right org id do not pass either.
     await expect(store.fetchUrls?.presign(ref, file, undefined, `${orgId}0`)).rejects.toThrow(/not this org/);
