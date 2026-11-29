@@ -355,15 +355,15 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         });
         activeCleanup.push(offChunk, offLevels, offEnded);
 
-        let offReady: (() => void) | null = null;
+        const readyRef: { off: (() => void) | null } = { off: null };
         try {
           await raceAbort(
             new Promise<void>((resolve, reject) => {
               let settled = false;
               const unsubscribe = deps.bridge.onWorkerReady((res) => {
                 settled = true;
-                offReady?.();
-                offReady = null;
+                readyRef.off?.();
+                readyRef.off = null;
                 if (!res.ok) {
                   reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
                   return;
@@ -374,15 +374,15 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               if (settled) {
                 unsubscribe();
               } else {
-                offReady = unsubscribe;
+                readyRef.off = unsubscribe;
               }
               worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
             }),
             signal,
           );
         } finally {
-          offReady?.();
-          offReady = null;
+          readyRef.off?.();
+          readyRef.off = null;
         }
 
         let stopping: Promise<void> | null = null;

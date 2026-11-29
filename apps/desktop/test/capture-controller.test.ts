@@ -594,12 +594,18 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     const root = await mkdtemp(join(tmpdir(), 'ludy-cancel-rtt-'));
     try {
       let running = false;
-      let releaseStop: (() => void) | null = null;
+      const hooks: {
+        releaseStop: (() => void) | null;
+        releaseCreateRequest: (() => void) | null;
+        createEnteredResolve: (() => void) | null;
+      } = {
+        releaseStop: null,
+        releaseCreateRequest: null,
+        createEnteredResolve: null,
+      };
       const seenSignals: Array<AbortSignal | undefined> = [];
-      let releaseCreateRequest: (() => void) | null = null;
-      let createEnteredResolve: (() => void) | null = null;
       const createEntered = new Promise<void>((resolve) => {
-        createEnteredResolve = resolve;
+        hooks.createEnteredResolve = resolve;
       });
       let createCalls = 0;
 
@@ -610,7 +616,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
         },
         async stop() {
           await new Promise<void>((resolve) => {
-            releaseStop = () => {
+            hooks.releaseStop = () => {
               running = false;
               resolve();
             };
@@ -625,7 +631,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
           createCalls += 1;
           seenSignals.push(init?.signal ?? undefined);
           if (createCalls === 1) {
-            createEnteredResolve?.();
+            hooks.createEnteredResolve?.();
             return await new Promise<Response>((resolve, reject) => {
               const sig = init?.signal;
               if (sig?.aborted) {
@@ -634,7 +640,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
               }
               const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
               sig?.addEventListener('abort', onAbort, { once: true });
-              releaseCreateRequest = () => {
+              hooks.releaseCreateRequest = () => {
                 sig?.removeEventListener('abort', onAbort);
                 resolve(json(200, { json: { meetingId: 'mtg-stale' } }));
               };
@@ -670,16 +676,16 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       // Immediately retry before the first attempt's async capture.stop() finishes.
       const secondAttempt = controller.startCapture(makeDraft({ title: 'Retry Attempt' }));
       await new Promise((resolve) => setTimeout(resolve, 10));
-      releaseStop?.();
+      hooks.releaseStop?.();
 
       const [firstOutcome, secondOutcome] = await Promise.all([firstAttempt, secondAttempt]);
       expect(firstOutcome).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
       expect(secondOutcome).toEqual({ ok: true, meetingId: 'mtg-retry' });
-      releaseCreateRequest?.();
+      hooks.releaseCreateRequest?.();
 
       const stopPromise = controller.stopCapture('user');
       await new Promise((resolve) => setTimeout(resolve, 10));
-      releaseStop?.();
+      hooks.releaseStop?.();
       await stopPromise;
     } finally {
       await rm(root, { recursive: true, force: true });
