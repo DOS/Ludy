@@ -98,6 +98,15 @@ function tokensOf(answer: Record<string, unknown>, nowMs: number): Tokens | null
   return { accessToken: answer.access_token, refreshToken: answer.refresh_token, accessExpiresAtMs: nowMs + life * 1000 };
 }
 
+// Whether the answer names a shop other than the one the call was for (#5491 follow-up). A code trade answers `shop_id_list`, a refresh answers `shop_id`; Shopee's answer is only trusted for the shop that was asked,
+// so a list that does not hold it, or a `shop_id` that differs, is a mismatch and the pair is dropped. An answer that names no shop cannot be compared and passes (the shape is not confirmed by a live check, #2522).
+function namesAnotherShop(answer: Record<string, unknown>, shopId: string): boolean {
+  const list = answer.shop_id_list;
+  if (Array.isArray(list) && !list.some((id) => typeof id === 'number' && String(id) === shopId)) return true;
+  const one = answer.shop_id;
+  return typeof one === 'number' && String(one) !== shopId;
+}
+
 export interface ShopeeTokenOptions {
   // Bound to SHOPEE_TOKEN_HOSTS by the caller (hostBoundFetch); nothing here uses another.
   fetch: Fetch;
@@ -127,6 +136,7 @@ export async function createShopeeToken(
   if (called.error !== '') return { failed: safeWord(called.error, 'UNKNOWN') };
   const tokens = tokensOf(called.answer, nowMs);
   if (!tokens) return { failed: 'BAD_ANSWER' };
+  if (namesAnotherShop(called.answer, input.shopId)) return { failed: 'SHOP_MISMATCH' };
   const accessExpiresAt = new Date(tokens.accessExpiresAtMs);
   const refreshExpiresAt = new Date(nowMs + SHOPEE_REFRESH_TOKEN_LIFETIME_MS);
   const secret = JSON.stringify({
@@ -193,6 +203,11 @@ export class ShopeeRefresher implements Refresher {
     if (!tokens) {
       this.verdicts.set(key, nowMs);
       return { failed: 'BAD_ANSWER' };
+    }
+    // An answer for another shop than the connection's is dropped whole: its pair is never sealed over this connection's.
+    if (namesAnotherShop(called.answer, old.shopId)) {
+      this.verdicts.set(key, nowMs);
+      return { failed: 'SHOP_MISMATCH' };
     }
     // The pair is replaced whole (the refresh token rotates); the authorization end, which a refresh never moves, stays as it was.
     const next: Record<string, unknown> = {

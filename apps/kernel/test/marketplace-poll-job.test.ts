@@ -459,7 +459,7 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
       orderFinance: async () => null,
       listStock: async () => [],
     } as unknown as MarketplaceProvider;
-    const run = () => runMarketplaceAuthorize({ runtime, broker, store: {} as BlobStore, providers: { lazada: provider } }, { orgId: ORG, connectionId: CONNECTION, kind: 'authorize' });
+    const run = () => runMarketplaceAuthorize({ runtime, broker, store: {} as BlobStore, providers: { [String(opts.target?.adapter ?? 'lazada')]: provider } }, { orgId: ORG, connectionId: CONNECTION, kind: 'authorize' });
     return { run, executed, asked };
   };
 
@@ -510,6 +510,22 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
     expect(await sent(grant(12345), previous(undefined))).toMatchObject({ sellerRef: null, priorSellerRef: null });
     // A previous secret that is not an object is no previous seller, not an error.
     expect(await sent(grant('100200'), (keyId) => (keyId === 'code-key' ? 'AUTH-CODE' : '"just a string"'))).toMatchObject({ sellerRef: '100200', priorSellerRef: null });
+  });
+
+  it('reads the previous seller of a Shopee secret from its shop id, which is what its authorization names as the seller (#5491 follow-up), and the others as before', async () => {
+    const grant = async () => ({ granted: { secret: '{"new":"1"}', accessExpiresAt: new Date('2026-12-21T08:00:00.000Z'), refreshExpiresAt: new Date('2027-05-20T08:00:00.000Z'), sellerRef: '88888' } });
+    const sent = async (adapter: string, previous: Record<string, unknown>) => {
+      const a = setupAuthorize({ target: { adapter }, authorize: grant, open: (keyId) => (keyId === 'code-key' ? 'AUTH-CODE' : JSON.stringify(previous)) });
+      expect(await a.run()).toEqual({ state: 'authorized' });
+      return a.executed[0]?.input;
+    };
+    // Shopee: the shop of the secret is the previous seller (a `sellerId` is not read, as Shopee has none).
+    expect(await sent('shopee', { partnerId: '1000012', partnerKey: 'k', shopId: '77777' })).toMatchObject({ sellerRef: '88888', priorSellerRef: '77777' });
+    expect(await sent('shopee', { partnerId: '1000012', partnerKey: 'k', sellerId: '555' })).toMatchObject({ priorSellerRef: null });
+    // A partner connection never authorized has no shop yet: no previous seller.
+    expect(await sent('shopee', { partnerId: '1000012', partnerKey: 'k' })).toMatchObject({ priorSellerRef: null });
+    // Lazada keeps reading `sellerId`, and a shop id in its secret is not taken for a seller.
+    expect(await sent('lazada', { appKey: '1', appSecret: 's', sellerId: '300400', shopId: '9' })).toMatchObject({ priorSellerRef: '300400' });
   });
 
   it('records a refused code and a failed trade (and a trade that throws) as such, clearing the code, and never asks twice', async () => {

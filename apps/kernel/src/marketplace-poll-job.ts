@@ -41,10 +41,13 @@ const SYSTEM = { type: 'system' as const, component: 'finance.marketplace' };
 // an error: it only decides whether the previous seller is known, and a secret that does not parse was already refused by the trade.
 const SELLER_REF = /^[A-Za-z0-9_-]{1,64}$/;
 const sellerRefOf = (value: unknown): string | null => (typeof value === 'string' && SELLER_REF.test(value) ? value : null);
-function sellerIdOfSecret(secret: string): unknown {
+// The seller a connection's secret names: Lazada keeps `sellerId`; Shopee's seller is the shop, kept as `shopId` (its authorization's `sellerRef`), which a `sellerId` read never saw, so a changed shop was never
+// compared (#5491 follow-up). The other adapters read as before.
+function sellerIdOfSecret(secret: string, adapter: string): unknown {
   try {
     const parsed: unknown = JSON.parse(secret);
-    return typeof parsed === 'object' && parsed !== null ? (parsed as { sellerId?: unknown }).sellerId : null;
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    return adapter === 'shopee' ? (parsed as { shopId?: unknown }).shopId : (parsed as { sellerId?: unknown }).sellerId;
   } catch {
     return null;
   }
@@ -175,7 +178,7 @@ export async function runMarketplaceAuthorize(deps: MarketplacePollDeps, job: Ma
     credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') },
     // Which seller authorized, and which one the connection's previous secret named: the command refuses a different seller (#4285). Short words only, read from the two secrets this step already holds.
     sellerRef: sellerRefOf(result.granted.sellerRef ?? null),
-    priorSellerRef: sellerRefOf(sellerIdOfSecret(secret)),
+    priorSellerRef: sellerRefOf(sellerIdOfSecret(secret, target.adapter)),
   };
   // The platform has spent the code and given the pair: this command holds the only copy of the tokens, so a passing database error is tried again (the command is safe to repeat: it records only the pending
   // authorization of this code, once).

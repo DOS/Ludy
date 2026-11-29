@@ -32,7 +32,7 @@ import { LAZADA_TOKEN_HOSTS } from '../src/marketplace-lazada-token.ts';
 import { withPartnerApp, type PartnerApp } from '../src/marketplace-partner-app.ts';
 import { fakeLazada } from './fake-lazada.ts';
 import { fakeLazadaToken } from './fake-lazada-token.ts';
-import { shopeePartnerAuthorizeUrl, withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
+import { shopeeAuthorizeUrl, shopeePartnerAuthorizeUrl, withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from '../src/marketplace-shopee.ts';
 import { shopeeMarketplace } from '../src/marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS } from '../src/marketplace-shopee-token.ts';
@@ -230,7 +230,8 @@ suite('marketplace connections (#2519)', () => {
     const shppCaller = shopeeCaller(shppOptions);
     shopeePartnerProvider = {
       ...withPartnerApp(withShopeeAuthorize(shopeeMarketplace(shppOptions, shppCaller), { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS, shopeePartnerFake.fetch), caller: shppCaller }), shopeePartnerAppOf),
-      authorizeUrl: shopeePartnerAuthorizeUrl,
+      // As kernel.ts does: the address is chosen per connection by its public id.
+      authorizeUrl: (input) => (input.appKey === shopeeDeployment.partnerId ? shopeePartnerAuthorizeUrl(input) : shopeeAuthorizeUrl(input)),
     };
     shopeePartnerApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: shopeePartnerProvider }), publicUrl: 'https://ludy.example.test', apiUrl: 'https://api.example.test' } });
     const lzOrders = fakeLazada({ appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret, accessToken: 'access-token-1', orders: [] });
@@ -1009,6 +1010,10 @@ suite('marketplace connections (#2519)', () => {
     expect(await sealedSecret()).toEqual({ app: 'partner', partnerId: shopeeDeployment.partnerId });
     const view = async () => ((await call('connections/list', owner, undefined, shopeePartnerApp)).body as Array<{ id: string; lastTestState: string | null; authorizeState: string | null }>).find((c) => c.id === id);
     expect((await view())?.lastTestState).toBe('api_not_enabled');
+    // The list says per connection that it runs on Ludy's own app (the card draws its flow by connection), and a deployment without the app does not say it (#5491 follow-up).
+    const listed = async (app: ReturnType<typeof createHttpApp>) => ((await call('connections/list', owner, undefined, app)).body as Array<{ id: string; appKey?: string | null; partnerApp?: boolean }>).find((c) => c.id === id);
+    expect(await listed(shopeePartnerApp)).toMatchObject({ appKey: shopeeDeployment.partnerId, partnerApp: true });
+    expect((await listed(shopeeApp))?.partnerApp).toBeUndefined();
     const start = async (): Promise<string> => {
       const started = await call('connections/authorizeStart', owner, { id }, shopeePartnerApp);
       expect(started.status).toBe(200);

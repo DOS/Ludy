@@ -110,13 +110,23 @@ describe('the Shopee provider on the deployment\'s app', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
-  it('keeps an own-app connection working on the same deployment (the seller\'s own partner id, key and shop id, untouched, and the return is not read)', async () => {
+  it('keeps an own-app connection working on the same deployment (the seller\'s own partner id, key and shop id, untouched, nothing stripped)', async () => {
     const { provider } = setup(OWN);
-    const traded = await provider.authorize!(JSON.stringify({ ...OWN, shopId: SHOP }), 'CODE1', { shopId: '99999' });
+    const traded = await provider.authorize!(JSON.stringify({ ...OWN, shopId: SHOP }), 'CODE1', { shopId: SHOP });
     if (!('granted' in traded)) throw new Error('not granted');
-    // An own-app grant is NOT stripped: it still seals the seller's own key, as before, and the shop the seller typed.
+    // An own-app grant is NOT stripped: it still seals the seller's own key, as before, and the shop.
     expect(JSON.parse(traded.granted.secret)).toMatchObject({ ...OWN, shopId: SHOP });
     expect(traded.granted.sellerRef).toBe(SHOP);
+  });
+
+  it('re-authorizing a partner connection for a shop other than the sealed one trades for the shop the return names, so the finance command can refuse the change', async () => {
+    const s = setup();
+    const first = await s.provider.authorize!(CONNECT, 'CODE1', { shopId: SHOP });
+    if (!('granted' in first)) throw new Error('not granted');
+    // The fake knows only the first shop: the code for another one is refused by Shopee, with nothing stored and no key in the word.
+    const other = await s.provider.authorize!(first.granted.secret, 'CODE2', { shopId: '99999' });
+    expect(other).toMatchObject({ failed: expect.any(String) });
+    expect(JSON.stringify(other)).not.toContain(DEPLOYMENT.partnerKey);
   });
 
   it('without the deployment\'s app, a partner secret is refused by the adapter before any call (no key to sign with)', async () => {
@@ -197,7 +207,13 @@ describe('the deployment\'s Shopee app in the config, the providers and the refr
     const on = marketplaceProvidersOf({ MARKETPLACE_PROVIDERS: 'shopee', ...ENV }).shopee;
     expect(on?.connectFields).toEqual([]);
     expect(on?.partnerApp).toEqual({ publicId: DEPLOYMENT.partnerId });
-    expect(on?.authorizeUrl).toBe(shopeePartnerAuthorizeUrl);
+    // The consent address is chosen per connection by its public id: the deployment's partner id gets the newer unsigned address, a seller's own partner id keeps the legacy address their browser signs.
+    const redirectUri = 'https://app.example.test/marketplace/oauth/shopee/callback';
+    const forPartner = new URL(on?.authorizeUrl?.({ appKey: DEPLOYMENT.partnerId, redirectUri, state: 'S' }) ?? '');
+    expect(`${forPartner.host}${forPartner.pathname}`).toBe('open.shopee.com/auth');
+    const forOwn = new URL(on?.authorizeUrl?.({ appKey: OWN.partnerId, redirectUri, state: 'S' }) ?? '');
+    expect(`${forOwn.host}${forOwn.pathname}`).toBe('partner.shopeemobile.com/api/v2/shop/auth_partner');
+    expect(forOwn.searchParams.has('sign')).toBe(false);
     // The seller's own app stays where the app is not set (self-hosted), with the legacy address the browser signs, and the settings alone offer nothing.
     const own = marketplaceProvidersOf({ MARKETPLACE_PROVIDERS: 'shopee' }).shopee;
     expect(own?.connectFields).toEqual(['partnerId', 'partnerKey', 'shopId']);
