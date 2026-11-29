@@ -115,7 +115,7 @@ export const bankFeedMap = defineCommand({
     // '*' for them), so no recorded number of another entity is hidden from this lookup.
     // A provider that names its accounts by an opaque id (SePay's UUID) reports the number apart: the listing stored it (listedAccountNumber), and it is the
     // number here, never the digits of the id. When it reported none, there is no number to hold the account to.
-    const feedDigits = feedAccountNumber(listed.account_number, input.externalAccountId);
+    const feedDigits = feedAccountNumber(listed.account_number, input.externalAccountId, connection.provider);
     if (feedDigits !== null) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}:${feedDigits}`}, 0))`.execute(ctx.trx);
       const recorded = await ctx.trx

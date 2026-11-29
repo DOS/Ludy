@@ -26,16 +26,23 @@ export function listedAccountNumber(reported: string | undefined): string | null
   return reported === undefined ? null : /^[0-9]{1,32}$/.test(reported) ? reported : '';
 }
 
+// The providers whose external account id is opaque (a UUID), never a number. A row of one of them that holds no stored number (NULL: written before the column existed) is read as ''
+// (no usable number), not as the digits of the id: those digits mean nothing and could even match a real number.
+const OPAQUE_ID_PROVIDERS = ['bank_sepay'] as const;
+export const opaqueIdProvider = (provider: string): boolean => (OPAQUE_ID_PROVIDERS as readonly string[]).includes(provider);
+
 // The number a feed account takes to the books, from what its listing stored (see listedAccountNumber): the stored digits, the digits of its external id
-// when nothing is stored (NULL), and null for '' (the provider reported none: no number-based rule applies, and the id's digits are never read).
-export function feedAccountNumber(stored: string | null, externalAccountId: string): string | null {
-  if (stored === null) return accountNumberDigits(feedAccountDigits(externalAccountId));
+// when nothing is stored (NULL) and the provider's ids are numbers, and null for '' (the provider reported none: no number-based rule applies, and the id's digits are never read),
+// which is also what NULL means for a provider with an opaque id.
+export function feedAccountNumber(stored: string | null, externalAccountId: string, provider: string): string | null {
+  if (stored === null) return opaqueIdProvider(provider) ? null : accountNumberDigits(feedAccountDigits(externalAccountId));
   return stored === '' ? null : stored;
 }
 
 // The same rule in SQL, over bank_feed_account's own columns: the number stored on the mapping, else the digits of the external id (the rows made before the
-// column existed, and the providers whose id is the number); '' (no usable number) never equals the 6 to 20 digits a number is compared as.
-export const feedAccountNumberSql = sql<string>`COALESCE(account_number, pg_catalog.regexp_replace(external_account_id, '[^0-9]', '', 'g'))`;
+// column existed, and the providers whose id is the number); '' (no usable number) never equals the 6 to 20 digits a number is compared as. A NULL on a connection of a provider with an
+// opaque id (SePay) is '' too: the id's digits are never read. Written for a query on bank_feed_account alone (no alias).
+export const feedAccountNumberSql = sql<string>`COALESCE(ludy_finance.bank_feed_account.account_number, CASE WHEN EXISTS (SELECT 1 FROM ludy_kernel.channel_connection AS cc WHERE cc.org_id = ludy_finance.bank_feed_account.org_id AND cc.id = ludy_finance.bank_feed_account.channel_connection_id AND cc.provider = ANY (${sql.val([...OPAQUE_ID_PROVIDERS])}::text[])) THEN '' ELSE pg_catalog.regexp_replace(ludy_finance.bank_feed_account.external_account_id, '[^0-9]', '', 'g') END)`;
 
 // The bank accounts and legal entities the org's own number `digits` is mapped to: by a bank feed mapping (#2099), whose number is the one stored on it
 // or the digits of its external account id (feedAccountNumberSql), or by a number an owner or admin recorded on the bank account itself (#2183). One place for what

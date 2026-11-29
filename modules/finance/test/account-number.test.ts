@@ -26,12 +26,14 @@ describe('the number of a feed account', () => {
 
   it('is the stored number, else the digits of the id, and none when the provider reported none', () => {
     // Nothing stored: the id is the number (the test feed, Tingee), as before.
-    expect(feedAccountNumber(null, 'SBX-7770001111')).toBe('7770001111');
-    expect(feedAccountNumber(null, 'SBX-ABC')).toBeNull();
+    expect(feedAccountNumber(null, 'SBX-7770001111', 'bank_tingee')).toBe('7770001111');
+    expect(feedAccountNumber(null, 'SBX-ABC', 'bank_tingee')).toBeNull();
     // Stored: the id (a UUID with digits in it) is never read.
-    expect(feedAccountNumber('0011223344', '5d3c8a1e-0000-4000-8000-0000000000aa')).toBe('0011223344');
-    expect(feedAccountNumber('0011223344', 'sepay-acct-5550006666')).toBe('0011223344');
-    expect(feedAccountNumber('', 'sepay-acct-5550006666')).toBeNull();
+    expect(feedAccountNumber('0011223344', '5d3c8a1e-0000-4000-8000-0000000000aa', 'bank_sepay')).toBe('0011223344');
+    expect(feedAccountNumber('0011223344', 'sepay-acct-5550006666', 'bank_sepay')).toBe('0011223344');
+    expect(feedAccountNumber('', 'sepay-acct-5550006666', 'bank_sepay')).toBeNull();
+    // A row from before the column existed, on a provider with an opaque id: no number, the digits of the id are never read.
+    expect(feedAccountNumber(null, '5d3c8a1e-0000-4000-8000-1234567890ab', 'bank_sepay')).toBeNull();
   });
 });
 
