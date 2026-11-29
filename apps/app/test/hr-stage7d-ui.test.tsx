@@ -103,6 +103,8 @@ describe('HR Stage 7D UI & client XLSX parser (#5381)', () => {
             taxCode: '0100000000',
             parentId: null,
             isDefault: true,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
           },
         ]}
         onClose={() => undefined}
