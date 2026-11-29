@@ -545,6 +545,34 @@ describe('the cost of reading a calendar a server controls', () => {
     expect(icsTime({ name: 'DTSTART', params: new Map([['TZID', 'Asia/Ho_Chi_Minh']]), value: '20261114T110000' })).toEqual({ ms: Date.parse('2026-11-14T04:00:00Z'), date: false });
   });
 
+  it('counts every event against the cap, also the ones that make no block (zero length, cancelled, transparent), across the answers of one read, however many zones they rotate through', async () => {
+    const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+    expect(zones.length).toBeGreaterThan(70);
+    const zeroLength = (n: number) => ics(...Array.from({ length: n }, (_, i) => { const zone = zones[i % zones.length] as string; return vevent(`UID:z${i}`, `DTSTART;TZID=${zone}:20261114T090000`, `DTEND;TZID=${zone}:20261114T090000`); }));
+    // Direct: none of them is a block, yet the 201st is over a cap of 200.
+    expect(() => blocksOfCalendar(zeroLength(200), 200)).not.toThrow();
+    expect(() => blocksOfCalendar(zeroLength(201), 200)).toThrowError(expect.objectContaining({ code: 'TOO_MANY_EVENTS' }));
+    // The count carries across the pieces of one read.
+    const seen = { events: 0 };
+    blocksOfCalendar(zeroLength(150), 200, seen);
+    expect(() => blocksOfCalendar(zeroLength(60), 200, seen)).toThrowError(expect.objectContaining({ code: 'TOO_MANY_EVENTS' }));
+    // Through the adapter: more than the cap of zero-length events in rotating zones fails the read and leaves the formatter cache bounded.
+    const s = server([
+      { method: 'REPORT', path: '/dav/calendars/lan/personal/', reply: (call) => (call.body?.includes('free-busy-query') ? { status: 501 } : { status: 207, body: multistatus(found('/x.ics', `<c:calendar-data>${zeroLength(5001)}</c:calendar-data>`)) }) },
+    ]);
+    expect(await new CalDavAdapter(s.fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'TOO_MANY_EVENTS' });
+    expect(zoneFormatCacheSize()).toBeLessThanOrEqual(64);
+    // The same events in two answers of one multistatus count together.
+    const two = server([
+      {
+        method: 'REPORT',
+        path: '/dav/calendars/lan/personal/',
+        reply: (call) => (call.body?.includes('free-busy-query') ? { status: 501 } : { status: 207, body: multistatus(found('/a.ics', `<c:calendar-data>${zeroLength(3000)}</c:calendar-data>`), found('/b.ics', `<c:calendar-data>${zeroLength(2100)}</c:calendar-data>`)) }),
+      },
+    ]);
+    expect(await new CalDavAdapter(two.fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'TOO_MANY_EVENTS' });
+  });
+
   it('stops at the cap while reading, not after the whole text: a bad event past the cap is never reached', () => {
     const good = (i: number) => vevent(`UID:g${i}`, `DTSTART:20261114T0${i}0000Z`, `DTEND:20261114T0${i}3000Z`);
     const text = ics(good(1), good(2), good(3), good(4), vevent('UID:bad', 'DTSTART:garbage', 'DTEND:20261114T120000Z'));

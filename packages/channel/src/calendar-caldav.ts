@@ -315,7 +315,7 @@ function icsDuration(value: string): number | null {
 // The blocks of the VEVENTs in a calendar text: not a cancelled one, not one that says it is transparent (a missing TRANSP is opaque, as RFC 5545 says). An all-day event (a DATE value) is read as
 // UTC days, because the member's own zone is not known here. Components inside an event (an alarm) are not the event's properties. A recurring event the server did not expand, and a time the
 // reader cannot read, are an IcsError.
-export function blocksOfCalendar(text: string, limit = Number.POSITIVE_INFINITY): BusyInterval[] {
+export function blocksOfCalendar(text: string, limit = Number.POSITIVE_INFINITY, seen: { events: number } = { events: 0 }): BusyInterval[] {
   const out: BusyInterval[] = [];
   let event: IcsProperty[] | null = null;
   let nested = 0;
@@ -328,10 +328,12 @@ export function blocksOfCalendar(text: string, limit = Number.POSITIVE_INFINITY)
     }
     if (upper === 'END:VEVENT') {
       if (event) {
+        // Every event counts against the cap (also one that makes no block, such as a zero-length one), and `seen` carries the count across the answers of one read. It stops here, not after the
+        // whole text has been read: a server cannot make this parse, and convert the times of, what it will then refuse.
+        seen.events += 1;
+        if (seen.events > limit) throw new IcsError('TOO_MANY_EVENTS');
         const block = blockOfEvent(event);
         if (block) out.push(block);
-        // Stops at the cap, not after the whole text has been read: a server cannot make this parse what it will then refuse.
-        if (out.length > limit) throw new IcsError('TOO_MANY_EVENTS');
       }
       event = null;
       continue;
@@ -649,9 +651,10 @@ export class CalDavAdapter implements CalendarAdapter {
       if (query.status === 401) return { refused: 'unauthorized' };
       if (query.status !== 207) return { failed: String(query.status) };
       const busy: BusyInterval[] = [];
+      const seen = { events: 0 };
       for (const r of davResponses(query.text)) {
         const data = r.props.get('calendar-data')?.text;
-        if (data) busy.push(...blocksOfCalendar(data, EVENTS_MAX - busy.length));
+        if (data) busy.push(...blocksOfCalendar(data, EVENTS_MAX, seen));
       }
       // Only what overlaps the range asked for (a server may answer more).
       return { busy: busy.filter((b) => Date.parse(b.end) > from.getTime() && Date.parse(b.start) < to.getTime()) };

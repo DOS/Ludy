@@ -293,8 +293,8 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     const limited = await connectCaldav(other, WRONG_PASSWORD);
     expect(limited.status).toBe(429);
     expect(calls()).toHaveLength(asked);
-    // The limit is the member's own: another member is not held by it.
-    expect((await connectCaldav(viewer)).status).toBe(403);
+    // The limit is the member's own: another member who edits (here the owner) is not held by it.
+    expect((await connectCaldav(owner, WRONG_PASSWORD)).status).toBe(422);
     expectNoSecrets(limited.body);
   });
 
