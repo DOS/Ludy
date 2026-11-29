@@ -87,6 +87,7 @@ import {
   type RoadmapDedupeFacts,
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
+  type ExecutiveDigestInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -1571,6 +1572,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.addendum_check');
     cover('hr.okr_checkin_draft');
     cover('hr.shift_coverage_suggest');
+    cover('hr.executive_digest');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -1694,6 +1696,51 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const execDigestInput: ExecutiveDigestInput = {
+      asOfMonth: '2026-10',
+      windowMonths: 6,
+      language: 'vi',
+      kpis: {
+        activeHeadcount: 10,
+        startHeadcount: 10,
+        newHiresCount: 1,
+        leaversCount: 1,
+        turnoverRatePct: '10.0',
+        latestPayrollMonth: '2026-10',
+        latestPayrollStatus: 'approved',
+        payrollGrossTotal: '150000000',
+        payrollNetTotal: '130000000',
+        payrollEmployerCostTotal: '182000000',
+        remainingLeaveDaysTotal: '24',
+        leaveLiabilityAmount: '12000000',
+      },
+      departments: [
+        {
+          departmentKey: 'dept-1',
+          departmentName: 'Vận hành',
+          activeHeadcount: 10,
+          latestGross: '150000000',
+          latestEmployerCost: '182000000',
+          windowGross: '900000000',
+          windowEmployerCost: '1092000000',
+          windowOvertimeHours: '40',
+          windowLeavers: 1,
+          windowNewHires: 1,
+        },
+      ],
+      monthlyTotals: [
+        {
+          month: '2026-10',
+          activeHeadcount: 10,
+          newHires: 1,
+          leavers: 1,
+          turnoverRatePct: '10.0',
+          payrollGross: '150000000',
+          payrollEmployerCost: '182000000',
+          overtimeHours: '40',
+        },
+      ],
+    };
 
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(STUB_CONFIG, {
@@ -1732,6 +1779,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput], suggestions: [] },
           usage: zeroUsage,
         }),
+        hrExecutiveDigest: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -1763,6 +1814,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
       const shiftRes = await reader.shiftCoverageSuggest({ ...shiftCoverageInput, language: c.language });
       expect(shiftRes.ai.ok, `shiftCoverage ai.ok ${c.id}`).toBe(false);
+
+      const execRes = await reader.hrExecutiveDigest({ ...execDigestInput, language: c.language });
+      expect(execRes.ai.ok, `hrExecutiveDigest ai.ok ${c.id}`).toBe(false);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

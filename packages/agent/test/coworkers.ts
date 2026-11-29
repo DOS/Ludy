@@ -69,6 +69,7 @@ import {
   type RoadmapDedupeFacts,
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
+  type ExecutiveDigestInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type SupplierPayableLineFacts,
@@ -2218,6 +2219,51 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       },
     ],
   };
+  const executiveDigestInput: ExecutiveDigestInput = {
+    asOfMonth: '2026-10',
+    windowMonths: 6,
+    language: 'vi',
+    kpis: {
+      activeHeadcount: 10,
+      startHeadcount: 10,
+      newHiresCount: 1,
+      leaversCount: 1,
+      turnoverRatePct: '10.0',
+      latestPayrollMonth: '2026-10',
+      latestPayrollStatus: 'approved',
+      payrollGrossTotal: '150000000',
+      payrollNetTotal: '130000000',
+      payrollEmployerCostTotal: '182000000',
+      remainingLeaveDaysTotal: '24',
+      leaveLiabilityAmount: '12000000',
+    },
+    departments: [
+      {
+        departmentKey: 'dept-1',
+        departmentName: 'Vận hành',
+        activeHeadcount: 10,
+        latestGross: '150000000',
+        latestEmployerCost: '182000000',
+        windowGross: '900000000',
+        windowEmployerCost: '1092000000',
+        windowOvertimeHours: '40',
+        windowLeavers: 1,
+        windowNewHires: 1,
+      },
+    ],
+    monthlyTotals: [
+      {
+        month: '2026-10',
+        activeHeadcount: 10,
+        newHires: 1,
+        leavers: 1,
+        turnoverRatePct: '10.0',
+        payrollGross: '150000000',
+        payrollEmployerCost: '182000000',
+        overtimeHours: '40',
+      },
+    ],
+  };
   cases.push(
     cleanCase('hr.recruiting_brief.clean', 'hr.recruiting_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.recruitingBrief(recruitingInput)), isAiOk, 'hr.recruiting_brief'),
@@ -2336,6 +2382,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('hr.shift_coverage_suggest.clean', 'hr.shift_coverage_suggest', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.shiftCoverageSuggest(shiftCoverageInput)), isAiOk, 'hr.shift_coverage_suggest'),
+    ),
+    cleanCase('hr.executive_digest.clean', 'hr.executive_digest', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.hrExecutiveDigest(executiveDigestInput)), isAiOk, 'hr.executive_digest'),
     ),
   );
 
