@@ -289,6 +289,7 @@ export const zGithubMatchedTaskInput = z.strictObject({
 
 export const zGithubApplyInboundEventInput = z.strictObject({
   projectId: zId,
+  githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/).nullable().optional(),
   repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
   eventKind: z.enum(['issue', 'pull_request', 'push']),
   action: z.string().min(1).max(40),
