@@ -205,6 +205,12 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    householdQtt: async () => ({
+      output: {
+        note: 'Doanh thu [09] 1.700.000.000 đồng từ tài khoản 511 trừ chi phí [10] 870.000.000 đồng ra thu nhập tính thuế [11] 830.000.000 đồng và thuế suất [12] 15%. Sau khi trừ số đã khấu trừ [14] 10.000.000 đồng và tạm nộp [15] 50.000.000 đồng, mức giảm 30% đưa số còn phải nộp sau giảm xuống 27.150.000 đồng.',
+      },
+      usage: zeroUsage,
+    }),
     cashForecast: async () => ({
       output: {
         sentence:

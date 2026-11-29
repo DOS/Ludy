@@ -8560,6 +8560,10 @@ export const en = {
     qttCutNotApplies: 'The yearly revenue is above {ceiling}, so there is no cut.',
     qttCutColumns: { item: 'Item', before: 'Before the cut', after: 'After the cut' },
     qttCutRows: { tax: 'Tax due [13]', cut: 'Amount cut', payable: 'Left to pay [17]', exempt: 'Exempt up to 50,000 dong [18]', due: 'Left to pay after exemption [19]', overpaid: 'Overpaid [20]' },
+    qttExplain: {
+      title: '{finance}, your AI coworker, explains this worksheet',
+      hint: 'This plain-words note only reads the worksheet figures and holds. Check every line yourself; {brand} does not file returns or pay tax.',
+    },
     ytdTitle: 'Year-to-date revenue {year}',
     ytdRevenue: 'Revenue from 1 January to the end of the period',
     ytdThreshold: 'Yearly revenue threshold',
@@ -13189,6 +13193,7 @@ export const en = {
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_year_end_explain: 'A short note ordering the open items of the year-end checklist',
+      finance_household_qtt_explain: 'Plain-words explanation of the 02/CNKD-TNCN-QTT household worksheet',
       finance_ask_books: 'Read a question about the books and choose a report',
       finance_expense_variance_note: 'Possible reason for a cost that moved',
       finance_unusual_entries_note: 'A possibility to look at on an entry that looks unusual',

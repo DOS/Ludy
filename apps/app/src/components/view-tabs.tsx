@@ -44,7 +44,21 @@ export async function completeSavedViewCreate(opts: {
   return true;
 }
 
-export function ViewTabs({ scope, filters, sort, onApply }: { scope: string; filters: FilterAst; sort: SavedViewSort | null; onApply: (next: ViewState) => void }) {
+export function ViewTabs({
+  scope,
+  filters,
+  sort,
+  onApply,
+  clearKey,
+}: {
+  scope: string;
+  filters: FilterAst;
+  sort: SavedViewSort | null;
+  onApply: (next: ViewState) => void;
+  // Changed by the screen when it replaces the filter itself, not through the bar (the deals board's "Xem tất cả", #3489):
+  // the tabs then drop the picked view, so they never offer to save that unrelated filter into it.
+  clearKey?: number;
+}) {
   const t = useTranslations('savedViews');
   const nameId = useId();
   const org = useQuery(orpc.org.get.queryOptions());
@@ -69,6 +83,16 @@ export function ViewTabs({ scope, filters, sort, onApply }: { scope: string; fil
   const [name, setName] = useState('');
   const [shared, setShared] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // The screen replaced the filter on its own (`clearKey` moved): no view stays picked, and a pending create does not pick its view either.
+  const seenClearKey = useRef(clearKey);
+  useEffect(() => {
+    if (seenClearKey.current === clearKey) return;
+    seenClearKey.current = clearKey;
+    selectionSeqRef.current += 1;
+    setActiveId(null);
+    setMode('none');
+    setNotice(null);
+  }, [clearKey]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.savedViews.key() });
 
   const dirty = active ? !(sameFilter(active.filters, filters) && sameSort(active.sort, sort)) : filters.all.length > 0 || sort !== null;

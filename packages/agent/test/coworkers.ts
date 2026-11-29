@@ -50,6 +50,7 @@ import {
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type YearEndFacts,
+  type HouseholdQttFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -542,6 +543,55 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.year_end_explain.clean', 'finance.year_end_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.yearEndNote(yearEndFacts)), isKindNotNone, 'year_end_explain'),
+    ),
+  );
+
+  const householdQttFacts: HouseholdQttFacts = {
+    language: 'vi',
+    year: 2026,
+    from: '2026-01-01',
+    to: '2026-12-31',
+    ended: false,
+    revenue: '1700000000',
+    revenueOther: '1500000000',
+    revenuePlatformWithheld: '200000000',
+    revenueNoPayment: '0',
+    costsTotal: '870000000',
+    costs: { materialsGoods: '700000000', wagesInsurance: '0', depreciation: '0', outsideServices: '0', interest: '20000000', other: '150000000' },
+    taxableIncome: '830000000',
+    rate: { percent: '15', revenueOver: '0' },
+    tax: '124500000',
+    withheld: '10000000',
+    prepaid: '50000000',
+    payable: '64500000',
+    exempt: '0',
+    due: '64500000',
+    overpaid: '0',
+    threshold: '1000000000',
+    unmappedCosts: '0',
+    holds: [],
+    notes: ['costs_not_checked', 'reduction_not_in_form'],
+    commentary: true,
+    reduction: {
+      percent: '30',
+      ceiling: '10000000000',
+      applies: true,
+      cut: '37350000',
+      beforeTax: '124500000',
+      beforePayable: '64500000',
+      beforeExempt: '0',
+      beforeDue: '64500000',
+      beforeOverpaid: '0',
+      afterTax: '87150000',
+      afterPayable: '27150000',
+      afterExempt: '0',
+      afterDue: '27150000',
+      afterOverpaid: '0',
+    },
+  };
+  cases.push(
+    cleanCase('finance.household_qtt_explain.clean', 'finance.household_qtt_explain', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.householdQttNote(householdQttFacts)), isKindNotNone, 'household_qtt_explain'),
     ),
   );
 
