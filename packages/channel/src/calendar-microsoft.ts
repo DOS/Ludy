@@ -505,12 +505,17 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     if (!s) return { refused: 'NO_ACCESS_TOKEN' };
     if (!EVENT_ID.test(externalId)) return { failed: 'BAD_EVENT_ID' };
     try {
+      // A failure of the look (no mailbox, a refused token) is a failure, not "gone": only the delete itself may say the event is not there.
       const id = await this.findEvent(s.accessToken, externalId);
       if (id === null) return { gone: true };
-      await this.send('DELETE', `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}`, s.accessToken);
-      return { ok: true };
+      try {
+        await this.send('DELETE', `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}`, s.accessToken);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof MicrosoftCalendarError && error.status === 404) return { gone: true };
+        throw error;
+      }
     } catch (error) {
-      if (error instanceof MicrosoftCalendarError && error.status === 404) return { gone: true };
       return this.writeFailure(error);
     }
   }

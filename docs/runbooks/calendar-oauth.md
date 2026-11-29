@@ -98,7 +98,7 @@ How it differs from Google: Microsoft does not let a client choose an event's ow
 
 1. Connect it, tick the write-back box, accept the consent screen that now lists `Calendars.ReadWrite`. Check: the account shows the box ticked and no "connect again" button.
 2. Make a booking on the member's page. Check: within seconds an event with the title "<event type>: <visitor name>" is in the account's primary calendar, marked private and busy, with no attendee. Open it in Outlook and in Graph Explorer (`GET /me/events?$select=id,subject,showAs,sensitivity,attendees,singleValueExtendedProperties&$expand=singleValueExtendedProperties($filter=id eq 'String {5d1b9d0c-2f6e-4a52-9b53-6c1f4a7e3b10} Name ludyBookingEvent')`) and confirm the property holds the id.
-3. Move the booking, then cancel it. Check: the event moves, then goes. A second event never appears.
+3. Move the booking, then cancel it. Check: the event moves, then goes. A second event never appears. Also delete one event by hand in Outlook, then move its booking: Ludy writes it again with the same `transactionId`; write down whether Graph accepts that (if it refuses, the link errors out after 6 attempts and the member sees the booking missing from Outlook).
 4. Wait for the token to renew (an hour) and make another booking. Check: it is written, so the renewal kept `Calendars.ReadWrite` (a 403 `ErrorAccessDenied` there means the renewal narrowed the token: fact 4 below).
 5. Confirm the facts below and write each on the issue.
 
