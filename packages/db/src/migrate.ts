@@ -2451,6 +2451,7 @@ export async function applyRolePasswords(
     await silenceTransactionLogging(client, QUIET_PASSWORD_SETTINGS);
     for (const [role, password] of entries) {
       const verifier = scramSha256Password(password);
+      // PostgreSQL's get_password_type recognizes 'SCRAM-SHA-256$...' and stores the verifier without re-hashing.
       await client.query(`ALTER ROLE ${pg.escapeIdentifier(role)} PASSWORD ${pg.escapeLiteral(verifier)}`);
     }
   };
@@ -2513,7 +2514,7 @@ export async function setRolePasswords(
   const client = new pg.Client({ connectionString: adminUrl, application_name: 'ludy-migrate' });
   await client.connect();
   try {
-    await applyRolePasswords(client, entries, { lockWaitMs: options.lockWaitMs });
+    await applyRolePasswords(client, entries, options.lockWaitMs === undefined ? {} : { lockWaitMs: options.lockWaitMs });
   } finally {
     await client.end();
   }
