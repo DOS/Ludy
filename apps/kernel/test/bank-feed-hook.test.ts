@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type DatabaseConnection, type Driver, type QueryResult } from 'kysely';
 import type pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bankFeedHostedProviders, signTingeeRequest, vietnamStamp, type BankFeedProvider } from '@ludy/bank-feed';
+import { SEPAY_HOSTS, allowlistedFetch, bankFeedHostedProviders, sepayBankFeed, signSepayWebhook, signTingeeRequest, vietnamStamp, type BankFeedProvider } from '@ludy/bank-feed';
 import type { Db } from '@ludy/db';
 import { DomainError, Runtime, type BlobStore, type CredentialBroker } from '@ludy/kernel-runtime';
 import { loadConfig } from '../src/config.ts';
@@ -430,5 +430,88 @@ describe('the worker verification of claimed notices', () => {
     const text = logged.join('\n');
     expect(text).toContain('bank-feed-hook');
     for (const secret of [KEY, CLIENT, 'T1', 'violates']) expect(text).not.toContain(secret);
+  });
+});
+
+// A SePay notice (S3 of #5492): signed with the seller's own Secret Key, headers x-sepay-timestamp (Unix seconds) and x-sepay-signature (sha256=<hex>), answered {"success": true}. The same route and worker as Tingee's, with the real adapter.
+describe('the hook route and the worker verification of a SePay notice', () => {
+  const sepay = sepayBankFeed({ fetch: allowlistedFetch(SEPAY_HOSTS, (async () => new Response('{}')) as never) });
+  const SEPAY_KEY = 'sepay-webhook-secret-key-for-tests';
+  const SEPAY_PATH = `/api/bank-feed/bank_sepay/webhook/${KEY}`;
+  const sepayBody = JSON.stringify({ id: 92704, gateway: 'Vietcombank', accountNumber: '0011223344', transferType: 'in', transferAmount: 2277000 });
+  const seconds = (offset = 0) => String(Math.floor(Date.now() / 1000) + offset);
+  const headersAt = (timestamp: string, over: Record<string, string> = {}): Record<string, string> => ({
+    'content-type': 'application/json',
+    'x-sepay-timestamp': timestamp,
+    'x-sepay-signature': signSepayWebhook(SEPAY_KEY, timestamp, sepayBody),
+    ...over,
+  });
+  const app = () => fixture({ bankFeedHooks: { bank_sepay: sepay } });
+
+  it('stores a good notice raw for the worker and answers what SePay reads as delivered', async () => {
+    const on = app();
+    const timestamp = seconds();
+    const response = await on.post({ path: SEPAY_PATH, headers: headersAt(timestamp), body: sepayBody });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true });
+    expect(on.seen).toHaveLength(2);
+    expect(on.seen[0]?.parameters).toEqual(['bank_sepay', createHash('sha256').update(KEY).digest('hex')]);
+    // The put carries the hook's id, the id made from the timestamp and signature, both as sent, and the raw body.
+    expect(on.seen[1]?.parameters).toEqual([HOOK, createHash('sha256').update(KEY).digest('hex'), createHash('sha256').update(`${timestamp}.${signSepayWebhook(SEPAY_KEY, timestamp, sepayBody)}`).digest('hex'), timestamp, signSepayWebhook(SEPAY_KEY, timestamp, sepayBody), sepayBody]);
+    expect(JSON.stringify(on.seen)).not.toContain(KEY);
+    expect(JSON.stringify(on.seen)).not.toContain(SEPAY_KEY);
+  });
+
+  it('refuses a notice with a missing header or a stale or future timestamp before it looks anything up, and has no address check', async () => {
+    const on = app();
+    for (const missing of ['x-sepay-timestamp', 'x-sepay-signature']) {
+      const headers = headersAt(seconds());
+      delete headers[missing];
+      const response = await on.post({ path: SEPAY_PATH, headers, body: sepayBody });
+      expect(response.status, missing).toBe(400);
+      expect(await response.json()).toEqual({ code: 'WEBHOOK_MALFORMED' });
+    }
+    for (const offset of [-310, 310]) {
+      const response = await on.post({ path: SEPAY_PATH, headers: headersAt(seconds(offset)), body: sepayBody });
+      expect(response.status, String(offset)).toBe(400);
+      expect(await response.json()).toEqual({ code: 'WEBHOOK_STALE' });
+    }
+    // Tingee's headers mean nothing here, and Tingee's address check is not one for SePay: nothing is answered 200 or looked up.
+    expect((await on.post({ path: SEPAY_PATH, headers: on.headers(), body: sepayBody })).status).toBe(400);
+    expect((await on.post({ path: SEPAY_PATH, headers: { 'content-type': 'application/json', 'webhook-type': 'url-validation' }, body: '{}' })).status).toBe(400);
+    expect(on.seen).toEqual([]);
+  });
+
+  describe('the worker', () => {
+    const row = (over: Partial<BankFeedHookNoticeRow> = {}): BankFeedHookNoticeRow => {
+      const timestamp = seconds();
+      return { orgId: 'org-1', hookId: HOOK, generation: 1, connectionId: 'conn-1', provider: 'bank_sepay', requestId: 'r1', timestamp, signature: signSepayWebhook(SEPAY_KEY, timestamp, sepayBody), body: sepayBody, ...over };
+    };
+    const verify = async (secret: unknown, rows: BankFeedHookNoticeRow[]) => {
+      const rejected: Array<{ hookId: string; generation: number }> = [];
+      const runtime = { query: async () => ({ provider: 'bank_sepay', externalAccountId: 'sepay-0123456789abcdef', keyId: 'k1', envelope: Buffer.from('x').toString('base64') }) } as unknown as Runtime;
+      const broker = { open: () => JSON.stringify(secret) } as unknown as CredentialBroker;
+      const verdicts = await verifyBankFeedHookNotices({ runtime, broker, providers: { bank_sepay: sepay }, reject: async (hookId, generation) => void rejected.push({ hookId, generation }) }, rows);
+      return { verdicts, rejected };
+    };
+
+    it('passes a notice signed with the connection\'s own key and refuses one signed with another, counting it against the hook', async () => {
+      const own = { apiToken: 'sepay-api-token-for-tests-0123456789', webhookSecret: SEPAY_KEY };
+      const good = await verify(own, [row()]);
+      expect(good).toEqual({ verdicts: ['ok'], rejected: [] });
+      const stranger = await verify({ ...own, webhookSecret: 'another-secret-key' }, [row()]);
+      expect(stranger).toEqual({ verdicts: ['refused'], rejected: [{ hookId: HOOK, generation: 1 }] });
+      // A changed body does not verify either.
+      expect((await verify(own, [row({ body: sepayBody.replace('2277000', '9277000') })])).verdicts).toEqual(['refused']);
+    });
+
+    it('drops, and counts nothing against the hook, a notice of a connection that holds no webhook secret, or one that is signed but not an object', async () => {
+      const noSecret = await verify({ apiToken: 'sepay-api-token-for-tests-0123456789' }, [row()]);
+      expect(noSecret).toEqual({ verdicts: ['dropped'], rejected: [] });
+      const timestamp = seconds();
+      const text = '[1,2]';
+      const array = await verify({ apiToken: 'sepay-api-token-for-tests-0123456789', webhookSecret: SEPAY_KEY }, [row({ timestamp, body: text, signature: signSepayWebhook(SEPAY_KEY, timestamp, text) })]);
+      expect(array).toEqual({ verdicts: ['dropped'], rejected: [] });
+    });
   });
 });
