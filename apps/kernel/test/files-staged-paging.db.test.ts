@@ -84,7 +84,7 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
   let nonStagedSupersededId = '';
   let otherOrgStagedId = '';
 
-  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, sessionId: who.session, aal: 'aal1' as const });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -420,7 +420,7 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
     expect(legacyList).toHaveLength(100);
     expect(legacyList.map((f) => f.id)).toEqual(expectedOrderedIds.slice(0, 100));
 
-    const directLegacy = await runtime.query<FileStatus[]>('kernel.files.staged', {}, { actor: asUser(owner.userId), orgId });
+    const directLegacy = await runtime.query<FileStatus[]>('kernel.files.staged', {}, { actor: asUser(owner), orgId });
     expect(Array.isArray(directLegacy)).toBe(true);
     expect(directLegacy).toHaveLength(100);
 
@@ -464,11 +464,13 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
       from: 'bank-sender@example.com',
     });
 
-    // Scoped member (external_accountant limited to defaultEntity) sees defaultEntity's name on page 1,
-    // but branch entity name is hidden (null) and inbound email sender is hidden (null) on page 2.
+    // Scoped member (external_accountant limited to defaultEntity) sees defaultEntity statements across pages (104
+    // total) while branchEntity's page2BranchFileId is hidden by le_scope RLS on ludy_kernel.extraction and inbound
+    // email sender is hidden (null) on page 2.
     const scopedPage1 = (
       await rpc('files/staged', await tokenFor(scopedMember), { limit: 100 })
     ).body as StagedStatementsPage;
+    expect(scopedPage1.totalCount).toBe(totalStaged - 1);
     expect(scopedPage1.items.find((f) => f.id === page1DefaultFileId)?.statement?.entity).toEqual({
       id: defaultEntity,
       name: 'Công ty Paging',
@@ -476,7 +478,9 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
     const scopedPage2 = (
       await rpc('files/staged', await tokenFor(scopedMember), { cursor: scopedPage1.nextCursor, limit: 100 })
     ).body as StagedStatementsPage;
-    expect(scopedPage2.items.find((f) => f.id === page2BranchFileId)?.statement?.entity).toBeNull();
+    expect(scopedPage2.totalCount).toBe(totalStaged - 1);
+    expect(scopedPage2.items).toHaveLength(4);
+    expect(scopedPage2.items.find((f) => f.id === page2BranchFileId)).toBeUndefined();
     expect(scopedPage2.items.find((f) => f.id === page2EmailFileId)?.statement?.origin).toEqual({
       channel: 'email',
       by: null,
@@ -494,7 +498,7 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
     });
 
     // finance.today counts all 105 waiting statements past the 100-item first page.
-    const todayItems = zTodayItems.parse(await runtime.query('finance.today', {}, { actor: asUser(owner.userId), orgId }));
+    const todayItems = zTodayItems.parse(await runtime.query('finance.today', {}, { actor: asUser(owner), orgId }));
     expect(todayItems.find((i) => i.id === 'statements-staged')).toMatchObject({
       kind: 'message',
       count: totalStaged,
