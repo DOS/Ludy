@@ -20,7 +20,7 @@ import type { EInvoiceRequest } from '@ludy/einvoice';
 import { zId } from '@ludy/kernel-contract';
 import { defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { buyerNameOnInvoice, money } from '@ludy/l10n-vn';
-import { AMBIGUOUS_RETRY_SECONDS, EINVOICE_ERROR_CODES, FILES_RETRY_SECONDS, IN_FLIGHT_SECONDS, nextCheckDelaySeconds, rejectionCode, statusDeadlinePassed } from './domain/einvoice-job.ts';
+import { AMBIGUOUS_RETRY_SECONDS, EINVOICE_ERROR_CODES, filesRetryDelaySeconds, IN_FLIGHT_SECONDS, nextCheckDelaySeconds, rejectionCode, statusDeadlinePassed } from './domain/einvoice-job.ts';
 import { computeDraft } from './domain/einvoice-draft.ts';
 
 const plain = (value: string): string => money(value).toFixed();
@@ -33,6 +33,8 @@ export async function einvoiceDue(workerDb: Db, after: { orgId: string; draftId:
   return rows.map((r) => ({ orgId: r.org_id, draftId: r.draft_id }));
 }
 
+// The error code of an issued invoice whose files could not be fetched now.
+const FILES_UNAVAILABLE = 'FILES_UNAVAILABLE';
 const issueKey = (draftKey: string) => `einvoice:issue:${draftKey}`;
 const statusKey = (draftKey: string, tail: string) => `einvoice:status:${draftKey}:${tail}`;
 const filesKey = (draftKey: string) => `einvoice:files:${draftKey}`;
@@ -114,6 +116,18 @@ async function releaseDraft(ctx: CommandContext, draft: DraftRow, code: string):
     .where('id', '=', draft.id)
     .execute();
   ctx.audit({ draftId: draft.id, released: code });
+}
+
+// The signed XML of an issued invoice could not be fetched now: the code says why, and the next try waits (longer the older the invoice is), so the sweep, which runs every minute,
+// does not take the draft again and again (#2619 L4). The invoice stays issued.
+async function deferFiles(ctx: CommandContext, draft: DraftRow, code: string): Promise<void> {
+  const wait = filesRetryDelaySeconds(draft.issued_at ? new Date(draft.issued_at) : null, ctx.now);
+  await ctx.trx
+    .updateTable('ludy_finance.einvoice_draft')
+    .set({ error_code: code, next_check_at: new Date(ctx.now.getTime() + wait * 1000), updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', draft.id)
+    .execute();
 }
 
 // A problem on our side with an invoice the provider has or may have (the credential, the connection): it keeps its state and is asked about again a minute later. Past the day it
@@ -261,14 +275,7 @@ export const einvoiceJobBegin = defineCommand({
       // An issued invoice is never failed: its evidence waits for the connection to be made again, with the reason on the draft. One the provider has or may have is held, never
       // ended; only a send that was never made goes back to a draft.
       if (action === 'issue') await releaseDraft(ctx, draft, target.code);
-      else if (action === 'files') {
-        await ctx.trx
-          .updateTable('ludy_finance.einvoice_draft')
-          .set({ error_code: target.code, next_check_at: new Date(ctx.now.getTime() + FILES_RETRY_SECONDS * 1000), updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', draft.id)
-          .execute();
-      }
+      else if (action === 'files') await deferFiles(ctx, draft, target.code);
       else await holdDraft(ctx, draft, target.code);
       return none(target.code);
     }
@@ -448,7 +455,8 @@ export const einvoiceJobFiles = defineCommand({
       z.strictObject({ kind: z.literal('begin') }),
       // The two files are stored and linked to the draft, once.
       z.strictObject({ kind: z.literal('stored'), signedFileId: zId, pdfFileId: zId.nullable() }),
-      z.strictObject({ kind: z.literal('failed') }),
+      // The fetch failed, or could not be made (the adapter is off here): the next try waits. The code is the draft's `error_code`, FILES_UNAVAILABLE unless the worker names another.
+      z.strictObject({ kind: z.literal('failed'), code: z.enum([FILES_UNAVAILABLE, EINVOICE_ERROR_CODES.providerUnavailable]).optional() }),
     ]),
   }),
   risk: 'R2',
@@ -469,18 +477,18 @@ export const einvoiceJobFiles = defineCommand({
       if (draft.signed_file_id) return { ok: false, ref: draft.provider_ref, signedFileId: draft.signed_file_id };
       // The ledger closes a key after 1000 calls and records nothing then: the fetch is not made without a call on record.
       const started = await startCall(ctx, { key, target: target?.provider ?? 'einvoice', step: 'files', safety: 'safe' });
-      if (started === 'closed') return { ok: false, ref: draft.provider_ref, signedFileId: null };
+      if (started === 'closed') {
+        // Nothing is recorded and nothing fetched, so the wait is set here, or the sweep would take the draft again every minute (#2619 L4).
+        await deferFiles(ctx, draft, FILES_UNAVAILABLE);
+        return { ok: false, ref: draft.provider_ref, signedFileId: null };
+      }
       return { ok: true, ref: draft.provider_ref, signedFileId: null };
     }
     if (step.kind === 'failed') {
-      await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: 'FILES_UNAVAILABLE' });
+      // The call is ended only when one is on record (the worker also reports here when it could not start a fetch at all: an adapter this deployment has off).
+      await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: step.code ?? FILES_UNAVAILABLE });
       // Fetched again after a wait, not on every sweep.
-      await ctx.trx
-        .updateTable('ludy_finance.einvoice_draft')
-        .set({ error_code: 'FILES_UNAVAILABLE', next_check_at: new Date(ctx.now.getTime() + FILES_RETRY_SECONDS * 1000), updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', draft.id)
-        .execute();
+      await deferFiles(ctx, draft, step.code ?? FILES_UNAVAILABLE);
       return { ok: false, ref: draft.provider_ref, signedFileId: null };
     }
     await ctx.trx
