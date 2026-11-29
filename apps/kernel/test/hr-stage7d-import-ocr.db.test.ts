@@ -480,7 +480,7 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
     );
     expect(auditRows.rows).toHaveLength(1);
     const detailText = auditRows.rows[0]!.detail_text;
-    expect(detailText).toContain('"importedCount":2');
+    expect(JSON.parse(detailText)).toMatchObject({ importedCount: 2, linkedMemberCount: 1 });
     expect(detailText).not.toContain('079095000001');
     expect(detailText).not.toContain('190000000001');
     expect(detailText).not.toContain('20000000');
