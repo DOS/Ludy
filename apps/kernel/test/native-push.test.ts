@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Native push sender adapter contract, content-free payload builder, claim/enqueue, and worker job handler unit tests (#4883, ADR-0059).
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery } from 'kysely';
+import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '@ludy/db';
 import type { NativePushTargetsResult } from '@ludy/kernel';
-import type { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
+import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
 import { defaultAdapters } from '../src/kernel.ts';
 import {
   NATIVE_PUSH_BATCH_LIMIT,
@@ -301,5 +304,116 @@ describe('defaultAdapters', () => {
     const config = loadConfig({ ...BASE_CONFIG });
     const adapters = defaultAdapters(config);
     expect(adapters.nativePush).toBeUndefined();
+  });
+});
+
+describe('notifications.nativePush.register RPC disabled gate', () => {
+  const USER_ID = '01950000-0000-7000-8000-000000000050';
+  const SESSION_ID = '01950000-0000-7000-8000-000000000051';
+
+  function makeApp(options: {
+    queryImpl: (name: string, input: unknown, opts: unknown) => Promise<unknown>;
+    user?: AuthUser;
+  }) {
+    const fakeDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: () => ({ query: {}, sql: '', parameters: [] }),
+        executeQuery: async () => ({
+          rows: [{ org_id: ORG_ID, slug: 'acme', name: 'Acme', role: 'member' }],
+        }),
+      }),
+    };
+    const query = vi.fn(options.queryImpl);
+    const execute = vi.fn(async () => ({ id: DEVICE_1 }));
+    const runtime = {
+      installed: () => false,
+      modules: () => ['kernel'],
+      forUser: async <T>(_actor: unknown, fn: (db: never) => Promise<T>) => fn(fakeDb as never),
+      query,
+      execute,
+    } as unknown as Runtime;
+    const authUser: AuthUser = options.user ?? {
+      userId: USER_ID,
+      email: 'member@example.com',
+      name: 'Member',
+      aal: 'aal1',
+      sessionId: SESSION_ID,
+      mfaAt: null,
+    };
+    const app = createHttpApp({
+      config: loadConfig({ ...BASE_CONFIG }),
+      runtime,
+      store: {} as BlobStore,
+      authenticate: async () => authUser,
+      pool: {} as pg.Pool,
+      aiEnabled: false,
+    });
+    return { app, query, execute };
+  }
+
+  async function callRegister(app: ReturnType<typeof createHttpApp>, orgSlug: string | null = 'acme') {
+    const response = await app.request('/api/rpc/notifications/nativePush/register', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer test-token',
+        'content-type': 'application/json',
+        ...(orgSlug ? { 'x-ludy-org': orgSlug } : {}),
+      },
+      body: JSON.stringify({ json: { platform: 'apns', token: 'apns-token-unit-test-12345' } }),
+    });
+    const parsed = (await response.json().catch(() => ({}))) as { json?: Record<string, unknown> } & Record<string, unknown>;
+    return { status: response.status, body: (parsed.json ?? parsed) as Record<string, unknown> };
+  }
+
+  it('enforces org-scoped session_check before returning 404 NATIVE_PUSH_DISABLED', async () => {
+    const revoked = makeApp({
+      queryImpl: async () => {
+        throw new DomainError('SESSION_REVOKED_IN_ORG', 401, 'Phiên đăng nhập này đã bị thu hồi trong tổ chức này');
+      },
+    });
+    expect(await callRegister(revoked.app)).toMatchObject({
+      status: 401,
+      body: { code: 'SESSION_REVOKED_IN_ORG' },
+    });
+    expect(revoked.query).toHaveBeenCalledWith(
+      'kernel.native_push.devices',
+      {},
+      {
+        actor: { type: 'user', userId: USER_ID, aal: 'aal1', sessionId: SESSION_ID },
+        orgId: ORG_ID,
+      },
+    );
+    expect(revoked.execute).not.toHaveBeenCalled();
+
+    const ext = makeApp({
+      user: {
+        userId: USER_ID,
+        email: 'member@example.com',
+        name: 'Member',
+        aal: 'aal1',
+        sessionId: null,
+        mfaAt: null,
+        extension: { tokenId: '01950000-0000-7000-8000-000000000052', orgId: ORG_ID, scopes: ['meetings'] },
+      },
+      queryImpl: async () => {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được thực hiện việc này', { rule: 'extension_scope' });
+      },
+    });
+    expect(await callRegister(ext.app, null)).toMatchObject({
+      status: 403,
+      body: { code: 'FORBIDDEN' },
+    });
+    expect(ext.execute).not.toHaveBeenCalled();
+
+    const active = makeApp({
+      queryImpl: async () => ({ registered: false, devices: [] }),
+    });
+    expect(await callRegister(active.app)).toMatchObject({
+      status: 404,
+      body: { code: 'NATIVE_PUSH_DISABLED' },
+    });
+    expect(active.query).toHaveBeenCalledTimes(1);
+    expect(active.execute).not.toHaveBeenCalled();
   });
 });

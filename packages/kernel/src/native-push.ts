@@ -313,8 +313,9 @@ export const nativePushTargets = defineQuery({
         .where('id', '=', first.subject_id)
         .executeTakeFirst();
       if (!proposal) return null;
-      const off = await offAppsOf(ctx.trx, ctx.orgId);
       const app = proposal.command.split('.', 1)[0] ?? '';
+      if (!app || (app !== 'kernel' && !ctx.installed(app))) return null;
+      const off = await offAppsOf(ctx.trx, ctx.orgId);
       if (off.includes(app)) return null;
       const decision = await decideApproval(
         ctx.trx,
