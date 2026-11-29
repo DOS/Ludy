@@ -9369,7 +9369,7 @@ export const vi = {
       replacedExisting: 'Địa chỉ này đã thay một địa chỉ có sẵn; địa chỉ cũ không còn hoạt động. Hãy dán địa chỉ mới này vào cổng {provider} của bạn.',
       rotateFailed: 'Địa chỉ cũ có thể đã ngừng hoạt động. Hãy xem trạng thái ở trên, hoặc đổi địa chỉ mới lần nữa.',
       cancel: 'Giữ địa chỉ hiện tại',
-      sepayKey: 'SePay ký mỗi thông báo bằng Secret Key của webhook. Hãy dán Secret Key đó ở mục Kết nối SePay bên dưới, cùng API token cũ: kết nối này được cập nhật. Kết nối không có Secret Key sẽ bỏ qua mọi thông báo; Ludy vẫn đọc mỗi ngày một lần.',
+      sepayKey: 'SePay ký mỗi thông báo bằng Secret Key của webhook. Hãy dán Secret Key đó ở mục Kết nối SePay bên dưới, cùng API token cũ: kết nối này được cập nhật. Chưa có Secret Key thì Ludy không kiểm tra được thông báo nên từ chối hết, và 10 thông báo trong một giờ làm địa chỉ ngừng nhận (khi đó bấm "Đổi địa chỉ mới"). Ludy vẫn đọc mỗi ngày một lần.',
     },
     feedFromLabel: 'Nguồn tự động lấy giao dịch từ ngày (không bắt buộc)',
     feedFromHint: 'Từ ngày này trở đi, sao kê nhập cho tài khoản ngân hàng này sẽ bỏ qua các dòng từ ngày đó trở đi, để không ghi hai lần. Nguồn tự động cũng bỏ qua các dòng trước ngày đó.',

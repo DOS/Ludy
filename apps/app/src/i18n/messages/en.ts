@@ -9371,7 +9371,7 @@ export const en = {
       replacedExisting: 'This replaced an address that already existed; the old one no longer works. Paste this new address in your {provider} portal.',
       rotateFailed: 'The address may already have stopped working. Check the status above, or replace the address again.',
       cancel: 'Keep the current address',
-      sepayKey: 'SePay signs every notice with the Secret Key of the webhook. Paste that Secret Key in the Connect SePay form below, with the same API token: this connection is updated. A connection without a Secret Key ignores every notice; Ludy still reads once a day.',
+      sepayKey: 'SePay signs every notice with the Secret Key of the webhook. Paste that Secret Key in the Connect SePay form below, with the same API token: this connection is updated. Without the Secret Key Ludy cannot check a notice, so it refuses them all, and 10 notices in an hour stop the address (then click "Replace the address"). Ludy still reads once a day.',
     },
     feedFromLabel: 'Feed supplies lines from (optional)',
     feedFromHint: 'From this day on, a statement file imported for this bank account skips its lines from that day on, and the feed skips its lines before it, so none is booked twice.',

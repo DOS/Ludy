@@ -48,7 +48,7 @@ Sau vài phút, các tài khoản ngân hàng SePay cung cấp sẽ hiện ở t
 
 ### Bước 3. Gắn từng tài khoản vào sổ
 
-1. Với mỗi tài khoản hiện ra, chọn **Tài khoản ngân hàng trong sổ** (tài khoản 112 nhận các giao dịch này), và **Pháp nhân** nếu công ty có nhiều pháp nhân.
+1. Với mỗi tài khoản hiện ra, chọn **Tài khoản ngân hàng trong sổ** (tài khoản tiền gửi ngân hàng trong sổ sách, số hiệu bắt đầu bằng 112, nơi các giao dịch này sẽ vào). Chỉ khi bạn có nhiều công ty hoặc hộ kinh doanh trong Ludy thì mới phải chọn thêm **Pháp nhân** (công ty nào nhận giao dịch).
 2. Bấm **Gắn**. Từ lúc này các giao dịch của tài khoản đó đi vào màn hình ngân hàng.
 3. **Ngày bắt đầu (không bắt buộc):** nếu bạn đã nhập sao kê cho tài khoản này, điền "Nguồn tự động lấy giao dịch từ ngày ...". Từ ngày đó trở đi, sao kê nhập cho tài khoản này sẽ bỏ qua các dòng từ ngày đó, và nguồn tự động bỏ qua các dòng trước ngày đó, để không ghi một giao dịch hai lần. Chọn ngày là ngày đầu tiên chưa có trong sao kê.
 
@@ -56,9 +56,9 @@ Lần đọc đầu tiên lấy giao dịch của khoảng 31 ngày gần nhất
 
 Muốn ngừng, bấm **Gỡ liên kết** ở tài khoản đó.
 
-### Bước 4. Webhook: để giao dịch về ngay (không bắt buộc)
+### Bước 4. Cho giao dịch về ngay (không bắt buộc)
 
-Không làm bước này cũng được: Ludy vẫn đọc mỗi ngày một lần. Làm bước này khi bạn muốn giao dịch về trong vài phút. Webhook của SePay được ký bằng một **Secret Key**, nên Ludy chỉ nhận thông báo khi biết Secret Key đó. Vì Secret Key nằm ở phía SePay, bước này có hai lượt:
+Không làm bước này cũng được: Ludy vẫn tự đọc mỗi ngày một lần. Làm bước này khi bạn muốn giao dịch về trong vài phút. Cách làm: SePay "gõ cửa" Ludy mỗi khi có giao dịch mới (kỹ thuật gọi là webhook), qua một địa chỉ riêng mà Ludy tạo cho bạn. SePay ký mỗi lần gõ cửa bằng một mã bí mật gọi là **Secret Key**, và Ludy chỉ tin lần gõ cửa nào ký đúng. Vì Secret Key do SePay đưa sau khi bạn đã dán địa chỉ, bước này có hai lượt: **lượt 1 là dán địa chỉ vào SePay, lượt 2 là nhập Secret Key vào Ludy.**
 
 1. Ở thẻ kết nối, mục **Webhook**, bấm **Tạo địa chỉ**.
 2. Bấm **Sao chép địa chỉ**. **Địa chỉ chỉ hiện một lần.** Sau khi đóng, chỉ có thể tạo địa chỉ mới.
@@ -68,7 +68,7 @@ Không làm bước này cũng được: Ludy vẫn đọc mỗi ngày một l�
 
 Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ SePay, số thông báo bị từ chối trong giờ này. Kết nối chưa có Secret Key thì Ludy không kiểm tra được chữ ký nên từ chối mọi thông báo và tính vào số bị từ chối (10 thông báo trong một giờ thì địa chỉ ngừng nhận), nhưng vẫn đọc mỗi ngày một lần; vì vậy dán địa chỉ vào SePay xong, hãy nối lại ngay với Secret Key.
 
-**Địa chỉ là bí mật.** Ai có địa chỉ có thể gửi thông báo thử. Thông báo không có chữ ký đúng không ghi được giao dịch nào, và 10 thông báo bị từ chối trong một giờ làm địa chỉ ngừng nhận (mục Webhook sẽ báo "đã ngừng nhận thông báo"). Nếu địa chỉ bị lộ, hoặc đã ngừng, bấm **Đổi địa chỉ mới**.
+**Địa chỉ là bí mật.** Ai có địa chỉ có thể gửi thông báo thử. Thông báo không có chữ ký đúng không ghi được giao dịch nào, và 10 thông báo bị từ chối trong một giờ làm địa chỉ ngừng nhận (mục Webhook sẽ báo "đã ngừng nhận thông báo"). Nếu địa chỉ bị lộ, hoặc đã ngừng nhận, bấm **Đổi địa chỉ mới** rồi dán địa chỉ mới vào SePay (nhớ nối lại với Secret Key nếu chưa nhập).
 
 **Đổi địa chỉ làm địa chỉ cũ ngừng hoạt động ngay.** SePay vẫn gửi đến địa chỉ cũ cho đến khi bạn dán địa chỉ mới vào SePay; trong lúc đó Ludy vẫn đọc mỗi ngày một lần. Vì vậy Ludy hỏi lại một lần ("Đúng, đổi địa chỉ ngay") trước khi đổi.
 
@@ -119,18 +119,18 @@ Sign in, open **Company Settings**, **API Access**, create an API token just for
 
 ### Step 3. Map each account
 
-Choose the bank account of the books that takes the transactions (and the legal entity, if there are several), then **Gắn**. Optionally set the date the feed starts: from that date on, statement imports for the account skip their lines, and the feed skips lines before it, so no transaction is booked twice. Use the first day not yet in your statements. The first read takes about the last 31 days; later reads continue where the last one stopped, re-read a few days at the end so nothing is missed, and never book a transaction twice.
+Choose the bank account of the books that takes the transactions (the bank deposit account in your books, whose number starts with 112), and the legal entity only if you keep several companies or businesses in Ludy, then **Gắn**. Optionally set the date the feed starts: from that date on, statement imports for the account skip their lines, and the feed skips lines before it, so no transaction is booked twice. Use the first day not yet in your statements. The first read takes about the last 31 days; later reads continue where the last one stopped, re-read a few days at the end so nothing is missed, and never book a transaction twice.
 
-### Step 4. The webhook (optional, for minutes instead of a day)
+### Step 4. Transactions at once (optional, minutes instead of a day)
 
-SePay signs its webhook with a **Secret Key**, so Ludy accepts a notice only when it knows that key. The key lives on SePay's side, so this takes two passes:
+You can skip this: Ludy still reads by itself once a day. Do it when you want transactions within minutes. SePay "knocks on Ludy's door" whenever a new transaction arrives (the technical name is a webhook), at a private address Ludy makes for you. SePay signs every knock with a secret code called the **Secret Key**, and Ludy trusts a knock only when it is signed correctly. SePay hands over the Secret Key after you have pasted the address, so this takes two passes: **pass 1 is to paste the address into SePay, pass 2 is to enter the Secret Key in Ludy.**
 
 1. **Webhook**, **Tạo địa chỉ**, copy the address (**it is shown once**).
 2. In SePay create a webhook with that address, choose signature authentication (Secret Key) and take the webhook's Secret Key. (The exact names of SePay's screens are confirmed by the sandbox check.)
 3. Back in Ludy, **Connect SePay** again with the **same API token** plus the **webhook Secret Key**. Ludy recognises the same connection and updates it, with no second one; the webhook address stays. **Paste the Secret Key every time you connect again** (and the name, to keep it): Ludy replaces everything it saved with what you just typed, so a connect without the Secret Key turns the webhook off, and an empty name resets it to "SePay".
 4. Hide the address in Ludy.
 
-A connection with no Secret Key cannot check a signature, so it refuses every notice and counts it (ten in an hour stop the address) but still reads once a day; so right after you paste the address into SePay, connect again with the Secret Key. The address is a secret: anyone who has it can send test messages. A message without a valid signature stores nothing, and ten refused in an hour stop the address; if it leaks or stops, use **Đổi địa chỉ mới**. Replacing it stops the old one at once, so paste the new one into SePay right away. SePay wants a specific success answer and treats the notice as delivered when it gets it; Ludy answers that way to a well-formed notice. A notice more than 5 minutes older than its timestamp is refused.
+A connection with no Secret Key cannot check a signature, so it refuses every notice and counts it (ten in an hour stop the address) but still reads once a day; so right after you paste the address into SePay, connect again with the Secret Key. The address is a secret: anyone who has it can send test messages. A message without a valid signature stores nothing, and ten refused in an hour stop the address; if it leaks or stops receiving, click **Đổi địa chỉ mới** (the button reads "Replace the address" in English) and paste the new address into SePay (connect again with the Secret Key if you have not entered it yet). Replacing it stops the old one at once, so paste the new one into SePay right away. SePay wants a specific success answer and treats the notice as delivered when it gets it; Ludy answers that way to a well-formed notice. A notice more than 5 minutes older than its timestamp is refused.
 
 ### If something looks wrong
 
