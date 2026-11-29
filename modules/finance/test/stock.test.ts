@@ -48,6 +48,14 @@ describe('what a line moves', () => {
     expect(plainQuantity('-0.000000')).toBe('0');
     expect(oppositeQuantity('-20.5')).toBe('20.5');
     expect(oppositeQuantity('3')).toBe('-3');
+    expect(oppositeQuantity('-5')).toBe('5');
+    expect(oppositeQuantity('2.500000')).toBe('-2.5');
+    expect(oppositeQuantity('12.345678')).toBe('-12.345678');
+    expect(oppositeQuantity('-12.345678')).toBe('12.345678');
+    expect(oppositeQuantity('0')).toBe('0');
+    expect(oppositeQuantity('0.000000')).toBe('0');
+    expect(oppositeQuantity('-0.000000')).toBe('0');
+    expect(oppositeQuantity('-0')).toBe('0');
   });
   it('names the goods accounts of each side', () => {
     expect(STOCK_GOODS_ACCOUNT).toEqual({ purchase: '156', sale: '5111' });

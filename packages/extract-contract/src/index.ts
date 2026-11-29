@@ -145,6 +145,8 @@ export const INPUT_ERROR_CODES: readonly ExtractErrorCode[] = ['too_large', 'tim
 
 const zText = z.string().max(EXTRACT_LIMITS.maxStringChars);
 const zMoney = z.string().regex(/^-?\d{1,24}(\.\d{1,8})?$/, 'decimal string');
+// Matches PostgreSQL numeric(20, 4): at most 16 integer digits and 4 fractional digits, optional leading '-'.
+const zSignedMoney = z.string().regex(/^-?\d{1,16}(\.\d{1,4})?$/, 'decimal string');
 
 const zParty = z.strictObject({
   name: zText,
@@ -476,12 +478,12 @@ export const zExtractedMarketplaceOrders = z.strictObject({
         deliveredAt: zLocalDate.nullable().default(null),
         stage: z.enum(MARKETPLACE_ORDER_STAGES),
         lostParcel: z.boolean().optional(),
-        statusLabel: z.string().max(100).nullable(),
-        sku: z.string().max(100).nullable(),
-        itemName: z.string().max(200).nullable(),
+        statusLabel: z.string().min(1).max(100).nullable(),
+        sku: z.string().min(1).max(100).nullable(),
+        itemName: z.string().min(1).max(200).nullable(),
         quantity: z.string().regex(/^\d{1,14}(\.\d{1,6})?$/, 'positive decimal string'),
-        unitPrice: zMoney.nullable(),
-        amount: zMoney.nullable(),
+        unitPrice: zSignedMoney.nullable(),
+        amount: zSignedMoney.nullable(),
       }).refine((line) => line.lostParcel !== true || line.stage === 'shipped', 'lostParcel may only be set on shipped lines'),
     )
     .max(EXTRACT_LIMITS.maxOrderLines),
@@ -499,7 +501,6 @@ export const MARKETPLACE_INCOME_PLATFORMS = ['shopee', 'tiktok_shop', 'lazada'] 
 export const MARKETPLACE_INCOME_FIELDS = ['orderNo', 'paidAt', 'sales', 'sellerDiscount', 'commission', 'serviceFee', 'paymentFee', 'shipping', 'taxVat', 'taxPit', 'refund', 'net'] as const;
 export const MARKETPLACE_INCOME_SKIP_REASONS = ['no_order_no', 'bad_amount', 'bad_date', 'bad_id', 'too_long'] as const;
 // A deduction is a positive amount taken from the seller; `other` is the net the file states less what the named columns explain, and may be negative.
-const zSignedMoney = z.string().regex(/^-?\d{1,16}(\.\d{1,4})?$/, 'decimal string');
 export const zExtractedMarketplaceIncome = z.strictObject({
   recognized: z.boolean(),
   platform: z.enum(MARKETPLACE_INCOME_PLATFORMS).nullable(),
