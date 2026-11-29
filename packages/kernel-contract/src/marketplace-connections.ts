@@ -136,7 +136,9 @@ export const zMarketplaceAuthorizeComplete = z.strictObject({
 // The seller's browser, on its way out and back (#4238): the address of the platform's consent page, and what the platform returns the seller to the app with (the state it was given and the one-time code).
 export const zMarketplaceAuthorizeStarted = z.object({ authorizeUrl: z.url(), expiresAt: z.iso.datetime({ offset: true }) });
 export type MarketplaceAuthorizeStarted = z.infer<typeof zMarketplaceAuthorizeStarted>;
-export const zMarketplaceAuthorizeReturn = z.strictObject({ state: z.string().min(16).max(200), code: z.string().min(1).max(400) });
+// `shopId` (#5491, slice 3): the shop id Shopee's return address carries, handed on with the code (sealed with it at the API edge, read by the worker alone). Optional: Lazada and TikTok Shop never send it and the
+// adapters that do not need it ignore it. A shop id is a number, so anything else is refused here. The return shape itself is not confirmed by a live check (#2522).
+export const zMarketplaceAuthorizeReturn = z.strictObject({ state: z.string().min(16).max(200), code: z.string().min(1).max(400), shopId: z.string().regex(/^[1-9]\d{0,14}$/).optional() });
 export type MarketplaceAuthorizeReturn = z.infer<typeof zMarketplaceAuthorizeReturn>;
 
 // The marketplaces whose platform pushes (webhooks) a seller's own app to Ludy (#4348, S3b of #4315): the adapters the push route (POST /api/marketplace/<adapter>/webhook/<hookKey>) and the worker's verifiers know.

@@ -442,6 +442,10 @@ const schema = z.object({
   MARKETPLACE_TIKTOK_APP_KEY: optional,
   MARKETPLACE_TIKTOK_APP_SECRET: optional,
   MARKETPLACE_TIKTOK_SERVICE_ID: optional,
+  // Ludy's OWN Shopee partner app (#5491, slice 3): the same, for Shopee. The partner id is the app's public id (kept in the clear beside the connection, named on the consent page); the partner KEY is a secret of the
+  // deployment: never logged, never in an error, an answer, an audit row or a tenant row, and never in a browser (the seller's own key is typed in the browser for the own-app model; this one is not). Both or neither.
+  MARKETPLACE_SHOPEE_PARTNER_ID: optional,
+  MARKETPLACE_SHOPEE_PARTNER_KEY: optional,
   // The integrator's ClientID that MISA issued for the MISA AMIS Kế toán API (#3854): a SECRET of the deployment (it is also the key that signs the callbacks of AMIS), never logged, never in an
   // error or an audit row. Unset, the connector is off: the card says so and no route that uses it is reachable. Ludy Cloud sets DOS's own; a self-hoster sets the one MISA issued to their app.
   MISA_AMIS_CLIENT_ID: optional.pipe(z.string().regex(/^[0-9A-Za-z._-]{8,128}$/, 'MISA_AMIS_CLIENT_ID is not in the shape of a ClientID').optional()),
@@ -1179,6 +1183,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.MARKETPLACE_TIKTOK_APP_KEY && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_TIKTOK_APP_KEY)) throw new Error('MARKETPLACE_TIKTOK_APP_KEY is the app key of the TikTok Shop app (printable characters, no spaces, at most 100)');
   if (config.MARKETPLACE_TIKTOK_APP_SECRET && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_TIKTOK_APP_SECRET)) throw new Error('MARKETPLACE_TIKTOK_APP_SECRET is the app secret of the TikTok Shop app (printable characters, no spaces, at most 400)');
   if (config.MARKETPLACE_TIKTOK_SERVICE_ID && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_TIKTOK_SERVICE_ID)) throw new Error('MARKETPLACE_TIKTOK_SERVICE_ID is the Service ID of the TikTok Shop app (printable characters, no spaces, at most 100)');
+  // Ludy's own Shopee partner app (#5491, slice 3): both or neither, in the shape a Shopee connection's secret allows (a numeric partner id, a printable key). Nothing here echoes a value.
+  if (Boolean(config.MARKETPLACE_SHOPEE_PARTNER_ID) !== Boolean(config.MARKETPLACE_SHOPEE_PARTNER_KEY)) throw new Error('set both MARKETPLACE_SHOPEE_PARTNER_ID and MARKETPLACE_SHOPEE_PARTNER_KEY, or neither');
+  if (config.MARKETPLACE_SHOPEE_PARTNER_ID && !/^[1-9]\d{0,11}$/.test(config.MARKETPLACE_SHOPEE_PARTNER_ID)) throw new Error('MARKETPLACE_SHOPEE_PARTNER_ID is the numeric partner id of the Shopee app');
+  if (config.MARKETPLACE_SHOPEE_PARTNER_KEY && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_SHOPEE_PARTNER_KEY)) throw new Error('MARKETPLACE_SHOPEE_PARTNER_KEY is the partner key of the Shopee app (printable characters, no spaces, at most 400)');
   if (Boolean(config.CHANNEL_PINTEREST_APP_ID) !== Boolean(config.CHANNEL_PINTEREST_APP_SECRET)) throw new Error('set both CHANNEL_PINTEREST_APP_ID and CHANNEL_PINTEREST_APP_SECRET, or neither');
   if (config.CHANNEL_PINTEREST_APP_ID && !/^\d{4,32}$/.test(config.CHANNEL_PINTEREST_APP_ID)) throw new Error('CHANNEL_PINTEREST_APP_ID is the numeric id of the Pinterest app');
   if (config.CHANNEL_X_CLIENT_ID && !/^[A-Za-z0-9_-]{16,64}$/.test(config.CHANNEL_X_CLIENT_ID)) throw new Error('CHANNEL_X_CLIENT_ID is the OAuth 2.0 client id of the X app');

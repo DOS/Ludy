@@ -9177,6 +9177,7 @@ export const en = {
       received: 'Authorization received. It is being completed; the result shows on the marketplace card.',
       cancelled: 'You did not authorize the app on the marketplace. You can press Authorize again at any time.',
       lost: 'This authorization was not found (already used, expired or opened in another browser). Start again from the marketplace card.',
+      mainAccount: 'Shopee returned a main account and not a shop, so nothing was authorized. Press Authorize again and sign in with the account of the shop itself.',
       back: 'Back to connections',
     },
     testQueued: 'The test was requested. The result will show here in a few seconds.',

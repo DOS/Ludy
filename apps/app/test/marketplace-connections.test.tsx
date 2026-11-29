@@ -370,6 +370,20 @@ describe('MarketplaceConnectionsCard', () => {
     expect(card('owner', { providers: partner, connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
   });
 
+  it('on Ludy\'s own Shopee partner app (#5491, slice 3): no key, no shop id and no key to retype at Authorize, the 15-minute line is shown and the own-app Shopee card keeps its fields', () => {
+    const partner: MarketplaceProviders = { adapters: [{ id: 'shopee', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['shopee'] }], platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
+    const ownApp: MarketplaceProviders = { adapters: [{ id: 'shopee', offline: false, push: true, connectFields: ['partnerId', 'partnerKey', 'shopId'], platforms: ['shopee'] }], platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
+    const mine = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_shopee', platform: 'shopee', displayName: 'shopee (shopee)', ...over });
+    const form = card('owner', { providers: partner, connections: [] });
+    expect(form).not.toContain('type="password"');
+    expect(form).toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
+    const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
+    expect(listed).toContain(esc(en.marketplaceConnections.partnerPollNote));
+    expect(listed).toContain(`>${en.marketplaceConnections.authorize}<`);
+    expect(card('owner', { providers: ownApp, connections: [mine()] })).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
+    expect(card('owner', { providers: ownApp, connections: [] })).toContain('type="password"');
+  });
+
   it('is in Vietnamese with the same keys', () => {
     const html = card('owner', { locale: 'vi', connections: [connection({ lastTestState: 'works', lastTestedAt: at })] });
     expect(html).toContain('Kết nối dùng được');
