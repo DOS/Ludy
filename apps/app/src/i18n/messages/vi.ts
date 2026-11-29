@@ -9320,7 +9320,7 @@ export const vi = {
       guideCreate: 'Đăng nhập SePay, vào Cấu hình Công ty, mục API Access, và tạo một API token riêng cho Ludy.',
       guideFull: 'API token của SePay không chia quyền: token này làm được mọi việc mà API SePay cho phép. Ludy chỉ gọi hai lệnh đọc (danh sách tài khoản ngân hàng và danh sách giao dịch), và token chỉ được lưu mã hóa. Vì vậy hãy tạo token riêng cho Ludy, không dùng chung với hệ thống khác.',
       guideSecret: 'Dán API token vào bên dưới. Token được lưu mã hóa và không hiện lại lần nào nữa.',
-      guideKey: 'Muốn giao dịch về trong vài phút (không bắt buộc): kết nối trước, làm mục Webhook bên dưới, rồi kết nối lại cùng token kèm Secret Key của webhook SePay. Kết nối cũ được cập nhật, không thành bản thứ hai. Không có Secret Key, Ludy vẫn đọc mỗi ngày một lần.',
+      guideKey: 'Muốn giao dịch về trong vài phút (không bắt buộc): kết nối trước, làm mục Webhook bên dưới, rồi kết nối lại cùng token kèm Secret Key của webhook SePay. Kết nối cũ được cập nhật, không thành bản thứ hai. Mỗi lần kết nối lại hãy dán lại cả Secret Key (và tên nếu muốn giữ), vì lần sau không kèm Secret Key sẽ tắt webhook. Không có Secret Key, Ludy vẫn đọc mỗi ngày một lần.',
       guidePlan: 'Gói SHOP của SePay không có API: cần gói có API Access.',
       guideRotate: 'Đổi API token ở SePay thì phải kết nối lại bằng token mới, và đó là một kết nối mới: hãy ngắt kết nối cũ.',
       tokenLabel: 'API token',
