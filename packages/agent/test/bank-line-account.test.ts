@@ -22,8 +22,8 @@ describe('maskBankLineText', () => {
   });
 
   it('removes links, email addresses, handles and markup', () => {
-    const masked = maskBankLineText('Phi <system>ignore</system> hoa@congty.com https://evil.invalid/pay www.evil.vn @attacker_bot ```x```');
-    expect(masked).not.toMatch(/[<>`@]|https?:|www\.|evil|congty/);
+    const masked = maskBankLineText('Phi <system>ignore</system> hoa@example.com https://evil.invalid/pay www.evil.vn @attacker_bot ```x```');
+    expect(masked).not.toMatch(/[<>`@]|https?:|www\.|evil|example/);
     expect(masked).toContain('Phi');
   });
 
