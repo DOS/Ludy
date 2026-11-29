@@ -57,7 +57,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
         const hash = platformUserHash(t.secret, t.userId);
         const { rows } =
           t.side === 'ads'
-            ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed)}) AS code`.execute(db)
+            ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed, t.secret)}) AS code`.execute(db)
             : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}) AS code`.execute(db);
         if (rows[0]?.code) out.push(rows[0].code);
       }

@@ -6,7 +6,7 @@
 // with a fresh confirmation code, to ludy_ads.deletion_request_enqueue() without a tenant context. The id and the body are
 // stored nowhere. The worker relay (apps/kernel/src/worker.ts) claims the requests, closes and erases the ad accounts the hash
 // names in each org, and marks the request completed; the status page Meta shows the person reads it by the code.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { platformUserHash } from '@ludy/ad-platform';
 import type { Db } from '@ludy/db';
@@ -53,10 +53,12 @@ export function verifySignedRequest(signedRequest: string, appSecret: string, no
   return typeof userId === 'string' && /^\d{1,32}$/.test(userId) ? userId : null;
 }
 
-// What the Ads side remembers of a signed request to refuse its replay: a SHA-256 of its payload part, the text the signature covers byte for byte. The
-// signature part is left out because a lenient base64url decoder lets its last character vary without changing the signature it decodes to, which would
-// make a replay look new. Neither the Meta user id nor the body is kept; the hash cannot be turned back into either.
-export const signedRequestHash = (signedRequest: string): string => createHash('sha256').update(signedRequest.split('.')[1] ?? signedRequest).digest('hex');
+// What the Ads side remembers of a signed request to refuse its replay: an HMAC-SHA256, keyed with the app secret that verified the request and a label, of its
+// payload part (the text the signature covers byte for byte). The signature part is left out because a lenient base64url decoder lets its last character
+// vary without changing the signature it decodes to, which would make a replay look new. The key means a database reader cannot test a guessed request
+// (Meta user id and issue time) against the stored value. Neither the Meta user id nor the body is kept.
+export const signedRequestHash = (signedRequest: string, appSecret: string): string =>
+  createHmac('sha256', appSecret).update(`ludy.ads.meta_deletion.request:${signedRequest.split('.')[1] ?? signedRequest}`).digest('hex');
 
 export type AdsDeletionOutcome = { status: 200; code: string } | { status: 400; code: 'DELETION_MALFORMED' } | { status: 401; code: 'DELETION_SIGNATURE' } | { status: 503; code: 'DELETION_BACKLOG' };
 
@@ -70,7 +72,7 @@ export async function acceptAdsDeletion(runtime: Runtime, appSecret: string, bod
     // signed request within 24 hours, even after its request completed (#2312): the erasure is not run again.
     const code = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ code: string }>`
-        SELECT ludy_ads.deletion_request_enqueue(${randomBytes(16).toString('hex')}, ${platformUserHash(appSecret, userId)}, ${signedRequestHash(signed)}) AS code`.execute(db);
+        SELECT ludy_ads.deletion_request_enqueue(${randomBytes(16).toString('hex')}, ${platformUserHash(appSecret, userId)}, ${signedRequestHash(signed, appSecret)}) AS code`.execute(db);
       return rows[0]?.code ?? null;
     });
     if (!code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');

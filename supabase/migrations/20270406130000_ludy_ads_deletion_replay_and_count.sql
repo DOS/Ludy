@@ -2,7 +2,7 @@
 -- Meta data deletion callback, Ads side (#2312, review of #2299; Refs #5493):
 --   1. A verified signed_request that Meta (or anyone holding a copy) sends again within its 24 h window after its request
 --      completed no longer opens a new request and erases again: the request keeps a SHA-256 of the signed_request text
---      (request_hash, never the Meta user id or the body) and a repeat within 24 h answers the first request's code.
+--      (request_hash: an HMAC keyed with the app secret, never the Meta user id or the body) and a repeat of the same person's request within 24 h 5 min answers the first request's code.
 --   2. A request that spans several orgs and fails half way keeps the accounts it already erased: deletion_request_defer takes
 --      the count of accounts erased by the failed pass, and deletion_request_complete adds to the stored count instead of
 --      overwriting it, so a retry pass that sees only the remaining account no longer understates the total.
@@ -15,7 +15,7 @@ ALTER TABLE ludy_ads.deletion_request ADD COLUMN IF NOT EXISTS request_hash text
 CREATE INDEX IF NOT EXISTS deletion_request_request_hash_idx ON ludy_ads.deletion_request (request_hash) WHERE request_hash IS NOT NULL;
 
 -- Records a verified request and answers its confirmation code (API login only), like the two-argument form, and refuses a repeat of
--- the same signed_request (p_request_hash: SHA-256 of its text) within 24 hours of the first by answering the first one's code.
+-- the same signed_request of the same person (p_request_hash: keyed HMAC of its payload) within 24 h 5 min of the first by answering the first one's code.
 CREATE OR REPLACE FUNCTION ludy_ads.deletion_request_enqueue(p_code text, p_user_hash text, p_request_hash text)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -28,7 +28,7 @@ BEGIN
   -- A replay inside the signed request's own window (24 h from Meta's stamp, so at most 24 h from the first time it was seen): the
   -- request it opened, open or completed, and nothing new.
   SELECT r.code INTO v_code FROM ludy_ads.deletion_request r
-  WHERE r.request_hash = p_request_hash AND r.requested_at > pg_catalog.now() - interval '24 hours'
+  WHERE r.request_hash = p_request_hash AND r.user_hash = p_user_hash AND r.requested_at > pg_catalog.now() - interval '24 hours 5 minutes'
   ORDER BY r.requested_at DESC LIMIT 1;
   IF FOUND THEN
     RETURN v_code;
