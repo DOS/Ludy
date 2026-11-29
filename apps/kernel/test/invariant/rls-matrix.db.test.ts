@@ -176,12 +176,6 @@ const OPT_IN_MEETINGS_READ_TABLES = new Set<string>([
   'crove_meetings.meeting_link',
   'crove_meetings.meeting_result',
 ]);
-const MEMBER_VY_CLOSED_MAIL_TABLES = new Set([
-  'crove_kernel.inbound_message',
-  'crove_kernel.mail_event',
-  'crove_kernel.mail_message',
-  'crove_kernel.mail_suppression',
-]);
 const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   // A member's Vy runs are the member's alone (policy member_vy_read); every other run is read as by any member.
   [
@@ -242,7 +236,11 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_kernel.conversation_read', () => 'false'], // Per member.
   ['crove_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
   ['crove_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
+  ['crove_kernel.inbound_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['crove_kernel.inbox_item', () => 'false'], // Per member.
+  ['crove_kernel.mail_event', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['crove_kernel.mail_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['crove_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['crove_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
   ['crove_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
   ['crove_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
@@ -5735,7 +5733,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   let memberVy: Actor;
   let memberVyUser = '';
   const memberVyReadCatalog = new Set<string>();
-  const memberVySealedClosedMail = new Set<string>();
   let memberVyAgent = '';
   let memberVyRun = '';
   // A member of org A limited by its external_accountant assignment to one legal entity, a branch with no rows: it
@@ -5837,11 +5834,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // The org A rows the member-mode actor reads of a table: how many, which (by id, where the table has one) and how many rows org A has.
   async function memberVyVisible(table: string) {
     const rule =
-      memberVySealedClosedMail.has(table)
-        ? () => 'false'
-        : table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')
-          ? () => "t.visibility OPERATOR(pg_catalog.=) 'org'::text"
-          : MEMBER_VY_READS.get(table);
+      table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')
+        ? () => "t.visibility OPERATOR(pg_catalog.=) 'org'::text"
+        : MEMBER_VY_READS.get(table);
     const where = `t.org_id OPERATOR(pg_catalog.=) $1::uuid AND (${rule ? rule(memberVyUser) : 'true'})`;
     const { rows: counted } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} t WHERE ${where}`, [orgs.A.id]);
     const { rows: total } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [orgs.A.id]);
@@ -6113,19 +6108,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     for (const r of rawMemberVyReads) {
       memberVyReadCatalog.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
     }
-    const { rows: rawMemberVyClosedMail } = await admin.query<{ table_name: string }>(
-      `SELECT n.nspname || '.' || c.relname AS table_name
-       FROM pg_catalog.pg_policy p
-       JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-       WHERE p.polname = 'member_vy_sealed_closed'
-         AND n.nspname = 'crove_kernel'
-         AND c.relname = ANY($1::text[])`,
-      [['inbound_message', 'mail_event', 'mail_message', 'mail_suppression']],
-    );
-    for (const r of rawMemberVyClosedMail) {
-      memberVySealedClosedMail.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
-    }
 
     const vyUser = freshUser();
     memberVyUser = vyUser;
@@ -6293,10 +6275,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const listed = [...MEMBER_VY_READS.keys()];
     expect(listed.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'MEMBER_VY_READS lists tables that no longer have org_id').toEqual([]);
     expect(listed, 'MEMBER_VY_READS is kept sorted, one table per line (ai_run first, then the rest)').toEqual([listed[0], ...listed.slice(1).sort()]);
-    expect(
-      memberVySealedClosedMail.size === 0 || memberVySealedClosedMail.size === MEMBER_VY_CLOSED_MAIL_TABLES.size,
-      'member_vy_sealed_closed on the 4 org mail tables must be absent on all 4 (pre-Step 2) or present on all 4 (post-Step 2)',
-    ).toBe(true);
   });
 
   it("runs the scoped member-mode actor with its member's role and entity scope, and it reads only its branch of the legal entities", async () => {

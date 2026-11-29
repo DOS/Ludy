@@ -2033,16 +2033,13 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
       expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
     }
-    // Step 1 (#5540): accept either 0 (pre-Step 2) or all 4 member_vy_sealed_closed policies on the org mail tables, never a partial subset.
     const memberVyClosedPolicies = found.policies.filter((x) =>
       MEMBER_VY_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
     );
-    if (memberVyClosedPolicies.length > 0) {
-      expect(
-        memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
-        "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed once mail closure lands",
-      ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
-    }
+    expect(
+      memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
+      "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed",
+    ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
     for (const p of memberVyClosedPolicies) {
       const entry = MEMBER_VY_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(MEMBER_VY_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected member_vy_sealed_closed checks`).toBe(entry.expectedCount);
@@ -2236,6 +2233,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       { label: "permissive true", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: true, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
       { label: "wrong polroles (public)", p: { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
       { label: "wrong polroles (ludy_worker)", p: { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "extra polroles (ludy_tenant + public)", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant", "public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
       {
         label: "mixed ctx_acting_user_id",
         p: {
