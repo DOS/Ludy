@@ -126,8 +126,16 @@ const MCP_SEALED_CLOSED_POLICIES = [
   { t: "crove_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "crove_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
 ] as const;
+type BriefingSealedClosedPolicyEntry = {
+  t: string;
+  n: string;
+  cmd: string;
+  perm: boolean;
+  roles: readonly string[];
+  expectedCount: number;
+};
 const BRIEFING_SEALED_CLOSED_ROLES = ["crove_tenant"] as const;
-const BRIEFING_SEALED_CLOSED_POLICIES = [
+const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "crove_kernel.inbound_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "crove_kernel.mail_event", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -154,16 +162,16 @@ const BRIEFING_SEALED_CLOSED_POLICIES = [
   { t: "crove_projects.github_project_binding", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "crove_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "crove_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-] as const;
+];
 // Two-step pending briefing_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into BRIEFING_SEALED_CLOSED_POLICIES in Slice 1).
-const PENDING_BRIEFING_SEALED_CLOSED_POLICIES = [
+const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   { t: "crove_projects.member_capacity", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-] as const;
-const ALL_BRIEFING_SEALED_CLOSED_POLICIES = [
+];
+const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
   ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES,
-] as const;
+];
 const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
   "crove_meetings.action_item",
   "crove_meetings.calendar_agenda",
