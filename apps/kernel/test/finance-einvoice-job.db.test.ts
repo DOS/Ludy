@@ -58,6 +58,7 @@ interface DraftRow {
   next_check_at: Date | null;
   check_attempts: number;
   submitted_at: Date | null;
+  pinned_seller_name: string | null;
 }
 
 suite('the issue job of a sales e-invoice (#2502)', () => {
@@ -136,7 +137,7 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
   const draftRow = async (o: Org, id: string) =>
     (
       await rows<DraftRow>(
-        'SELECT state, provider_ref, issued_number, authority_code, signed_file_id, pdf_file_id, error_code, idempotency_key, next_check_at, check_attempts, submitted_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2',
+        'SELECT state, provider_ref, issued_number, authority_code, signed_file_id, pdf_file_id, error_code, idempotency_key, next_check_at, check_attempts, submitted_at, pinned_seller_name FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2',
         [o.orgId, id],
       )
     )[0] as DraftRow;
@@ -476,6 +477,74 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
     // Minutes later nobody answered: the provider is asked by the key before anything is sent again.
     await fixture("UPDATE ludy_kernel.external_call SET updated_at = pg_catalog.now() - interval '10 minutes' WHERE org_id = $1 AND key LIKE 'einvoice:issue:%'", [o.orgId]);
     expect(await begin()).toMatchObject({ action: 'ask' });
+  });
+
+  it('refuses before sending when the seller legal entity is renamed between approval and the first send (#2636)', async () => {
+    const o = await org();
+    const draftId = await submitted(o);
+    const before = await draftRow(o, draftId);
+    expect(before.pinned_seller_name).toBeTruthy();
+
+    // Rename the legal entity before the worker starts the first send.
+    const newName = 'Công ty Đổi Tên Trước Khi Gửi';
+    await execute(o, 'kernel.legal_entity.update', { legalEntityId: o.entityId, name: newName, kind: 'company', taxCode: SELLER_TAX_CODE, parentId: null });
+
+    const { provider, control } = createSandboxEInvoiceProvider();
+    expect(await run(o, draftId, provider)).toEqual({ action: 'none', state: 'SELLER_NAME_CHANGED' });
+    const released = await draftRow(o, draftId);
+    expect(released).toMatchObject({ state: 'draft', error_code: 'SELLER_NAME_CHANGED', submitted_at: null, pinned_seller_name: null });
+    expect(released.idempotency_key).not.toBe(before.idempotency_key);
+    expect(control.calls).toEqual([]);
+    expect(await calls(o)).toEqual([]);
+
+    // Asking again shows the new name, and approving sends and issues under it.
+    const { proposalId } = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId } });
+    const view = await rt.query<{ sellerName: string | null; current: boolean }>('finance.einvoice.issue_request', { proposalId }, { actor: asUser(o.admin), orgId: o.orgId });
+    expect(view).toEqual(expect.objectContaining({ sellerName: newName, current: true }));
+    await execute(o, 'kernel.proposal.approve', { id: proposalId, revision: 1 }, o.admin);
+    expect(await run(o, draftId, provider)).toEqual({ action: 'issue', state: 'issued' });
+    const issued = await draftRow(o, draftId);
+    expect(issued).toMatchObject({ state: 'issued', pinned_seller_name: newName });
+    const storageKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, issued.signed_file_id]))[0]?.storage_key ?? '';
+    expect(new TextDecoder().decode(await store.get(storageKey))).toContain(`<Ten>${newName}</Ten>`);
+  });
+
+  it('uses the pinned seller name on a resend after the first send even if the legal entity is renamed (#2636)', async () => {
+    const o = await org();
+    const originalName = (await rows<{ name: string }>('SELECT name FROM ludy_kernel.legal_entity WHERE org_id = $1 AND id = $2', [o.orgId, o.entityId]))[0]?.name ?? '';
+    const draftId = await submitted(o);
+    expect((await draftRow(o, draftId)).pinned_seller_name).toBe(originalName);
+
+    const { provider } = createSandboxEInvoiceProvider();
+    const sentSellerNames: string[] = [];
+    let failed = false;
+    const spy: EInvoiceProvider = {
+      ...provider,
+      issue: async (secret, request) => {
+        sentSellerNames.push(request.seller.name);
+        if (!failed) {
+          failed = true;
+          throw new EInvoiceProviderError('timeout');
+        }
+        return provider.issue(secret, request);
+      },
+    };
+
+    // First send times out after committing the issue call.
+    expect(await run(o, draftId, spy)).toEqual({ action: 'issue', state: 'submitting' });
+    expect(sentSellerNames).toEqual([originalName]);
+
+    // Rename the legal entity before the worker asks and resends after status -> unknown.
+    await execute(o, 'kernel.legal_entity.update', { legalEntityId: o.entityId, name: 'Công ty Đổi Tên Sau Khi Gửi', kind: 'company', taxCode: SELLER_TAX_CODE, parentId: null });
+    await due(o, draftId);
+    expect(await run(o, draftId, spy)).toEqual({ action: 'ask', state: 'issued' });
+    expect(sentSellerNames).toEqual([originalName, originalName]);
+
+    const issued = await draftRow(o, draftId);
+    expect(issued).toMatchObject({ state: 'issued', pinned_seller_name: originalName });
+    expect(issued.signed_file_id).toEqual(expect.any(String));
+    const storageKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, issued.signed_file_id]))[0]?.storage_key ?? '';
+    expect(new TextDecoder().decode(await store.get(storageKey))).toContain(`<Ten>${originalName}</Ten>`);
   });
 });
 

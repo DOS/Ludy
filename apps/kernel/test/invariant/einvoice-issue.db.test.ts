@@ -228,4 +228,37 @@ suite('the issue of a sales e-invoice is a legal act only an approval starts (#2
     await setDraft(`state = 'failed', submitted_at = pg_catalog.now(), error_code = 'STATUS_UNKNOWN'`);
     await inContext(org, 'system', (c) => refused(c, back, [org.orgId, d.id], 'EINVOICE_STATE'));
   });
+
+  it('keeps pinned_seller_name closed to direct edits and clears it only when returning to draft (#2636)', async () => {
+    const org = await makeOrg();
+    const d = await draftOf(org);
+    // Neither a person nor the system can insert a draft with pinned_seller_name set.
+    const insertWithPinned = `INSERT INTO crove_finance.einvoice_draft (org_id, id, invoice_date, buyer_kind, subtotal, vat_amount, total, pinned_seller_name) VALUES ($1, $2, current_date, 'consumer', 100000, 10000, 110000, 'Pinned')`;
+    await inContext(org, 'owner', (c) => refused(c, insertWithPinned, [org.orgId, randomUUID()], 'EINVOICE_NOT_DRAFT'));
+    await inContext(org, 'system', (c) => refused(c, insertWithPinned, [org.orgId, randomUUID()], 'EINVOICE_STATE'));
+
+    // Neither a person nor the system can set or change pinned_seller_name directly on a draft or after leaving draft.
+    await inContext(org, 'owner', (c) => refused(c, `UPDATE crove_finance.einvoice_draft SET pinned_seller_name = 'Forged' WHERE org_id = $1 AND id = $2`, [org.orgId, d.id], 'EINVOICE_FIELD_LOCKED'));
+    await inContext(org, 'system', (c) => refused(c, `UPDATE crove_finance.einvoice_draft SET pinned_seller_name = 'Forged' WHERE org_id = $1 AND id = $2`, [org.orgId, d.id], 'EINVOICE_STATE'));
+
+    const setDraft = (set: string) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(`UPDATE crove_finance.einvoice_draft SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, d.id]);
+        await c.query('COMMIT');
+      });
+    await setDraft(`state = 'submitting', submitted_at = pg_catalog.now(), pinned_seller_name = 'Approved Seller'`);
+    await inContext(org, 'system', (c) => refused(c, `UPDATE crove_finance.einvoice_draft SET pinned_seller_name = 'Other Seller' WHERE org_id = $1 AND id = $2`, [org.orgId, d.id], 'EINVOICE_STATE'));
+    await inContext(org, 'system', (c) => refused(c, `UPDATE crove_finance.einvoice_draft SET state = 'issued', provider_ref = 'sbx-1', issued_number = '1', issued_at = pg_catalog.now(), pinned_seller_name = 'Other Seller' WHERE org_id = $1 AND id = $2`, [org.orgId, d.id], 'EINVOICE_STATE'));
+
+    // Returning to draft on SELLER_NAME_CHANGED must clear pinned_seller_name and requires no live issue call in external_call.
+    await setDraft(`state = 'failed', submitted_at = pg_catalog.now(), error_code = 'SELLER_NAME_CHANGED', pinned_seller_name = 'Approved Seller'`);
+    await inContext(org, 'system', (c) => refused(c, `UPDATE crove_finance.einvoice_draft SET state = 'draft', idempotency_key = pg_catalog.gen_random_uuid(), submitted_at = NULL, next_check_at = NULL, check_attempts = 0 WHERE org_id = $1 AND id = $2`, [org.orgId, d.id], 'EINVOICE_STATE'));
+    await inContext(org, 'system', async (c) => {
+      await c.query(`UPDATE crove_finance.einvoice_draft SET state = 'draft', idempotency_key = pg_catalog.gen_random_uuid(), submitted_at = NULL, next_check_at = NULL, check_attempts = 0, pinned_seller_name = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, d.id]);
+      const row = (await c.query<{ state: string; pinned_seller_name: string | null }>('SELECT state, pinned_seller_name FROM crove_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [org.orgId, d.id])).rows[0];
+      expect(row).toEqual({ state: 'draft', pinned_seller_name: null });
+    });
+  });
 });

@@ -1308,6 +1308,7 @@ export interface FinanceEinvoiceDraftTable {
   agreement_file_id: string | null;
   buyer_nationality: string | null;
   correction_rate_basis: string | null;
+  pinned_seller_name: string | null;
 }
 
 /** ludy_finance.einvoice_notice */

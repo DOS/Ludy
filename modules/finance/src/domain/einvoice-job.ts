@@ -32,6 +32,7 @@ export const EINVOICE_ERROR_CODES = {
   providerNotReady: 'PROVIDER_NOT_READY',
   taxCodeNeeded: 'TAX_CODE_NEEDED',
   sellerTaxCodeChanged: 'SELLER_TAX_CODE_CHANGED',
+  sellerNameChanged: 'SELLER_NAME_CHANGED',
   draftMismatch: 'DRAFT_MISMATCH',
   credentials: 'CREDENTIALS',
   providerUnavailable: 'PROVIDER_UNAVAILABLE',

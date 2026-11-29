@@ -402,6 +402,7 @@ export const zEInvoiceIssueView = z.object({
   currency: z.string(),
   total: z.string(),
   lineCount: z.number().int(),
+  sellerName: z.string().nullable().default(null),
   buyerKind: z.string(),
   buyerName: z.string().nullable(),
   buyerTaxCode: z.string().nullable(),

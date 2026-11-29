@@ -109,7 +109,7 @@ async function releaseDraft(ctx: CommandContext, draft: DraftRow, code: string):
     .execute();
   await ctx.trx
     .updateTable('ludy_finance.einvoice_draft')
-    .set({ state: 'draft', idempotency_key: sql`pg_catalog.gen_random_uuid()`, provider_ref: null, submitted_at: null, next_check_at: null, check_attempts: 0, channel_connection_id: null, updated_at: ctx.now })
+    .set({ state: 'draft', idempotency_key: sql`pg_catalog.gen_random_uuid()`, provider_ref: null, submitted_at: null, next_check_at: null, check_attempts: 0, channel_connection_id: null, pinned_seller_name: null, updated_at: ctx.now })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', draft.id)
     .execute();
@@ -142,7 +142,7 @@ async function holdDraft(ctx: CommandContext, draft: DraftRow, code: string): Pr
 // The connection a draft issues through. For a first send: the entity's own connection to the series' provider, active, with the seller's tax code the entity has NOW (the database
 // checked it only when the connection was made). For everything after (asking about the invoice, polling it, fetching its files, sending the same request again): the connection the
 // first send went through, written on the draft, and no other; when that one is gone or not active the answer is PROVIDER_NOT_READY and the draft is held, never sent through another.
-export async function connectionFor(ctx: CommandContext, draft: Pick<DraftRow, 'legal_entity_id' | 'series_id' | 'channel_connection_id'>, first: boolean) {
+export async function connectionFor(ctx: CommandContext, draft: Pick<DraftRow, 'legal_entity_id' | 'series_id' | 'channel_connection_id' | 'pinned_seller_name'>, first: boolean) {
   const series = draft.series_id
     ? await ctx.trx.selectFrom('ludy_finance.einvoice_series').select(['provider', 'template_no', 'symbol']).where('org_id', '=', ctx.orgId).where('id', '=', draft.series_id).executeTakeFirst()
     : undefined;
@@ -165,12 +165,17 @@ export async function connectionFor(ctx: CommandContext, draft: Pick<DraftRow, '
   // The pinned connection stands whatever the entity's tax code is now: it is the account the invoice was issued under.
   const chosen = first ? rows.find((r) => r.seller_tax_code === entity.tax_code) : rows[0];
   if (!chosen) return { code: EINVOICE_ERROR_CODES.sellerTaxCodeChanged } as const;
+  // Before the first send: if the legal entity was renamed after approval, refuse before sending so the approver sees the new name on a fresh approval.
+  // After the first send (ask, poll, files, or a resend when the provider has no record under the key): keep the pinned seller name the approver saw.
+  if (first && draft.pinned_seller_name !== null && draft.pinned_seller_name !== entity.name) {
+    return { code: EINVOICE_ERROR_CODES.sellerNameChanged } as const;
+  }
   return {
     connectionId: chosen.channel_connection_id,
     channelProvider: chosen.provider,
     adapter: series.provider,
     sellerTaxCode: chosen.seller_tax_code,
-    sellerName: entity.name,
+    sellerName: first ? entity.name : (draft.pinned_seller_name ?? entity.name),
     templateNo: series.template_no,
     symbol: series.symbol,
   } as const;
@@ -372,7 +377,7 @@ export const einvoiceJobRecord = defineCommand({
         const code = rejectionCode(result.code);
         // Rejected, and at once back to a draft with a new key, no reference and a clean slate: the person fixes it and issues again; the code stays on the draft.
         await update({ state: 'rejected', provider_ref: draft.provider_ref ?? result.ref, error_code: code, next_check_at: null });
-        await update({ state: 'draft', idempotency_key: sql`pg_catalog.gen_random_uuid()`, provider_ref: null, submitted_at: null, next_check_at: null, check_attempts: 0, channel_connection_id: null });
+        await update({ state: 'draft', idempotency_key: sql`pg_catalog.gen_random_uuid()`, provider_ref: null, submitted_at: null, next_check_at: null, check_attempts: 0, channel_connection_id: null, pinned_seller_name: null });
         if (input.step !== 'poll') await endCall(ctx, issueCall, { state: 'failed', kind: 'bad_request', code });
         if (input.step !== 'issue') await closeStatus({ state: 'succeeded' });
         ctx.audit({ draftId: draft.id, state: 'rejected', code });
