@@ -67,8 +67,12 @@ function setInputValue(node: FakeDomNode, nextValue: string): void {
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
-const clickNode = (node: FakeDomNode): void => node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-const submitForm = (form: FakeDomNode): void => form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+const clickNode = (node: FakeDomNode): void => {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+};
+const submitForm = (form: FakeDomNode): void => {
+  form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+};
 
 async function flushAsync(): Promise<void> {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
