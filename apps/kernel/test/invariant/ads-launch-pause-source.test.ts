@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { collectModuleImports, exactPkgNamedImports, pkgImportMatches } from './fixtures/ad-platform-imports.ts';
+import { collectDynamicModuleLoads, collectModuleImports, exactPkgNamedImports, pkgImportMatches } from './fixtures/ad-platform-imports.ts';
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const SKIP = new Set(['node_modules', 'dist', 'test', 'tests', '.git', '.turbo', 'coverage']);
@@ -29,6 +29,7 @@ const ALL = ['apps', 'packages', 'modules', 'tools'].filter((d) => existsSync(jo
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 const AD_PLATFORM_PKG = '@ludy/ad-platform';
 const singleAdPlatformImport = (src: string): boolean => {
+  if (collectDynamicModuleLoads(src).length > 0) return false;
   const matches = pkgImportMatches(src, AD_PLATFORM_PKG, collectModuleImports(src));
   return matches.length === 1 && matches[0]?.specifier === AD_PLATFORM_PKG;
 };
@@ -63,15 +64,47 @@ describe('what the pause job may reach of the platform\'s writer (#2296, W2-4a)'
     expect(step).not.toMatch(/console\./);
     expect(step).not.toMatch(/runtime\.|\.execute\(|\.query\(/);
     expect(step).not.toMatch(/error\.message|String\(error\)/);
-    expect(singleAdPlatformImport(read('apps/kernel/src/ads-pause-run.ts'))).toBe(true);
-    // Comments and non-import string literals do not count as imports.
-    const commentOrStringOnly = `// reference to ${AD_PLATFORM_PKG}\n/* from '${AD_PLATFORM_PKG}' */\nconst note = "Use ${AD_PLATFORM_PKG}";\nimport type { AdPauser } from '${AD_PLATFORM_PKG}';`;
+    const rawPauseRun = read('apps/kernel/src/ads-pause-run.ts');
+    expect(collectDynamicModuleLoads(rawPauseRun)).toEqual([]);
+    expect(singleAdPlatformImport(rawPauseRun)).toBe(true);
+    // Comments and non-import string literals do not count as imports, dynamic loads, or require calls.
+    const commentOrStringOnly = [
+      `// reference to ${AD_PLATFORM_PKG} import(x) require(x)`,
+      `/* from '${AD_PLATFORM_PKG}' createRequire(import.meta.url) */`,
+      `const note = "Use ${AD_PLATFORM_PKG}; import(x); require(y); createRequire";`,
+      `const tpl = \`import(\${'x'}) require(\${'y'})\`;`,
+      `import type { AdPauser } from '${AD_PLATFORM_PKG}';`,
+    ].join('\n');
+    expect(collectDynamicModuleLoads(commentOrStringOnly)).toEqual([]);
     expect(singleAdPlatformImport(commentOrStringOnly)).toBe(true);
     expect(pauseNamedImports(commentOrStringOnly)).toEqual(['AdPauser']);
     // Tripwire: importing a subpath fails the exact-package guard.
     const subpath = `import type { AdPauser } from '${AD_PLATFORM_PKG}/writers';`;
     expect(singleAdPlatformImport(subpath)).toBe(false);
     expect(() => pauseNamedImports(subpath)).toThrow(/Unexpected subpath import/);
+    // Tripwire: dynamic/computed import(), require(), and createRequire() are banned (#4080).
+    const baseImport = `import type { AdPauser } from '${AD_PLATFORM_PKG}';`;
+    const dynamicCases: Array<{ label: string; src: string }> = [
+      { label: 'computed import(x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const load = () => import(x);` },
+      { label: 'computed import(x) alone', src: `const x = '${AD_PLATFORM_PKG}';\nexport const load = () => import(x);` },
+      { label: 'interpolated template import(`...`)', src: `${baseImport}\nconst scope = '@ludy';\nexport const load = () => import(\`\${scope}/ad-platform\`);` },
+      { label: 'concatenated import(a + b)', src: `${baseImport}\nexport const load = () => import('@ludy/' + 'ad-platform');` },
+      { label: 'static dynamic import()', src: `${baseImport}\nexport const load = () => import('${AD_PLATFORM_PKG}');` },
+      { label: 'no-sub template dynamic import(`...`)', src: `${baseImport}\nexport const load = () => import(\`${AD_PLATFORM_PKG}\`);` },
+      { label: 'require(x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const m = require(x);` },
+      { label: 'require literal', src: `${baseImport}\nexport const m = require('${AD_PLATFORM_PKG}');` },
+      { label: 'require.resolve(x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const p = require.resolve(x);` },
+      { label: 'aliased require', src: `${baseImport}\nconst req = require;\nexport const m = req('${AD_PLATFORM_PKG}');` },
+      { label: 'globalThis["require"](x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const m = globalThis['require'](x);` },
+      { label: 'createRequire(import.meta.url)(x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const m = createRequire(import.meta.url)(x);` },
+      { label: 'aliased createRequire from node:module', src: `${baseImport}\nimport { createRequire as cr } from 'node:module';\nconst x = '${AD_PLATFORM_PKG}';\nexport const m = cr(import.meta.url)(x);` },
+      { label: 'process.getBuiltinModule', src: `${baseImport}\nexport const m = process.getBuiltinModule('node:module');` },
+    ];
+    for (const { label, src } of dynamicCases) {
+      expect(collectDynamicModuleLoads(src).length, label).toBeGreaterThan(0);
+      expect(singleAdPlatformImport(src), label).toBe(false);
+      expect(() => pauseNamedImports(src), label).toThrow(/Unexpected dynamic import or require/);
+    }
   });
 
   it('gives the pause job the narrowed pausers and the broker alone, opens the token once from the connection and never touches a platform call but the pause', () => {
