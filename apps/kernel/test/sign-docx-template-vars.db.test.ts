@@ -341,24 +341,21 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
       rt.execute('sign.template.direct_link_set', { templateId: created.templateId, enabled: true, listedOnPublicHub: true }, { actor: asUser(o.member), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED', status: 422 });
 
-    await expect(
-      withAdmin(async (c) => {
-        await c.query('BEGIN');
-        try {
-          await c.query(
-            `SELECT
-               set_config('app.org_id', $1, true),
-               set_config('app.actor_type', 'system', true),
-               ludy_sign.template_direct_link_set_v3($2::uuid, true, false, $3, NULL, NULL, true, true)`,
-            [o.orgId, created.templateId, 'a'.repeat(64)],
-          );
-          await c.query('COMMIT');
-        } catch (err) {
-          await c.query('ROLLBACK').catch(() => {});
-          throw err;
-        }
-      }),
-    ).rejects.toThrow(/SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED/);
+    const tenantClient = await pool.connect();
+    try {
+      await tenantClient.query('BEGIN');
+      await tenantClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [o.member, o.orgId]);
+      await tenantClient.query('SET LOCAL ROLE ludy_tenant');
+      await expect(
+        tenantClient.query(
+          `SELECT ludy_sign.template_direct_link_set_v3($1::uuid, true, false, $2, NULL, NULL, true, true)`,
+          [created.templateId, 'a'.repeat(64)],
+        ),
+      ).rejects.toThrow(/SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED/);
+    } finally {
+      await tenantClient.query('ROLLBACK').catch(() => {});
+      tenantClient.release();
+    }
 
     // Direct resolve & public hub return null / not_found even if an orphaned direct_link row existed.
     const tokenSha = 'b'.repeat(64);
