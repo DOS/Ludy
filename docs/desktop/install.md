@@ -61,7 +61,7 @@ spctl -a -t exec -vv "/Applications/Ludy Desktop.app"
 
 ## 3. Point it at your Ludy
 
-The app has no built-in address. Set it before the first sign-in using environment variables or `config.json` (environment variables win):
+Official Ludy Desktop installers default to Ludy Cloud (`https://app.ludy.vn`), so you can sign in right after installing with zero setup. To point the app at a self-hosted deployment or local test stack, configure it using environment variables or `config.json` (precedence: `LUDY_URL` env -> `config.json` -> build-time default):
 
 - Environment variable: `LUDY_URL=https://ludy.your-company.example` (`https` only; `http://localhost:8080` works for a local test stack)
 - Configuration file `config.json`:

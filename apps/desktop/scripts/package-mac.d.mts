@@ -4,4 +4,5 @@ export function parseMacPackageArgs(argv?: readonly string[]): {
   version: string | undefined;
   arches: Array<'arm64' | 'x64'>;
   sign: boolean;
+  defaultLudyUrl?: string | null | undefined;
 };

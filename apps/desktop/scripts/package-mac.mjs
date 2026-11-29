@@ -18,7 +18,7 @@ import {
   verifyMacDmgPackage,
   verifyMacSignedPackage,
 } from '../src/codesign.ts';
-import { build } from './build.mjs';
+import { build, resolveDefaultLudyUrlArg } from './build.mjs';
 import { isMainEntry } from './build-native.mjs';
 import {
   APPLE_HELPER_BUNDLE_ID,
@@ -39,6 +39,8 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
   let version;
   let archArg;
   let sign = false;
+  let defaultLudyUrl;
+  let hasDefaultLudyUrl = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--sign') {
@@ -57,12 +59,20 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
         throw new Error('--arch must be arm64, x64, or all');
       }
       archArg = next;
+    } else if (arg === '--default-ludy-url') {
+      if (hasDefaultLudyUrl) throw new Error('--default-ludy-url specified multiple times');
+      const next = argv[++i];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('Missing value for --default-ludy-url');
+      }
+      defaultLudyUrl = resolveDefaultLudyUrlArg(next);
+      hasDefaultLudyUrl = true;
     } else {
       throw new Error(`Unknown argument for package-mac.mjs: ${arg}`);
     }
   }
   const arches = archArg === undefined || archArg === 'all' ? [...SUPPORTED_MAC_ARCHES] : [archArg];
-  return { version, arches, sign };
+  return { version, arches, sign, ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}) };
 }
 
 function runCommand(file, args, options = {}) {
@@ -138,7 +148,7 @@ async function verifySignedDmg(dmgPath, expectedTeamId) {
 }
 
 if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
-  const { version, arches, sign } = parseMacPackageArgs();
+  const { version, arches, sign, defaultLudyUrl } = parseMacPackageArgs();
   if (process.platform !== 'darwin') {
     console.error('package-mac.mjs builds macOS .dmg and .zip artifacts and runs on macOS only.');
     process.exit(1);
@@ -146,7 +156,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
 
   // Fail closed immediately when --sign is requested without complete Apple credentials.
   const signing = resolveMacSigningConfig({ sign });
-  const built = await build(version);
+  const built = await build({ version, ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}) });
   const req = createRequire(import.meta.url);
   const electronVersion = req('electron/package.json').version;
 

@@ -20,7 +20,7 @@ import {
   verifyWindowsSignedManifest,
   verifyWindowsSignedPackage,
 } from '../src/authenticode.ts';
-import { build } from './build.mjs';
+import { build, resolveDefaultLudyUrlArg } from './build.mjs';
 import { buildNative, isMainEntry } from './build-native.mjs';
 import {
   buildPackagerWindowsSign,
@@ -37,6 +37,8 @@ export function parsePackageArgs(argv = process.argv.slice(2)) {
   let version;
   let skipNative = false;
   let sign = false;
+  let defaultLudyUrl;
+  let hasDefaultLudyUrl = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--skip-native') {
@@ -50,11 +52,19 @@ export function parsePackageArgs(argv = process.argv.slice(2)) {
         throw new Error('--version must be X.Y.Z');
       }
       version = next;
+    } else if (arg === '--default-ludy-url') {
+      if (hasDefaultLudyUrl) throw new Error('--default-ludy-url specified multiple times');
+      const next = argv[++i];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('Missing value for --default-ludy-url');
+      }
+      defaultLudyUrl = resolveDefaultLudyUrlArg(next);
+      hasDefaultLudyUrl = true;
     } else {
       throw new Error(`Unknown argument for package.mjs: ${arg}`);
     }
   }
-  return { version, skipNative, sign };
+  return { version, skipNative, sign, ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}) };
 }
 
 export function verifyPrebuiltNative(prebuilt) {
@@ -285,7 +295,7 @@ async function verifySignedInstallerOutputs(installerDir, appDirectory, signtool
 }
 
 if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
-  const { version, skipNative, sign } = parsePackageArgs();
+  const { version, skipNative, sign, defaultLudyUrl } = parsePackageArgs();
   if (process.platform !== 'win32') {
     console.error('package.mjs builds the Squirrel.Windows installer and runs on Windows (in CI) only.');
     process.exit(1);
@@ -299,7 +309,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
   } else {
     await buildNative({ requireWin32: true });
   }
-  const built = await build(version);
+  const built = await build({ version, ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}) });
   const req = createRequire(import.meta.url);
   const electronVersion = req('electron/package.json').version;
 

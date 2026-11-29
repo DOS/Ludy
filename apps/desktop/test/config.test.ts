@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { loadConfig, loadUpdateConfig, parseLudyUrl, parseUpdateUrl } from '../src/config.ts';
+import { parseBuildArgs, resolveDefaultLudyUrlArg, stampDefaultLudyUrl } from '../scripts/build.mjs';
+import { parseMacPackageArgs } from '../scripts/package-mac.mjs';
+import { parsePackageArgs } from '../scripts/package.mjs';
+import {
+  BUILD_DEFAULT_LUDY_URL,
+  loadConfig,
+  loadUpdateConfig,
+  PACKAGED_DEFAULT_LUDY_URL,
+  parseLudyUrl,
+  parseUpdateUrl,
+} from '../src/config.ts';
 
 describe('parseLudyUrl', () => {
   it('keeps the origin of an https address', () => {
@@ -85,8 +97,88 @@ describe('loadConfig', () => {
     });
     expect(config).toEqual({ ludyUrl: 'https://env.example.vn', updateUrl: 'https://updates.example.vn/feed', problems: [] });
   });
-  it('has no default address and no update feed', () => {
+  it('has no default address in source/dev runs and no update feed', () => {
+    expect(BUILD_DEFAULT_LUDY_URL).toBeNull();
+    expect(PACKAGED_DEFAULT_LUDY_URL).toBe('https://app.ludy.vn');
     expect(loadConfig({ env: {}, configFile: null })).toEqual({ ludyUrl: null, updateUrl: null, problems: [] });
+  });
+  it('uses packaged default Ludy Cloud URL with precedence LUDY_URL -> config.json -> build default, failing closed on invalid overrides', () => {
+    expect(loadConfig({ env: {}, configFile: null, defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL })).toEqual({
+      ludyUrl: 'https://app.ludy.vn',
+      updateUrl: null,
+      problems: [],
+    });
+    expect(
+      loadConfig({
+        env: {},
+        configFile: JSON.stringify({ updateUrl: 'https://updates.example.vn/feed' }),
+        defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
+      }),
+    ).toEqual({
+      ludyUrl: 'https://app.ludy.vn',
+      updateUrl: 'https://updates.example.vn/feed',
+      problems: [],
+    });
+    expect(
+      loadConfig({
+        env: {},
+        configFile: JSON.stringify({ ludyUrl: 'https://selfhost.example.vn' }),
+        defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
+      }),
+    ).toEqual({
+      ludyUrl: 'https://selfhost.example.vn',
+      updateUrl: null,
+      problems: [],
+    });
+    expect(
+      loadConfig({
+        env: { LUDY_URL: 'https://env.example.vn' },
+        configFile: JSON.stringify({ ludyUrl: 'https://selfhost.example.vn' }),
+        defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
+      }),
+    ).toEqual({
+      ludyUrl: 'https://env.example.vn',
+      updateUrl: null,
+      problems: [],
+    });
+    const badEnv = loadConfig({
+      env: { LUDY_URL: 'http://bad.example.vn' },
+      configFile: null,
+      defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
+    });
+    expect(badEnv.ludyUrl).toBeNull();
+    expect(badEnv.problems).toHaveLength(1);
+    const badFileJson = loadConfig({
+      env: {},
+      configFile: '{nope',
+      defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
+    });
+    expect(badFileJson.ludyUrl).toBeNull();
+    expect(badFileJson.problems).toHaveLength(1);
+    const badFileType = loadConfig({
+      env: {},
+      configFile: JSON.stringify({ ludyUrl: 123 }),
+      defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
+    });
+    expect(badFileType.ludyUrl).toBeNull();
+    expect(badFileType.problems).toHaveLength(1);
+  });
+  it('stamps BUILD_DEFAULT_LUDY_URL cleanly into stripped config.ts and parses --default-ludy-url flags', () => {
+    const src = readFileSync(new URL('../src/config.ts', import.meta.url), 'utf8');
+    const stripped = stripTypeScriptTypes(src, { mode: 'strip' });
+    expect(stampDefaultLudyUrl(stripped, PACKAGED_DEFAULT_LUDY_URL)).toContain('export const BUILD_DEFAULT_LUDY_URL');
+    expect(stampDefaultLudyUrl(stripped, PACKAGED_DEFAULT_LUDY_URL)).toContain('"https://app.ludy.vn";');
+    expect(stampDefaultLudyUrl(stripped, null)).toContain('null;');
+    expect(resolveDefaultLudyUrlArg(undefined)).toBe('https://app.ludy.vn');
+    expect(resolveDefaultLudyUrlArg('none')).toBeNull();
+    expect(resolveDefaultLudyUrlArg('https://ludy.example.vn/')).toBe('https://ludy.example.vn');
+    expect(() => resolveDefaultLudyUrlArg('http://insecure.example.vn')).toThrow(/Invalid --default-ludy-url/);
+    expect(parseBuildArgs(['--version', '0.2.0', '--default-ludy-url', 'https://ludy.example.vn/'])).toEqual({
+      version: '0.2.0',
+      defaultLudyUrl: 'https://ludy.example.vn',
+    });
+    expect(parsePackageArgs(['--default-ludy-url', 'none']).defaultLudyUrl).toBeNull();
+    expect(parseMacPackageArgs(['--default-ludy-url', 'https://ludy.example.vn']).defaultLudyUrl).toBe('https://ludy.example.vn');
   });
   it('ignores an unsafe address and says so', () => {
     const config = loadConfig({ env: { LUDY_URL: 'http://ludy.example.vn', LUDY_DESKTOP_UPDATE_URL: 'http://updates.example.vn' }, configFile: null });

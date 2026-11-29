@@ -495,4 +495,61 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect((await rpc('meetings/get', asToken(scoped.token), { meetingId }, captureApp)).status).toBe(403);
     expect((await captureApp.request(`/api/meetings/${meetingId}/audio`, { headers: asToken(scoped.token) })).status).toBe(403);
   });
+
+  it('caps live tokens at 20 separately for desktop and extension clients (#4567)', async () => {
+    await join('capmember', 'member');
+    const capApp = buildHttpApp('off');
+
+    const issueExt = async () => {
+      const issued = await authorize('capmember', EXT_ID, ['meetings'], capApp);
+      expect(issued.status).toBe(200);
+      const done = await exchange(issued.code, issued.verifier, { origin: `chrome-extension://${EXT_ID}`, client: null }, capApp);
+      expect(done.status).toBe(200);
+      return done.body as { token: string; tokenId: string };
+    };
+
+    const extTokens: Array<{ token: string; tokenId: string }> = [];
+    for (let i = 0; i < 20; i++) {
+      extTokens.push(await issueExt());
+    }
+    const desktopTokens: Array<{ token: string; tokenId: string }> = [];
+    for (let i = 0; i < 20; i++) {
+      desktopTokens.push(await desktopSignIn('capmember', [], capApp));
+    }
+
+    const memberId = accounts.get('capmember')?.subject;
+    const liveCounts = () =>
+      admin(async (c) =>
+        (
+          await c.query<{ client: string; n: number }>(
+            `SELECT client, count(*)::int AS n FROM ludy_kernel.extension_token WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL GROUP BY client ORDER BY client`,
+            [orgId, memberId],
+          )
+        ).rows,
+      );
+    expect(await liveCounts()).toEqual([
+      { client: 'desktop', n: 20 },
+      { client: 'extension', n: 20 },
+    ]);
+
+    // A 21st desktop sign-in revokes only the oldest desktop token, leaving all 20 extension tokens live.
+    const desktop21 = await desktopSignIn('capmember', [], capApp);
+    expect(await liveCounts()).toEqual([
+      { client: 'desktop', n: 20 },
+      { client: 'extension', n: 20 },
+    ]);
+    expect((await capApp.request('/api/extension/me', { headers: asToken(desktopTokens[0]!.token) })).status).toBe(401);
+    expect((await capApp.request('/api/extension/me', { headers: asToken(desktop21.token) })).status).toBe(200);
+    expect((await capApp.request('/api/extension/me', { headers: asToken(extTokens[0]!.token) })).status).toBe(200);
+
+    // A 21st extension sign-in revokes only the oldest extension token, leaving all 20 desktop tokens live.
+    const ext21 = await issueExt();
+    expect(await liveCounts()).toEqual([
+      { client: 'desktop', n: 20 },
+      { client: 'extension', n: 20 },
+    ]);
+    expect((await capApp.request('/api/extension/me', { headers: asToken(extTokens[0]!.token) })).status).toBe(401);
+    expect((await capApp.request('/api/extension/me', { headers: asToken(ext21.token) })).status).toBe(200);
+    expect((await capApp.request('/api/extension/me', { headers: asToken(desktopTokens[1]!.token) })).status).toBe(200);
+  });
 });

@@ -12,6 +12,7 @@ import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import type { FetchLike } from './exchange.ts';
 import {
+  isLiteralLoopbackHost,
   prepareVerifiedUpdate,
   resolveFeedUrl,
   type DesktopMacArch,
@@ -350,20 +351,22 @@ export function createUpdater(options: UpdaterOptions): UpdaterController {
         set({ kind: 'failed', message: checked.reason });
         return;
       }
-      if (options.validateFeed || options.fetch) {
-        stopped = false;
-        set({ kind: 'checking' });
-        void runPreflightAndCheck(checked.url);
+      const feedHost = new URL(checked.url).hostname;
+      if (options.requireSigned === false && !isLiteralLoopbackHost(feedHost)) {
+        const reason = 'Refused unsigned update feed on a non-loopback host';
+        log(`update check rejected: ${reason}`);
+        set({ kind: 'failed', message: reason });
         return;
       }
-      try {
-        wire(checked.url);
-        options.updater.checkForUpdates();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        log(`update check failed: ${message}`);
-        set({ kind: 'failed', message });
+      if (!options.validateFeed && !options.fetch) {
+        const reason = 'Update feed verification is required before checking for updates';
+        log(`update check rejected: ${reason}`);
+        set({ kind: 'failed', message: reason });
+        return;
       }
+      stopped = false;
+      set({ kind: 'checking' });
+      void runPreflightAndCheck(checked.url);
     },
     restart() {
       if (current.kind !== 'ready') return false;

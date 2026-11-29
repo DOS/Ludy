@@ -139,6 +139,32 @@ describe('update feed product flows', () => {
       }),
     });
     expect(okLoopback.manifest?.signed).toBe(false);
+
+    await expect(
+      validateUpdateFeed({
+        feedUrl: FEED,
+        requireSigned: false,
+        fetch: mockFeedFetch({
+          [`${FEED}/RELEASES`]: new Response(`${SHA1_B} LudyDesktop-0.1.1-full.nupkg 11000000\n`, { status: 200 }),
+          [`${FEED}/release-manifest.json`]: new Response(
+            validManifestJson({
+              signed: false,
+              signing: { algorithm: 'sha256', timestampServer: null, publisherThumbprint: null },
+            }),
+            { status: 200 },
+          ),
+        }),
+      }),
+    ).rejects.toThrow(/non-loopback host/);
+
+    await expect(
+      validateUpdateFeed({
+        feedUrl: loopback,
+        requireSigned: false,
+        expectedPublisherThumbprint: THUMB,
+        fetch: mockFeedFetch({}),
+      }),
+    ).rejects.toThrow(/trusted publisher pin/);
   });
 });
 

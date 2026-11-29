@@ -40,6 +40,8 @@ function make(
     allowedOrigin?: string | null;
     expectedPublisherThumbprint?: string | null;
     requireSigned?: boolean;
+    validateFeed?: (feedUrl: string) => Promise<void>;
+    skipDefaultValidateFeed?: boolean;
   } = {},
 ) {
   const f = fake();
@@ -53,6 +55,7 @@ function make(
     allowedOrigin: options.allowedOrigin,
     expectedPublisherThumbprint: options.expectedPublisherThumbprint,
     requireSigned: options.requireSigned,
+    validateFeed: options.fetch || options.skipDefaultValidateFeed ? options.validateFeed : (options.validateFeed ?? (async () => undefined)),
     setInterval: (cb, ms) => timers.push({ cb, ms }),
     clearInterval: () => undefined,
     log: (m) => logs.push(m),
@@ -81,23 +84,26 @@ describe('updater', () => {
     expect(make({ supported: false }).controller.state()).toEqual({ kind: 'off', reason: 'unsupported' });
   });
 
-  it('checks at start and every 6 hours against the deployment feed', () => {
+  it('checks at start and every 6 hours against the deployment feed', async () => {
     const t = make();
     t.controller.start();
+    await waitUntil(() => t.calls.includes('check'));
     expect(t.calls).toEqual(['feed:https://updates.example.vn/feed', 'check']);
     expect(t.timers.map((x) => x.ms)).toEqual([CHECK_INTERVAL_MS]);
     expect(CHECK_INTERVAL_MS).toBe(6 * 60 * 60 * 1000);
     t.events().notAvailable();
     expect(t.controller.state()).toEqual({ kind: 'idle' });
     t.timers[0]!.cb();
+    await waitUntil(() => t.calls.filter((c) => c === 'check').length === 2);
     expect(t.calls.filter((c) => c === 'check')).toHaveLength(2);
   });
 
-  it('picks up a newer build: checking, downloading, then ready, and only restarts when asked', () => {
+  it('picks up a newer build: checking, downloading, then ready, and only restarts when asked', async () => {
     const t = make();
     const seen: string[] = [];
     t.controller.subscribe((s) => seen.push(s.kind));
     t.controller.start();
+    await waitUntil(() => t.calls.includes('check'));
     t.events().checking();
     t.events().available();
     expect(t.controller.restart()).toBe(false);
@@ -113,9 +119,10 @@ describe('updater', () => {
     expect(t.calls.at(-1)).toBe('quitAndInstall');
   });
 
-  it('a failed update only reports: the old version keeps running, never restarts, and the next check tries again', () => {
+  it('a failed update only reports: the old version keeps running, never restarts, and the next check tries again', async () => {
     const t = make();
     t.controller.start();
+    await waitUntil(() => t.calls.includes('check'));
     t.events().available();
     t.events().error('download interrupted');
     expect(t.controller.state()).toEqual({ kind: 'failed', message: 'download interrupted' });
@@ -123,19 +130,48 @@ describe('updater', () => {
     expect(t.calls).not.toContain('quitAndInstall');
     expect(t.logs).toEqual(['update failed: download interrupted']);
     t.timers[0]!.cb();
+    await waitUntil(() => t.calls.filter((c) => c === 'check').length === 2);
     expect(t.calls.filter((c) => c === 'check')).toHaveLength(2);
   });
 
-  it('keeps a downloaded update ready when a later error arrives, and reports a check that throws', () => {
+  it('keeps a downloaded update ready when a later error arrives, and reports a check that throws', async () => {
     const t = make();
     t.controller.start();
+    await waitUntil(() => t.calls.includes('check'));
     t.events().downloaded(null);
     t.events().error('late');
     expect(t.controller.state().kind).toBe('ready');
     const u = make();
     u.failNextCheck(new Error('No Update.exe'));
     u.controller.start();
+    await waitUntil(() => u.controller.state().kind === 'failed');
     expect(u.controller.state()).toEqual({ kind: 'failed', message: 'No Update.exe' });
+  });
+
+  it('fails closed when feed verification is missing or requireSigned=false is passed for a non-loopback feed (#4567)', () => {
+    const unverified = make({ skipDefaultValidateFeed: true });
+    unverified.controller.start();
+    expect(unverified.controller.state()).toEqual({
+      kind: 'failed',
+      message: 'Update feed verification is required before checking for updates',
+    });
+    expect(unverified.calls).toEqual([]);
+
+    let fetched = false;
+    const unsignedProd = make({
+      requireSigned: false,
+      fetch: async () => {
+        fetched = true;
+        return new Response('unreachable', { status: 500 });
+      },
+    });
+    unsignedProd.controller.start();
+    expect(unsignedProd.controller.state()).toEqual({
+      kind: 'failed',
+      message: 'Refused unsigned update feed on a non-loopback host',
+    });
+    expect(unsignedProd.calls).toEqual([]);
+    expect(fetched).toBe(false);
   });
 
   it('fails closed during preflight on HTTP download URLs or missing staging directory without calling Squirrel', async () => {
