@@ -14753,6 +14753,7 @@ export const vi = {
       aiIssueMatchBtn: 'Gợi ý Issue phù hợp',
       aiIssueMatchConfirmBtn: 'Xác nhận gắn',
       aiIssueMatchEmpty: 'Không tìm thấy Issue đang mở phù hợp trong các kho đã gắn.',
+      aiIssueMatchCachedOnlyHint: 'Kết nối PAT chỉ xếp hạng từ tối đa 40 issue đã liên kết được lưu trong dự án (không mở token PAT trên API web). Hãy kết nối GitHub App để gợi ý issue trực tiếp từ kho hoặc dán URL bên dưới.',
       aiFallbackNotice: 'Đang hiển thị tóm tắt xác định sẵn vì Vy AI đang tắt, tạm dừng hoặc hết ngân sách tháng.',
       aiMatchFallbackNotice: 'Đang hiển thị gợi ý khớp từ khóa xác định sẵn vì Vy AI đang tắt, tạm dừng hoặc hết ngân sách tháng.',
       aiBusyNotice: 'Vy đang xử lý yêu cầu khác. Đang hiển thị phương án xác định sẵn.',

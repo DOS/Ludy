@@ -775,7 +775,11 @@ interface ClaimedOutboundRow {
 }
 
 const OUTBOUND_OFF_DEFER_SECONDS = 900;
-const OUTBOUND_SWEEP_MAX_PASSES = 10;
+// Bound single-sweep work to 10 passes (~1,000 rows at default batchLimit = 100). If >10 unentitled
+// orgs each hold >= batchLimit due outbound rows at older timestamps, Pass 1..10 each defer one full
+// org via per-org github_outbound_defer and remaining unentitled orgs finish deferring across subsequent
+// 1s relay / 1-minute sweep ticks without starving active orgs or holding one sweep unbounded.
+export const OUTBOUND_SWEEP_MAX_PASSES = 10;
 
 async function deferGithubOutbound(
   workerDb: Db,
@@ -842,24 +846,45 @@ export async function runGithubOutboundSweep(deps: {
   return { handedOver, skippedOff };
 }
 
+async function isOutboundDeliveryActive(
+  workerDb: Db,
+  orgId: string,
+  deliveryId: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ active: boolean }>`
+    SELECT ludy_projects.github_outbound_delivery_is_active(${orgId}::uuid, ${deliveryId}::uuid) AS active`.execute(workerDb);
+  return rows[0]?.active === true;
+}
+
+async function canRecordOutboundDelivery(
+  workerDb: Db,
+  orgId: string,
+  deliveryId: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ allowed: boolean }>`
+    SELECT ludy_projects.github_outbound_delivery_can_record(${orgId}::uuid, ${deliveryId}::uuid) AS allowed`.execute(workerDb);
+  return rows[0]?.allowed === true;
+}
+
 async function finishOutboundDelivery(
   workerDb: Db,
   orgId: string,
   deliveryId: string,
-  status: 'applied' | 'skipped' | 'failed',
+  status: 'queued' | 'applied' | 'skipped' | 'failed',
   taskId: string | null,
   errorCode: string | null,
   summary: string,
-): Promise<void> {
-  await sql`
-    SELECT ludy_projects.github_sync_delivery_finish(
+): Promise<'queued' | 'applied' | 'skipped' | 'failed'> {
+  const { rows } = await sql<{ status: 'queued' | 'applied' | 'skipped' | 'failed' }>`
+    SELECT ludy_projects.github_outbound_delivery_finalize(
       ${orgId}::uuid,
       ${deliveryId}::uuid,
       ${status},
       ${taskId === null ? sql`NULL::uuid` : sql`${taskId}::uuid`},
       ${errorCode},
       ${summary}
-    )`.execute(workerDb);
+    ) AS status`.execute(workerDb);
+  return rows[0]?.status ?? status;
 }
 
 export async function runGithubOutboundJob(
@@ -965,7 +990,7 @@ export async function runGithubOutboundJob(
 
   const auth = await resolveGithubBindingAuth(deps, job.orgId, outCtx.binding.channelConnectionId);
   if (!auth) {
-    await finishOutboundDelivery(
+    const finalized = await finishOutboundDelivery(
       deps.workerDb,
       job.orgId,
       claimed.id,
@@ -974,7 +999,21 @@ export async function runGithubOutboundJob(
       'CREDENTIALS_UNAVAILABLE',
       'GitHub credentials could not be opened for outbound sync',
     );
-    return 'failed';
+    return finalized === 'skipped' ? 'skipped' : 'failed';
+  }
+
+  // Abort cleanly without patching GitHub if a newer task transition already superseded this delivery before PATCH.
+  if (!(await isOutboundDeliveryActive(deps.workerDb, job.orgId, claimed.id))) {
+    await finishOutboundDelivery(
+      deps.workerDb,
+      job.orgId,
+      claimed.id,
+      'skipped',
+      claimed.task_id,
+      null,
+      'Superseded before GitHub update',
+    );
+    return 'skipped';
   }
 
   const slashIdx = outCtx.link.repoFullName.indexOf('/');
@@ -991,29 +1030,36 @@ export async function runGithubOutboundJob(
       kind: 'issue',
     });
 
-    const recorded = await deps.runtime.execute<GithubRecordOutboundResult>(
-      'projects.github.record_outbound',
-      {
-        projectId: claimed.project_id,
-        taskId: claimed.task_id,
-        linkId: claimed.link_id,
-        externalState: updatedItem.externalState === 'closed' ? 'closed' : 'open',
-        externalTitle: updatedItem.externalTitle,
-        remoteUpdatedAt: updatedItem.updatedAt,
-      },
-      { actor: SYSTEM, orgId: job.orgId },
-    );
+    let recordedUpdated = false;
+    if (await canRecordOutboundDelivery(deps.workerDb, job.orgId, claimed.id)) {
+      const recorded = await deps.runtime.execute<GithubRecordOutboundResult>(
+        'projects.github.record_outbound',
+        {
+          projectId: claimed.project_id,
+          taskId: claimed.task_id,
+          linkId: claimed.link_id,
+          externalState: updatedItem.externalState === 'closed' ? 'closed' : 'open',
+          externalTitle: updatedItem.externalTitle,
+          remoteUpdatedAt: updatedItem.updatedAt,
+        },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      recordedUpdated = recorded.updated;
+    }
 
-    await finishOutboundDelivery(
+    const summary = recordedUpdated
+      ? `Set ${outCtx.link.repoFullName}#${outCtx.link.externalNumber} state=${targetState}`
+      : `Skipped stale outbound update for ${outCtx.link.repoFullName}#${outCtx.link.externalNumber}`;
+    const finalized = await finishOutboundDelivery(
       deps.workerDb,
       job.orgId,
       claimed.id,
-      recorded.updated ? 'applied' : 'skipped',
+      recordedUpdated ? 'applied' : 'skipped',
       claimed.task_id,
       null,
-      `Set ${outCtx.link.repoFullName}#${outCtx.link.externalNumber} state=${targetState}`,
+      summary,
     );
-    return recorded.updated ? 'applied' : 'skipped';
+    return finalized === 'applied' ? 'applied' : 'skipped';
   } catch (error) {
     const isPermanentGithub =
       error instanceof GithubError &&
@@ -1031,7 +1077,7 @@ export async function runGithubOutboundJob(
       (meta?.retryCount !== undefined && meta?.retryLimit !== undefined && meta.retryCount >= meta.retryLimit);
 
     if (isPermanentGithub || retriesExhausted) {
-      await finishOutboundDelivery(
+      const finalized = await finishOutboundDelivery(
         deps.workerDb,
         job.orgId,
         claimed.id,
@@ -1039,8 +1085,20 @@ export async function runGithubOutboundJob(
         claimed.task_id,
         code.slice(0, 64),
         'Outbound GitHub issue state sync failed',
-      ).catch(() => {});
+      ).catch(() => 'failed' as const);
+      if (finalized === 'skipped') return 'skipped';
       if (isPermanentGithub) return 'failed';
+    } else {
+      const released = await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'queued',
+        claimed.task_id,
+        null,
+        '',
+      ).catch(() => 'queued' as const);
+      if (released === 'skipped') return 'skipped';
     }
     throw error;
   }
