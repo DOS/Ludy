@@ -56,6 +56,7 @@ export * from './misa-check-line.ts';
 export * from './misa-amis-blocker-notes.ts';
 export * from './supplier-payable-line.ts';
 export * from './bank-candidates-line.ts';
+export * from './bank-line-account.ts';
 export * from './payroll-match.ts';
 export * from './sign-deposit-match.ts';
 export * from './payroll-coworker.ts';
