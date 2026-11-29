@@ -3,6 +3,8 @@
 -- matching the lookup-code protection on ludy_kernel.inbox_item (inbox_item_read, #2286) while keeping whole-org
 -- non-member_vy agents readable per the existing mail-closure invariant (mcp-mail-closed).
 
+SET LOCAL lock_timeout = '2s';
+
 DROP POLICY IF EXISTS inbound_message_read ON ludy_kernel.inbound_message;
 CREATE POLICY inbound_message_read ON ludy_kernel.inbound_message
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
@@ -26,6 +28,7 @@ CREATE POLICY inbound_message_read ON ludy_kernel.inbound_message
     )
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NOT NULL
       AND (SELECT '*' = ANY (ludy_kernel.ctx_le_scope()::text[]))
       AND (
         NOT EXISTS (

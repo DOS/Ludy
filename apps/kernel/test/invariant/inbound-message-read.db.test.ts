@@ -398,6 +398,28 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
       ),
     ).toEqual([]);
 
+    // Sealed agent context with NULL agent id fails closed.
+    expect(
+      await asSealed(
+        {
+          v: 1,
+          org: orgA,
+          actor: 'agent',
+          user: null,
+          role: 'member',
+          agent: null,
+          run: randomUUID(),
+          position: null,
+          module: 'kernel',
+          max_risk: 'R0',
+          tainted: false,
+          le_scope: ['*'],
+          flags: [],
+        },
+        readMails,
+      ),
+    ).toEqual([]);
+
     // Unauthenticated app and worker connections read zero rows.
     expect(await inContext(appUrl, async () => undefined, readMails)).toEqual([]);
     expect(await inContext(workerUrl, async () => undefined, readMails)).toEqual([]);
