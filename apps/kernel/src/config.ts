@@ -722,6 +722,8 @@ const schema = z.object({
   SMTP_USER: optional,
   SMTP_PASS: optional,
   SMTP_FROM: optional,
+  // The sending provider's SPF include (for example spf.resend.com): the sender domain check wants it in the org's SPF record, and the Email screen shows it (email plan 3.4, #540). Unset: the check wants an SPF record that does not allow everyone.
+  MAIL_SPF_INCLUDE: optional,
   // The provider of Ludy's own mails (#539, #4960, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
   // resend (RESEND_API_KEY; SMTP_FROM, on a domain verified at Resend, stays the sender; RESEND_WEBHOOK_SECRET whsec_...),
   // or ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET

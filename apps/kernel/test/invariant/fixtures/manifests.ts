@@ -10,5 +10,6 @@ import { socialManifest } from '@ludy/mod-social';
 import { meetingsManifest } from '@ludy/mod-meetings';
 import { projectsManifest } from '@ludy/mod-projects';
 import { signManifest } from '@ludy/mod-sign';
+import { emailManifest } from '@ludy/mod-email';
 
-export const TEST_MANIFESTS: readonly ManifestTables[] = [kernelManifest, financeManifest, socialManifest, crmManifest, notesManifest, hrManifest, meetingsManifest, projectsManifest, signManifest].map((m) => m.tables);
+export const TEST_MANIFESTS: readonly ManifestTables[] = [kernelManifest, financeManifest, socialManifest, crmManifest, notesManifest, hrManifest, meetingsManifest, projectsManifest, signManifest, emailManifest].map((m) => m.tables);

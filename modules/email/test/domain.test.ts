@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The pure rules of sender domains (modules/email/src/domain.ts, email plan section 3.4, issue #540): which names may be a domain, the records an org
+// publishes, how a lookup is judged, which status follows and which From a mail may carry.
+import { describe, expect, it } from 'vitest';
+import { readDomain } from '../src/check.ts';
+import {
+  dnsNames,
+  evaluateReads,
+  expectedRecords,
+  marketingEligible,
+  nextStatus,
+  normalizeDomain,
+  resolveFrom,
+  setSpfInclude,
+  type DnsTxtReader,
+  type DomainEvaluation,
+  type DomainFacts,
+  type DomainReads,
+  type SenderDomainState,
+  type TxtAnswer,
+} from '../src/domain.ts';
+
+// A made-up public key of the right shape (base64): the tests compare it, they never use it.
+const KEY = Buffer.alloc(294, 'k').toString('base64');
+const facts: DomainFacts = { domain: 'congty.vn', verifyToken: 'a1b2c3d4'.repeat(4), dkimSelector: 'ludy202611', dkimPublicKey: KEY };
+const ok = (...values: string[]): TxtAnswer => ({ ok: true, values });
+const none: TxtAnswer = ok();
+const allGood: DomainReads = {
+  verify: ok(`ludy-verify=${facts.verifyToken}`),
+  spf: ok('v=spf1 include:spf.provider.test ~all'),
+  dkim: ok(`v=DKIM1; k=rsa; p=${KEY}`),
+  dmarc: ok('v=DMARC1; p=none'),
+};
+const good: DomainEvaluation = { txtOk: true, spfOk: true, dkimOk: true, dmarcPresent: true, unavailable: false };
+
+describe('normalizeDomain', () => {
+  it('keeps a public domain, lower cased, without a trailing dot, and turns an international name into punycode', () => {
+    expect(normalizeDomain('  CongTy.VN. ')).toBe('congty.vn');
+    expect(normalizeDomain('mail.congty.com.vn')).toBe('mail.congty.com.vn');
+    expect(normalizeDomain('công-ty.vn')).toMatch(/^xn--[a-z0-9-]+\.vn$/);
+  });
+
+  it('refuses what is not a public domain name an org could own', () => {
+    for (const bad of ['', 'localhost', 'congty', 'http://congty.vn', 'congty.vn/path', 'a@congty.vn', 'user:pw@congty.vn', '192.168.1.1', '10.0.0.1', '[::1]', 'a b.vn', 'host.local', 'db.internal', 'x.test', 'x.example', '-a.vn', 'a-.vn', 'a..vn', `${'a'.repeat(64)}.vn`, `${'a.'.repeat(130)}vn`]) {
+      expect(normalizeDomain(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe('the records an org publishes', () => {
+  it('names the four lookups of a domain', () => {
+    expect(dnsNames('congty.vn', 'ludy202611')).toEqual({ verify: '_ludy-challenge.congty.vn', spf: 'congty.vn', dkim: 'ludy202611._domainkey.congty.vn', dmarc: '_dmarc.congty.vn' });
+  });
+
+  it('lists the proof, SPF with the deployment include, the DKIM key and DMARC, in that order', () => {
+    const records = expectedRecords(facts, 'spf.provider.test');
+    expect(records.map((r) => r.purpose)).toEqual(['verify', 'spf', 'dkim', 'dmarc']);
+    expect(records.map((r) => r.type)).toEqual(['TXT', 'TXT', 'TXT', 'TXT']);
+    expect(records[0]).toMatchObject({ name: '_ludy-challenge.congty.vn', value: `ludy-verify=${facts.verifyToken}` });
+    expect(records[1]?.value).toBe('v=spf1 include:spf.provider.test ~all');
+    expect(records[2]).toMatchObject({ name: 'ludy202611._domainkey.congty.vn', value: `v=DKIM1; k=rsa; p=${KEY}` });
+    expect(records[3]?.value).toMatch(/^v=DMARC1; p=none;/);
+  });
+
+  it('tells the org to put its provider in SPF when the deployment names none', () => {
+    expect(expectedRecords(facts, null)[1]?.value).toContain('<your sending provider>');
+  });
+});
+
+describe('evaluateReads', () => {
+  it('finds everything when the records are there', () => {
+    expect(evaluateReads(allGood, facts, 'spf.provider.test')).toEqual(good);
+  });
+
+  it('finds the proof only when the token is this domain\'s own', () => {
+    expect(evaluateReads({ ...allGood, verify: ok('ludy-verify=ffffffffffffffffffffffffffffffff') }, facts, null).txtOk).toBe(false);
+    expect(evaluateReads({ ...allGood, verify: ok('ludy-verify=' + facts.verifyToken + 'x') }, facts, null).txtOk).toBe(false);
+    expect(evaluateReads({ ...allGood, verify: ok('other', ` ludy-verify=${facts.verifyToken} `) }, facts, null).txtOk).toBe(true);
+  });
+
+  it('wants exactly one SPF record that does not allow everyone and, with a deployment include, names it', () => {
+    const spf = (...values: string[]) => evaluateReads({ ...allGood, spf: ok(...values) }, facts, 'spf.provider.test').spfOk;
+    expect(spf('v=spf1 include:spf.provider.test ~all')).toBe(true);
+    expect(spf('v=spf1 mx include:SPF.Provider.test -all')).toBe(true);
+    expect(spf('v=spf1 include:other.test ~all')).toBe(false);
+    expect(spf('v=spf1 include:spf.provider.test +all')).toBe(false);
+    expect(spf('v=spf1 include:spf.provider.test all')).toBe(false);
+    expect(spf('v=spf1 include:spf.provider.test ~all', 'v=spf1 include:spf.provider.test -all')).toBe(false);
+    expect(spf('google-site-verification=abc')).toBe(false);
+    // Without a deployment include any SPF record that does not allow everyone passes.
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 ip4:203.0.113.5 -all') }, facts, null).spfOk).toBe(true);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 +all') }, facts, null).spfOk).toBe(false);
+  });
+
+  it('finds the DKIM key only when the record carries this domain\'s public key', () => {
+    const dkim = (...values: string[]) => evaluateReads({ ...allGood, dkim: ok(...values) }, facts, null).dkimOk;
+    expect(dkim(`v=DKIM1; k=rsa; p=${KEY}`)).toBe(true);
+    expect(dkim(`k=rsa;p=${KEY.slice(0, 40)} ${KEY.slice(40)}`)).toBe(true);
+    expect(dkim(`v=DKIM1; k=rsa; p=${KEY.slice(0, -4)}AAAA`)).toBe(false);
+    expect(dkim('v=DKIM1; k=rsa; p=')).toBe(false);
+    expect(dkim(`v=DKIM2; p=${KEY}`)).toBe(false);
+  });
+
+  it('finds DMARC when a v=DMARC1 record exists, whatever its policy', () => {
+    expect(evaluateReads({ ...allGood, dmarc: ok('v=DMARC1; p=reject') }, facts, null).dmarcPresent).toBe(true);
+    expect(evaluateReads({ ...allGood, dmarc: ok('v=DMARC1') }, facts, null).dmarcPresent).toBe(true);
+    expect(evaluateReads({ ...allGood, dmarc: ok('v=DMARC10; p=none') }, facts, null).dmarcPresent).toBe(false);
+    expect(evaluateReads({ ...allGood, dmarc: none }, facts, null).dmarcPresent).toBe(false);
+  });
+
+  it('says nothing about a domain when the resolver did not answer a lookup', () => {
+    expect(evaluateReads({ ...allGood, dkim: { ok: false } }, facts, null).unavailable).toBe(true);
+    expect(evaluateReads({ ...allGood, verify: { ok: false } }, facts, null)).toMatchObject({ unavailable: true, txtOk: false });
+    expect(evaluateReads(allGood, facts, null).unavailable).toBe(false);
+  });
+});
+
+describe('nextStatus', () => {
+  it('verifies a domain that proves control and has SPF or DKIM', () => {
+    expect(nextStatus('pending', good, false)).toMatchObject({ status: 'verified', heldElsewhere: false, nextCheckSeconds: 86_400 });
+    expect(nextStatus('pending', { ...good, spfOk: false }, false).status).toBe('verified');
+    expect(nextStatus('pending', { ...good, dkimOk: false }, false).status).toBe('verified');
+  });
+
+  it('keeps a domain pending without the proof, or with the proof but neither SPF nor DKIM', () => {
+    expect(nextStatus('pending', { ...good, txtOk: false }, false)).toMatchObject({ status: 'pending', nextCheckSeconds: 3600 });
+    expect(nextStatus('pending', { ...good, spfOk: false, dkimOk: false }, false).status).toBe('pending');
+  });
+
+  it('turns a verified domain failing when its records go away, and back when they return', () => {
+    expect(nextStatus('verified', { ...good, txtOk: false }, false).status).toBe('failing');
+    expect(nextStatus('verified', { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: false }, false).status).toBe('failing');
+    expect(nextStatus('verified', { ...good, spfOk: false, dkimOk: false }, false).status).toBe('failing');
+    expect(nextStatus('failing', { ...good, txtOk: false }, false).status).toBe('failing');
+    expect(nextStatus('failing', good, false).status).toBe('verified');
+    // A verified domain without DMARC stays verified (it only cannot carry marketing).
+    expect(nextStatus('verified', { ...good, dmarcPresent: false }, false).status).toBe('verified');
+  });
+
+  it('moves nothing when the resolver did not answer, so an outage never turns a working domain failing', () => {
+    const outage = { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true };
+    for (const status of ['pending', 'verified', 'failing'] as const) expect(nextStatus(status, outage, false)).toMatchObject({ status, nextCheckSeconds: 900 });
+  });
+
+  it('keeps a pending domain pending, with the reason, while another org holds it, and never takes a held domain from its own holder', () => {
+    expect(nextStatus('pending', good, true)).toMatchObject({ status: 'pending', heldElsewhere: true });
+    expect(nextStatus('verified', good, true).status).toBe('verified');
+    expect(nextStatus('failing', good, true).status).toBe('verified');
+  });
+});
+
+const domain = (name: string, over: Partial<SenderDomainState> = {}): SenderDomainState => ({ domain: name, status: 'verified', spfOk: true, dkimOk: true, dmarcPresent: true, ...over });
+const base = { orgName: 'Công ty A', orgReplyTo: 'ketoan@congty.vn', deploymentFrom: 'noreply@ludy.test' } as const;
+
+describe('marketingEligible', () => {
+  it('wants a verified domain, SPF or DKIM aligned and a DMARC record', () => {
+    expect(marketingEligible(domain('a.vn'))).toBe(true);
+    expect(marketingEligible(domain('a.vn', { spfOk: false }))).toBe(true);
+    expect(marketingEligible(domain('a.vn', { dkimOk: false }))).toBe(true);
+    expect(marketingEligible(domain('a.vn', { spfOk: false, dkimOk: false }))).toBe(false);
+    expect(marketingEligible(domain('a.vn', { dmarcPresent: false }))).toBe(false);
+    expect(marketingEligible(domain('a.vn', { dmarcPresent: null }))).toBe(false);
+    expect(marketingEligible(domain('a.vn', { status: 'failing' }))).toBe(false);
+    expect(marketingEligible(domain('a.vn', { status: 'pending' }))).toBe(false);
+  });
+});
+
+describe('resolveFrom (email plan 3.4)', () => {
+  it('sends marketing only from an eligible org domain and refuses it otherwise', () => {
+    expect(resolveFrom({ ...base, stream: 'marketing', domains: [domain('congty.vn')] })).toEqual({ ok: true, address: 'no-reply@congty.vn', name: 'Công ty A', replyTo: 'ketoan@congty.vn', domain: 'congty.vn' });
+    for (const domains of [[], [domain('a.vn', { status: 'failing' })], [domain('a.vn', { status: 'pending' })], [domain('a.vn', { dmarcPresent: false })], [domain('a.vn', { spfOk: false, dkimOk: false })]]) {
+      expect(resolveFrom({ ...base, stream: 'marketing', domains }), JSON.stringify(domains)).toEqual({ ok: false, code: 'MARKETING_DOMAIN_REQUIRED' });
+    }
+  });
+
+  it('picks the first eligible domain by name for marketing, skipping one that cannot carry it', () => {
+    const domains = [domain('b.vn'), domain('a.vn', { dmarcPresent: false }), domain('c.vn')];
+    expect(resolveFrom({ ...base, stream: 'marketing', domains })).toMatchObject({ ok: true, address: 'no-reply@b.vn' });
+  });
+
+  it('sends transactional and system mail from a verified org domain when there is one, even without DMARC', () => {
+    for (const stream of ['transactional', 'system'] as const) {
+      expect(resolveFrom({ ...base, stream, localPart: 'billing', domains: [domain('congty.vn', { dmarcPresent: false })] })).toMatchObject({ ok: true, address: 'billing@congty.vn', domain: 'congty.vn' });
+    }
+  });
+
+  it('falls back to the deployment sender with the org name and Reply-To, and never puts an unverified domain in From', () => {
+    for (const status of ['pending', 'failing'] as const) {
+      expect(resolveFrom({ ...base, stream: 'transactional', domains: [domain('congty.vn', { status })] })).toEqual({ ok: true, address: 'noreply@ludy.test', name: 'Công ty A', replyTo: 'ketoan@congty.vn', domain: null });
+    }
+    expect(resolveFrom({ ...base, stream: 'system', domains: [] })).toMatchObject({ ok: true, address: 'noreply@ludy.test', domain: null });
+  });
+
+  it('uses no-reply for a local part that is not one', () => {
+    for (const localPart of ['', 'A B', 'a@b', '-x', 'x'.repeat(70)]) {
+      expect(resolveFrom({ ...base, stream: 'transactional', localPart, domains: [domain('congty.vn')] })).toMatchObject({ address: 'no-reply@congty.vn' });
+    }
+  });
+});
+
+describe('readDomain', () => {
+  const reader = (answers: Record<string, TxtAnswer>, asked: string[] = []): DnsTxtReader => ({
+    readTxt: async (name) => {
+      asked.push(name);
+      return answers[name] ?? none;
+    },
+  });
+
+  it('asks the four names of the domain and judges the answers', async () => {
+    setSpfInclude(null);
+    const asked: string[] = [];
+    const names = dnsNames(facts.domain, facts.dkimSelector);
+    const evaluation = await readDomain(
+      reader({ [names.verify]: allGood.verify, [names.spf]: allGood.spf, [names.dkim]: allGood.dkim, [names.dmarc]: allGood.dmarc }, asked),
+      facts,
+    );
+    expect(evaluation).toEqual(good);
+    expect(asked.sort()).toEqual([names.dkim, names.dmarc, names.spf, names.verify].sort());
+  });
+
+  it('looks up nothing for a damaged row whose domain is not a normalized public name', async () => {
+    const asked: string[] = [];
+    for (const bad of ['169.254.169.254', 'Localhost', 'a.vn/../x', 'CongTy.vn']) {
+      expect(await readDomain(reader({}, asked), { ...facts, domain: bad }), bad).toMatchObject({ unavailable: true });
+    }
+    expect(asked).toEqual([]);
+  });
+});

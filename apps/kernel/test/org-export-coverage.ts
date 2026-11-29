@@ -6,7 +6,7 @@
 import { EXPORT_TABLES, OWNER_RUN_EXPORT_TABLES } from '@ludy/kernel';
 
 // The schemas the check covers: every crove_* schema with org_id tables. A new schema is a failure until its tables are decided (exported or named below).
-export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign'];
+export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email'];
 
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
@@ -38,6 +38,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
+  'ludy_email.dkim_key': 'sealed DKIM private keys of sender domains: credentials',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',

@@ -11,6 +11,7 @@ import { socialManifest } from '@ludy/mod-social';
 import { meetingsManifest } from '@ludy/mod-meetings';
 import { projectsManifest } from '@ludy/mod-projects';
 import { signManifest } from '@ludy/mod-sign';
+import { emailManifest } from '@ludy/mod-email';
 
 export const TEST_MANIFESTS: readonly ManifestTables[] = [
   kernelManifest,
@@ -23,4 +24,5 @@ export const TEST_MANIFESTS: readonly ManifestTables[] = [
   meetingsManifest,
   projectsManifest,
   signManifest,
+  emailManifest,
 ].map((m) => m.tables);

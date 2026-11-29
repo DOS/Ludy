@@ -32,6 +32,7 @@
     "@ludy/misa-amis": "workspace:*",
     "@ludy/mod-ads": "workspace:*",
     "@ludy/mod-crm": "workspace:*",
+    "@ludy/mod-email": "workspace:*",
     "@ludy/mod-finance": "workspace:*",
     "@ludy/mod-hr": "workspace:*",
     "@ludy/mod-meetings": "workspace:*",

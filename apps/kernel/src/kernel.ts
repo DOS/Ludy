@@ -97,6 +97,7 @@ import { projectsCommands, projectsManifest, projectsQueries, setProjectsGithubA
 import { createGithubClient } from '@ludy/github';
 import { githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
+import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
@@ -137,6 +138,7 @@ import { runUserDisable } from './user-disable.ts';
 import { ConcurrencyLimiter, Semaphore } from './concurrency.ts';
 import { createOauthServer } from './oauth-server.ts';
 import { createHttpApp, type StreamDeps } from './http.ts';
+import { createDnsTxtReader } from '@ludy/mail';
 import { createLogProvider, createMailer, messageIdDomain, type MailProvider } from './mail.ts';
 import { MAIL_TEMPLATES } from './mail-templates.ts';
 import { createSessionRevoker, createSessionStatusSource, type SessionRevoker } from './sessions.ts';
@@ -332,6 +334,8 @@ export function moduleDefinitions(
   // The worker takes a transcription job only with the credential key (a broker); without it the start is refused with its own code instead of queueing a job nobody works (#2863).
   setTranscribeBroker(Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE));
   setSummaryEnabled(summaryEnabled(config));
+  // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
+  configureEmail({ spfInclude: config.MAIL_SPF_INCLUDE, deploymentFrom: config.SMTP_FROM });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
   // A platform's video-only recording can be imported only where crove-media can take its audio out (C2a, #3306): MEDIA_URL.
@@ -386,6 +390,7 @@ export function moduleDefinitions(
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
+    email: () => ({ commands: emailCommands, queries: emailQueries }),
     crm: () => ({ commands: crmCommands, queries: crmQueries }),
     notes: () => ({ commands: notesCommands, queries: notesQueries }),
     meetings: () => ({ commands: meetingsCommands, queries: meetingsQueries }),
@@ -413,6 +418,7 @@ const MODULE_MANIFESTS: Record<ModuleId, ModuleManifest> = {
   finance: financeManifest,
   social: socialManifest,
   ads: adsManifest,
+  email: emailManifest,
   crm: crmManifest,
   notes: notesManifest,
   meetings: meetingsManifest,
@@ -1089,7 +1095,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             appUrl: appUrl(config),
             brand: config.BRAND_NAME,
             // Bounce reports reach this deployment only with both inbound settings (as for the invite mail).
-            mail: { mailer: resolved.mail, templates: MAIL_TEMPLATES, brand: config.BRAND_NAME, bounceDomain: config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null },
+            mail: { mailer: resolved.mail, templates: MAIL_TEMPLATES, brand: config.BRAND_NAME, bounceDomain: config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, dns: createDnsTxtReader() },
             archive: { store: archiveStore, lagSeconds: config.ARCHIVE_LAG_SECONDS, restoreAlertDays: config.ARCHIVE_RESTORE_ALERT_DAYS },
             usageLimits: usageLimits(config),
             securityAlerts: alerts,

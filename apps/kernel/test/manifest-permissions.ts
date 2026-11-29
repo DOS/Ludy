@@ -15,6 +15,7 @@ import { projectsManifest } from '@ludy/mod-projects';
 import { socialManifest } from '@ludy/mod-social';
 import { meetingsManifest } from '@ludy/mod-meetings';
 import { signManifest } from '@ludy/mod-sign';
+import { emailManifest } from '@ludy/mod-email';
 import { loadConfig } from '../src/config.ts';
 import { moduleDefinitions } from '../src/kernel.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
@@ -38,6 +39,7 @@ export const MODULE_MANIFESTS: Manifests = {
   meetings: { manifest: meetingsManifest, file: 'modules/meetings/src/manifest.ts' },
   projects: { manifest: projectsManifest, file: 'modules/projects/src/manifest.ts' },
   sign: { manifest: signManifest, file: 'modules/sign/src/manifest.ts' },
+  email: { manifest: emailManifest, file: 'modules/email/src/manifest.ts' },
   hr: { manifest: hrManifest, file: 'modules/hr/src/manifest.ts' },
 };
 

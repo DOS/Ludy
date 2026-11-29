@@ -8,6 +8,7 @@ import { KERNEL_NOTIFYING_EVENTS, kernelCommands } from '@ludy/kernel';
 import { deriveRisk, type CommandDef } from '@ludy/kernel-runtime';
 import { adsCommands } from '@ludy/mod-ads';
 import { crmCommands } from '@ludy/mod-crm';
+import { emailCommands } from '@ludy/mod-email';
 import { meetingsCommands } from '@ludy/mod-meetings';
 import { projectsCommands } from '@ludy/mod-projects';
 import { signCommands } from '@ludy/mod-sign';
@@ -63,7 +64,7 @@ function workProblems(sites: readonly WorkSite[]): string[] {
 
 const RANK = { R0: 0, R1: 1, R2: 2, R3: 3 } as const;
 const all = (): Array<CommandDef<unknown, unknown>> =>
-  [...kernelCommands, orgPurgeCommand({ store: {} as never }), numberReseedCommand(), ...financeCommands, ...socialCommands, ...crmCommands, ...adsCommands, ...meetingsCommands, ...projectsCommands, ...signCommands] as Array<CommandDef<unknown, unknown>>;
+  [...kernelCommands, orgPurgeCommand({ store: {} as never }), numberReseedCommand(), ...financeCommands, ...socialCommands, ...crmCommands, ...adsCommands, ...meetingsCommands, ...projectsCommands, ...signCommands, ...emailCommands] as Array<CommandDef<unknown, unknown>>;
 
 // Commands below R2 whose handlers emit an event that feeds a queue with egress, themselves or through a nested
 // command they run (ctx.run or ctx.tryRun, followed transitively). None since #1662 and #1698 (coordinator decision):

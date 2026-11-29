@@ -3,8 +3,8 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
-/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign that ludy_tenant may read. */
-export type Database = LudyAdsSchema & LudyCrmSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
+/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email that ludy_tenant may read. */
+export type Database = LudyAdsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
 
 /**
  * The insert or update type of a column ludy_tenant may not insert or update: no value but undefined, which
@@ -45,6 +45,10 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+}
+
+export interface LudyEmailSchema {
+  'ludy_email.sender_domain': EmailSenderDomainTable;
 }
 
 export interface LudyFinanceSchema {
@@ -961,6 +965,30 @@ export interface CrmSalesOrderTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.sender_domain */
+export interface EmailSenderDomainTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  domain: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  verify_token: ColumnType<string, string, NotGranted>;
+  dkim_selector: ColumnType<string, string, NotGranted>;
+  dkim_public_key: ColumnType<string, string, NotGranted>;
+  txt_ok: boolean | null;
+  spf_ok: boolean | null;
+  dkim_ok: boolean | null;
+  dmarc_present: boolean | null;
+  check_error: string | null;
+  held_elsewhere: Generated<boolean>;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  failing_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  next_check_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

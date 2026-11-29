@@ -8,7 +8,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { QueuedMailBegin } from '@ludy/kernel';
 import { memberBriefingRuntime, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import type { MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
+import type { DnsTxtReader, MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import { jobKey } from './job-keys.ts';
@@ -75,6 +75,8 @@ export interface MailQueueDeps {
   sendTimeoutMs?: number;
   // The worker's connection, to read the operator's mail switch (#886) before a send.
   workerDb?: Db;
+  // TXT lookups for the sender domain check (email plan 3.4, #540): resolver queries only. Unset: no domain is checked.
+  dns?: DnsTxtReader;
   store?: BlobStore;
 }
 

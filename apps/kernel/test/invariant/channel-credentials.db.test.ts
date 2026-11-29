@@ -37,6 +37,7 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'crove_ads.ad_token_seal.envelope',
+  'crove_email.dkim_key.envelope',
   'crove_kernel.calendar_credential.envelope',
   'crove_kernel.credential.envelope',
   'crove_kernel.meeting_platform_credential.envelope',

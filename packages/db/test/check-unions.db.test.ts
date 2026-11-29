@@ -221,6 +221,8 @@ import {
   AD_REQUEST_STATES,
   AD_CAP_SCOPES,
   AD_ERROR_KINDS,
+  EMAIL_SENDER_DOMAIN_CHECK_ERRORS,
+  EMAIL_SENDER_DOMAIN_STATUSES,
   AD_LEVELS,
   AD_SYNC_RUN_STATUSES,
   AD_REVOKE_ERROR_KINDS,
@@ -329,7 +331,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -394,6 +396,8 @@ const UNIONS = unions({
   'ludy_hr.payroll_employment.probation_role_tier': HR_PROBATION_ROLE_TIERS,
   'ludy_hr.payroll_employment.region': HR_REGIONS,
   'ludy_ads.ad_account.last_error_kind': AD_ERROR_KINDS,
+  'ludy_email.sender_domain.status': EMAIL_SENDER_DOMAIN_STATUSES,
+  'ludy_email.sender_domain.check_error': EMAIL_SENDER_DOMAIN_CHECK_ERRORS,
   'ludy_ads.ad_campaign_draft.objective': AD_OBJECTIVES,
   'ludy_ads.ad_campaign_draft.origin': AD_DRAFT_ORIGINS,
   'ludy_ads.ad_campaign_draft.status': AD_DRAFT_STATUSES,

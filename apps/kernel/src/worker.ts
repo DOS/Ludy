@@ -152,6 +152,7 @@ import { runAdsStateSync } from './ads-state.ts';
 import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
+import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
 import { failUndraftable, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleReplies, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
@@ -637,6 +638,8 @@ const ADS_PAUSE_SWEEP_CRON = '*/5 * * * *';
 const ADS_ACTIVATE_SWEEP_CRON = '*/10 * * * *';
 const ADS_MANAGE_SWEEP_CRON = '*/10 * * * *';
 const ADS_SYNC_RETRY_LIMIT = 3;
+// The sender domain checks (email plan 3.4, #540): a sweep every minute takes the domains that are due (at add time, on a person's request, daily).
+const EMAIL_DOMAIN_CHECK_CRON = '* * * * *';
 // A booking's event handed to a calendar write-back job: it fails only when the org's connections cannot be listed (a
 // database error), which pg-boss retries a few times, then dead-letters. A failing provider call is left to the 15 minute sweep.
 const CALENDAR_WRITEBACK_RETRY_LIMIT = 3;
@@ -1130,6 +1133,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const notes = deps.runtime.installed('notes');
   const sign = deps.runtime.installed('sign');
   const ads = deps.runtime.installed('ads');
+  const email = deps.runtime.installed('email');
   const hr = deps.runtime.installed('hr');
   const projects = deps.runtime.installed('projects');
   // A cron job of a module left out (#1471): a schedule a run with the module saved stays in pg-boss, which would queue
@@ -2407,6 +2411,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.adsSync, ADS_SYNC_CRON, { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.adsSync);
+  }
+
+  // Email sender domains (email plan 3.4, #540): the sweep that reads the DNS records of the domains that are due and records what it found. Without the
+  // deployment's DNS reader (deps.mail.dns) nothing is claimed and the domains wait.
+  const emailDns = deps.mail?.dns;
+  if (email && emailDns) {
+    await boss.work(QUEUES.emailDomainCheck, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runEmailDomainChecks({ runtime: deps.runtime, workerDb: deps.workerDb, dns: emailDns });
+      if (done.checked > 0 || done.failed > 0) console.log(`[email] ${done.checked} domain(s) checked, ${done.failed} failed`);
+    });
+    await boss.schedule(QUEUES.emailDomainCheck, EMAIL_DOMAIN_CHECK_CRON, {}, { tz: RETENTION_TZ, missed: 'once' });
+  } else {
+    await dropCron(QUEUES.emailDomainCheck);
   }
 
   // The revoke at the platform of a closed ads connection's token (#2296, W2-1): a sweep with no data, every minute, whether or not a platform is

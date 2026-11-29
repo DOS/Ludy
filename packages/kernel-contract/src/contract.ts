@@ -1074,6 +1074,7 @@ import { zMcpGrantRevoke, zMcpGrantRevoked, zMcpPairingIssue, zMcpPairingIssued,
 import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
 import { MISSING_INVOICE_REMINDER_DAY_MAX, PORTAL_LIST_DIRECTIONS, zMissingInvoiceStatus, zPortalReconciliation } from './portal-list.ts';
 import { zPortalCaptcha, zPortalListResult, zPortalLoginInput, zPortalSession, zPortalXmlResult } from './portal-sync.ts';
+import { zEmailFrom, zEmailFromInput, zEmailSenderDomain, zEmailSenderDomainAddCall, zEmailSenderDomainList, zEmailSenderDomainRefCall } from './email.ts';
 import { ADS_SANDBOX_CURRENCIES, zAdAccountView, zAdsFlag, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsCapLowerCall, zAdsCommitted, zAdsCommittedInput, zAdsChangeRequest, zAdsFlagSettingCall, zAdsFlagSettings, zAdsProposalView, zAdsSummary, zAdsSummaryInput, zAdsSyncRunView, zAdsWeeklyNote, zAdsWriteState } from './ads.ts';
 import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStatesInput, zAdsBoostStateView } from './ads-boost.ts';
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
@@ -4136,6 +4137,15 @@ export const contract = {
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
   // member lists the accounts of the entities they read; owners and admins connect and configure. The sandbox ad platform
   // is the offline one (ADS_SANDBOX); the real platforms connect through the channel layer's OAuth later (A2).
+  // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
+  // reads the From a mail of a stream may carry.
+  email: {
+    domains: oc.output(zEmailSenderDomainList),
+    addDomain: oc.input(zEmailSenderDomainAddCall).output(zEmailSenderDomain),
+    checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
+    removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
+    from: oc.input(zEmailFromInput).output(zEmailFrom),
+  },
   ads: {
     accounts: oc.output(z.array(zAdAccountView)),
     connectSandbox: oc

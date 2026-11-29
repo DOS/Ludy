@@ -38,7 +38,7 @@ describe('canonical app and module naming hierarchy', () => {
 
   it('groups multi-module Apps and leaves ai without a separate switchable module', () => {
     expect(modulesOfApp('teamwork')).toEqual(['notes', 'projects', 'meetings']);
-    expect(modulesOfApp('engage')).toEqual(['social', 'crm', 'ads']);
+    expect(modulesOfApp('engage')).toEqual(['social', 'crm', 'ads', 'email']);
     expect(modulesOfApp('finance')).toEqual(['finance']);
     expect(modulesOfApp('hr')).toEqual(['hr']);
     expect(modulesOfApp('sign')).toEqual(['sign']);

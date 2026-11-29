@@ -202,6 +202,13 @@ const ADS_SCREENS = {
   nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads' }],
 } as const satisfies ModuleScreens;
 
+// Email (#540, email plan docs/plan/email.md section 2): the sender domains an org sends from, an item of the Marketing group of the Engage app. Its module's
+// own entry, so the item shows only where the deployment runs the module and the org keeps it on. Templates, contacts and campaigns join it in later steps.
+const EMAIL_SCREENS = {
+  routes: [{ path: 'email' }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'email', label: 'email' }],
+} as const satisfies ModuleScreens;
+
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and
 // every query enforce; the item is hidden from everyone else by the app's role check.
 const HR_SCREENS = {
@@ -261,6 +268,7 @@ export const MODULE_SCREENS = {
   hr: HR_SCREENS,
   social: SOCIAL_SCREENS,
   ads: ADS_SCREENS,
+  email: EMAIL_SCREENS,
   crm: CRM_SCREENS,
   notes: NOTES_SCREENS,
   meetings: MEETINGS_SCREENS,

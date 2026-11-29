@@ -9,7 +9,7 @@ export const APP_IDS = ['teamwork', 'finance', 'engage', 'hr', 'sign', 'ai'] as 
 export type AppId = (typeof APP_IDS)[number];
 
 // Every Module the build ships (plan Decision 12, ADR-0031). `kernel` is always on; the rest can be left out per deployment or toggled per org.
-export const MODULE_IDS = ['kernel', 'finance', 'social', 'ads', 'crm', 'notes', 'hr', 'meetings', 'projects', 'sign'] as const;
+export const MODULE_IDS = ['kernel', 'finance', 'social', 'ads', 'crm', 'notes', 'hr', 'meetings', 'projects', 'sign', 'email'] as const;
 export type ModuleId = (typeof MODULE_IDS)[number];
 
 export type SwitchableModuleId = Exclude<ModuleId, 'kernel'>;
@@ -30,12 +30,13 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
   social: { app: 'engage', switchable: true },
   crm: { app: 'engage', switchable: true },
   ads: { app: 'engage', switchable: true },
+  email: { app: 'engage', switchable: true },
   hr: { app: 'hr', switchable: true },
   sign: { app: 'sign', switchable: true },
 };
 
 // Switchable modules ordered by App (APP_IDS) and menu placement within each App.
-export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'social', 'crm', 'ads', 'hr', 'sign'] as const satisfies readonly SwitchableModuleId[];
+export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'social', 'crm', 'ads', 'email', 'hr', 'sign'] as const satisfies readonly SwitchableModuleId[];
 
 // Guard against catalog flags and SWITCHABLE_MODULE_IDS drifting out of lockstep at runtime.
 if (new Set(SWITCHABLE_MODULE_IDS).size !== SWITCHABLE_MODULE_IDS.length) {
@@ -58,7 +59,7 @@ export type OrgKind = (typeof ORG_KINDS)[number];
 
 // The modules switched off at creation for each type. A module shipped later is on for both until this list names it (ADR-0053: on by default).
 export const ORG_KIND_APPS_OFF: Readonly<Record<OrgKind, readonly SwitchableModuleId[]>> = {
-  solo: ['social', 'crm', 'ads', 'hr', 'sign'],
+  solo: ['social', 'crm', 'ads', 'email', 'hr', 'sign'],
   team: [],
 };
 

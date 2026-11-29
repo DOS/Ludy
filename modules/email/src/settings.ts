@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What the deployment tells the module once at boot (apps/kernel/src/kernel.ts), as the meetings module is told its switches: the sending
+// provider's SPF include (MAIL_SPF_INCLUDE) and the default sender address (SMTP_FROM), which marketing never uses and transactional mail
+// uses when the org has no verified domain.
+import { setSpfInclude } from './domain.ts';
+
+let deploymentFrom: string | null = null;
+
+export function configureEmail(settings: { spfInclude?: string | null | undefined; deploymentFrom?: string | null | undefined }): void {
+  setSpfInclude(settings.spfInclude ?? null);
+  deploymentFrom = settings.deploymentFrom ?? null;
+}
+
+export const deploymentSender = (): string | null => deploymentFrom;
