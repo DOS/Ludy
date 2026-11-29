@@ -120,8 +120,9 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
             </Button>
           )}
           {canAuthorize(connection, adapters) &&
-            (adapterIdOf(connection) === 'shopee' ? (
-              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API.
+            (adapterIdOf(connection) === 'shopee' && adapters.find((a) => a.id === 'shopee')?.partnerApp !== true ? (
+              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. On Ludy's own partner app (#5491, slice 3) the address
+              // needs no signature and there is no key to type, so the plain Authorize button below is used.
               <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
             ) : (
               <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>

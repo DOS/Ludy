@@ -26,6 +26,7 @@ describe('Database', () => {
     expectTypeOf<Updateable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<undefined>();
     // A table without a refinement is the generated type as is.
     expectTypeOf<Database['ludy_kernel.idempotency_key']>().toEqualTypeOf<G.KernelIdempotencyKeyTable>();
+    expectTypeOf<Selectable<Database['ludy_sign.template_document']>['inspect_status']>().toEqualTypeOf<'pending' | 'passed' | 'failed'>();
   });
 
   it('has no control-plane or definer-only table', () => {

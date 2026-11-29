@@ -101,6 +101,7 @@ import {
   SIGN_EXPIRE_SWEEP_CRON,
   SIGN_JOB_RETRY_LIMIT,
   isSignEnvelopeDocumentInspectJob,
+  isSignTemplateDocumentInspectJob,
   isSignTemplateInspectJob,
   runSignCaReconcileJob,
   runSignPdfInspectJob,
@@ -115,6 +116,7 @@ import {
   type SignEnvelopeJob,
   type SignKycAttachmentInspectJob,
   type SignPdfInspectJob,
+  type SignTemplateDocumentInspectJob,
   type SignTemplateInspectJob,
 } from './sign-worker.ts';
 import {
@@ -524,6 +526,24 @@ async function enqueueSignTemplateInspect(boss: JobSender, orgId: string, templa
   );
 }
 
+async function enqueueSignTemplateDocumentInspect(
+  boss: JobSender,
+  orgId: string,
+  templateId: string,
+  documentId: string,
+): Promise<void> {
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'template_document', templateId, documentId } satisfies SignTemplateDocumentInspectJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `tpl-doc-${documentId}`),
+      retryLimit: SIGN_JOB_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
 async function enqueueSignKycAttachmentInspect(
   boss: JobSender,
   orgId: string,
@@ -564,11 +584,12 @@ async function enqueueSignDocxMerge(
   orgId: string,
   item: Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>,
 ): Promise<void> {
+  const docSuffix = item.documentId ? `-${item.documentId}` : '';
   await boss.send(
     QUEUES.signPdfInspect,
     { orgId, targetKind: 'docx_merge', ...item } satisfies SignDocxMergeJob,
     {
-      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-merge-${item.envelopeId}`),
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-merge-${item.envelopeId}${docSuffix}`),
       retryLimit: SIGN_DOCX_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
@@ -1720,7 +1741,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (done.status !== 'skipped_not_pending') {
           const id = isSignTemplateInspectJob(job.data)
             ? job.data.templateId
-            : isSignEnvelopeDocumentInspectJob(job.data)
+            : isSignTemplateDocumentInspectJob(job.data) || isSignEnvelopeDocumentInspectJob(job.data)
               ? job.data.documentId
               : job.data.envelopeId;
           console.log(`[sign-inspect] ${id.slice(0, 8)}: ${done.status}`);
@@ -3707,6 +3728,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (sign && row.type === 'sign.template.inspect_queued') {
                 await enqueueSignTemplateInspect(boss, row.org_id, String(row.payload.templateId));
               }
+              if (sign && row.type === 'sign.template.document_inspect_queued') {
+                await enqueueSignTemplateDocumentInspect(
+                  boss,
+                  row.org_id,
+                  String(row.payload.templateId),
+                  String(row.payload.documentId),
+                );
+              }
               if (sign && row.type === 'sign.kyc.inspect_queued') {
                 await enqueueSignKycAttachmentInspect(
                   boss,
@@ -3733,6 +3762,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await enqueueSignDocxMerge(boss, row.org_id, {
                   envelopeId: String(row.payload.envelopeId),
                   templateId: String(row.payload.templateId),
+                  ...(typeof row.payload.documentId === 'string' && row.payload.documentId
+                    ? { documentId: row.payload.documentId }
+                    : {}),
+                  ...(typeof row.payload.docIndex === 'number' ? { docIndex: row.payload.docIndex } : {}),
                   sourceDocxFileId: String(row.payload.sourceDocxFileId),
                   sourceDocxStorageKey: String(row.payload.sourceDocxStorageKey),
                   sourceDocxGeneration: String(row.payload.sourceDocxGeneration),

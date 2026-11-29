@@ -426,7 +426,7 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
   const granted = { granted: { secret: '{"new":"secret"}', accessExpiresAt: new Date('2026-12-21T08:00:00Z'), refreshExpiresAt: new Date('2027-05-20T08:00:00Z') } };
   const setupAuthorize = (opts: { target?: Record<string, unknown>; authorize?: (secret: string, code: string) => Promise<unknown>; open?: (keyId: string) => string; complete?: () => Promise<unknown>; credentialError?: Error } = {}) => {
     const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
-    const asked: Array<{ secret: string; code: string }> = [];
+    const asked: Array<{ secret: string; code: string; returned?: { shopId?: string } | undefined }> = [];
     const runtime = {
       query: async (name: string) => {
         if (name === 'kernel.channel.credential') {
@@ -450,8 +450,8 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
       hosts: ['api.lazada.vn'],
       connectFields: [],
       capabilities: { platforms: {} },
-      authorize: async (secret: string, code: string) => {
-        asked.push({ secret, code });
+      authorize: async (secret: string, code: string, returned?: { shopId?: string }) => {
+        asked.push({ secret, code, returned });
         return opts.authorize ? opts.authorize(secret, code) : granted;
       },
       testConnection: async () => 'works',
@@ -474,6 +474,24 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
     });
     // The tokens are only inside the sealed envelope, never in the command's other fields.
     expect(JSON.stringify({ ...a.executed[0]?.input, credential: undefined })).not.toContain('new');
+  });
+
+  it('hands the adapter the shop id the return named, sealed with the code, and only that (#5491, slice 3); a bare code, or a text that merely looks structured, is the code as a whole', async () => {
+    const withShop = setupAuthorize({ open: (keyId) => (keyId === 'code-key' ? JSON.stringify({ code: 'AUTH-CODE', shopId: '77777' }) : '{"partnerId":"1000012","partnerKey":"k"}') });
+    expect(await withShop.run()).toEqual({ state: 'authorized' });
+    expect(withShop.asked).toEqual([{ secret: '{"partnerId":"1000012","partnerKey":"k"}', code: 'AUTH-CODE', returned: { shopId: '77777' } }]);
+    // A bare code is passed as before, with nothing else.
+    const bare = setupAuthorize();
+    await bare.run();
+    expect(bare.asked[0]?.code).toBe('AUTH-CODE');
+    expect(bare.asked[0]?.returned).toBeUndefined();
+    // Not the structured form (an extra field, a shop id that is not a number): the whole text is the code, and no shop id is passed.
+    for (const text of [JSON.stringify({ code: 'AUTH-CODE', shopId: '77777', extra: 1 }), JSON.stringify({ code: 'AUTH-CODE', shopId: 'abc' }), '{"code":']) {
+      const odd = setupAuthorize({ open: (keyId) => (keyId === 'code-key' ? text : '{"appKey":"1","appSecret":"s"}') });
+      await odd.run();
+      expect(odd.asked[0]?.code).toBe(text);
+      expect(odd.asked[0]?.returned).toBeUndefined();
+    }
   });
 
   it('names the seller who authorized and the seller of the connection\'s previous secret to the command, as plain ids only (#4285)', async () => {

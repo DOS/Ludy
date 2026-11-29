@@ -1079,7 +1079,7 @@ import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStates
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
 import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
 import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttExplainAsk, zHouseholdQttExplanation, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
-import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
+import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectSepay, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
 import { zTimeline } from './timeline.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 import { zAuditCursor, zAuditExport, zAuditFilter, zAuditPage } from './audit.ts';
@@ -1241,6 +1241,12 @@ import {
   zSignEnvelopeDocumentReorderResult,
   zSignPacketConsistencyCheckInput,
   zSignPacketConsistencyCheckResult,
+  zSignTemplateDocumentAddInput,
+  zSignTemplateDocumentAddResult,
+  zSignTemplateDocumentRemoveInput,
+  zSignTemplateDocumentRemoveResult,
+  zSignTemplateDocumentReorderInput,
+  zSignTemplateDocumentReorderResult,
 } from './sign.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry
@@ -4109,6 +4115,9 @@ export const contract = {
     // A Tingee account, when the deployment enables it (BANK_FEED_TINGEE): the org's own Client ID and Secret Token, tested with one read call, then sealed. Owners and admins. The worker lists the
     // accounts it reaches (listed), to map. Read-only: Tingee's payment endpoints are never called.
     connectTingee: oc.input(zBankFeedConnectTingee).output(z.object({ connectionId: zId })),
+    // A SePay account, when the deployment enables it (BANK_FEED_SEPAY): the API token the org made in its own SePay dashboard (and optionally its webhook's Secret Key), tested with one read call, then sealed. Owners and admins.
+    // The worker lists the accounts it reaches (listed), to map. Read-only: only SePay's two read endpoints are ever called.
+    connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))
@@ -4629,6 +4638,11 @@ export const contract = {
       prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
       direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),
       direct_link_rotate: oc.input(zSignTemplateDirectLinkRotateInput).output(zSignTemplateDirectLinkResult),
+      document: {
+        add: oc.input(zSignTemplateDocumentAddInput).output(zSignTemplateDocumentAddResult),
+        remove: oc.input(zSignTemplateDocumentRemoveInput).output(zSignTemplateDocumentRemoveResult),
+        reorder: oc.input(zSignTemplateDocumentReorderInput).output(zSignTemplateDocumentReorderResult),
+      },
     },
     ca: {
       settings: oc.output(zSignCaSettingsResult),

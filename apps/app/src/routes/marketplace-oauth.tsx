@@ -15,18 +15,20 @@ import { takeOAuthAttempt } from '../lib/oauth.ts';
 // The marketplaces with an authorization step: a fixed list, so an address with any other name finishes nothing.
 const KNOWN = ['lazada', 'tiktok_shop', 'shopee'] as const;
 
-type Callback = { kind: 'finish'; slug: string; state: string; code: string } | { kind: 'cancelled'; slug: string | null } | { kind: 'lost' };
+type Callback = { kind: 'finish'; slug: string; state: string; code: string; shopId: string | null } | { kind: 'cancelled'; slug: string | null } | { kind: 'main_account'; slug: string } | { kind: 'lost' };
 
 // Read once per page load: the address bar is cleaned right after.
 function readCallback(known: boolean): Callback {
   const returned = readMarketplaceReturn(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
   if (!known) return { kind: 'lost' };
-  const { state, code } = returned;
+  const { state, code, shopId } = returned;
   const slug = state ? takeOAuthAttempt(state) : null;
   if (returned.error) return { kind: 'cancelled', slug };
   if (!slug || !code) return { kind: 'lost' };
-  return { kind: 'finish', slug, state, code };
+  // Shopee's return names a main account and no shop (#5491, slice 3): nothing is sent, said in words, so the code is not spent on a trade that cannot name a shop.
+  if (returned.mainAccount) return { kind: 'main_account', slug };
+  return { kind: 'finish', slug, state, code, shopId };
 }
 
 export function MarketplaceOAuthCallbackPage() {
@@ -44,7 +46,8 @@ export function MarketplaceOAuthCallbackPage() {
   const finish = useMutation({
     mutationFn: (c: Extract<Callback, { kind: 'finish' }>) => {
       setCurrentOrg(c.slug);
-      return client.marketplace.connections.authorizeFinish({ state: c.state, code: c.code });
+      // The shop id only when the return named one (Shopee, #5491 slice 3): Lazada and TikTok Shop send none, and the field is left out then.
+      return client.marketplace.connections.authorizeFinish({ state: c.state, code: c.code, ...(c.shopId ? { shopId: c.shopId } : {}) });
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
@@ -71,6 +74,7 @@ export function MarketplaceOAuthCallbackPage() {
         <ScreenTitle name={t('title')} />
         <h1 className="text-lg font-semibold text-foreground">{t('title')}</h1>
         {callback?.kind === 'cancelled' && <p className="text-sm text-muted-foreground">{t('cancelled')}</p>}
+        {callback?.kind === 'main_account' && <ErrorText>{t('mainAccount')}</ErrorText>}
         {callback?.kind === 'lost' && <ErrorText>{t('lost')}</ErrorText>}
         {busy && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">

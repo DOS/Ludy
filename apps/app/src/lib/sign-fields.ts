@@ -51,6 +51,7 @@ export interface NormalizedBox {
 export interface DraftFieldPlacement extends NormalizedBox {
   localId: string;
   documentId?: string | null | undefined;
+  docIndex?: number | undefined;
   signerId: string;
   fieldType: SignFieldType;
   pageNumber: number;

@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { hostBoundFetch } from '../src/marketplace-adapter-kit.ts';
 import { SHOPEE_HOSTS, parseShopeeSecret, shopeeCaller } from '../src/marketplace-shopee.ts';
-import { SHOPEE_AUTHORIZE_HOST, SHOPEE_AUTHORIZE_PATH, isShopeeAwaitingAuthorization, shopeeAuthorizeUrl, withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
+import { SHOPEE_AUTHORIZE_HOST, SHOPEE_AUTHORIZE_PATH, SHOPEE_PARTNER_AUTHORIZE_HOST, SHOPEE_PARTNER_AUTHORIZE_PATH, isShopeeAwaitingAuthorization, shopeeAuthorizeUrl, shopeePartnerAuthorizeUrl, withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
 import { shopeeMarketplace } from '../src/marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS } from '../src/marketplace-shopee-token.ts';
 import { fakeShopee, type FakeShopeeOptions } from './fake-shopee.ts';
@@ -140,5 +140,73 @@ describe('the trade of the code and the check of the shop', () => {
     if (!('granted' in result)) throw new Error(`not granted: ${JSON.stringify(result)}`);
     expect(result.granted.refreshExpiresAt).toBeNull();
     expect(JSON.parse(result.granted.secret)).not.toHaveProperty('authorizationEndsAt');
+  });
+});
+
+describe("Ludy's own partner app (#5491, slice 3): the newer consent address and the shop from the return", () => {
+  // The secret of a partner connection once the deployment's partner id and key are filled in: no shop id yet.
+  const PARTNER_SECRET = JSON.stringify(PARTNER);
+
+  it("is Shopee's newer address with every parameter the guide lists, signed by nothing, the state as sent and the redirect address encoded once (not confirmed by a live check, #2522)", () => {
+    const url = new URL(shopeePartnerAuthorizeUrl({ appKey: PARTNER.partnerId, redirectUri: 'https://app.example.test/marketplace/oauth/shopee/callback', state: 'STATE-VALUE' }));
+    expect(url.origin).toBe(`https://${SHOPEE_PARTNER_AUTHORIZE_HOST}`);
+    expect(url.pathname).toBe(SHOPEE_PARTNER_AUTHORIZE_PATH);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ partner_id: PARTNER.partnerId, auth_type: 'seller', redirect_uri: 'https://app.example.test/marketplace/oauth/shopee/callback', response_type: 'code', state: 'STATE-VALUE' });
+    // No key and no signature in the address: nothing here is signed, so the partner key is not needed to build it.
+    expect(url.toString()).not.toMatch(/sign|timestamp|key/i);
+    // A state with characters of a query is encoded, never split into another parameter.
+    const odd = new URL(shopeePartnerAuthorizeUrl({ appKey: PARTNER.partnerId, redirectUri: 'https://app.example.test/marketplace/oauth/shopee/callback', state: 'a&code=evil&shop_id=1' }));
+    expect(odd.searchParams.get('state')).toBe('a&code=evil&shop_id=1');
+    expect(odd.searchParams.get('code')).toBeNull();
+    expect(odd.searchParams.get('shop_id')).toBeNull();
+  });
+
+  it('reads a partner connection that was never authorized (partner id and key, no shop id) as not authorized yet, without a call', async () => {
+    const { provider, fake } = setup();
+    expect(isShopeeAwaitingAuthorization(PARTNER_SECRET)).toBe(true);
+    expect(await provider.testConnection(PARTNER_SECRET)).toBe('api_not_enabled');
+    expect(fake.calls).toHaveLength(0);
+    // Still not authorized yet only without a token, and a shop id that is present must be a shop id.
+    expect(isShopeeAwaitingAuthorization(JSON.stringify({ ...PARTNER, accessToken: 'x' }))).toBe(false);
+    expect(isShopeeAwaitingAuthorization(JSON.stringify({ ...PARTNER, shopId: 'abc' }))).toBe(false);
+  });
+
+  it('trades the code for the shop the return named, seals that shop id and names it as the seller reference', async () => {
+    const { provider, fake } = setup();
+    const result = await provider.authorize!(PARTNER_SECRET, 'CODE1', { shopId: SHOP });
+    if (!('granted' in result)) throw new Error(`not granted: ${JSON.stringify(result)}`);
+    expect(result.granted.sellerRef).toBe(SHOP);
+    const sealed = JSON.parse(result.granted.secret) as Record<string, unknown>;
+    expect(sealed).toMatchObject({ ...PARTNER, shopId: SHOP, authorizationEndsAt: new Date(ENDS).toISOString() });
+    expect(parseShopeeSecret(result.granted.secret)).toMatchObject({ partnerId: PARTNER.partnerId, shopId: SHOP });
+    expect(fake.calls.filter((c) => c.path === '/api/v2/auth/token/get')).toHaveLength(1);
+    expect(await provider.testConnection(result.granted.secret)).toBe('works');
+  });
+
+  it('fails in words, with no call to Shopee and the code unspent, when neither the secret nor the return names the shop', async () => {
+    const { provider, fake } = setup();
+    for (const returned of [undefined, {}, { shopId: 'abc' }, { shopId: '0' }]) {
+      const result = await provider.authorize!(PARTNER_SECRET, 'CODE1', returned as { shopId?: string } | undefined);
+      expect(result).toEqual({ failed: 'NO_SHOP_ID' });
+      expect(leaks(result)).toEqual([]);
+    }
+    expect(fake.calls).toHaveLength(0);
+    // The code was not spent on a guess: it still works once the shop is known.
+    expect(await provider.authorize!(PARTNER_SECRET, 'CODE1', { shopId: SHOP })).toMatchObject({ granted: expect.any(Object) });
+  });
+
+  it('a shop id the seller typed (the own app) wins over the return\'s: nothing changes for it, and the return is not read', async () => {
+    const { provider } = setup();
+    const result = await provider.authorize!(TYPED, 'CODE1', { shopId: '99999' });
+    if (!('granted' in result)) throw new Error(`not granted: ${JSON.stringify(result)}`);
+    expect(result.granted.sellerRef).toBe(SHOP);
+    expect(JSON.parse(result.granted.secret).shopId).toBe(SHOP);
+  });
+
+  it('a code bound to another shop than the one named fails the trade, with nothing stored (the return cannot make Ludy read another shop)', async () => {
+    const { provider } = setup();
+    const result = await provider.authorize!(PARTNER_SECRET, 'CODE1', { shopId: '88888' });
+    expect(result).toMatchObject({ failed: expect.any(String) });
+    expect(leaks(result)).toEqual([]);
   });
 });

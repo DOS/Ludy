@@ -78,6 +78,14 @@ describe('configuration guards', () => {
     const tingee = { ...base, BANK_FEED_TINGEE: 'true', BANK_FEED_TINGEE_UAT: 'true', CREDENTIAL_KEY: Buffer.alloc(32, 7).toString('base64') };
     expect(() => loadConfig(tingee)).not.toThrow();
     expect(() => loadConfig({ ...tingee, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' })).toThrow(/BANK_FEED_TINGEE_UAT/);
+    // The SePay bank feed (S2 of #5492): off by default; it seals each org's token, so it needs the credential key; its sandbox host is for the UAT run, never a public deployment.
+    expect(loadConfig({ ...base }).BANK_FEED_SEPAY).toBe('false');
+    expect(() => loadConfig({ ...base, BANK_FEED_SEPAY: 'true' })).toThrow(/CREDENTIAL_KEY/);
+    expect(() => loadConfig({ ...base, BANK_FEED_SEPAY: 'true', CREDENTIAL_KEY: Buffer.alloc(32, 7).toString('base64') })).not.toThrow();
+    expect(() => loadConfig({ ...base, BANK_FEED_SEPAY_SANDBOX: 'true' })).toThrow(/BANK_FEED_SEPAY_SANDBOX/);
+    const sepay = { ...base, BANK_FEED_SEPAY: 'true', BANK_FEED_SEPAY_SANDBOX: 'true', CREDENTIAL_KEY: Buffer.alloc(32, 7).toString('base64') };
+    expect(() => loadConfig(sepay)).not.toThrow();
+    expect(() => loadConfig({ ...sepay, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' })).toThrow(/BANK_FEED_SEPAY_SANDBOX/);
     // The sandbox ad platform (ADR-0040): made-up ad spend next to the real books, never on a deployment others reach that
     // runs the ads module. Unset, it is off on a public URL.
     const publicUrl = { PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' };

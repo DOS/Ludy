@@ -32,7 +32,7 @@ import { LAZADA_TOKEN_HOSTS } from '../src/marketplace-lazada-token.ts';
 import { withPartnerApp, type PartnerApp } from '../src/marketplace-partner-app.ts';
 import { fakeLazada } from './fake-lazada.ts';
 import { fakeLazadaToken } from './fake-lazada-token.ts';
-import { withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
+import { shopeePartnerAuthorizeUrl, withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from '../src/marketplace-shopee.ts';
 import { shopeeMarketplace } from '../src/marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS } from '../src/marketplace-shopee-token.ts';
@@ -111,6 +111,12 @@ suite('marketplace connections (#2519)', () => {
   let lazadaPartnerProvider: MarketplaceProvider;
   let shopeeApp: ReturnType<typeof createHttpApp>;
   let shopeeProvider: MarketplaceProvider;
+  // Ludy's own Shopee partner app (#5491, slice 3): the deployment's partner id and key, and the shop the made-up Shopee authorizes.
+  const shopeeDeployment = { partnerId: '1000099', partnerKey: 'deployment-only-shopee-partner-key', shopId: '88888' };
+  const shopeePartnerAppOf: PartnerApp = { publicField: 'partnerId', publicId: shopeeDeployment.partnerId, fill: { partnerId: shopeeDeployment.partnerId, partnerKey: shopeeDeployment.partnerKey } };
+  const shopeePartnerFake = fakeShopee({ partnerId: shopeeDeployment.partnerId, partnerKey: shopeeDeployment.partnerKey, shopId: shopeeDeployment.shopId, accessToken: 'SHPP_access', codes: ['SHPP-CODE-1'], refreshToken: 'SHPP_R0' });
+  let shopeePartnerApp: ReturnType<typeof createHttpApp>;
+  let shopeePartnerProvider: MarketplaceProvider;
   const shopeeFake = fakeShopee({ partnerId: '1000012', partnerKey: 'shp-partner-key', shopId: '77777', accessToken: 'SHP_access', codes: ['SHP-CODE-1'], refreshToken: 'SHP_R0' });
   // The shop list is kept by reference so a test can move the app to another shop.
   const tiktokShops = [fakeShop()];
@@ -220,6 +226,13 @@ suite('marketplace connections (#2519)', () => {
     const shpCaller = shopeeCaller(shpOptions);
     shopeeProvider = withShopeeAuthorize(shopeeMarketplace(shpOptions, shpCaller), { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS, shopeeFake.fetch), caller: shpCaller });
     shopeeApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: shopeeProvider }), publicUrl: 'https://ludy.example.test' } });
+    const shppOptions = { fetch: hostBoundFetch(SHOPEE_HOSTS, shopeePartnerFake.fetch), spacingMs: 0, sleep: async () => undefined };
+    const shppCaller = shopeeCaller(shppOptions);
+    shopeePartnerProvider = {
+      ...withPartnerApp(withShopeeAuthorize(shopeeMarketplace(shppOptions, shppCaller), { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS, shopeePartnerFake.fetch), caller: shppCaller }), shopeePartnerAppOf),
+      authorizeUrl: shopeePartnerAuthorizeUrl,
+    };
+    shopeePartnerApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: shopeePartnerProvider }), publicUrl: 'https://ludy.example.test', apiUrl: 'https://api.example.test' } });
     const lzOrders = fakeLazada({ appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret, accessToken: 'access-token-1', orders: [] });
     lazadaPartnerProvider = withPartnerApp(
       withLazadaAuthorize(lazadaMarketplace({ fetch: hostBoundFetch(LAZADA_HOSTS, lzOrders.fetch) }), { tokenFetch: hostBoundFetch(LAZADA_TOKEN_HOSTS, lazadaTokenFake.fetch) }),
@@ -972,6 +985,66 @@ suite('marketplace connections (#2519)', () => {
     const dump = JSON.stringify({ audit: await rows('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]), outbox: await rows('SELECT * FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]), list: (await call('connections/list', owner, undefined, shopeeApp)).text });
     for (const word of ['SHP-CODE-1', 'shp-partner-key', state, String(secret.accessToken), String(secret.refreshToken)]) expect(dump).not.toContain(word);
     expect((await call('connections/disconnect', owner, { id }, shopeeApp)).body).toEqual({ removed: true });
+  });
+
+  it('connects Shopee on Ludy\'s own partner app (#5491, slice 3): no key or shop typed, the newer unsigned consent address, the shop from the return sealed with the code, the worker trades with the deployment\'s key and seals NO partner key; a return with no shop fails closed and spends nothing', async () => {
+    const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Shopee partner', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
+    const providers = await call('providers', owner, undefined, shopeePartnerApp);
+    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'shopee', connectFields: [], partnerApp: true, push: false })]);
+    expect(providers.text).not.toContain(shopeeDeployment.partnerKey);
+    const input = connectInput({ adapter: 'shopee', platform: 'shopee', legalEntityId: entity, fields: {} });
+    expect((await call('connections/connect', member, input, shopeePartnerApp)).status).toBe(403);
+    // A key or a shop of their own is refused: the form has none on this deployment.
+    expect((await call('connections/connect', owner, { ...input, fields: { partnerId: '1000012', partnerKey: 'their-own-key', shopId: '77777' } }, shopeePartnerApp)).status).toBeGreaterThanOrEqual(400);
+    const connected = await call('connections/connect', owner, input, shopeePartnerApp);
+    expect(connected.status).toBe(200);
+    const id = String(connected.body.id);
+    expect(await rows('SELECT app_key FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toEqual([{ app_key: shopeeDeployment.partnerId }]);
+    const channelId = String((await rows<{ c: string }>('SELECT channel_connection_id AS c FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id]))[0]?.c);
+    const binding = { orgId, provider: 'marketplace_shopee', externalAccountId: `${entity}:shopee` };
+    const sealedSecret = async (): Promise<Record<string, unknown>> => {
+      const stored = await worker.query<{ keyId: string; envelope: string }>('kernel.channel.credential', { connectionId: channelId }, { actor: { type: 'system', component: 'finance.marketplace' }, orgId });
+      return JSON.parse(vault.open({ keyId: stored.keyId, envelope: Buffer.from(stored.envelope, 'base64') }, binding)) as Record<string, unknown>;
+    };
+    // What was sealed at connect: a mark and the public partner id, nothing else (no key, no shop).
+    expect(await sealedSecret()).toEqual({ app: 'partner', partnerId: shopeeDeployment.partnerId });
+    const view = async () => ((await call('connections/list', owner, undefined, shopeePartnerApp)).body as Array<{ id: string; lastTestState: string | null; authorizeState: string | null }>).find((c) => c.id === id);
+    expect((await view())?.lastTestState).toBe('api_not_enabled');
+    const start = async (): Promise<string> => {
+      const started = await call('connections/authorizeStart', owner, { id }, shopeePartnerApp);
+      expect(started.status).toBe(200);
+      const url = new URL(String(started.body.authorizeUrl));
+      // Shopee's newer address: the partner id and the redirect, no signature, no timestamp, no key.
+      expect(`${url.origin}${url.pathname}`).toBe('https://open.shopee.com/auth');
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({ partner_id: shopeeDeployment.partnerId, auth_type: 'seller', redirect_uri: 'https://ludy.example.test/marketplace/oauth/shopee/callback', response_type: 'code' });
+      expect(started.text).not.toContain(shopeeDeployment.partnerKey);
+      expect(url.searchParams.has('sign')).toBe(false);
+      return String(url.searchParams.get('state'));
+    };
+    const run = () => runMarketplaceAuthorize({ runtime: worker, broker: vault, store, providers: { shopee: shopeePartnerProvider } }, { orgId, connectionId: id, kind: 'authorize' });
+    // A return with no shop id: nothing is traded (the made-up Shopee saw no call), the seller sees a failure, the code is not spent.
+    const stateOne = await start();
+    expect((await call('connections/authorizeFinish', owner, { state: stateOne, code: 'SHPP-CODE-1' }, shopeePartnerApp)).status).toBe(200);
+    expect(await run()).toEqual({ state: 'failed' });
+    expect((await view())?.authorizeState).toBe('failed');
+    expect(shopeePartnerFake.calls).toHaveLength(0);
+    // A shop id that is not a number is refused at the edge.
+    expect((await call('connections/authorizeFinish', owner, { state: await start(), code: 'SHPP-CODE-1', shopId: 'abc' }, shopeePartnerApp)).status).toBeGreaterThanOrEqual(400);
+    // The return that names the shop: the worker trades with the DEPLOYMENT's key and stores the pair and the shop; the sealed secret holds no partner key.
+    const state = await start();
+    expect((await call('connections/authorizeFinish', owner, { state, code: 'SHPP-CODE-1', shopId: shopeeDeployment.shopId }, shopeePartnerApp)).status).toBe(200);
+    expect(await run()).toEqual({ state: 'authorized' });
+    expect(await view()).toMatchObject({ authorizeState: 'authorized', lastTestState: null });
+    const sealed = await sealedSecret();
+    expect(sealed).toMatchObject({ app: 'partner', partnerId: shopeeDeployment.partnerId, shopId: shopeeDeployment.shopId, accessToken: expect.any(String), refreshToken: expect.any(String) });
+    expect(Object.hasOwn(sealed, 'partnerKey')).toBe(false);
+    expect(await rows('SELECT seller_ref FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toEqual([{ seller_ref: shopeeDeployment.shopId }]);
+    // Nothing readable holds the deployment's key, the code, the state or a token.
+    const dump = JSON.stringify({ audit: await rows('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]), outbox: await rows('SELECT * FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]), list: (await call('connections/list', owner, undefined, shopeePartnerApp)).text, row: await rows('SELECT * FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id]) });
+    for (const word of [shopeeDeployment.partnerKey, 'SHPP-CODE-1', state, stateOne, String(sealed.accessToken), String(sealed.refreshToken)]) expect(dump).not.toContain(word);
+    // No push address for a partner-app connection.
+    expect(await call('connections/pushHookSet', owner, { id }, shopeePartnerApp)).toMatchObject({ status: 422, body: { code: 'MARKETPLACE_PUSH_UNSUPPORTED' } });
+    expect((await call('connections/disconnect', owner, { id }, shopeePartnerApp)).body).toEqual({ removed: true });
   });
 
   it('connects Lazada on Ludy\'s own partner app (#5491): no key typed, a mark and the public id sealed, the seller authorizes, the worker trades with the deployment\'s secret and seals NO app secret, no push address', async () => {
