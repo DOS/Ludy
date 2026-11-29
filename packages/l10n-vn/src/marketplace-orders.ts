@@ -66,13 +66,13 @@ export const MARKETPLACE_PROFILES: readonly MarketplaceProfile[] = [
   {
     // "Order.all" of the Shopee seller centre. Vietnamese headers from a Vietnamese seller's file as far as help pages quote them, the English ones of the same product beside them.
     platform: 'shopee',
-    version: 'shopee-2026-11-a',
+    version: 'shopee-2026-11-b',
     confirmed: false,
     markers: ['ma don hang', 'trang thai don hang', 'sku phan loai hang', 'sku reference no', 'deal price', 'shopee voucher', 'gia uu dai', 'tong gia ban san pham'],
     rowPerUnit: false,
     columns: {
       orderNo: { contains: ['ma don hang', 'order id'] },
-      lineKey: NONE,
+      lineKey: { contains: ['ma dong don hang', 'order line id', 'line key'], exact: ['ma dong'] },
       orderedAt: { contains: ['ngay dat hang', 'order creation date', 'order date'] },
       shippedAt: { contains: ['ngay gui hang', 'thoi gian giao hang cho don vi van chuyen', 'ship time', 'shipping date'] },
       // The completion column of the file (unverified against a real export, #2521): the day the order was completed is the day of successful delivery.
@@ -231,7 +231,7 @@ export type OrderSkipReason = (typeof ORDER_SKIP_REASONS)[number];
 export interface OrderLine {
   rowNo: number;
   orderNo: string;
-  // The line inside the order: the unit's own item id (Lazada), else the SKU with the variation, else the product name; a second row with the same key in one order gets "#2" and so on.
+  // The line inside the order: the file's own line key (Lazada's item id, Ludy's Shopee report column, or a mapped column), else the SKU with the variation, else the product name; a second row with the same base key in one order gets "#2" and so on.
   lineKey: string;
   // YYYY-MM-DD, or null when the file has no such column or the cell is empty.
   orderedAt: string | null;
@@ -466,7 +466,11 @@ export function orderLines(rows: StatementGrid, mapping: OrderMapping, maxRows: 
     const sku = text(row, 'sku');
     const name = text(row, 'itemName');
     const variation = text(row, 'variation');
-    const baseKey = shortKey(profile.rowPerUnit && text(row, 'lineKey') !== '' ? text(row, 'lineKey') : sku !== '' ? (variation !== '' ? `${sku}|${variation}` : sku) : `${name}|${variation}`);
+    const explicitLineKey = text(row, 'lineKey');
+    const baseKey =
+      explicitLineKey !== ''
+        ? explicitLineKey
+        : shortKey(sku !== '' ? (variation !== '' ? `${sku}|${variation}` : sku) : `${name}|${variation}`);
     const orderKey = `${orderNo}\u0000${baseKey}`;
     const count = (seen.get(orderKey) ?? 0) + 1;
     seen.set(orderKey, count);
