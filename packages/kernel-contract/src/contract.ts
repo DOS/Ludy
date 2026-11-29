@@ -234,6 +234,7 @@ import {
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zMarketplaceAuthorizeReturn, zMarketplaceAuthorizeStarted, zMarketplaceConnect, zMarketplaceConnection, zMarketplaceConnectionTestAnswer, zMarketplaceProviders, zMarketplacePushHookCreated, zMarketplacePushHookSet, zMarketplacePushHookStatus } from './marketplace-connections.ts';
 import { zMisaAmisConnect, zMisaAmisConnection, zMisaAmisDefaultItem, zMisaAmisStatus, zMisaAmisUnitAlias, zMisaAmisUnitRow, zMisaAmisUnitsAsk } from './misa-amis-connections.ts';
+import { zMisaAmisItemLookup, zMisaAmisItemLookupAsk, zMisaAmisItemLookupQueued, zMisaAmisItemLookupRequest } from './misa-amis-item-lookup.ts';
 import { zMisaAmisMatchCheckQueued, zMisaAmisNameDecided, zMisaAmisNameDecision, zMisaAmisNameProposal, zMisaAmisNameProposalsAsk } from './misa-amis-match.ts';
 import { zMisaAmisPushConfirm, zMisaAmisPushConfirmed, zMisaAmisPushListAsk, zMisaAmisPushResolveAsk, zMisaAmisPushRow } from './misa-amis-push.ts';
 import { zMisaCheck, zMisaCheckAsk, zMisaCheckLine, zMisaCheckLineAsk } from './misa-check.ts';
@@ -3755,6 +3756,15 @@ export const contract = {
       units: oc.input(zMisaAmisUnitsAsk).output(z.array(zMisaAmisUnitRow)),
       confirmName: oc.input(zMisaAmisNameDecision).output(zMisaAmisNameDecided),
       rejectName: oc.input(zMisaAmisNameDecision).output(zMisaAmisNameDecided),
+    },
+    // Browsing the items of a connection's catalogue to pick its default item (#4153, follow-up of S3b #4124). The worker opens the sealed access code and reads the item catalogue in its memory; the list (at most 300 active
+    // entries, code and name) is private to the member who asked and is emptied when they close it, after 10 minutes, or when the connection is disconnected. A pick only fills the typed code field: `setDefaultItem`
+    // still keeps it. Owner or admin only (the same people who keep a default), never an agent. request: MISA_AMIS_DISABLED (404), MISA_AMIS_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403); a
+    // second press within a minute of one that still waits returns it. get: the state of the signed-in member's own list; close: empties it.
+    itemLookups: {
+      request: oc.input(zMisaAmisItemLookupRequest).output(zMisaAmisItemLookupQueued),
+      get: oc.input(zMisaAmisItemLookupAsk).output(zMisaAmisItemLookup),
+      close: oc.input(zMisaAmisItemLookupAsk).output(z.object({ closed: z.boolean() })),
     },
     // The vouchers pushed through a connection, with their state (#3902, S3b-2). Every role reads; a row's reason is MISA's own text (untrusted).
     pushes: {
