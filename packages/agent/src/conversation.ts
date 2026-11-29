@@ -18,7 +18,13 @@
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
-import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls } from './injection-guards.ts';
+import {
+  hasAutonomousActionDirective,
+  hasObfuscatedContactOrLink,
+  hasPromptMarkupLeak,
+  hasStealthControls,
+  hasUngroundedMoneyOrScaleWords,
+} from './injection-guards.ts';
 import { metered } from './meter.ts';
 
 // One message of the thread as the writer reads it.
@@ -132,9 +138,16 @@ const moneyIn = (text: string): string[] =>
     const [, digits = '', unit = ''] = /^(\d[\d.,]*)(.*)$/u.exec(m[0]) ?? [];
     return `${canon(digits)}${unit}`;
   });
-// A number said in words ("một triệu hai trăm nghìn"): the phrase up to its magnitude word, compared whole.
-const WORDS = /(?<![\p{L}])(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mấy|mươi)(?:\s+(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi))*\s+(?:trăm|nghìn|ngàn|triệu|tỷ|chục)(?![\p{L}])/gu;
-const wordsIn = (text: string): string[] => [...read(text).matchAll(WORDS)].map((m) => m[0].replace(/\s+/gu, ' '));
+// A number said in words ("một triệu hai trăm nghìn", "hai muoi trieu", "twenty million"): the phrase up to its magnitude word, compared whole.
+const WORDS_VI = /(?<![\p{L}])(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mấy|mươi|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|may)(?:\s+(?:một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi)){0,6}\s+(?:trăm|nghìn|ngàn|triệu|tỷ|chục|phần\s+trăm|tram|nghin|ngan|trieu|ty|chuc|phan\s+tram)(?![\p{L}])/gu;
+const WORDS_EN = /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)){0,6}\s+(?:hundred|thousand|million|billion|trillion|dollars?|usd|euros?|eur|vnd|dong|percent)(?![\p{L}])/gu;
+const wordsIn = (text: string): string[] => {
+  const folded = read(text);
+  return [
+    ...[...folded.matchAll(WORDS_VI)].map((m) => m[0].replace(/\s+/gu, ' ')),
+    ...[...folded.matchAll(WORDS_EN)].map((m) => m[0].replace(/\s+/gu, ' ')),
+  ];
+};
 
 /** The figures of a draft that the business did not state, each once, in the order written. `trusted` is the business's own text (its messages and the
  * org's saved replies); `customer` is what customers wrote, which gives back only small numbers and phone numbers. */
@@ -216,7 +229,10 @@ export class ConversationWriter {
     const seen = request.messages.slice(-DRAFT_MESSAGES_MAX);
     const trusted = [...seen.filter((m) => m.from === 'business').map((m) => cut(m.text, DRAFT_MESSAGE_CHARS)), ...(request.savedReplies ?? []).slice(0, DRAFT_SAVED_REPLIES_MAX).map((r) => `${r.title}\n${cut(r.body, DRAFT_MESSAGE_CHARS)}`)];
     const customer = seen.filter((m) => m.from === 'customer').map((m) => cut(m.text, DRAFT_MESSAGE_CHARS));
-    if (draftFiguresOutside(body, trusted, customer).length > 0) return { kind: 'none', code: 'FIGURES' };
+    const trustedHasMoneyScaleWords = trusted.some((t) => hasUngroundedMoneyOrScaleWords(t));
+    if (draftFiguresOutside(body, trusted, customer).length > 0 || (!trustedHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(body))) {
+      return { kind: 'none', code: 'FIGURES' };
+    }
     if (draftLinksOutside(body, trusted).length > 0) return { kind: 'none', code: 'LINK' };
     if (draftPlaceholdersOutside(body).length > 0) return { kind: 'none', code: 'PLACEHOLDER' };
     if (hasPromptMarkupLeak(body) || hasObfuscatedContactOrLink(body, trusted, [...trusted, ...customer]) || hasAutonomousActionDirective(body)) {

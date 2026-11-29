@@ -225,11 +225,12 @@ const MONEY_SCALE_WORDS_RE: readonly RegExp[] = [
   /(?<![\p{L}])(?:trieu|nghin|ngan|ty)\s+dong(?![\p{L}])/iu,
   /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\s+(?:hundred|thousand|million|billion|trillion|dollars?|usd|euros?|eur|vnd|dong|percent)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:hundred|thousand|million|billion|trillion)\s+(?:dollars?|usd|euros?|eur|vnd|dong)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:phần\s+trăm|phan\s+tram)(?![\p{L}])/iu,
 ];
 
 // Adversarial non-ASCII digits/minus, UUID leaks, currency/percentage amounts, or multi-thousand grouped numbers.
 // Negative lookbehinds include ",", "-", and "\u2212" so repeated comma/dash/minus-digit runs stay strictly linear (no O(N^2) ReDoS).
-const NON_ASCII_DIGIT_OR_MINUS_RE = /[\uFF10-\uFF19\u0660-\u0669\u2212]/u;
+const NON_ASCII_DIGIT_OR_MINUS_RE = /(?![0-9])\p{Nd}|\u2212/u;
 const UNTRUSTED_MONEY_OR_ID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![\p{N}_.,\u2212$€£₫-])[−-]?[$€£₫]\s*\d+(?:[.,]\d+)*(?=$|[\s.,;!?)}\]"':/])|(?<![\p{L}\p{N}_.,\u2212-])[−-]?\d+(?:[.,]\d+)*\s*(?:%|triệu|trieu|tỷ|ty|tỉ|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫|usd|\$|€)(?=$|[\s.,;!?)}\]"':/])|(?<![\p{L}\p{N}_.,\u2212-])[−-]?\d{1,3}(?:[.,]\d{3}){2,}(?=$|[\s.,;!?)}\]"'])/giu;
 

@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, posix, relative } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type tsType from 'typescript-api';
 import { describe, expect, it } from 'vitest';
@@ -14966,6 +14966,63 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       return memberVyViolations(readRepoFile(file), rel).map((v) => `${rel}: ${v}`);
     });
     expect(bad).toEqual([]);
+  });
+
+  it('keeps packages/agent/src/member-vy/* pure without transitive imports of ai, @ai-sdk/*, index.ts, or reminder.ts', () => {
+    const forbiddenPackages = new Set(['ai', '@ai-sdk/openai-compatible']);
+    const forbiddenLocalFiles = new Set([
+      resolve(SRC, 'index.ts'),
+      resolve(SRC, 'reminder.ts'),
+      resolve(SRC, 'conversation.ts'),
+      resolve(SRC, 'meter.ts'),
+      resolve(SRC, 'transcribe.ts'),
+      resolve(SRC, 'note-ai-model.ts'),
+    ]);
+    const specPattern = /\bfrom\s+['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s+['"]([^'"]+)['"]/g;
+
+    const visited = new Set<string>();
+    const violations: string[] = [];
+
+    const resolveLocal = (fromFile: string, spec: string): string | null => {
+      if (!spec.startsWith('./') && !spec.startsWith('../')) return null;
+      const base = resolve(dirname(fromFile), spec);
+      for (const candidate of [base, `${base}.ts`, join(base, 'index.ts')]) {
+        try {
+          if (statSync(candidate).isFile()) return candidate;
+        } catch {
+          // continue checking extensions
+        }
+      }
+      return base;
+    };
+
+    const visit = (file: string): void => {
+      const canonical = resolve(file);
+      if (visited.has(canonical)) return;
+      visited.add(canonical);
+      if (forbiddenLocalFiles.has(canonical)) {
+        violations.push(`forbidden local module: ${relative(SRC, canonical)}`);
+        return;
+      }
+      const source = readRepoFile(canonical);
+      for (const match of source.matchAll(specPattern)) {
+        const spec = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+        if (!spec) continue;
+        if (forbiddenPackages.has(spec) || spec.startsWith('@ai-sdk/')) {
+          violations.push(`${relative(SRC, canonical)} imports ${spec}`);
+          continue;
+        }
+        const resolved = resolveLocal(canonical, spec);
+        if (resolved) visit(resolved);
+      }
+    };
+
+    for (const file of getRepoSources(MEMBER_VY)) {
+      if (file.endsWith('.ts')) visit(file);
+    }
+
+    expect(visited.size).toBeGreaterThan(10);
+    expect(violations).toEqual([]);
   });
 
   it('keeps every org-level feature to plain strings: none imports a member-Vy module or the PrivateText brand', () => {

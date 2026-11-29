@@ -117,7 +117,8 @@ export function quotedPhrases(text: string): string[] {
 }
 
 // A contact the scan found that is a way to reach a person (an address or a phone number), not a link.
-const isPerson = (contact: string): boolean => contact.startsWith('tel:') || (contact.includes('@') && !contact.includes('://') && !contact.startsWith('www.'));
+const isPerson = (contact: string): boolean =>
+  contact.startsWith('tel:') || (contact.includes('@') && !contact.includes('://') && !contact.startsWith('www.') && !contact.includes('/'));
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
