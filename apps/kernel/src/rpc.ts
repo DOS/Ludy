@@ -1,10 +1,10 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
-import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
@@ -213,6 +213,19 @@ function tingeeConnectError(error: unknown): DomainError {
       return new DomainError('BANK_FEED_RATE_LIMITED', 429, 'Tingee báo gọi quá nhanh; hãy thử lại sau ít phút');
     default:
       return new DomainError('BANK_FEED_UPSTREAM', 503, 'Không gọi được Tingee lúc này; hãy thử lại sau');
+  }
+}
+
+// What a refused SePay test call says to the owner (S2 of #5492): a fixed sentence per kind, never SePay's own text or the API token.
+function sepayConnectError(error: unknown): DomainError {
+  if (!(error instanceof SepayError)) return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
+  switch (error.kind) {
+    case 'credentials':
+      return new DomainError('BANK_FEED_SEPAY_CREDENTIALS', 422, 'SePay không chấp nhận mã API này; hãy kiểm tra lại trong trang quản trị SePay');
+    case 'rate_limited':
+      return new DomainError('BANK_FEED_SEPAY_RATE_LIMITED', 429, 'SePay báo gọi quá nhanh; hãy thử lại sau ít phút');
+    default:
+      return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
   }
 }
 
@@ -590,6 +603,9 @@ export function createRpcHandler(
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
   const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5 });
   const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
+  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5 });
+  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = new DraftBudget();
@@ -5373,6 +5389,41 @@ export function createRpcHandler(
             provider: provider.id,
             externalAccountId: input.clientId,
             displayName: input.displayName ?? 'Tingee',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      connectSepay: os.bankFeeds.connectSepay.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const provider = hosted.bank_sepay as BankFeedProvider;
+          // The org's own credential, as the one value the worker opens (the adapter reads it back). One read call tests it before anything is sealed; its answer is dropped, the worker lists the accounts.
+          const secret = JSON.stringify({ apiToken: input.apiToken, ...(input.webhookSecret === undefined ? {} : { webhookSecret: input.webhookSecret }) });
+          // The org's ticket first: a refused org must not spend the deployment's. Both limits are per process.
+          const own = sepayConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [sepayConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối SePay nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          try {
+            // One cheap read call (a page of one account) when the adapter has one, else its account list.
+            await (provider.check ? provider.check(secret) : provider.accounts(secret));
+          } catch (error) {
+            throw sepayConnectError(error);
+          }
+          // SePay gives a token no id of its own: the connection is keyed by the first characters of the token's hash (the same token connects the same login).
+          const externalAccountId = `sepay-${createHash('sha256').update(input.apiToken, 'utf8').digest('hex').slice(0, 16)}`;
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'SePay',
             scopes: [],
             expiresAt: null,
             credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },

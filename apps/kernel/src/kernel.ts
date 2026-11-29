@@ -558,9 +558,14 @@ export function metaConversationSecrets(config: Pick<Config, 'CHANNEL_META_APP_I
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
 // `misa` (#2503) is built but off: naming it is refused until the issues in MISA_GATES are done and written in the issue (misaBlockers), here and in loadConfig. An id this build
 // does not know is left out, so a typo offers nothing.
-// The real bank feed adapters this deployment offers (ADR-0039, #2045): Tingee when BANK_FEED_TINGEE is on, at its UAT host for the UAT run. The sandbox is not here (bankFeedProviders).
-export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT'>): Readonly<Record<string, BankFeedProvider>> {
-  return bankFeedHostedProviders({ tingee: config.BANK_FEED_TINGEE === 'true', uat: config.BANK_FEED_TINGEE_UAT === 'true' });
+// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on and SePay when BANK_FEED_SEPAY is on, each at its test host for the UAT run. The sandbox is not here (bankFeedProviders).
+export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT' | 'BANK_FEED_SEPAY' | 'BANK_FEED_SEPAY_SANDBOX'>): Readonly<Record<string, BankFeedProvider>> {
+  return bankFeedHostedProviders({
+    tingee: config.BANK_FEED_TINGEE === 'true',
+    uat: config.BANK_FEED_TINGEE_UAT === 'true',
+    sepay: config.BANK_FEED_SEPAY === 'true',
+    sepaySandbox: config.BANK_FEED_SEPAY_SANDBOX === 'true',
+  });
 }
 
 export function einvoiceProvidersOf(config: Pick<Config, 'EINVOICE_SANDBOX' | 'EINVOICE_PROVIDERS'>, transport = misaTransport()): Readonly<Record<string, EInvoiceProvider>> {
