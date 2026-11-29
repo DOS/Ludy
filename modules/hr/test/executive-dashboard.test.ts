@@ -142,7 +142,7 @@ describe('HR Stage 7C Executive Dashboard exports & registry (#5380)', () => {
   it('builds a 3-sheet Excel workbook with zero formula cells and exact numeric amounts', async () => {
     const bytes = await buildExecutiveDashboardWorkbook(sampleDashboard(), 'vi', 'Ludy');
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(Buffer.from(bytes));
+    await wb.xlsx.load(Buffer.from(bytes) as unknown as Parameters<ExcelJS.Xlsx['load']>[0]);
 
     expect(wb.worksheets.map((ws) => ws.name)).toEqual([
       'Tong quan',

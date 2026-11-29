@@ -56,7 +56,7 @@ function formatDecimalPct(raw: string, locale: string): string {
   return locale === 'vi' ? `${raw.replace('.', ',')}%` : `${raw}%`;
 }
 
-function shareWidthClass(value: string, maxVal: Decimal): string {
+function shareWidthClass(value: string, maxVal: InstanceType<typeof Decimal>): string {
   if (maxVal.lte(0)) return 'w-0';
   const ratio = new Decimal(value).dividedBy(maxVal).times(100);
   if (ratio.gte(90)) return 'w-full';

@@ -93,7 +93,7 @@ function buildMonthWindow(asOfMonth: string, windowMonths: 6 | 12): string[] {
   return list.reverse();
 }
 
-function formatHoursDecimal(value: Decimal): string {
+function formatHoursDecimal(value: InstanceType<typeof Decimal>): string {
   return value.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toString();
 }
 
