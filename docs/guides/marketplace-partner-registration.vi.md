@@ -134,7 +134,7 @@ Nguồn: <https://partner.tiktokshop.com/docv2/page/developer-onboarding>. **[Đ
 
 ### Bước 4. Bắt đầu duyệt tuân thủ và pháp lý sớm
 
-Duyệt tuân thủ và pháp lý **mất từ 3 tuần trở lên**; bắt buộc với đối tác Mỹ và Anh, **tùy trường hợp với nơi khác**. Nên bắt đầu ngay sau khi đăng ký để chạy song song với phát triển. Liên hệ nhóm quản lý phát triển đối tác cho thị trường "Other": **partner@tiktokshop.com** để xin bảng câu hỏi thẩm định (đây là việc của chủ sở hữu, hoặc hỏi người quản lý đối tác nếu đã có).
+Duyệt tuân thủ và pháp lý **mất từ 3 tuần trở lên**; bắt buộc với đối tác Mỹ và Anh, **tùy trường hợp với nơi khác**. Nên bắt đầu ngay sau khi đăng ký để chạy song song với phát triển. Liên hệ nhóm quản lý phát triển đối tác (Partner Development & Management) cho thị trường "Other" để xin bảng câu hỏi thẩm định; **địa chỉ email của nhóm này được công bố ở chính trang trên, mục Step 3** (không chép lại ở đây để tránh nhầm với dữ liệu cá nhân). Đây là việc của chủ sở hữu, hoặc hỏi người quản lý đối tác nếu đã có.
 Nguồn: <https://partner.tiktokshop.com/docv2/page/developer-onboarding>, Bước 3. **[Đã đọc 2026-11-29]** Thời gian cho Việt Nam: **[CHƯA XÁC MINH]**.
 
 ### Bước 5. Tạo ứng dụng Public
@@ -240,7 +240,7 @@ Sàn chỉ hiện ở Ludy khi tên sàn nằm trong `MARKETPLACE_PROVIDERS` (`l
 | Lazada: công ty Việt Nam có đăng dịch vụ trong Service Market cho người bán Việt Nam được không; có phí không; token làm mới với ASA | Lazada Partner Support (thư soạn sẵn) |
 | Lazada: bản cài đặt tự chủ gọi API có bị coi là "ERP, CRM hoặc OMS gọi từ máy chủ" bị cấm đối với ứng dụng nội bộ không. Câu này có ở bản khảo sát ngày 2026-11-03 của kế hoạch nhưng **không tìm thấy trên trang chính thức ngày 2026-11-29**; hướng dẫn bảo mật ngày 2026-11-13 đặt script như vậy **vào phạm vi duyệt bảo mật**, không nói cấm | Lazada Partner Support |
 | Lazada: ứng dụng dùng chung nhiều người bán có phải qua duyệt bảo mật; có đánh giá lại hằng năm không | Lazada Partner Support |
-| TikTok: giấy tờ cụ thể, thời gian duyệt tuân thủ và duyệt ứng dụng cho Việt Nam | Người quản lý đối tác hoặc partner@tiktokshop.com |
+| TikTok: giấy tờ cụ thể, thời gian duyệt tuân thủ và duyệt ứng dụng cho Việt Nam | Người quản lý đối tác, hoặc nhóm Partner Development & Management (địa chỉ ở trang onboarding, Bước 4 của phần TikTok) |
 | Shopee: liên kết ủy quyền mới có cần `sign`; nội dung trang Go Live (có yêu cầu IP cố định không) | Kiểm tra thật khi đăng ký ([#2522](https://github.com/DOS/Ludy/issues/2522)) và phiếu hỗ trợ Shopee |
 | Phí đăng ký, phí dịch vụ của cả ba sàn | Từng sàn; chưa thấy ghi trên trang nào |
 
