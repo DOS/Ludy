@@ -119,13 +119,18 @@ describe('the Shopee provider on the deployment\'s app', () => {
     expect(traded.granted.sellerRef).toBe(SHOP);
   });
 
-  it('re-authorizing a partner connection for a shop other than the sealed one trades for the shop the return names, so the finance command can refuse the change', async () => {
+  it('re-authorizing a partner connection for a shop other than the sealed one trades for the shop the return names, and the made-up Shopee that knows only the first shop refuses it: nothing is granted and no key is in the word', async () => {
     const s = setup();
     const first = await s.provider.authorize!(CONNECT, 'CODE1', { shopId: SHOP });
     if (!('granted' in first)) throw new Error('not granted');
-    // The fake knows only the first shop: the code for another one is refused by Shopee, with nothing stored and no key in the word.
+    const before = s.fake.calls.filter((c) => c.path === '/api/v2/auth/token/get').length;
     const other = await s.provider.authorize!(first.granted.secret, 'CODE2', { shopId: '99999' });
+    // The second trade was asked for the shop the RETURN named (not the sealed one), and Shopee refused it.
+    const trades = s.fake.calls.filter((c) => c.path === '/api/v2/auth/token/get');
+    expect(trades).toHaveLength(before + 1);
+    expect(JSON.parse(trades.at(-1)?.body ?? '{}')).toMatchObject({ shop_id: 99999, partner_id: Number(DEPLOYMENT.partnerId) });
     expect(other).toMatchObject({ failed: expect.any(String) });
+    expect('granted' in other).toBe(false);
     expect(JSON.stringify(other)).not.toContain(DEPLOYMENT.partnerKey);
   });
 
