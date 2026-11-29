@@ -164,7 +164,7 @@ describe('the hook route of a bank feed (Tingee webhook)', () => {
   });
 
   it('keeps the shape Tingee\'s notices have for an adapter that declares none of these', async () => {
-    const bare = { id: tingee.id, hosts: tingee.hosts, accounts: tingee.accounts, pull: tingee.pull, hookTimestampFresh: tingee.hookTimestampFresh, verifyHook: tingee.verifyHook } as BankFeedProvider;
+    const bare = { id: tingee.id, hosts: tingee.hosts, accounts: tingee.accounts, pull: tingee.pull, hookTimestampFresh: tingee.hookTimestampFresh, verifyHook: tingee.verifyHook } as unknown as BankFeedProvider;
     const on = fixture({ bankFeedHooks: { bank_tingee: bare } });
     const response = await on.post();
     expect(response.status).toBe(200);
