@@ -9324,7 +9324,7 @@ export const en = {
       guideSecret: 'Paste the API token below. It is stored encrypted and is never shown again.',
       guideKey: 'To get transactions within minutes (optional): connect first, do the Webhook section below, then connect again with the same token plus the Secret Key of your SePay webhook. The existing connection is updated, not duplicated. Paste the Secret Key (and the name, to keep it) every time you connect again: a later connect without the Secret Key turns the webhook off. Without a Secret Key Ludy still reads once a day.',
       guidePlan: 'SePay\'s SHOP plan has no API: you need a plan with API Access.',
-      guideRotate: 'If you change the API token in SePay, connect again with the new one: that is a new connection, so disconnect the old one.',
+      guideRotate: 'If you change the API token in SePay, connect again with the new one. Ludy recognises the same bank accounts and updates the same connection; paste the Secret Key again if you use the webhook.',
       tokenLabel: 'API token',
       tokenNeeded: 'Enter the API token from SePay.',
       keyLabel: 'Webhook Secret Key (optional)',
