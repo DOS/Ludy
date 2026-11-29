@@ -1,16 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mounted DOM tests for ContactMeetingFacts putToNotes truncation notice and full-notes error feedback (#5242).
+// Mounted DOM tests for ContactMeetingFacts putToNotes truncation notice, full-notes error feedback, and error clearing (#5242).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntlProvider } from 'use-intl';
 import type { MeetingBriefDraftListOutput, MeetingBriefDraftPutToNotesOutput, MeetingFactsContact, MeetingFactsOutput } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
+const MEETING_ID = '00000000-0000-4000-8000-000000000099';
+const PARTY_ID = '00000000-0000-4000-8000-000000000011';
+
+const contactFixture: MeetingFactsContact = {
+  partyId: PARTY_ID,
+  contactName: 'Công ty Hoa Mai',
+  deals: [],
+  latestQuote: null,
+  invoices: null,
+  messages: [],
+};
+
+const factsFixture: MeetingFactsOutput = {
+  targetKind: 'meeting',
+  targetId: MEETING_ID,
+  wordsAllowed: true,
+  contacts: [contactFixture],
+};
+
+const initialDraftsFixture: MeetingBriefDraftListOutput = {
+  drafts: [
+    {
+      id: '00000000-0000-4000-8000-0000000000aa',
+      partyId: PARTY_ID,
+      targetKind: 'meeting',
+      targetId: MEETING_ID,
+      body: 'Ghi chú chuẩn bị trước họp',
+      updatedAt: '2026-11-28T10:00:00.000Z',
+    },
+  ],
+};
+
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  drafts: [] as MeetingBriefDraftListOutput['drafts'],
   putResult: {
     meetingId: '00000000-0000-4000-8000-000000000099',
     partyId: '00000000-0000-4000-8000-000000000011',
@@ -43,17 +75,37 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (opts?: { input?: unknown }) => ({
-            queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
-            queryFn: () => Promise.reject(new Error('not fetched')),
-          });
+          return (opts?: { input?: unknown }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
+              queryFn: async () => {
+                if (route === 'crm.contacts.meetingFacts') return factsFixture;
+                if (route === 'meetings.briefDraft.list') return { drafts: testState.drafts };
+                return {};
+              },
+            };
+          };
         }
         if (prop === 'call') {
-          return async (): Promise<unknown> => {
-            if (path.join('.') === 'meetings.briefDraft.putToNotes') {
+          return async (input?: { body?: string }): Promise<unknown> => {
+            const route = path.join('.');
+            if (route === 'meetings.briefDraft.putToNotes') {
               testState.putCalls += 1;
               if (testState.putError) throw testState.putError;
               return testState.putResult;
+            }
+            if (route === 'meetings.briefDraft.save') {
+              const saved = {
+                ...initialDraftsFixture.drafts[0]!,
+                body: input?.body ?? initialDraftsFixture.drafts[0]!.body,
+              };
+              testState.drafts = [saved];
+              return { draft: saved };
+            }
+            if (route === 'meetings.briefDraft.remove') {
+              testState.drafts = [];
+              return { removed: true };
             }
             return {};
           };
@@ -70,39 +122,22 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+// Install scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 enables input/change tracking on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { ContactMeetingFacts } = await import('../src/components/contact-meeting-facts.tsx');
 
-const MEETING_ID = '00000000-0000-4000-8000-000000000099';
-const PARTY_ID = '00000000-0000-4000-8000-000000000011';
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
-const contactFixture: MeetingFactsContact = {
-  partyId: PARTY_ID,
-  contactName: 'Công ty Hoa Mai',
-  deals: [],
-  latestQuote: null,
-  invoices: null,
-  messages: [],
-};
-
-const factsFixture: MeetingFactsOutput = {
-  targetKind: 'meeting',
-  targetId: MEETING_ID,
-  wordsAllowed: true,
-  contacts: [contactFixture],
-};
-
-const draftsFixture: MeetingBriefDraftListOutput = {
-  drafts: [
-    {
-      id: '00000000-0000-4000-8000-0000000000aa',
-      partyId: PARTY_ID,
-      targetKind: 'meeting',
-      targetId: MEETING_ID,
-      body: 'Ghi chú chuẩn bị trước họp',
-      updatedAt: '2026-11-28T10:00:00.000Z',
-    },
-  ],
-};
+function typeTextarea(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
 
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -125,9 +160,12 @@ describe('ContactMeetingFacts putToNotes truncation and full-notes notices (#524
     testState.queryClient.clear();
     testState.putCalls = 0;
     testState.putError = null;
+    testState.drafts = [...initialDraftsFixture.drafts];
     testState.putResult = { meetingId: MEETING_ID, partyId: PARTY_ID, length: 120, truncated: false };
     testState.queryClient.setQueryData(['crm', 'contacts', 'meetingFacts', { targetKind: 'meeting', targetId: MEETING_ID }], factsFixture);
-    testState.queryClient.setQueryData(['meetings', 'briefDraft', 'list', { targetKind: 'meeting', targetId: MEETING_ID }], draftsFixture);
+    testState.queryClient.setQueryData(['meetings', 'briefDraft', 'list', { targetKind: 'meeting', targetId: MEETING_ID }], {
+      drafts: testState.drafts,
+    });
   });
 
   afterEach(async () => {
@@ -183,23 +221,63 @@ describe('ContactMeetingFacts putToNotes truncation and full-notes notices (#524
     expect(enRoot.querySelector('[data-testid="contact-facts-status"]')).toBeNull();
   });
 
-  it('shows generic addedToNotes status when truncated is false, and clears it on BRIEF_DRAFT_NOTES_FULL error', async () => {
+  it('shows localized BRIEF_DRAFT_NOTES_FULL error in vi and en, and clears stale errors on textarea edit or cross-mutation', async () => {
     const root = await mountFacts('vi');
-    const btn = root.querySelector('[data-testid="contact-facts-put-to-notes"]');
-    expect(btn).not.toBeNull();
+    const putBtn = root.querySelector('[data-testid="contact-facts-put-to-notes"]');
+    expect(putBtn).not.toBeNull();
     await act(async () => {
-      clickNode(btn!);
+      clickNode(putBtn!);
     });
     await waitUntil(() => root.querySelector('[data-testid="contact-facts-status"]') !== null, 'added status');
     expect(root.querySelector('[data-testid="contact-facts-status"]')?.textContent).toContain('Đã chép bản nháp');
     expect(root.querySelector('[data-testid="contact-facts-truncated-notice"]')).toBeNull();
 
-    testState.putError = Object.assign(new Error('Notes full'), { code: 'BRIEF_DRAFT_NOTES_FULL', status: 422 });
+    // Empty message exercises vi catalog fallback for BRIEF_DRAFT_NOTES_FULL (non-empty vi server messages pass through verbatim).
+    testState.putError = Object.assign(new Error(''), { code: 'BRIEF_DRAFT_NOTES_FULL', status: 422 });
     await act(async () => {
-      clickNode(btn!);
+      clickNode(putBtn!);
     });
-    await waitUntil(() => root.querySelector('[role="alert"]') !== null, 'full notes alert');
+    await waitUntil(() => root.querySelector('[role="alert"]') !== null, 'vi full notes alert');
     expect(root.querySelector('[role="alert"]')?.textContent).toContain('Ghi chú cuộc họp đã đầy');
     expect(root.querySelector('[data-testid="contact-facts-status"]')).toBeNull();
+
+    // Editing the draft textarea clears the stale putToNotes error.
+    const textarea = root.querySelector('[data-testid="contact-facts-draft-input"]');
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      typeTextarea(textarea!, 'Bản nháp ngắn hơn');
+    });
+    await waitUntil(() => root.querySelector('[role="alert"]') === null, 'alert cleared on textarea edit');
+
+    // Trigger error again, then run another draft mutation (removeDraft) and verify the stale error does not linger beside draftRemoved.
+    await act(async () => {
+      clickNode(putBtn!);
+    });
+    await waitUntil(() => root.querySelector('[role="alert"]') !== null, 'vi full notes alert before remove');
+    const removeBtn = root.querySelector('[data-testid="contact-facts-remove-draft"]');
+    expect(removeBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(removeBtn!);
+    });
+    await waitUntil(() => root.querySelector('[data-testid="contact-facts-status"]') !== null, 'draft removed status');
+    expect(root.querySelector('[data-testid="contact-facts-status"]')?.textContent).toContain('Đã xóa bản nháp riêng tư.');
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+
+    await domHarness.teardownScopedDom();
+
+    // English locale: even with a server message attached, describeError prefers the en catalog string for BRIEF_DRAFT_NOTES_FULL.
+    testState.drafts = [...initialDraftsFixture.drafts];
+    testState.queryClient.setQueryData(['meetings', 'briefDraft', 'list', { targetKind: 'meeting', targetId: MEETING_ID }], {
+      drafts: testState.drafts,
+    });
+    testState.putError = Object.assign(new Error('Ghi chú đầy'), { code: 'BRIEF_DRAFT_NOTES_FULL', status: 422 });
+    const enRoot = await mountFacts('en');
+    const enPutBtn = enRoot.querySelector('[data-testid="contact-facts-put-to-notes"]');
+    expect(enPutBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(enPutBtn!);
+    });
+    await waitUntil(() => enRoot.querySelector('[role="alert"]') !== null, 'en full notes alert');
+    expect(enRoot.querySelector('[role="alert"]')?.textContent).toContain('Meeting notes are full');
   });
 });

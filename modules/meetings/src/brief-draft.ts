@@ -30,10 +30,12 @@ function sliceCodePoints(text: string, maxChars: number): string {
   return chars.length <= maxChars ? text : chars.slice(0, maxChars).join('');
 }
 
-const NOTES_PARAGRAPH_SPLIT = /\r?\n\s*\r?\n/;
+const NOTES_PARAGRAPH_SPLIT = /\n\s*\n/;
 
 function splitNoteBlocks(text: string): string[] {
   return text
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
     .split(NOTES_PARAGRAPH_SPLIT)
     .map((block) => block.trim())
     .filter((block) => block !== '');
@@ -335,7 +337,11 @@ export const briefDraftPutToNotes = defineCommand({
 
     const plan = planAppendDraftToNotes(existingRow?.body ?? '', draft.body, NOTES_BODY_MAX);
     if (plan.kind === 'full') {
-      throw new DomainError('BRIEF_DRAFT_NOTES_FULL', 422, 'Ghi chú cuộc họp đã đầy nên chưa thêm được bản nháp');
+      throw new DomainError(
+        'BRIEF_DRAFT_NOTES_FULL',
+        422,
+        'Ghi chú cuộc họp đã đầy nên chưa thêm được bản nháp. Hãy rút gọn ghi chú trước.',
+      );
     }
     const { nextBody, truncated } = plan;
 

@@ -21,6 +21,19 @@ describe('draftAlreadyInNotes (#5242)', () => {
     expect(draftAlreadyInNotes(`Ghi chú mở đầu\n\n${multi}\n\nGhi chú kết`, multi)).toBe(true);
     expect(draftAlreadyInNotes('Tiền tố Tiêu đề chuẩn bị\n\n- Cơ hội A\n- Báo giá B hậu tố', multi)).toBe(false);
   });
+
+  it('normalizes internal CRLF line endings and Vietnamese NFC/NFD forms within blocks', () => {
+    const crlfBlock = 'Mục 1\r\nMục 2';
+    const lfBlock = 'Mục 1\nMục 2';
+    expect(draftAlreadyInNotes(`Ghi chú sẵn có\r\n\r\n${crlfBlock}`, lfBlock)).toBe(true);
+    expect(draftAlreadyInNotes(`Ghi chú sẵn có\n\n${lfBlock}`, crlfBlock)).toBe(true);
+
+    const nfc = 'Hỏi Công ty Hoa Mai về báo giá'.normalize('NFC');
+    const nfd = nfc.normalize('NFD');
+    expect(nfd).not.toBe(nfc);
+    expect(draftAlreadyInNotes(`Mở đầu\n\n${nfd}`, nfc)).toBe(true);
+    expect(draftAlreadyInNotes(`Mở đầu\n\n${nfc}`, nfd)).toBe(true);
+  });
 });
 
 describe('planAppendDraftToNotes (#5242)', () => {

@@ -205,10 +205,7 @@ function ContactFactItem({
         partyId: contact.partyId,
         body,
       }),
-    onMutate: () => {
-      setStatusMessage(null);
-      setTruncatedNotice(false);
-    },
+    onMutate: () => clearFeedback('save'),
     onSuccess: (res) => {
       setEditedText(res.draft.body);
       setTruncatedNotice(false);
@@ -224,10 +221,7 @@ function ContactFactItem({
         targetId: d.targetId,
         partyId: contact.partyId,
       }),
-    onMutate: () => {
-      setStatusMessage(null);
-      setTruncatedNotice(false);
-    },
+    onMutate: () => clearFeedback('remove'),
     onSuccess: () => {
       setEditedText(null);
       setTruncatedNotice(false);
@@ -257,10 +251,7 @@ function ContactFactItem({
         meetingId: linkedMeetingId,
       });
     },
-    onMutate: () => {
-      setStatusMessage(null);
-      setTruncatedNotice(false);
-    },
+    onMutate: () => clearFeedback('put'),
     onSuccess: (res) => {
       if (!res) return;
       if (res.truncated) {
@@ -276,6 +267,14 @@ function ContactFactItem({
       }
     },
   });
+
+  function clearFeedback(active?: 'save' | 'remove' | 'put'): void {
+    setStatusMessage(null);
+    setTruncatedNotice(false);
+    if (active !== 'save' && !saveDraft.isPending) saveDraft.reset();
+    if (active !== 'remove' && !removeDraft.isPending) removeDraft.reset();
+    if (active !== 'put' && !putToNotes.isPending) putToNotes.reset();
+  }
 
   const builtDraft = formatContactBriefDraft(
     contact,
@@ -557,8 +556,7 @@ function ContactFactItem({
                 value={currentBody}
                 maxLength={DRAFT_MAX_CHARS}
                 onChange={(e) => {
-                  setStatusMessage(null);
-                  setTruncatedNotice(false);
+                  clearFeedback();
                   setEditedText(e.target.value);
                 }}
                 aria-describedby={hintId}
