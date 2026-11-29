@@ -424,7 +424,7 @@ describe('every page asks again whether the credential may still be used (#4238)
 describe('the worker finishes a seller\'s authorization (#4238)', () => {
   const TARGET = { action: 'authorize', id: CONNECTION, channelConnectionId: '33333333-3333-4333-8333-333333333333', adapter: 'lazada', codeKeyId: 'code-key', codeEnvelope: Buffer.from('code').toString('base64'), codeDigest: 'd'.repeat(64), codeAccount: `${CONNECTION}:authorize_code`, channelVersion: '2026-11-21T08:00:00.123Z' };
   const granted = { granted: { secret: '{"new":"secret"}', accessExpiresAt: new Date('2026-12-21T08:00:00Z'), refreshExpiresAt: new Date('2027-05-20T08:00:00Z') } };
-  const setupAuthorize = (opts: { target?: Record<string, unknown>; authorize?: (secret: string, code: string) => Promise<unknown>; open?: (keyId: string) => string; complete?: () => Promise<unknown>; credentialError?: Error } = {}) => {
+  const setupAuthorize = (opts: { target?: Record<string, unknown>; authorize?: (secret: string, code: string) => Promise<unknown>; open?: (keyId: string) => string; complete?: () => Promise<unknown>; credentialError?: Error; providerId?: string } = {}) => {
     const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
     const asked: Array<{ secret: string; code: string; returned?: { shopId?: string } | undefined }> = [];
     const runtime = {
@@ -459,7 +459,7 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
       orderFinance: async () => null,
       listStock: async () => [],
     } as unknown as MarketplaceProvider;
-    const run = () => runMarketplaceAuthorize({ runtime, broker, store: {} as BlobStore, providers: { [String(opts.target?.adapter ?? 'lazada')]: provider } }, { orgId: ORG, connectionId: CONNECTION, kind: 'authorize' });
+    const run = () => runMarketplaceAuthorize({ runtime, broker, store: {} as BlobStore, providers: { [opts.providerId ?? 'lazada']: provider } }, { orgId: ORG, connectionId: CONNECTION, kind: 'authorize' });
     return { run, executed, asked };
   };
 
@@ -515,7 +515,7 @@ describe('the worker finishes a seller\'s authorization (#4238)', () => {
   it('reads the previous seller of a Shopee secret from its shop id, which is what its authorization names as the seller (#5491 follow-up), and the others as before', async () => {
     const grant = async () => ({ granted: { secret: '{"new":"1"}', accessExpiresAt: new Date('2026-12-21T08:00:00.000Z'), refreshExpiresAt: new Date('2027-05-20T08:00:00.000Z'), sellerRef: '88888' } });
     const sent = async (adapter: string, previous: Record<string, unknown>) => {
-      const a = setupAuthorize({ target: { adapter }, authorize: grant, open: (keyId) => (keyId === 'code-key' ? 'AUTH-CODE' : JSON.stringify(previous)) });
+      const a = setupAuthorize({ target: { adapter }, providerId: adapter, authorize: grant, open: (keyId) => (keyId === 'code-key' ? 'AUTH-CODE' : JSON.stringify(previous)) });
       expect(await a.run()).toEqual({ state: 'authorized' });
       return a.executed[0]?.input;
     };
