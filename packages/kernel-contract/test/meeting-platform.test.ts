@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { AGENDA_OVERLAP_MINUTES, meetingOverlapWindow, zMeetingPlatformRecordingView } from '../src/index.ts';
+import {
+  AGENDA_OVERLAP_MINUTES,
+  MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS,
+  MEETING_PLATFORM_LIST_SIZE_MAX_BYTES,
+  meetingOverlapWindow,
+  validateMeetingPlatformListedPage,
+  zMeetingPlatformListed,
+  zMeetingPlatformRecordingView,
+} from '../src/index.ts';
 
 describe('meetingOverlapWindow', () => {
   it('pads startedAt and endedAt by 15 minutes (using lengthSeconds when endedAt is missing)', () => {
@@ -59,5 +67,60 @@ describe('zMeetingPlatformRecordingView', () => {
     const meetingId = '33333333-3333-4333-8333-333333333333';
     expect(zMeetingPlatformRecordingView.parse({ ...base, matchedMeeting: { meetingId } }).matchedMeeting).toEqual({ meetingId });
     expect(() => zMeetingPlatformRecordingView.parse({ ...base, matchedMeeting: { meetingId, title: 'Secret' } })).toThrow();
+  });
+});
+
+describe('validateMeetingPlatformListedPage', () => {
+  const validRow = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    title: `Meeting ${id}`,
+    startedAt: '2026-11-20T09:00:00.000Z',
+    lengthSeconds: 1800,
+    sizeBytes: 1024,
+    hasAudio: true,
+    hasVideo: false,
+    hasTranscript: false,
+    meetingKey: null,
+    ...over,
+  });
+
+  it('keeps valid rows and skips oversize or malformed rows individually with code and count only', () => {
+    const page = validateMeetingPlatformListedPage([
+      validRow('ok-1'),
+      validRow('bad-title', { title: 'SECRET_OVERSIZE_'.padEnd(205, 'x') }),
+      validRow('bad-neg-size', { sizeBytes: -1 }),
+      validRow('bad-huge-size', { sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES + 1 }),
+      validRow('bad-huge-len', { lengthSeconds: MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS + 1 }),
+      validRow('bad-date', { startedAt: 'not-a-date' }),
+      validRow('bad-nul', { title: 'has\0nul' }),
+      null,
+      { ...validRow('bad-extra'), unexpectedField: 'https://secret.example.com/private' },
+      validRow('ok-2', { lengthSeconds: null, sizeBytes: null }),
+    ]);
+
+    expect(page.rows.map((r) => r.id)).toEqual(['ok-1', 'ok-2']);
+    expect(page.skipped).toBe(8);
+    expect(page.skippedCodes).toEqual({
+      invalid_title: 2,
+      invalid_size: 2,
+      invalid_length: 1,
+      invalid_started_at: 1,
+      malformed_row: 2,
+    });
+    expect(JSON.stringify(page.skippedCodes)).not.toContain('SECRET_OVERSIZE');
+    expect(JSON.stringify(page.skippedCodes)).not.toContain('secret.example.com');
+  });
+
+  it('enforces lengthSeconds and sizeBytes bounds matching the SQL definer', () => {
+    expect(zMeetingPlatformListed.safeParse(validRow('at-limit', {
+      lengthSeconds: MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS,
+      sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES,
+    })).success).toBe(true);
+    expect(zMeetingPlatformListed.safeParse(validRow('over-size', {
+      sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES + 1,
+    })).success).toBe(false);
+    expect(zMeetingPlatformListed.safeParse(validRow('over-len', {
+      lengthSeconds: MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS + 1,
+    })).success).toBe(false);
   });
 });
