@@ -197,19 +197,19 @@ describe('bank feed webhook raw bytes and fan-out cap (#2097)', () => {
       timestamp,
     );
     expect(underOutcome).toEqual({ status: 202, queued: 1 });
-    expect(under.seen[0]?.parameters).toEqual(['bank_sandbox', [secretAccount], MAX_BANK_FEED_WEBHOOK_FANOUT]);
+    expect(under.seen[0]?.parameters).toEqual(['bank_sandbox', [secretAccount]]);
     expect(logged).toEqual([]);
 
     // Above cap: emits structured warning with ONLY provider, matchedCount, and cap.
-    const over = makeFixture({ queued: MAX_BANK_FEED_WEBHOOK_FANOUT, matchedCount: MAX_BANK_FEED_WEBHOOK_FANOUT + 5 });
+    const over = makeFixture({ queued: 1, matchedCount: MAX_BANK_FEED_WEBHOOK_FANOUT + 5 });
     const overOutcome = await acceptBankFeedWebhook(
       over.runtime,
       provider,
       { headers: { 'x-request-timestamp': String(timestamp), 'x-signature': sig }, body: rawBody },
       timestamp,
     );
-    expect(overOutcome).toEqual({ status: 202, queued: MAX_BANK_FEED_WEBHOOK_FANOUT });
-    expect(over.seen[0]?.parameters).toEqual(['bank_sandbox', [secretAccount], MAX_BANK_FEED_WEBHOOK_FANOUT]);
+    expect(overOutcome).toEqual({ status: 202, queued: 1 });
+    expect(over.seen[0]?.parameters).toEqual(['bank_sandbox', [secretAccount]]);
 
     const warns = logged.filter((entry) => entry.level === 'warn');
     expect(warns).toHaveLength(1);

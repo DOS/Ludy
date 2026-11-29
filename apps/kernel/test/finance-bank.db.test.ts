@@ -1391,16 +1391,16 @@ suite('bank statement import (#326)', () => {
         (
           await c.query<{ fn: string; role: string }>(
             `SELECT f AS fn, r AS role
-             FROM unnest(ARRAY['ludy_finance.bank_feed_notice_enqueue(text, text[])', 'ludy_finance.bank_feed_notice_enqueue_capped(text, text[], integer)', 'ludy_finance.bank_feed_notice_claim(integer)']) f
+             FROM unnest(ARRAY['ludy_finance.bank_feed_notice_enqueue(text, text[])', 'ludy_finance.bank_feed_notice_enqueue_capped(text, text[])', 'ludy_finance.bank_feed_notice_claim(integer)']) f
              CROSS JOIN unnest(ARRAY['ludy_tenant', 'ludy_app', 'ludy_worker', 'ludy_definer_tenant', 'ludy_prober']) r
-             WHERE pg_catalog.has_function_privilege(r, f, 'EXECUTE') ORDER BY 1, 2`,
+             WHERE pg_catalog.has_function_privilege(r, f, 'EXECUTE') ORDER BY f COLLATE "C", r COLLATE "C"`,
           )
         ).rows,
     );
     expect(privileges).toEqual([
       { fn: 'ludy_finance.bank_feed_notice_claim(integer)', role: 'ludy_worker' },
       { fn: 'ludy_finance.bank_feed_notice_enqueue(text, text[])', role: 'ludy_app' },
-      { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text, text[], integer)', role: 'ludy_app' },
+      { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text, text[])', role: 'ludy_app' },
     ]);
     // The queue table itself is read and written by no login role.
     const url = new URL(adminUrl);
@@ -1411,7 +1411,7 @@ suite('bank statement import (#326)', () => {
     try {
       await expect(apiLogin.query('SELECT * FROM ludy_finance.bank_feed_notice_pending')).rejects.toMatchObject({ code: '42501' });
       await expect(apiLogin.query(`SELECT ludy_finance.bank_feed_notice_enqueue('sandbox', ARRAY['x'])`)).rejects.toMatchObject({ code: '22P02' });
-      await expect(apiLogin.query(`SELECT * FROM ludy_finance.bank_feed_notice_enqueue_capped('sandbox', ARRAY['x'], 25)`)).rejects.toMatchObject({ code: '22P02' });
+      await expect(apiLogin.query(`SELECT * FROM ludy_finance.bank_feed_notice_enqueue_capped('sandbox', ARRAY['x'])`)).rejects.toMatchObject({ code: '22P02' });
     } finally {
       await apiLogin.end();
     }
@@ -1473,23 +1473,22 @@ suite('bank statement import (#326)', () => {
       const sharedClaimed = await claim();
       expect(sharedClaimed.filter((r) => r.connection_id !== null)).toHaveLength(MAX_BANK_FEED_WEBHOOK_FANOUT);
 
-      // 2) 30 distinct accounts in one notice across 30 active connections: queued/claimed bounded to 25.
+      // 2) 30 distinct accounts in one notice across 30 active connections: none are silently dropped at enqueue.
       const multiRes = await notice(distinctAccounts);
       expect(multiRes.status).toBe(202);
-      expect(await multiRes.json()).toEqual({ queued: MAX_BANK_FEED_WEBHOOK_FANOUT });
+      expect(await multiRes.json()).toEqual({ queued: totalConnections });
       const multiClaimed = await claim();
-      expect(multiClaimed.filter((r) => r.connection_id !== null)).toHaveLength(MAX_BANK_FEED_WEBHOOK_FANOUT);
+      expect(multiClaimed.filter((r) => r.connection_id !== null)).toHaveLength(totalConnections);
 
-      expect(warns).toHaveLength(2);
-      for (const line of warns) {
-        expect(line).toContain('bank_sandbox');
-        expect(line).toContain(`"matchedCount":${totalConnections}`);
-        expect(line).toContain(`"cap":${MAX_BANK_FEED_WEBHOOK_FANOUT}`);
-        expect(line).not.toContain(sharedAccount);
-        expect(line).not.toContain(orgId);
-        expect(line).not.toContain(WEBHOOK_SECRET);
-        for (const acc of distinctAccounts) expect(line).not.toContain(acc);
-      }
+      expect(warns).toHaveLength(1);
+      const warnLine = warns[0]!;
+      expect(warnLine).toContain('bank_sandbox');
+      expect(warnLine).toContain(`"matchedCount":${totalConnections}`);
+      expect(warnLine).toContain(`"cap":${MAX_BANK_FEED_WEBHOOK_FANOUT}`);
+      expect(warnLine).not.toContain(sharedAccount);
+      expect(warnLine).not.toContain(orgId);
+      expect(warnLine).not.toContain(WEBHOOK_SECRET);
+      for (const acc of distinctAccounts) expect(warnLine).not.toContain(acc);
     } finally {
       warnSpy.mockRestore();
       await admin(async (c) => {
