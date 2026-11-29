@@ -169,6 +169,12 @@ describe('listing the accounts', () => {
     expect(fake.requests[0]?.query).toMatchObject({ active: '1', per_page: '100', page: '1' });
   });
 
+  it('passes the account number on with its grouping removed, and an empty one when SePay gives none', async () => {
+    const { adapter } = setup({ accounts: [account({ account_number: '0011 223-344.55' }), account({ id: 'e0000000-0000-4000-8000-000000000005', account_number: '' })] });
+    const listed = await adapter.accounts(credential());
+    expect(listed.map((a) => a.accountNumber)).toEqual(['001122334455', '']);
+  });
+
   it('skips an account that is off even when the answer holds it, and follows the pages', async () => {
     const many = Array.from({ length: 150 }, (_, i) => account({ id: `d0000000-0000-4000-8000-${String(i).padStart(12, '0')}`, account_number: `00${i}` }));
     const off = account({ id: 'e0000000-0000-4000-8000-000000000009', active: 0 });

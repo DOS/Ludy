@@ -456,7 +456,7 @@ export type BankFeedConnectionView = z.infer<typeof zBankFeedConnectionView>;
 
 // The accounts a bank feed connection reaches, as the worker listed them with its credential (#2044 part 2b).
 export const BANK_FEED_MAX_ACCOUNTS = 50;
-// accountNumber: left out when the external id is the account's number (the test feed, Tingee); a string when the provider names accounts by an opaque id (SePay) and reports the number apart, as printed ('' for none).
+// accountNumber: left out when the external id is the account's number (the test feed, Tingee); a string when the provider names accounts by an opaque id (SePay) and reports the number apart (digits only: record_accounts keeps it when it is 1 to 32 digits and stores anything else as '', so the id's digits are never read).
 export const zBankFeedListedAccount = z.object({ externalAccountId: z.string().trim().min(1).max(200), displayName: z.string().trim().min(1).max(200), accountNumber: z.string().trim().max(64).optional() });
 export type BankFeedListedAccount = z.infer<typeof zBankFeedListedAccount>;
 export const zBankFeedRecordAccounts = z.strictObject({ connectionId: zId, accounts: z.array(zBankFeedListedAccount).max(BANK_FEED_MAX_ACCOUNTS) });

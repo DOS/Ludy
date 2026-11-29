@@ -23,7 +23,7 @@ export interface BankFeedAccount {
   externalAccountId: string;
   displayName: string;
   // How the books learn the account's number (the digits a statement file is matched on, #2183). Left out: the account's external id IS its number (the test feed, Tingee). A string: the provider names the account by an
-  // opaque id of its own (SePay's), and this is the number it reports, as printed ('' when it reports none), so the id's digits are never read as a number.
+  // opaque id of its own (SePay's), and this is the number it reports with the grouping separators (spaces, dots, dashes) removed ('' when it reports none), so the id's digits are never read as a number.
   accountNumber?: string;
 }
 

@@ -20,14 +20,14 @@ export function feedAccountDigits(externalAccountId: string): string {
 }
 
 // What the worker's listing says of a feed account's number, as stored (bank_feed_listed_account.account_number): null when the listing says nothing
-// (the external id IS the number: the test feed, Tingee), the digits when the provider names the account by an opaque id (SePay) and reports a usable
-// number, and '' when it reports none (the id's digits then mean nothing).
+// (the external id IS the number: the test feed, Tingee), the digits when the provider names the account by an opaque id (SePay) and reports a number of 1 to 32 digits,
+// and '' for anything else (nothing reported, a letter or a separator in it, too long): the id's digits then mean nothing, and the account is left out of every number-based rule.
 export function listedAccountNumber(reported: string | undefined): string | null {
-  return reported === undefined ? null : (accountNumberDigits(reported) ?? '');
+  return reported === undefined ? null : /^[0-9]{1,32}$/.test(reported) ? reported : '';
 }
 
 // The number a feed account takes to the books, from what its listing stored (see listedAccountNumber): the stored digits, the digits of its external id
-// when nothing is stored, and null when the provider reported none.
+// when nothing is stored (NULL), and null for '' (the provider reported none: no number-based rule applies, and the id's digits are never read).
 export function feedAccountNumber(stored: string | null, externalAccountId: string): string | null {
   if (stored === null) return accountNumberDigits(feedAccountDigits(externalAccountId));
   return stored === '' ? null : stored;

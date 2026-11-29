@@ -69,10 +69,14 @@ const SEPAY_TOKEN_EMPTY = 'sepay-empty-token-for-the-test-0123456789abcdef012345
 // (those digits must mean nothing) and a number, and a token whose account SePay gave no number for.
 const SEPAY_NUMBER = '0011223344';
 const SEPAY_TOKEN_OPAQUE = 'sepay-opaque-token-for-the-test-0123456789abcdef0123456789abcdef';
-const SEPAY_OPAQUE_ACCOUNT = 'sepay-acct-5550006666';
+// SePay's ids are UUIDs: this one holds 16 digits (1234564789012345), which a statement for that number must NOT reach.
+const SEPAY_OPAQUE_ACCOUNT = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+const SEPAY_OPAQUE_ID_DIGITS = '1234564789012345';
 const SEPAY_OPAQUE_NUMBER = '0099887766';
 const SEPAY_TOKEN_NONUM = 'sepay-nonumber-token-for-the-test-0123456789abcdef0123456789abcdef';
-const SEPAY_NONUM_ACCOUNT = 'sepay-acct-5550007777';
+// An id with 10 digits in it (0123454687), whose account SePay gave no number for: those digits are no number either.
+const SEPAY_NONUM_ACCOUNT = 'f0e1d2c3-b4a5-4b6c-8d7e-aabbccddeeff';
+const SEPAY_NONUM_ID_DIGITS = '0123454687';
 
 suite('bank statement import (#326)', () => {
   const dbName = `ludy_test_bank_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -2468,8 +2472,8 @@ suite('bank statement import (#326)', () => {
       // The mapping took the number from the listing.
       expect(await storedNumbers(connectionId)).toEqual([{ account_number: SEPAY_OPAQUE_NUMBER }]);
       expect(await stageNumber(SEPAY_OPAQUE_NUMBER)).toMatchObject({ outcome: 'staged', summary: { bankAccount: '1121.VCB' } });
-      // 5550006666 is in the id, not the number: it names no account of the books.
-      expect(await stageNumber('5550006666')).toEqual({ outcome: 'unmapped', accountNumber: '5550006666' });
+      // The digits of the UUID id are not a number: a statement for them names no account of the books.
+      expect(await stageNumber(SEPAY_OPAQUE_ID_DIGITS)).toEqual({ outcome: 'unmapped', accountNumber: SEPAY_OPAQUE_ID_DIGITS });
     });
 
     it('holds a SePay account to the one-number-one-bank-account rule: a number recorded on another bank account refuses the map, and a SePay number may not be recorded on another bank account', async () => {
@@ -2488,13 +2492,18 @@ suite('bank statement import (#326)', () => {
       expect((await feed('map', owner, { connectionId, externalAccountId: SEPAY_OPAQUE_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() })).status).toBe(200);
     });
 
-    it('maps a SePay account that reported no number without the rule, and the digits of its id are not a number', async () => {
+    it('leaves a SePay account that reported no number out of every number-based rule: no map check, no routing, no recording check, and the digits of its id are never read', async () => {
       const connected = await connect(owner, { apiToken: SEPAY_TOKEN_NONUM }, newSepayApp());
       const connectionId = String(connected.body.connectionId);
       expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1 });
-      expect((await feed('map', owner, { connectionId, externalAccountId: SEPAY_NONUM_ACCOUNT, bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+      // The digits of the id are recorded as the number of ANOTHER bank account: a map that read them would be refused (BANK_ACCOUNT_NUMBER_TAKEN); this one is not, because the rule does not run for it.
+      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner), { bankAccount: '1121', accountNumber: SEPAY_NONUM_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
+      expect(recorded.status).toBe(200);
+      const mapped = await feed('map', owner, { connectionId, externalAccountId: SEPAY_NONUM_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() });
+      expect(mapped.status).toBe(200);
       expect(await storedNumbers(connectionId)).toEqual([{ account_number: '' }]);
-      expect(await stageNumber('5550007777')).toEqual({ outcome: 'unmapped', accountNumber: '5550007777' });
+      // Routing: the statement for those digits reaches the bank account that records them (1121), not the mapped one, and is not ambiguous between them.
+      expect(await stageNumber(SEPAY_NONUM_ID_DIGITS)).toMatchObject({ outcome: 'staged', summary: { bankAccount: '1121' } });
     });
 
     it('seals the new token when a SePay connection is made again: the worker opens the latest token and webhook secret', async () => {

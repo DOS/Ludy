@@ -7,17 +7,22 @@
 --   ludy_finance.bank_feed_account.account_number: the number the mapping was made with (copied from the listing by
 --   finance.bank_feed.map, so a mapping keeps working when the listing is replaced).
 -- Both: NULL = the external id IS the number (what every existing row is; no backfill, behaviour unchanged); '' = the provider
--- names the account by an opaque id and reported no usable number; digits = the number, 6 to 20 digits as account-number.ts keeps it.
+-- names the account by an opaque id and reported no usable number; digits = the number, 1 to 32 digits (what finance.bank_feed.record_accounts lets in).
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_finance.bank_feed_listed_account
   ADD COLUMN IF NOT EXISTS account_number text
-  CONSTRAINT bank_feed_listed_account_number_ck CHECK (account_number IS NULL OR account_number = '' OR account_number ~ '^[0-9]{6,20}$');
+  CONSTRAINT bank_feed_listed_account_number_ck CHECK (account_number IS NULL OR account_number = '' OR account_number ~ '^[0-9]{1,32}$');
 ALTER TABLE ludy_finance.bank_feed_account
   ADD COLUMN IF NOT EXISTS account_number text
-  CONSTRAINT bank_feed_account_number_ck CHECK (account_number IS NULL OR account_number = '' OR account_number ~ '^[0-9]{6,20}$');
+  CONSTRAINT bank_feed_account_number_ck CHECK (account_number IS NULL OR account_number = '' OR account_number ~ '^[0-9]{1,32}$');
 
 -- The listing replaces a row's name and time (finance.bank_feed.record_accounts), now its number; a remap refreshes the mapping's.
 GRANT UPDATE (account_number) ON ludy_finance.bank_feed_listed_account TO ludy_tenant;
 GRANT UPDATE (account_number) ON ludy_finance.bank_feed_account TO ludy_tenant;
+
+COMMENT ON COLUMN ludy_finance.bank_feed_listed_account.account_number IS
+  'The account number the provider reported in the last listing: NULL = the provider reports none and the external id IS the number (test feed, Tingee); empty string = the provider names the account by an opaque id (SePay) and reported no usable number; digits (1 to 32) = the number. The empty string never falls back to the digits of the id.';
+COMMENT ON COLUMN ludy_finance.bank_feed_account.account_number IS
+  'The number this mapping was made with, copied from the listing by finance.bank_feed.map: NULL = the external id IS the number (existing rows, test feed, Tingee); empty string = opaque id and no usable number, so the account is left out of every number-based rule (the #2183 map check, statement routing, bank rules, the bank-account-number check) and never falls back to the digits of the id; digits (1 to 32) = the number.';

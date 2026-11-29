@@ -15,11 +15,13 @@ describe('feedAccountDigits', () => {
 
 // A provider that names its accounts by an opaque id (SePay's UUID) reports the number apart; the books keep that, never the digits of the id (#5492, #2183).
 describe('the number of a feed account', () => {
-  it('stores nothing when the listing says nothing, the digits when the provider reports a number, and an empty string when it reports none', () => {
+  it('stores nothing when the listing says nothing, the digits when the provider reports 1 to 32 of them, and an empty string for anything else', () => {
     expect(listedAccountNumber(undefined)).toBeNull();
     expect(listedAccountNumber('0011223344')).toBe('0011223344');
-    expect(listedAccountNumber('0011 223 344')).toBe('0011223344');
-    for (const none of ['', '123', '12345678901234567890123', 'abc', '0011/223/344']) expect(listedAccountNumber(none), none).toBe('');
+    expect(listedAccountNumber('1')).toBe('1');
+    expect(listedAccountNumber('1'.repeat(32))).toBe('1'.repeat(32));
+    // A separator, a letter, nothing at all or more than 32 digits: no number (the adapter strips the grouping before it gets here).
+    for (const none of ['', '0011 223 344', '0011-223-344', 'abc', '0011/223/344', '+84123456789', '1'.repeat(33)]) expect(listedAccountNumber(none), none).toBe('');
   });
 
   it('is the stored number, else the digits of the id, and none when the provider reported none', () => {
