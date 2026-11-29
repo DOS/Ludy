@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Query plan and index verification for finance.marketplace.columns_files (#4216) on PostgreSQL 17:
-// file_org_live_created_idx on ludy_kernel.file (org_id, created_at DESC, id DESC) WHERE original_deleted_at IS NULL
-// avoids scanning and sorting thousands of historical live files to return the newest 10 unrecognised spreadsheets.
+// extraction_org_unrecognised_idx on ludy_kernel.extraction (org_id, file_id, version DESC)
+// WHERE method = 'unsupported' AND coalesce(result ->> 'kind', '') NOT IN ('bank_statement', 'marketplace_orders', 'marketplace_income')
+// prevents scanning thousands of recognised spreadsheet and invoice extractions when polling unrecognised spreadsheets.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +48,9 @@ interface ExplainEntry {
 
 interface PlanSummary {
   actualRows: number;
+  extractionRowsRead: number;
+  extractionIndexScanRowsRead: number;
+  extractionRowsRemoved: number;
   fileActualRows: number;
   fileRowsRead: number;
   sharedHitBlocks: number;
@@ -55,7 +59,9 @@ interface PlanSummary {
   planningTimeMs: number;
   executionTimeMs: number;
   usedIndexes: string[];
+  usedExtractionIndexes: string[];
   usedFileIndexes: string[];
+  extractionSeqScans: number;
   fileSeqScans: number;
   sortNodes: number;
   planNodes: Array<{
@@ -70,6 +76,10 @@ interface PlanSummary {
   }>;
 }
 
+function nodeRowsRead(node: ExplainNode): number {
+  return ((node['Actual Rows'] ?? 0) + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Index Recheck'] ?? 0)) * (node['Actual Loops'] ?? 1);
+}
+
 function summarizePlan(entry: ExplainEntry): PlanSummary {
   const nodes: ExplainNode[] = [];
   const walk = (node: ExplainNode) => {
@@ -78,20 +88,35 @@ function summarizePlan(entry: ExplainEntry): PlanSummary {
   };
   walk(entry.Plan);
 
+  const extractionNodes = nodes.filter((n) => n['Relation Name'] === 'extraction');
   const fileNodes = nodes.filter((n) => n['Relation Name'] === 'file');
-  const fileActualRows = fileNodes.reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
-  const fileRowsRead = fileNodes.reduce(
-    (sum, n) =>
-      sum + ((n['Actual Rows'] ?? 0) + (n['Rows Removed by Filter'] ?? 0) + (n['Rows Removed by Index Recheck'] ?? 0)) * (n['Actual Loops'] ?? 1),
+  const extractionRowsRead = extractionNodes.reduce((sum, n) => sum + nodeRowsRead(n), 0);
+  const extractionIndexScanRowsRead = nodes
+    .filter((n) => n['Index Name'] === 'extraction_org_unrecognised_idx')
+    .reduce((sum, n) => sum + nodeRowsRead(n), 0);
+  const extractionRowsRemoved = extractionNodes.reduce(
+    (sum, n) => sum + ((n['Rows Removed by Filter'] ?? 0) + (n['Rows Removed by Index Recheck'] ?? 0)) * (n['Actual Loops'] ?? 1),
     0,
   );
+  const fileActualRows = fileNodes.reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+  const fileRowsRead = fileNodes.reduce((sum, n) => sum + nodeRowsRead(n), 0);
   const usedIndexes = [...new Set(nodes.flatMap((n) => (typeof n['Index Name'] === 'string' ? [n['Index Name']] : [])))].sort();
+  const usedExtractionIndexes = [
+    ...new Set(
+      nodes
+        .filter((n) => n['Relation Name'] === 'extraction' || (typeof n['Index Name'] === 'string' && n['Index Name'].startsWith('extraction_')))
+        .flatMap((n) => (typeof n['Index Name'] === 'string' ? [n['Index Name']] : [])),
+    ),
+  ].sort();
   const usedFileIndexes = [...new Set(fileNodes.flatMap((n) => (typeof n['Index Name'] === 'string' ? [n['Index Name']] : [])))].sort();
   const sharedHitBlocks = entry.Plan['Shared Hit Blocks'] ?? 0;
   const sharedReadBlocks = entry.Plan['Shared Read Blocks'] ?? 0;
 
   return {
     actualRows: entry.Plan['Actual Rows'] ?? 0,
+    extractionRowsRead,
+    extractionIndexScanRowsRead,
+    extractionRowsRemoved,
     fileActualRows,
     fileRowsRead,
     sharedHitBlocks,
@@ -100,9 +125,11 @@ function summarizePlan(entry: ExplainEntry): PlanSummary {
     planningTimeMs: entry['Planning Time'] ?? 0,
     executionTimeMs: entry['Execution Time'] ?? 0,
     usedIndexes,
+    usedExtractionIndexes,
     usedFileIndexes,
+    extractionSeqScans: extractionNodes.filter((n) => n['Node Type'] === 'Seq Scan').length,
     fileSeqScans: fileNodes.filter((n) => n['Node Type'] === 'Seq Scan').length,
-    sortNodes: nodes.filter((n) => n['Node Type'] === 'Sort').length,
+    sortNodes: nodes.filter((n) => n['Node Type'] === 'Sort' || n['Node Type'] === 'Incremental Sort').length,
     planNodes: nodes.map((n) => ({
       nodeType: n['Node Type'],
       relation: n['Relation Name'] ?? null,
@@ -268,7 +295,7 @@ suite('finance.marketplace.columns_files query plan (#4216)', () => {
       await c.query('BEGIN');
       try {
         if (options.dropNewIndex) {
-          await c.query('DROP INDEX ludy_kernel.file_org_live_created_idx');
+          await c.query('DROP INDEX ludy_kernel.extraction_org_unrecognised_idx');
         }
         await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
         await c.query('SET LOCAL ROLE ludy_tenant');
@@ -346,7 +373,7 @@ suite('finance.marketplace.columns_files query plan (#4216)', () => {
     await root.end();
   });
 
-  it('has a valid partial btree index file_org_live_created_idx on ludy_kernel.file (org_id, created_at DESC, id DESC) WHERE original_deleted_at IS NULL', async () => {
+  it('has a valid partial btree index extraction_org_unrecognised_idx on ludy_kernel.extraction (org_id, file_id, version DESC)', async () => {
     const found = await rows<{ def: string; partial: boolean; unique: boolean; valid: boolean; ready: boolean }>(
       `SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS def,
               i.indpred IS NOT NULL AS partial,
@@ -356,18 +383,18 @@ suite('finance.marketplace.columns_files query plan (#4216)', () => {
          FROM pg_catalog.pg_index i
          JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'ludy_kernel' AND c.relname = 'file_org_live_created_idx'`,
+        WHERE n.nspname = 'ludy_kernel' AND c.relname = 'extraction_org_unrecognised_idx'`,
     );
     expect(found).toHaveLength(1);
     expect(found[0]?.valid).toBe(true);
     expect(found[0]?.ready).toBe(true);
     expect(found[0]?.partial).toBe(true);
     expect(found[0]?.unique).toBe(false);
-    expect(found[0]?.def).toContain('USING btree (org_id, created_at DESC, id DESC)');
-    expect(found[0]?.def).toMatch(/WHERE \(?original_deleted_at IS NULL\)?/);
+    expect(found[0]?.def).toContain('USING btree (org_id, file_id, version DESC)');
+    expect(found[0]?.def).toMatch(/WHERE .*method = 'unsupported'.*bank_statement.*marketplace_orders.*marketplace_income/is);
   });
 
-  it('uses file_org_live_created_idx without Seq Scan or Sort on 5,000 recognised + 15 unrecognised files while preserving exact LIMIT 10 parity', async () => {
+  it('uses extraction_org_unrecognised_idx without Seq Scan on extraction or file on 5,000 older recognised + 15 newer unrecognised files while preserving exact LIMIT 10 parity', async () => {
     const o = await makeOrg();
     const other = await makeOrg();
 
@@ -482,22 +509,25 @@ suite('finance.marketplace.columns_files query plan (#4216)', () => {
     );
 
     expect(baseline.actualRows).toBe(MARKETPLACE_COLUMN_FILES_LIMIT);
-    expect(baseline.usedFileIndexes).not.toContain('file_org_live_created_idx');
-    expect(baseline.fileRowsRead).toBeGreaterThanOrEqual(RECOGNISED_COUNT);
+    expect(baseline.usedExtractionIndexes).not.toContain('extraction_org_unrecognised_idx');
+    expect(baseline.extractionRowsRemoved).toBeGreaterThanOrEqual(RECOGNISED_COUNT);
 
     for (const plan of [indexedTenant, indexedApp]) {
       expect(plan.actualRows).toBe(MARKETPLACE_COLUMN_FILES_LIMIT);
+      expect(plan.extractionSeqScans).toBe(0);
       expect(plan.fileSeqScans).toBe(0);
-      expect(plan.sortNodes).toBe(0);
-      expect(plan.usedFileIndexes).toContain('file_org_live_created_idx');
-      // Only the 2 live newest noise files (PDF + reextracted) plus the 10 matching unrecognised rows are inspected; the 5,000 older recognised rows are untouched.
-      expect(plan.fileRowsRead).toBeLessThanOrEqual(20);
-      expect(plan.fileRowsRead).toBeLessThan(baseline.fileRowsRead / 100);
+      expect(plan.usedExtractionIndexes).toContain('extraction_org_unrecognised_idx');
+      // Only the 19 unrecognised extraction rows (15 live + 1 prior version + 3 newest excluded files) are scanned; the 5,000 recognised extractions are skipped.
+      expect(plan.extractionRowsRemoved).toBeLessThanOrEqual(5);
+      expect(plan.extractionIndexScanRowsRead).toBeLessThanOrEqual(25);
+      expect(plan.extractionRowsRead).toBeLessThanOrEqual(50);
+      expect(plan.extractionRowsRead).toBeLessThan(baseline.extractionRowsRead / 50);
+      expect(plan.fileRowsRead).toBeLessThanOrEqual(25);
       expect(plan.totalBlocks).toBeLessThan(baseline.totalBlocks);
     }
   }, 60_000);
 
-  it('measures worst-case ordering when 5,000 newer recognised spreadsheets precede 12 older unrecognised ones', async () => {
+  it('uses extraction_org_unrecognised_idx in worst-case ordering when 5,000 newer recognised spreadsheets precede 12 older unrecognised ones', async () => {
     const worst = await makeOrg();
     const olderUnrecognised = await admin(async (c) => {
       await c.query('BEGIN');
@@ -533,8 +563,19 @@ suite('finance.marketplace.columns_files query plan (#4216)', () => {
       }),
     );
 
+    expect(baseline.actualRows).toBe(MARKETPLACE_COLUMN_FILES_LIMIT);
+    expect(baseline.usedExtractionIndexes).not.toContain('extraction_org_unrecognised_idx');
+    expect(baseline.extractionRowsRemoved).toBeGreaterThanOrEqual(RECOGNISED_COUNT);
+
     expect(indexedTenant.actualRows).toBe(MARKETPLACE_COLUMN_FILES_LIMIT);
-    expect(indexedTenant.sortNodes).toBe(0);
-    expect(indexedTenant.usedFileIndexes).toContain('file_org_live_created_idx');
+    expect(indexedTenant.extractionSeqScans).toBe(0);
+    expect(indexedTenant.fileSeqScans).toBe(0);
+    expect(indexedTenant.usedExtractionIndexes).toContain('extraction_org_unrecognised_idx');
+    expect(indexedTenant.extractionRowsRemoved).toBeLessThanOrEqual(5);
+    expect(indexedTenant.extractionIndexScanRowsRead).toBeLessThanOrEqual(25);
+    expect(indexedTenant.extractionRowsRead).toBeLessThanOrEqual(50);
+    expect(indexedTenant.extractionRowsRead).toBeLessThan(baseline.extractionRowsRead / 50);
+    expect(indexedTenant.fileRowsRead).toBeLessThanOrEqual(25);
+    expect(indexedTenant.totalBlocks).toBeLessThan(baseline.totalBlocks);
   }, 60_000);
 });
