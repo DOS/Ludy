@@ -141,6 +141,7 @@ import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, pruneBankFeedListings, runBankFeedSy
 import { runEInvoiceIssue, type EInvoiceIssueJob } from './einvoice-issue-job.ts';
 import { marketplaceJobKind, runMarketplaceAuthorize, runMarketplacePoll, runMarketplaceTest, zMarketplaceJob, type MarketplacePollJob } from './marketplace-poll-job.ts';
 import { runMarketplaceColumns, type MarketplaceColumnsJob } from './marketplace-columns-job.ts';
+import { runMisaAmisItemLookup, runMisaAmisItemLookupExpire, type MisaAmisItemLookupJob } from './misa-amis-item-lookup-job.ts';
 import { runMisaAmisMatch, type MisaAmisMatchJob } from './misa-amis-match-job.ts';
 import { runMisaAmisTest, type MisaAmisTestJob } from './misa-amis-test-job.ts';
 import { pushFollowUp, pushGiveUp, pushPressKeyTail, runMisaAmisPush, type MisaAmisPushJob } from './misa-amis-push-job.ts';
@@ -611,6 +612,8 @@ const MARKETPLACE_POLL_CRON = '*/15 * * * *';
 const MARKETPLACE_POLL_RETRY_LIMIT = 3;
 // A MISA AMIS connection's test (#3885): queued by the relay when an owner or admin asks, nothing else queues it. The job records its own outcomes, so a retry is for a database failure only.
 const MISA_AMIS_TEST_RETRY_LIMIT = 2;
+// A list of a MISA connection's items is held 10 minutes at most (#4153): the delayed job that empties it runs this many seconds after the request, a little after the list's own time is up.
+const MISA_AMIS_ITEM_LOOKUP_EXPIRE_AFTER_S = 11 * 60;
 // How many more times a catalogue check runs in the same job when its record was dropped because the request was filed again meanwhile (#4124).
 const MISA_AMIS_MATCH_SUPERSEDED_RUNS = 2;
 // The same for the column check of an unrecognised order report (#4036): a record the request time did not match was dropped, and the job runs again a few times at most.
@@ -2300,6 +2303,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
+  // Browsing the items of a MISA connection's catalogue to pick its default item (#4153): queued by the relay below when an owner or admin asks. It reads the item catalogue in memory with the client of the
+  // connection's product and records at most 300 active entries for that member; a product the deployment holds no ClientID for is left alone. The delayed expiry queued with each request empties what is still there.
+  if (finance && (misaAmisClient || misaAspClient) && marketplaceBroker) {
+    await boss.work<MisaAmisItemLookupJob>(QUEUES.misaAmisItemLookup, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runMisaAmisItemLookup({ runtime: deps.runtime, broker: marketplaceBroker, client: misaAmisClient ?? null, aspClient: misaAspClient ?? null }, job.data);
+      console.log(`[misa-amis] items ${job.data.connectionId.slice(0, 8)}: ${done.state}`);
+    });
+  }
+  // The expiry reaches no provider and opens nothing, so it runs wherever the finance module does (a list is emptied even where the connector has since been switched off).
+  if (finance) {
+    await boss.work<MisaAmisItemLookupJob>(QUEUES.misaAmisItemLookupExpire, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMisaAmisItemLookupExpire({ runtime: deps.runtime }, job.data);
+    });
+  }
+
   // The check of a column mapping on a marketplace order report no profile fits (#4036, slice 1c of #3850), queued by the relay below when a member asks. The API cannot reach the extract sandbox: this job reads
   // the file from the blob store, sends it to the sandbox's `marketplace_columns` kind and records the masked sheet and the verdict. Ids only in the job.
   if (finance) {
@@ -3875,6 +3895,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const connectionId = String(row.payload.connection_id);
                 await boss.send(QUEUES.misaAmisMatch, { orgId: row.org_id, connectionId } satisfies MisaAmisMatchJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.misaAmisMatch, connectionId),
+                  retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
+                  retryDelay: 30,
+                  retryBackoff: true,
+                });
+              }
+              // An owner or admin asked for the items of a MISA connection's catalogue (#4153): its job reads them in memory and records the list for that member. Ids only in the job. The delayed expiry is queued whatever
+              // the connector's switch says, one per request, so a list is emptied even if the job never ran.
+              if (finance && row.type === 'finance.misa_amis_item_lookup.requested') {
+                const connectionId = String(row.payload.connection_id);
+                if ((deps.channels?.misaAmis || deps.channels?.misaAsp) && deps.channels.broker) {
+                  await boss.send(QUEUES.misaAmisItemLookup, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookup, `${connectionId}:${row.event_id}`),
+                    retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
+                    retryDelay: 30,
+                    retryBackoff: true,
+                  });
+                }
+                await boss.send(QUEUES.misaAmisItemLookupExpire, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookupExpire, `${connectionId}:${row.event_id}`),
+                  startAfter: MISA_AMIS_ITEM_LOOKUP_EXPIRE_AFTER_S,
                   retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
                   retryDelay: 30,
                   retryBackoff: true,

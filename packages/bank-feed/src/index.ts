@@ -50,10 +50,10 @@ export interface BankFeedLogin {
 }
 
 // A signed notice a provider posts when something happened to its accounts (ADR-0039): the raw request, as the route
-// received it.
+// received it (exact body bytes before any decoding).
 export interface BankFeedWebhookRequest {
   headers: Readonly<Record<string, string | undefined>>;
-  body: string;
+  body: Uint8Array;
 }
 
 // Why a notice was refused: its signature or timestamp is wrong (signature), or it is not one the adapter reads
@@ -68,11 +68,11 @@ export class BankFeedWebhookRejected extends Error {
 }
 
 // A notice a provider signs with the customer's OWN secret (Tingee, ADR-0039 as amended by #4203): it names no org, so the API stores the raw notice under the hook key of one connection, and the worker verifies it
-// with that connection's sealed secret. `timestamp` and `signature` are the provider's headers as sent, `body` the raw text.
+// with that connection's sealed secret. `timestamp` and `signature` are the provider's headers as sent, `body` the exact raw bytes.
 export interface BankFeedHookNotice {
   timestamp: string;
   signature: string;
-  body: string;
+  body: Uint8Array;
 }
 
 // signature: the HMAC does not match (a bad key, a changed body); client: it matches but the body names another client than the connection's; malformed: the body is not one the adapter reads.
@@ -170,9 +170,10 @@ function sandboxDay(account: string, day: string): BankFeedTransaction[] {
 
 // The sandbox's notice, in the shape a real provider's is (Tingee's, as its public documentation describes it): headers
 // x-request-timestamp (milliseconds, 13 digits) and x-signature, the hex HMAC-SHA256 under the deployment's secret of
-// `<timestamp>:<body>` with the timestamp as sent; the body is JSON {"accounts": ["SBX-001", ...]}.
-export function signSandboxWebhook(secret: string, timestamp: number | string, body: string): string {
-  return createHmac('sha256', secret).update(`${timestamp}:${body}`).digest('hex');
+// `<timestamp>:<body>` with the timestamp as sent and the exact body bytes; the body is JSON {"accounts": ["SBX-001", ...]}.
+export function signSandboxWebhook(secret: string, timestamp: number | string, body: Uint8Array | string): string {
+  const mac = createHmac('sha256', secret).update(`${timestamp}:`, 'utf8');
+  return (typeof body === 'string' ? mac.update(body, 'utf8') : mac.update(body)).digest('hex');
 }
 
 export function sandboxBankFeed(
@@ -202,7 +203,8 @@ export function sandboxBankFeed(
             if (Math.abs(at - Number(timestamp)) > WEBHOOK_WINDOW_MS) throw new BankFeedWebhookRejected('signature');
             let accounts: unknown;
             try {
-              accounts = (JSON.parse(request.body) as { accounts?: unknown }).accounts;
+              const text = new TextDecoder('utf-8', { fatal: true }).decode(request.body);
+              accounts = (JSON.parse(text) as { accounts?: unknown }).accounts;
             } catch {
               throw new BankFeedWebhookRejected('malformed');
             }

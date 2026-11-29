@@ -1837,6 +1837,8 @@ export const KERNEL_ERROR_RULES = {
   inbound_rotate_busy: 'RATE_LIMITED',
   inbound_rotate_total: 'RATE_LIMITED',
   inbound_rotate_per_day: 'RATE_LIMITED',
+  // Browsing the items of a MISA catalogue (#4153): one request a minute per member and connection.
+  misa_item_lookup_busy: 'RATE_LIMITED',
   invite_busy: 'INVITE_RATE_LIMITED',
   invite_org_per_day: 'INVITE_RATE_LIMITED',
   invite_email_per_day: 'INVITE_RATE_LIMITED',
