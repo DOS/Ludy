@@ -18351,6 +18351,7 @@ export const en = {
       MARKETPLACE_SETTLEMENT_POSTED: 'This marketplace settlement has already been posted',
       MARKETPLACE_SETTLEMENT_WAITING_DELIVERY: 'Some lines of this settlement have no delivery day yet: wait for the delivery day before posting',
       MARKETPLACE_SETTLEMENT_WAITING_VAT_RATE: 'No VAT rate is saved for the delivery day of some sales of this settlement: enter it in Settings, Accounting, then post',
+      MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH: 'This settlement spans a change in accounting regime (some delivery months are under different books from the period end); split the settlement across the switch date before posting',
       MARKETPLACE_TAX_RATE_UNCONFIRMED: 'The accountant has not confirmed the tax rates of the trade yet; waiting for the accountant',
       MARKETPLACE_FEE_CLEARING_RETIRED: 'Fee clearing is retired: the fees the platform kept are debited to 331 at the payout, and the fee invoice credits 331 and nets them by itself',
       MARKETPLACE_COLUMNS_REFUSED: 'This column mapping cannot be saved: a column holds buyer data, a field or a column is used twice, or the order number or the quantity is missing',

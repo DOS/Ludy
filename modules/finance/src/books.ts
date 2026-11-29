@@ -16,9 +16,36 @@ export interface BooksOn {
   version: string;
 }
 
+export interface BooksRow {
+  regime: string;
+  version: string;
+  effectiveFrom: string;
+}
+
 // TT133 2026.1, the chart before the books rows existed and the one an entity without a row keeps.
 export const TT133_BOOKS: BooksOn = { regime: 'tt133', version: '2026.1' };
 export const isTt133Books = (books: BooksOn) => books.regime === TT133_BOOKS.regime && books.version === TT133_BOOKS.version;
+
+/** The books row in force on `date` from an entity's rows, or TT133 2026.1 when none starts on or before `date`. */
+export function booksFromRows(rows: readonly BooksRow[], date: string): BooksOn {
+  let best: BooksRow | null = null;
+  for (const row of rows) {
+    if (row.effectiveFrom <= date && (best === null || row.effectiveFrom > best.effectiveFrom)) best = row;
+  }
+  return best ? { regime: best.regime, version: best.version } : TT133_BOOKS;
+}
+
+/** Reads every books row of a legal entity once so callers can resolve multiple dates without repeated queries. */
+export async function entityBooksRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string): Promise<BooksRow[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.legal_entity_books')
+    .select(['regime', 'chart_version', 'effective_from'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .orderBy('effective_from', 'desc')
+    .execute();
+  return rows.map((r) => ({ regime: r.regime, version: r.chart_version, effectiveFrom: String(r.effective_from).slice(0, 10) }));
+}
 
 // The chart an entity keeps its books under on a date: its books row in force (the newest that starts on or before the date), TT133 2026.1 when there is none (the only regime before the
 // books rows existed).
