@@ -1,8 +1,8 @@
 # Lập kế hoạch nguồn lực & Khối lượng công việc nhóm cho Dự án (Đợt 8): Tóm tắt cho chủ sở hữu
 
-> **Trạng thái: Đề xuất (`Proposed`)** - chờ anh JOY chốt 3 quyết định `D-1` đến `D-3`. Ngày: 2026-11-29. Mốc mục tiêu: `M3 Paid pilot`, nhãn `line:projects`, `priority:P2`, issue gốc [#2602](https://github.com/DOS/Ludy/issues/2602) (các issue `Bước 0`, `Gói 1`, `Gói 2` sẽ mở dưới `#2602` sau khi anh duyệt).
+> **Trạng thái: Đã duyệt (Accepted)** - anh JOY đã chốt cả 3 phương án đề xuất (`D-1` đến `D-3`) ngày `2026-11-29 21:13+07:00`, ghi nhận tại [bình luận #1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7257182441) và [bình luận #2602](https://github.com/DOS/Ludy/issues/2602#issuecomment-7257187435). Ngày: 2026-11-29. Mốc mục tiêu: `M3 Paid pilot`, nhãn `line:projects`, `priority:P2`, issue gốc [#2602](https://github.com/DOS/Ludy/issues/2602) (`Bước 0` [#5460](https://github.com/DOS/Ludy/issues/5460), `Gói 1` [#5461](https://github.com/DOS/Ludy/issues/5461), `Gói 2` [#5462](https://github.com/DOS/Ludy/issues/5462)).
 >
-> Bản kế hoạch chi tiết tiếng Anh: [projects-workload.md](projects-workload.md). Tài liệu chốt kiến trúc: [ADR-0061](../adr/0061-projects-workload-and-capacity.md) (`Proposed`). Cập nhật liên kết tại [projects.md](projects.md) và [projects-v2.md](projects-v2.md).
+> Bản kế hoạch chi tiết tiếng Anh: [projects-workload.md](projects-workload.md). Tài liệu chốt kiến trúc: [ADR-0061](../adr/0061-projects-workload-and-capacity.md) (`Accepted`). Cập nhật liên kết tại [projects.md](projects.md) và [projects-v2.md](projects-v2.md).
 
 Giải thích nhanh thuật ngữ kỹ thuật (lần đầu sử dụng):
 - **RLS (`Row-Level Security` / `project_visibility`):** Khóa bảo mật ngay trong cơ sở dữ liệu PostgreSQL giúp người không thuộc dự án riêng tư (`#2604`) hoàn toàn không thấy đầu việc, số phút ước lượng hay giờ làm của dự án đó.
@@ -63,14 +63,14 @@ Chủ doanh nghiệp một mình (OPC) và đội ngũ SME 3-30 người thườ
 
 ---
 
-## 5. Lộ trình 3 bước & 3 quyết định chờ anh JOY chốt (`D-1` đến `D-3`)
+## 5. Lộ trình 3 bước & 3 quyết định đã chốt với anh JOY (`D-1` đến `D-3`)
 
-Sau khi anh duyệt `D-1` đến `D-3`, đội sẽ triển khai vào nhánh `dev` theo đúng thứ tự:
-- **Bước 0 (`Step 0` Invariants, mã issue TBD dưới `#2602`):** Đăng ký `member_capacity` vào bộ kiểm thử bất biến (`rls-matrix`, `member-vy-background`, `projects-private`, xác nhận không mở route công khai ở `app-gate-routes`) trước khi thêm bảng SQL.
-- **Gói 1 (`Slice 1`, `priority:P2`):** Tạo bảng `member_capacity`, thêm `project_task.estimated_minutes`, cập nhật `ludy_kernel.org_purge` (`shared-core`), API `projects.workload.summary` & `projects.capacity.upsert`, tái sử dụng `tasks.update` cho điều phối 1 chạm, giao diện tab **"Khối lượng"** + hộp thoại điều phối (`line:frontend` soát UX/copy).
-- **Gói 2 (`Slice 2`, `priority:P2`):** Trợ lý Vy `projects.workload_rebalance_assist` với nút `"Áp dụng"` / `"Bỏ qua"`, và xuất báo cáo tuần CSV an toàn chống lỗi công thức Excel (`=`, `+`, `-`, `@`).
+Theo phê duyệt của anh JOY ngày `2026-11-29 21:13+07:00` ([bình luận #1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7257182441), [bình luận #2602](https://github.com/DOS/Ludy/issues/2602#issuecomment-7257187435)), đội sẽ triển khai vào nhánh `dev` theo đúng thứ tự:
+- **Bước 0 (`Step 0` Invariants, [#5460](https://github.com/DOS/Ludy/issues/5460)):** Chuyển trạng thái kế hoạch & `ADR-0061` sang `Accepted`, đăng ký `member_capacity` vào bộ kiểm thử bất biến (`rls-matrix`, `member-vy-background`) trước khi thêm bảng SQL ở Gói 1.
+- **Gói 1 (`Slice 1`, [#5461](https://github.com/DOS/Ludy/issues/5461), `priority:P2`):** Tạo bảng `member_capacity`, thêm `project_task.estimated_minutes`, cập nhật `ludy_kernel.org_purge` (`shared-core`), kiểm thử cách ly dự án riêng tư `projects-private`, API `projects.workload.summary` & `projects.capacity.upsert`, tái sử dụng `tasks.update` cho điều phối 1 chạm, giao diện tab **"Khối lượng"** + hộp thoại điều phối (`line:frontend` soát UX/copy).
+- **Gói 2 (`Slice 2`, [#5462](https://github.com/DOS/Ludy/issues/5462), `priority:P2`):** Trợ lý Vy `projects.workload_rebalance_assist` với nút `"Áp dụng"` / `"Bỏ qua"`, và xuất báo cáo tuần CSV an toàn chống lỗi công thức Excel (`=`, `+`, `-`, `@`).
 
-| # | Quyết định | Phương án đề xuất (Ưu tiên) | Phương án thay thế | Tác động |
+| # | Quyết định | Phương án đã chốt (Ưu tiên) | Phương án thay thế | Tác động |
 | --- | --- | --- | --- | --- |
 | **D-1** | **Vị trí màn hình & Phạm vi:** Đặt bảng khối lượng ở đâu và giữ gọn thế nào? | **Tab `"Khối lượng"` cấp cao nhất trong `/o/$slug/projects`** (lưới `1 / 2 / 4 tuần`, nhóm chưa giao, việc quá hạn/bị chặn, điều phối 1 chạm); bỏ ngoài phạm vi ma trận % FTE, đa pháp nhân, gắn chặt Nhân sự, dự báo doanh thu, và tự giao việc không hỏi người. | **(B)** Chỉ đặt tab bên trong từng dự án (không thấy được một người bị quá tải cộng dồn qua nhiều dự án); **(C)** Nối trực tiếp bảng nghỉ phép/chấm công từ Nhân sự (tăng phụ thuộc chéo mô-đun). | Chủ doanh nghiệp và đội 3-30 người nhìn thấy ngay bức tranh tải công việc toàn đội theo tuần mà không cần cấu hình rườm rà. |
 | **D-2** | **Đơn vị định mức & Quyền chỉnh sửa:** Tính tải và phân quyền sửa định mức thế nào? | **Mặc định không cần cài đặt (`2400` phút / `40h`/tuần và `8` việc mở/tuần), cho phép ghi đè tùy chọn ở `member_capacity` và `estimated_minutes` tùy chọn trên thẻ việc; `owner`/`admin` sửa cho cả đội, `member` tự sửa của mình, `viewer` chỉ xem.** | **(B)** Chỉ `owner`/`admin` được sửa định mức mọi người (tốn thao tác điều hành ở nhóm nhỏ tự chủ); **(C)** Bắt buộc nhập phút ước lượng cho mọi việc mới (phá nguyên tắc mặc định gọn nhẹ). | Dùng được ngay từ giây đầu tiên, cho phép thành viên chủ động báo công suất tuần của mình, vẫn khóa chặt `viewer` và kiểm tra quyền ở cả SQL lẫn API. |
