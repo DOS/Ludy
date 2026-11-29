@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Live coworker evaluation across all 78 AI_FEATURES plus member-vy live variants and the shared Vietnamese/English injection corpus (#3977, audit AI-02).
+// Live coworker evaluation across all 79 AI_FEATURES plus member-vy live variants and the shared Vietnamese/English injection corpus (#3977, audit AI-02).
 // Run on demand or via workflow_dispatch (`pnpm ai:eval:coworkers`). Never runs in PR CI checks; skips cleanly without AI_BASE_URL and AI_MODEL.
 import { appendFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';

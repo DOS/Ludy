@@ -793,6 +793,9 @@ export const zEngageProposalAbout = z.object({
 export const zEngageProposalView = z.object({ command: z.string(), fields: z.array(zEngageProposalField).max(40), about: z.array(zEngageProposalAbout).max(10) });
 export type EngageProposalView = z.infer<typeof zEngageProposalView>;
 
+export const zInboxFile = z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() });
+export type InboxFile = z.infer<typeof zInboxFile>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -805,7 +808,10 @@ export const zInboxDetail = zInboxItem.extend({
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),
-  file: z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() }).nullable(),
+  file: zInboxFile.nullable(),
+  // When an original XML revised a proposal first read from a PDF or photo (#2269, #2326), `file` stays the initial
+  // source file and `readFromFile` is the file the current revision was read from; null when both are the same file.
+  readFromFile: zInboxFile.nullable(),
   decidedAt: z.string().nullable(),
   decisionNote: z.string().nullable(),
   // A purchase returns its document, and the posting date when its invoice month was locked and the approver posted
@@ -836,8 +842,10 @@ export const zInboxDetail = zInboxItem.extend({
   canResubmit: z.boolean(),
   resubmittedAs: zId.nullable(),
   resubmittedFrom: zId.nullable(),
-  // The source file's newest extraction run (issue #40). inFlight: a re-extraction is running, so approve, edit and
-  // reject wait for it. proposalVersion: the run this revision was read from; a newer failed run left it unchanged.
+  // The newest extraction run of the file the current revision was read from (the original XML after a PDF->XML
+  // upgrade #2269/#2326, otherwise `file`; issue #40). inFlight: a re-extraction of either file is running, so approve,
+  // edit and reject wait for it. proposalVersion: the run on that same file this revision was read from; a newer failed
+  // run left it unchanged.
   extraction: z
     .object({
       version: z.number().int(),
