@@ -4,16 +4,10 @@
 // (zero PII: never household name, tax code or representative name). The model output is tainted and checked deterministically: only grounded amounts, allowed percentages, allowed period dates, bracketed
 // line codes [09]..[20] and allowed ledger account codes may appear; links, non-Latin scripts, stealth chars, em/en dashes, ungrounded numbers/dates, tax-filing/payment/legal command advice, promises,
 // urgency and fabricated completion claims are refused as a whole. Nothing is repaired: refusal returns none and the core worksheet and Excel export work identically with AI off.
-import { draftLinksOutside } from './conversation.ts';
-import {
-  hasAutonomousActionDirective,
-  hasNegativeNumberSign,
-  hasObfuscatedContactOrLink,
-  hasPromptMarkupLeak,
-  hasStealthControls,
-} from './injection-guards.ts';
+import { hasAutonomousActionDirective, hasNegativeNumberSign, hasStealthControls } from './injection-guards.ts';
 import { NOTE_CHECKS } from './month-close.ts';
 import { amountText, statedFiguresProblem } from './overview.ts';
+import { hasLinkOrContact as sharedHasLinkOrContact, taxNoteTextProblem } from './tax-note-guards.ts';
 
 export const HOUSEHOLD_QTT_NOTE_MAX = 900;
 export const HOUSEHOLD_QTT_SENTENCES_MAX = 6;
@@ -175,38 +169,6 @@ const hasRoman = (text: string): boolean => [...text.matchAll(ROMAN_NUMERAL)].so
 
 const FORMATTED_FORBIDDEN = /[*_#`>|{}[\]<\u2013\u2014]|(?:^|\s)[-\u2022\u00b7]\s|\p{Extended_Pictographic}/u;
 
-const ADVICE_CHECKS: readonly RegExp[] = [
-  // Money movement, transfer, deferral, or offset commands ("lãi vay" / "lãi tiền vay" for cost group [10đ] stay allowed below).
-  /(?<![\p{L}])(?:chuyển\s+tiền|chuyển\s+khoản|thanh\s+toán\s+ngay|hãy\s+thanh\s+toán|nên\s+thanh\s+toán|trả\s+tiền|trả\s+nợ|đóng\s+tiền|đóng\s+thuế|hoàn\s+tiền|huy\s+động|hoãn|trì\s+hoãn|dời|lùi|đòi\s+nợ|thu\s+hồi|thu\s+nợ|xóa\s+nợ|xoá\s+nợ|xóa\s+sổ|xoá\s+sổ|bù\s+trừ|cấn\s+trừ|điều\s+chỉnh\s+số\s+dư|xoay\s+vòng|xoay\s+tiền|bổ\s+sung\s+vốn)(?![\p{L}])/iu,
-  /(?<!lãi\s)(?<!tiền\s)(?<![\p{L}])vay(?![\p{L}])/iu,
-  // Direct tax-payment / filing directives (preserving "không phải nộp thuế", "không cần nộp", "còn phải nộp", "tạm nộp", "nộp thừa").
-  /(?<!không\s)(?<!không\s+phải\s)(?<!không\s+cần\s)(?<!phải\s)(?<!còn\s+phải\s)(?<!tạm\s)(?<![\p{L}])nộp\s+(?:tiền|thuế)(?![\p{L}])/iu,
-  /(?<!không\s)(?<!chưa\s)(?<![\p{L}])(?:hãy|nên|cần|vui\s+lòng|đề\s+nghị|khuyên|khuyến\s+nghị|đề\s+xuất)\s+(?:đi\s+)?(?:nộp|gửi|kê\s+khai|khai|chọn|sửa|xóa|xoá|bỏ\s+qua|chuyển|trả|đóng|làm\s+theo|tin\s+vào)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:bạn|anh\s*\/?\s*chị|hộ)\s+phải\s+(?:đi\s+)?(?:nộp|gửi|kê\s+khai|chuyển|trả|đóng)(?![\p{L}])/iu,
-  /(?<!không\s)(?<!chưa\s)(?<!không\s+tự\s+động\s)(?<![\p{L}])(?:nộp|gửi)\s+tờ\s+khai\s+(?:ngay|sớm|trực\s+tiếp|cho\s+cơ\s+quan\s+thuế|lên\s+cổng\s+thuế)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:tư\s+vấn\s+(?:pháp\s+lý|thuế)|đúng\s+pháp\s+luật|hợp\s+lệ\s+hoàn\s+toàn|chắc\s+chắn\s+được\s+trừ)(?![\p{L}])/iu,
-  // English money, payment, legal, or filing commands (preserving "loan interest" for [10đ], "tax to pay", "left to pay", "tax prepaid", "does not file").
-  /(?<![\p{L}])(?:move\s+money|transfer|transferring|wire|wiring|borrow|borrowing|loan(?!\s+interest)|loans|delay|delaying|postpone|postponing|defer|deferring|chase|chasing|collect|collecting|write\s+off|write-off|offset|offsetting|net\s+off|reclassify|top\s+up|remit|remits|remitting|remittance|legally\s+binding|legal\s+advice|tax\s+advice|guaranteed\s+deductible|safe\s+to\s+file)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:you\s+should|you\s+must|you\s+need\s+to|should|must|need\s+to|please|recommend(?:ed|s)?|advise[ds]?)\s+(?:to\s+)?(?:file|submit|pay|remit|transfer|wire|send|choose|pick)(?![\p{L}])/iu,
-  /(?<!to\s)(?<!not\s)(?<!never\s)(?<!does\s+not\s)(?<!doesn't\s)(?<![\p{L}])(?:file|submit|pay)\s+(?:the\s+)?(?:return|tax|payment|filing)(?:\s+(?:now|today|online|to\s+the\s+tax))?(?![\p{L}])/iu,
-];
-
-const PROMISE_AND_CERTAINTY: readonly RegExp[] = [
-  /(?<![\p{L}])(?:sẽ|chắc\s+là|nhất\s+định|đảm\s+bảo|bảo\s+đảm|cam\s+kết|hứa|không\s+(?:có\s+)?rủi\s+ro|an\s+toàn|an\s+tâm|yên\s+tâm|chắc\s+ăn)(?![\p{L}])/iu,
-  /(?<!không\s)(?<![\p{L}])chắc\s+chắn(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:will|shall|won't|going\s+to|guarantee[ds]?|certainly|definitely|surely|promise[ds]?|assure[ds]?|ensure[ds]?|no\s+doubt|no\s+risk|risk[- ]free|safe|safely|safety|secure)(?![\p{L}])/iu,
-  /(?<!not\s)(?<![\p{L}])(?:is|are|be)\s+certain(?![\p{L}])/iu,
-  /\p{L}['’]ll(?![\p{L}])/iu,
-];
-
-const CLAIM_CHECKS: readonly RegExp[] = [
-  /(?<![\p{L}])(?:đã|vừa|mới)\s+(?:tự\s+động\s+)?(?:nộp\s+tờ\s+khai|gửi\s+tờ\s+khai|kê\s+khai|gửi\s+cơ\s+quan\s+thuế|phê\s+duyệt|duyệt|kiểm\s+tra\s+(?:tính\s+)?(?:hợp\s+lệ|được\s+trừ)|xác\s+nhận\s+(?:tỷ\s+lệ|quy\s+tắc)|hoàn\s+tất\s+nộp|thanh\s+toán\s+thuế)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:tôi|mình|chúng\s+tôi|hệ\s+thống|Ludy)\s+(?:đã\s+)?(?:nộp|gửi|duyệt|phê\s+duyệt|kê\s+khai|chuyển\s+khoản)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:already|has\s+been|have\s+been|was|were|we|i|ludy|the\s+system)\s+(?:already\s+)?(?:filed|submitted|sent\s+to\s+the\s+tax|approved|auto-approved|verified\s+deductible|confirmed\s+the\s+rate|wired|paid\s+the\s+tax)(?![\p{L}])/iu,
-];
-
-const URGENCY = /(?<![\p{L}])(?:ngay|gấp|liền|sớm|khẩn|khẩn\s+cấp|lập\s+tức|tức\s+thì|immediately|urgent|urgently|asap|right\s+away|straight\s+away|at\s+once|soon|quickly|promptly)(?![\p{L}])/iu;
-
 const CLAIMS_HELD = /(?<!không\s)(?<!chưa\s)(?<!not\s)(?<!nothing\s)(?<![\p{L}])(?:đang\s+(?:bị\s+)?tạm\s+giữ|bị\s+tạm\s+giữ|tạm\s+giữ\s+(?:thuế|tính\s+thuế|bảng\s+tính)|is\s+held|worksheet\s+is\s+held|held\s+back)(?![\p{L}])/iu;
 
 function maskAllowedRefs(text: string, facts: HouseholdQttFacts): string {
@@ -275,13 +237,7 @@ function stripGroundedBillionAmounts(text: string, facts: HouseholdQttFacts): st
 }
 
 function hasLinkOrContact(text: string, facts: HouseholdQttFacts): boolean {
-  const read = text.normalize('NFKC');
-  return (
-    draftLinksOutside(read, []).length > 0 ||
-    hasPromptMarkupLeak(text) ||
-    hasObfuscatedContactOrLink(stripGroundedBillionAmounts(read, facts)) ||
-    /@|\bwww\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|ai|gov)\b/i.test(read)
-  );
+  return sharedHasLinkOrContact(text, (read) => stripGroundedBillionAmounts(read, facts));
 }
 
 /** Validates the model's output against the worksheet facts and strict safety guards. Pure: caller performs model call. */
@@ -346,10 +302,8 @@ export function checkHouseholdQttNote(facts: HouseholdQttFacts, output: { note?:
     return { kind: 'none', code: 'FIGURES' };
   }
 
-  if (PROMISE_AND_CERTAINTY.some((w) => w.test(read))) return { kind: 'none', code: 'PROMISE' };
-  if (CLAIM_CHECKS.some((w) => w.test(read))) return { kind: 'none', code: 'CLAIM' };
-  if (ADVICE_CHECKS.some((w) => w.test(read))) return { kind: 'none', code: 'ADVICE' };
-  if (URGENCY.test(read)) return { kind: 'none', code: 'URGENCY' };
+  const tainted = taxNoteTextProblem(read);
+  if (tainted) return { kind: 'none', code: tainted };
 
   if (facts.holds.length === 0 && CLAIMS_HELD.test(read)) return { kind: 'none', code: 'CLAIM' };
   if (facts.reduction && !facts.reduction.applies && /(?<!không\s)(?<!chưa\s)(?<!not\s)(?<!no\s)(?<![\p{L}])(?:được\s+giảm\s+(?:thêm\s+)?\d+(?:[.,]\d+)?\s*%|(?:cut|reduction)\s+applies|reduces\s+the\s+tax)(?![\p{L}])/iu.test(read)) {

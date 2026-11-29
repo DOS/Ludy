@@ -64,6 +64,8 @@ export const AI_FEATURES = {
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',
   // The finance coworker's sentence naming the late sales invoices of a VAT working and their original periods (#3540): written from invoice numbers and periods only, dropped when it names one that is not in the lists.
+  // The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422): told closed facts only (flags and enums derived by code, no amount, count, date or name); refused on any figure, date, link, verdict, advice, promise, urgency or claim the facts do not hold.
+  'finance.vat_working_explain': 'finance',
   'finance.vat_late_explain': 'finance',
   // The finance coworker on stock (#2514): which item of the org a line of an invoice or an order is most likely about (it only suggests; a person confirms), and the wording of a reorder
   // message to a supplier from the item names and quantities it was given (a figure, link or address it was not given refuses the text).

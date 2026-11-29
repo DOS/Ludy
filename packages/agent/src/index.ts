@@ -46,6 +46,7 @@ export * from './quarter-summary-coworker.ts';
 export * from './ask-books.ts';
 export * from './ask-books-coworker.ts';
 export * from './vat-late.ts';
+export * from './vat-working.ts';
 export * from './marketplace-line.ts';
 export * from './marketplace-columns.ts';
 export * from './marketplace-fee-note.ts';
