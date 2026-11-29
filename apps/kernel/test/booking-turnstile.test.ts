@@ -33,7 +33,7 @@ function app(env: Record<string, string>, turnstile?: TurnstileVerifier | null) 
   const orgless = vi.fn(async <O>(fn: (db: unknown) => Promise<O>) => fn(fakeDb));
   const http = createHttpApp({
     config: loadConfig({ ...base, ...env }),
-    runtime: { installed: () => true, modules: () => ['kernel', 'crm'], appOn: async () => true, orgless } as unknown as Runtime,
+    runtime: { installed: () => true, modules: () => ['kernel', 'crm'], appOn: async () => true, appEntitled: async () => true, orgless } as unknown as Runtime,
     store: {} as BlobStore,
     authenticate: async () => {
       throw new Error('not used');
