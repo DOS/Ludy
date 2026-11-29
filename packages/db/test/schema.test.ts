@@ -17,7 +17,10 @@ describe('Database', () => {
     expectTypeOf<Updateable<Database['ludy_kernel.tenant_member']>['role']>().toEqualTypeOf<MemberRole | undefined>();
     // A refinement's never (accepted_at is written only by invite_accept()) becomes NotGranted as well.
     expectTypeOf<Insertable<Database['ludy_kernel.member_invite']>['accepted_at']>().toEqualTypeOf<undefined>();
-    // Trigger-managed task.completed_by is readable but never inserted or updated directly by tenant code.
+    // Trigger-managed task.done_at and task.completed_by are readable but never inserted or updated directly by tenant code.
+    expectTypeOf<Selectable<Database['ludy_kernel.task']>['done_at']>().toEqualTypeOf<Date | null>();
+    expectTypeOf<Insertable<Database['ludy_kernel.task']>['done_at']>().toEqualTypeOf<undefined>();
+    expectTypeOf<Updateable<Database['ludy_kernel.task']>['done_at']>().toEqualTypeOf<undefined>();
     expectTypeOf<Selectable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<string | null>();
     expectTypeOf<Insertable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<undefined>();
     expectTypeOf<Updateable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<undefined>();
@@ -109,5 +112,63 @@ describe('Database', () => {
     db.updateTable('ludy_finance.purchase_document').set({ total: '1' }).compile();
     // @ts-expect-error completed_by is trigger-managed; tenant updates are rejected
     db.updateTable('ludy_kernel.task').set({ completed_by: 'u' }).compile();
+    // @ts-expect-error done_at is trigger-managed; tenant updates are rejected
+    db.updateTable('ludy_kernel.task').set({ done_at: new Date(0) }).compile();
+    const taskInsert = db
+      .insertInto('ludy_kernel.task')
+      .values({
+        org_id: 'o',
+        title: 't',
+        description: null,
+        assignee_position_id: null,
+        parent_task_id: null,
+        source: 'human',
+        source_event_id: null,
+        created_by_type: 'user',
+        created_by_id: 'u',
+        created_by_run: null,
+        due: null,
+        checkout_run_id: null,
+        lock_expires_at: null,
+        legal_entity_id: null,
+      })
+      .compile();
+    expect(taskInsert.sql).toContain('insert into "ludy_kernel"."task"');
+    // @ts-expect-error done_at is trigger-managed; tenant inserts are rejected
+    db.insertInto('ludy_kernel.task').values({
+      org_id: 'o',
+      title: 't',
+      description: null,
+      assignee_position_id: null,
+      parent_task_id: null,
+      source: 'human',
+      source_event_id: null,
+      created_by_type: 'user',
+      created_by_id: 'u',
+      created_by_run: null,
+      due: null,
+      checkout_run_id: null,
+      lock_expires_at: null,
+      legal_entity_id: null,
+      done_at: new Date(0),
+    }).compile();
+    // @ts-expect-error completed_by is trigger-managed; tenant inserts are rejected
+    db.insertInto('ludy_kernel.task').values({
+      org_id: 'o',
+      title: 't',
+      description: null,
+      assignee_position_id: null,
+      parent_task_id: null,
+      source: 'human',
+      source_event_id: null,
+      created_by_type: 'user',
+      created_by_id: 'u',
+      created_by_run: null,
+      due: null,
+      checkout_run_id: null,
+      lock_expires_at: null,
+      legal_entity_id: null,
+      completed_by: 'u',
+    }).compile();
   });
 });

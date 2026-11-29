@@ -14,6 +14,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -378,6 +379,90 @@ suite('personal to-dos on PostgreSQL (#1673, ADR-0037)', () => {
 
     const listAfter = await admin((c) => c.query<{ name: string }>('SELECT name FROM crove_notes.todo_list WHERE id = $1', [todoLists.open]));
     expect(listAfter.rows).toEqual([{ name: 'Danh sách thuế riêng' }]);
+  });
+
+  it("completing another member's recurring to-do after source note becomes private skips lockNote(S) cleanly without blocking on author's lock (#5122, #5244)", async () => {
+    const sc5Pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const sc5Gate = createDbClient({ connectionString: adminUrl }, dbIds);
+    let gateClosed = false;
+    const releaseGate = async () => {
+      if (gateClosed) return;
+      gateClosed = true;
+      await sc5Gate.query('ROLLBACK').catch(() => undefined);
+      await sc5Gate.end().catch(() => undefined);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const sc5Db = createDb(sc5Pool);
+      const sc5Rt = new Runtime(sc5Db, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...notesCommands],
+        queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...notesQueries],
+      });
+      const sc5Author = await upsertIdentity(sc5Db, {
+        issuer: 'notes-todo-private',
+        subject: 'sc5-author',
+        email: 'sc5-author@notes-todo-private.test',
+        name: null,
+      });
+      const sc5Member = await upsertIdentity(sc5Db, {
+        issuer: 'notes-todo-private',
+        subject: 'sc5-member',
+        email: 'sc5-member@notes-todo-private.test',
+        name: null,
+      });
+      const sc5OrgId = (await createOrg(sc5Rt, asUser(sc5Author), 'Ghi chu rieng Scenario 5')).orgId;
+      await admin((c) =>
+        c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [sc5OrgId, sc5Member]),
+      );
+      const exec5 = <T>(userId: string, name: string, input: Record<string, unknown>) =>
+        sc5Rt.execute<T>(name, input, { actor: asUser(userId), orgId: sc5OrgId, idempotencyKey: randomUUID() });
+      const query5 = <T>(userId: string, name: string, input: Record<string, unknown>) =>
+        sc5Rt.query<T>(name, input, { actor: asUser(userId), orgId: sc5OrgId });
+
+      const noteE = await exec5<{ noteId: string }>(sc5Author, 'notes.note.create', {
+        title: 'Ghi chu dung chung chuyen rieng tu',
+        body: 'Noi dung',
+        visibility: 'org',
+      });
+      const todoE = await exec5<{ todoId: string }>(sc5Member, 'notes.todo.create', {
+        title: 'Viec lap khi ghi chu chuyen rieng tu',
+        dueOn: '2027-10-14',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        recurrence: { freq: 'daily', interval: 1 },
+        sourceNoteId: noteE.noteId,
+      });
+      await exec5(sc5Author, 'notes.note.set_visibility', { noteId: noteE.noteId, visibility: 'private' });
+
+      await sc5Gate.connect();
+      await sc5Gate.query('BEGIN');
+      await sc5Gate.query(
+        'SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))',
+        [`notes.note:${sc5OrgId.toLowerCase()}:${noteE.noteId.toLowerCase()}`],
+      );
+      const completePromise = exec5<{ nextTodoId: string | null }>(sc5Member, 'notes.todo.complete', { todoId: todoE.todoId });
+      const DEADLINE = Symbol('todoCompleteDeadline');
+      const deadlinePromise = new Promise<typeof DEADLINE>((resolve) => {
+        timer = setTimeout(() => resolve(DEADLINE), 5000);
+      });
+      const winner = await Promise.race([completePromise, deadlinePromise]);
+      if (winner === DEADLINE) {
+        await releaseGate();
+        await Promise.allSettled([completePromise]);
+        throw new Error('Scenario 5: notes.todo.complete blocked on unreadable private sourceNoteId lock');
+      }
+      expect(winner.nextTodoId).toBeTruthy();
+      const nextE = await query5<{ sourceNoteId: string | null }>(sc5Member, 'notes.todo.get', {
+        todoId: winner.nextTodoId as string,
+      });
+      expect(nextE.sourceNoteId).toBeNull();
+      await sc5Gate.query('COMMIT');
+      await sc5Gate.end();
+      gateClosed = true;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      await releaseGate();
+      await sc5Pool.end().catch(() => undefined);
+    }
   });
 
   // Last: it removes the owner from the org.

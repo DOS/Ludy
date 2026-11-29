@@ -468,6 +468,23 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    absenceCoverageSummary: async ({ prompt }) => {
+      const parsed = JSON.parse(prompt) as {
+        departments?: Array<{ deptAlias: string; absentCount: number; pendingCount: number; activeHeadcount: number }>;
+        absences?: Array<{ alias: string; deptAlias: string; startOn: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.deptAlias ?? 'D1';
+      const empAlias = parsed.absences?.[0]?.alias ?? 'E1';
+      const absentCount = parsed.departments?.[0]?.absentCount ?? 1;
+      const pendingCount = parsed.departments?.[0]?.pendingCount ?? 1;
+      return {
+        output: {
+          summary: `Bộ phận ${deptAlias} có ${absentCount} người đã duyệt vắng và ${pendingCount} đơn chờ duyệt, đáng chú ý lịch của ${empAlias}.`,
+          highlights: [`${deptAlias}: ${empAlias} nghỉ từ ${parsed.absences?.[0]?.startOn ?? '2026-10-06'}.`],
+        },
+        usage: zeroUsage,
+      };
+    },
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
