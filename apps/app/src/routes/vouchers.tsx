@@ -341,7 +341,7 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
 
       <div>
         <p className="text-xs font-medium text-subtle-foreground">{t('form.lines')}</p>
-        {fromLine && prefill && onlyLine && partyId === '' && (
+        {fromLine && prefill && onlyLine && partyId === '' && !fromLine.suggested && fromLine.candidates.length === 0 && (
           <BankAccountSuggestion
             bankLineId={fromLine.line.id}
             currentAccount={onlyLine.account}

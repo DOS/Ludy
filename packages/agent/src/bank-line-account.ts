@@ -26,7 +26,8 @@ export type BankLineAccountResult =
   // No account, and why, as a short code (never the model's words).
   | { kind: 'none'; code: 'EMPTY' | 'NO_CHOICE' | 'KEY' };
 
-const LINKS_RE = /\bhttps?:\S*|\bwww\.\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|vn|net|org|io|info|biz)\b\S*/giu;
+// A link: a scheme, www, any dotted host followed by a path ("bit.ly/x", "evil.invalid/auth"), or a host of a common top-level domain.
+const LINKS_RE = /\bhttps?:\S*|\bwww\.\S+|\b[\w-]+(?:\.[\w-]+)+\/\S*|\b[\w-]+(?:\.[\w-]+)*\.(?:com|vn|net|org|io|info|biz)\b\S*/giu;
 const EMAIL_RE = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+/gu;
 // A handle ("@name"), a stray @, and the markup characters a prompt could be broken or tagged with.
 const HANDLE_RE = /@[\p{L}\p{N}_]+/gu;
@@ -48,11 +49,14 @@ export function maskBankLineText(text: string): string {
   return Array.from(cleaned).slice(0, BANK_LINE_TEXT_MAX).join('').trim();
 }
 
+// The Circular 99 chart gives 6417 and 6427 the same name ("Chi phí dịch vụ mua ngoài") and 6418 and 6428 the same ("Chi phí bằng tiền khác"): the family of 641 (selling) and 642 (administration) tells them apart.
+const familyHint = (code: string): string => (code.startsWith('641') ? ' [selling]' : code.startsWith('642') ? ' [administration]' : '');
+
 const optionsOf = (facts: BankLineAccountFacts) => facts.options.slice(0, BANK_LINE_ACCOUNT_KEYS.length);
 
 /** The facts as the prompt gives them; also the one text the cache is keyed by. */
 export function bankLineAccountFactsText(facts: BankLineAccountFacts): string {
-  const keyed = optionsOf(facts).map((option, i) => `${BANK_LINE_ACCOUNT_KEYS[i]}: ${option.code} ${option.name}`);
+  const keyed = optionsOf(facts).map((option, i) => `${BANK_LINE_ACCOUNT_KEYS[i]}: ${option.code} ${option.name}${familyHint(option.code)}`);
   return [`Direction: ${facts.direction === 'in' ? 'money in' : 'money out'}`, `Statement text: ${maskBankLineText(facts.description)}`, 'Options:', ...keyed].join('\n');
 }
 

@@ -235,6 +235,7 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    bankLineAccount: async () => ({ output: { choice: 'A' as const }, usage: zeroUsage }),
     bankCandidatesLine: async () => ({ output: { sentence: 'Ngay 15/09/2026 co 2 ung vien cho khoan 5.000.000 dong, can mot nguoi chon.' }, usage: zeroUsage }),
     payrollMatch: async () => ({ output: { sentence: 'Khoan chi luong thang 2026-09 tri gia 15.000.000 dong ngay 2026-09-30 da khop.' }, usage: zeroUsage }),
     marketplaceLine: async () => ({ output: { sentence: 'Co 2 ky doi soat da luu dang cho duoc ghi so.' }, usage: zeroUsage }),

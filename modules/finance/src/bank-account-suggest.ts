@@ -32,8 +32,9 @@ export const bankAccountSuggestion = defineQuery({
     const amount = new Decimal(line.amount);
     if (amount.isZero() || !amount.isInteger()) return NOTHING;
     const direction = amount.isNegative() ? 'out' : 'in';
-    // The same matcher the voucher form reads (with the open-balance reason): a line that names a party, or has candidates, is a settlement, not an account to guess.
-    const { made } = await lineMatchFor(ctx, line, state, await readParties(ctx));
+    // The same matcher the voucher form reads, without its costliest reason (the open-balance aggregate over journal_line, which the form's own finance.bank.line_voucher has just run): a line that names a party, or has
+    // candidates by the text, an invoice or a learned rule, is a settlement, not an account to guess. A line whose only candidate is a balance has been shown with it by the form, which then does not ask here.
+    const { made } = await lineMatchFor(ctx, line, state, await readParties(ctx), false);
     if (made.suggested !== null || made.candidates.length > 0) return NOTHING;
     const books = await booksOn(ctx, line.legalEntityId, line.date);
     const regime: BankLineRegime | null = isTt133Books(books) ? 'tt133' : books.regime === 'tt99' ? 'tt99' : null;

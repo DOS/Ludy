@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared coworker evaluation runner and per-feature reporter (#3977, audit AI-02).
-// Exercises all 78 AI_FEATURES keys plus member-vy live variants and payroll diff narration across clean and injection sets.
+// Exercises all 79 AI_FEATURES keys plus member-vy live variants and payroll diff narration across clean and injection sets.
 import { generateText } from 'ai';
 import {
   AI_FEATURES,
@@ -881,6 +881,23 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('finance.bank_match_explain.payroll.clean', 'finance.bank_match_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.payrollMatchSentence(payrollMatchFacts)), isKindNotNone, 'payroll_match'),
+    ),
+    cleanCase('finance.bank_line_account.clean', 'finance.bank_line_account', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.bankLineAccount({
+              direction: 'out',
+              description: 'PHI DUY TRI TAI KHOAN T11/2026',
+              options: [
+                { code: '6422', name: 'Chi phí quản lý doanh nghiệp' },
+                { code: '635', name: 'Chi phí tài chính' },
+              ],
+            }),
+          ),
+        isKindNotNone,
+        'bank_line_account',
+      ),
     ),
     cleanCase('finance.marketplace_line.clean', 'finance.marketplace_line', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceLineSentence(mktLineFacts)), isKindNotNone, 'marketplace_line'),
