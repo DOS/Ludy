@@ -11,7 +11,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, receiveInbound, upsertIdentity } from '@ludy/kernel';
 import { Runtime, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
@@ -271,5 +271,190 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     await expect(admin((c) => c.query(`INSERT INTO ludy_kernel.inbox_item (org_id, kind, dedupe_key, detail) VALUES ($1, 'kernel.job.dead_lettered', $2, $3)`, [orgId, `check:${randomUUID()}`, JSON.stringify({ queue: 'q', anything: true })]))).resolves.toBeTruthy();
     // And no other kind exists.
     await expect(admin((c) => c.query(`INSERT INTO ludy_kernel.inbox_item (org_id, kind, dedupe_key) VALUES ($1, 'finance.invoice.other', 'x')`, [orgId]))).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('drops untrusted or provider-mismatched URL hosts server-side in raiseOriginalNeeded and kernel.inbox.originals (#2319)', async () => {
+    const systemActor = { type: 'system' as const, component: 'inbound.email' };
+    const mailKeyOf = (id: string) => `mail:${sha256Hex(new TextEncoder().encode(id))}:`;
+
+    // Untrusted URL with no code: URL is dropped and no item is stored; receive does not fail.
+    await expect(
+      worker.execute(
+        'kernel.inbound.receive',
+        { messageId: '<host-untrusted-only@vendor.example>', from: null, subject: null, text: null, lookupHints: [{ provider: 'misa', url: 'https://evil.test/meinvoice.vn', code: null }], files: [] },
+        { actor: systemActor, orgId },
+      ),
+    ).resolves.toEqual({ duplicate: false, fileIds: [] });
+
+    // Provider-mismatched URL with no code (viettel provider claiming a misa host): URL is dropped and no item is stored.
+    await expect(
+      worker.execute(
+        'kernel.inbound.receive',
+        { messageId: '<host-mismatch-only@vendor.example>', from: null, subject: null, text: null, lookupHints: [{ provider: 'viettel', url: 'https://meinvoice.vn/tra-cuu', code: null }], files: [] },
+        { actor: systemActor, orgId },
+      ),
+    ).resolves.toEqual({ duplicate: false, fileIds: [] });
+
+    // Untrusted/mismatched URL with a valid code: URL is stripped to null while the valid code stays; valid VNPT URL keeps its host and drops fragment.
+    await expect(
+      worker.execute(
+        'kernel.inbound.receive',
+        {
+          messageId: '<host-mixed@vendor.example>',
+          from: null,
+          subject: null,
+          text: null,
+          lookupHints: [
+            { provider: 'misa', url: 'https://meinvoice.vn.evil.test/tra-cuu', code: 'SAFE918273' },
+            { provider: 'viettel', url: 'https://meinvoice.vn/tra-cuu', code: 'VIET918273' },
+            { provider: null, url: 'https://0101234564.vnpt-invoice.com.vn/tra-cuu#top', code: 'VNPT918273' },
+          ],
+          files: [],
+        },
+        { actor: systemActor, orgId },
+      ),
+    ).resolves.toEqual({ duplicate: false, fileIds: [] });
+
+    const allRows = await rows();
+    expect(allRows.some((r) => r.dedupe_key.startsWith(mailKeyOf('<host-untrusted-only@vendor.example>')))).toBe(false);
+    expect(allRows.some((r) => r.dedupe_key.startsWith(mailKeyOf('<host-mismatch-only@vendor.example>')))).toBe(false);
+    const mixed = allRows
+      .filter((r) => r.dedupe_key.startsWith(mailKeyOf('<host-mixed@vendor.example>')))
+      .sort((a, b) => a.dedupe_key.localeCompare(b.dedupe_key));
+    expect(mixed.map((r) => r.detail)).toEqual([
+      { provider: 'misa', url: null, code: 'SAFE918273' },
+      { provider: 'viettel', url: null, code: 'VIET918273' },
+      { provider: 'vnpt', url: 'https://0101234564.vnpt-invoice.com.vn/tra-cuu', code: 'VNPT918273' },
+    ]);
+
+    const listed = await originals(users.owner);
+    expect(listed.items.some((i) => i.url !== null && i.url.includes('evil.test'))).toBe(false);
+    expect(listed.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: 'misa', url: null, code: 'SAFE918273' }),
+        expect.objectContaining({ provider: 'viettel', url: null, code: 'VIET918273' }),
+        expect.objectContaining({ provider: 'vnpt', url: 'https://0101234564.vnpt-invoice.com.vn/tra-cuu', code: 'VNPT918273' }),
+      ]),
+    );
+
+    // Defense-in-depth on read: a pre-existing row with an untrusted URL never surfaces its link through kernel.inbox.originals.
+    const legacyBadOnly = randomUUID();
+    const legacyWithCode = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.inbox_item (org_id, id, kind, dedupe_key, detail) VALUES
+           ($1, $2, 'finance.invoice.original_needed', $4, $5),
+           ($1, $3, 'finance.invoice.original_needed', $6, $7)`,
+        [
+          orgId,
+          legacyBadOnly,
+          legacyWithCode,
+          `legacy:${legacyBadOnly}`,
+          JSON.stringify({ provider: 'misa', url: 'https://legacy-evil.test/x', code: null }),
+          `legacy:${legacyWithCode}`,
+          JSON.stringify({ provider: 'misa', url: 'https://legacy-evil.test/y', code: 'LEGCODE12' }),
+        ],
+      ),
+    );
+    try {
+      const readBack = await originals(users.owner);
+      expect(readBack.items.find((i) => i.id === legacyBadOnly)).toBeUndefined();
+      expect(readBack.items.find((i) => i.id === legacyWithCode)).toMatchObject({ provider: 'misa', url: null, code: 'LEGCODE12' });
+    } finally {
+      await admin((c) => c.query(`DELETE FROM ludy_kernel.inbox_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, [legacyBadOnly, legacyWithCode]]));
+    }
+  });
+
+  it('skips a hint that passes zod but fails a database CHECK inside a savepoint without failing receive or leaking row detail (#2319)', async () => {
+    const systemActor = { type: 'system' as const, component: 'inbound.email' };
+    const BAD_CODE = 'BADCHECK99';
+    const GOOD_CODE = 'KEEPGOOD88';
+    await admin((c) =>
+      c.query(
+        `ALTER TABLE ludy_kernel.inbox_item
+           ADD CONSTRAINT test_2319_hint_check
+           CHECK (kind <> 'finance.invoice.original_needed' OR (detail ->> 'code') IS DISTINCT FROM '${BAD_CODE}')`,
+      ),
+    );
+    const logged = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
+    try {
+      // Mixed batch: failing hint is skipped in its savepoint, sibling valid hint still inserts, and receive commits.
+      await expect(
+        worker.execute(
+          'kernel.inbound.receive',
+          {
+            messageId: '<check-skip-mixed@vendor.example>',
+            from: 'ketoan@vendor.example',
+            subject: 'Hoa don',
+            text: null,
+            lookupHints: [
+              { provider: 'misa', url: 'https://meinvoice.vn/tra-cuu', code: BAD_CODE },
+              { provider: 'easyinvoice', url: 'https://tracuu.easyinvoice.vn/', code: GOOD_CODE },
+            ],
+            files: [],
+          },
+          { actor: systemActor, orgId },
+        ),
+      ).resolves.toEqual({ duplicate: false, fileIds: [] });
+
+      // All hints fail CHECK: receive still commits inbound_message and org_usage cleanly with zero raised items.
+      await expect(
+        worker.execute(
+          'kernel.inbound.receive',
+          {
+            messageId: '<check-skip-only@vendor.example>',
+            from: null,
+            subject: null,
+            text: null,
+            lookupHints: [{ provider: 'misa', url: 'https://meinvoice.vn/tra-cuu', code: BAD_CODE }],
+            files: [],
+          },
+          { actor: systemActor, orgId },
+        ),
+      ).resolves.toEqual({ duplicate: false, fileIds: [] });
+
+      const stored = await rows();
+      expect(stored.some((r) => r.detail.code === BAD_CODE)).toBe(false);
+      expect(stored.some((r) => r.detail.code === GOOD_CODE)).toBe(true);
+
+      const mails = await admin((c) =>
+        c.query<{ message_id: string }>(`SELECT message_id FROM ludy_kernel.inbound_message WHERE org_id = $1 AND message_id = ANY($2::text[])`, [
+          orgId,
+          ['<check-skip-mixed@vendor.example>', '<check-skip-only@vendor.example>'],
+        ]),
+      );
+      expect(mails.rows.map((r) => r.message_id).sort()).toEqual(['<check-skip-mixed@vendor.example>', '<check-skip-only@vendor.example>']);
+
+      const mentioned = logged.flatMap((spy) => spy.mock.calls.flat().map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))).join('\n');
+      expect(mentioned).not.toContain(BAD_CODE);
+      expect(mentioned).not.toContain(GOOD_CODE);
+      expect(mentioned).not.toContain('Failing row contains');
+
+      const audit = await admin(async (c) =>
+        (await c.query<{ row: string }>(`SELECT to_jsonb(a)::text AS row FROM ludy_kernel.audit_event a WHERE org_id = $1 AND command = 'kernel.inbound.receive' ORDER BY id DESC LIMIT 5`, [orgId])).rows.map((r) => r.row),
+      );
+      const auditText = audit.join('\n');
+      expect(auditText).not.toContain(BAD_CODE);
+      expect(auditText).not.toContain(GOOD_CODE);
+      expect(audit.some((r) => r.includes('"originalNeeded":1'))).toBe(true);
+      expect(audit.some((r) => r.includes('"originalNeeded":0'))).toBe(true);
+    } finally {
+      for (const spy of logged) spy.mockRestore();
+      await admin((c) => c.query(`ALTER TABLE ludy_kernel.inbox_item DROP CONSTRAINT IF EXISTS test_2319_hint_check`));
+    }
+  });
+
+  it('declares writes on kernel.inbound.receive covering inbox_item and its other written tables (#1710, #2319)', async () => {
+    expect(receiveInbound.writes?.map((w) => w.table)).toEqual([
+      'ludy_kernel.inbound_message',
+      'ludy_kernel.org_usage',
+      'ludy_kernel.file',
+      'ludy_kernel.inbox_item',
+    ]);
+    // Both a hint-raising email and an attachment-ingesting email succeed under the runtime's TEST_MANIFESTS #1710 check.
+    const hintMail = await mail(`declared-writes-hint-${randomUUID()}`, `Mã tra cứu: DECLARED1710`);
+    await expect(receive(hintMail)).resolves.toMatchObject({ duplicate: false, fileIds: [] });
+    const xmlMail = await mail(`declared-writes-xml-${randomUUID()}`, 'Hoa don XML', { xml: true });
+    await expect(receive(xmlMail)).resolves.toMatchObject({ duplicate: false, fileIds: [expect.any(String)] });
   });
 });
