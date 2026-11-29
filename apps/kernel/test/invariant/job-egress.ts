@@ -121,7 +121,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The e-invoice provider adapters (ADR-0044, #2502): the offline sandbox reaches nothing, and a real adapter its provider's own hosts, each bound to them by its
   // allowlisted fetch, so the field is classified for what it can reach: the providers of @ludy/einvoice. Only the issue job reaches the field.
   'channels.einvoiceProviders': ['provider:einvoice'],
-  // The marketplace providers of modules/finance (#2519): the offline sandbox reaches no host, a real adapter calls its platform through guardedRequest. Only the poll job reaches the field.
+  // The marketplace providers of modules/finance (#2519): the offline sandbox reaches no host, and a real adapter binds its API and token calls to its platform's allowlisted hosts through hostBoundFetch. Only the poll job reaches the field.
   'channels.marketplaceProviders': ['provider:marketplace'],
   // The MISA AMIS Kế toán client (@ludy/misa-amis, #3854 S2b, #3885): one client built from the deployment's integrator ClientID over a transport bound to developer.misa.vn by the egress guard
   // (guardedRequest, https and that host only). Only the connection-test job reaches the field (a later slice's push job adds itself). Classified before the field exists (step 0, the base copy of
