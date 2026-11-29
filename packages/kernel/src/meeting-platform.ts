@@ -20,6 +20,7 @@ import {
   vietnamToday,
   zId,
   zMeetingPlatformConnectionRef,
+  MEETING_PLATFORM_LIST_PAGE_MAX,
   MEETING_PLATFORM_OAUTH_NAME,
   zMeetingPlatformConnectProvider,
   zMeetingPlatformErrorCode,
@@ -394,7 +395,7 @@ export const meetingPlatformSyncDue = defineQuery({
 // The sweep's answer for one connection: its suggestions become exactly these recordings (see the definer). Returns a count.
 export const meetingPlatformRecordingReplace = defineCommand({
   name: 'kernel.meeting_platform.recording_replace',
-  input: z.strictObject({ connectionId: zId, rows: z.array(zMeetingPlatformListed).max(100) }),
+  input: z.strictObject({ connectionId: zId, rows: z.array(zMeetingPlatformListed).max(MEETING_PLATFORM_LIST_PAGE_MAX) }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',

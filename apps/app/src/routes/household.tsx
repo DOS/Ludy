@@ -6,7 +6,7 @@
 // change the profile; every role reads the books.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdProfileSet, type HouseholdS2a, type HouseholdS2b, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -807,6 +807,7 @@ const isBadDong = (value: string) => value !== '' && !WHOLE_DONG.test(value);
 const QTT_RULE_LINES = new Set(['10', '10a', '10b', '10c', '10d', '10đ', '10e', '11', '12', '13', '17', '18', '19', '20']);
 function QttReturn({ entityId }: { entityId: string }) {
   const t = useTranslations('household');
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const [year, setYear] = useState(vietnamToday().slice(0, 4));
   const [withheldText, setWithheldText] = useState('');
@@ -818,13 +819,17 @@ function QttReturn({ entityId }: { entityId: string }) {
   const valid = /^20\d{2}$/.test(year) && Number(year) >= 2026;
   const bad = isBadDong(withheld) || isBadDong(prepaid) || isBadDong(noPayment);
   // What the screen asks for, and what the file is built from: the same input, so the file is the worksheet as the screen shows it. The typed amounts go to the server in the body of a POST, never in a URL (#5324).
-  const worksheetInput = {
-    legalEntityId: entityId,
-    year: Number(year),
-    ...(withheld !== '' && !isBadDong(withheld) ? { withheld } : {}),
-    ...(prepaid !== '' && !isBadDong(prepaid) ? { prepaid } : {}),
-    ...(noPayment !== '' && !isBadDong(noPayment) ? { noPaymentRevenue: noPayment } : {}),
-  };
+  const explainInput = useMemo(
+    () => ({
+      legalEntityId: entityId,
+      year: Number(year),
+      ...(withheld !== '' && !isBadDong(withheld) ? { withheld } : {}),
+      ...(prepaid !== '' && !isBadDong(prepaid) ? { prepaid } : {}),
+      ...(noPayment !== '' && !isBadDong(noPayment) ? { noPaymentRevenue: noPayment } : {}),
+    }),
+    [entityId, year, withheld, prepaid, noPayment],
+  );
+  const worksheetInput = explainInput;
   const sheet = useQuery({
     ...orpc.household.qtt.queryOptions({
       input: worksheetInput,
@@ -834,6 +839,19 @@ function QttReturn({ entityId }: { entityId: string }) {
   });
   // A figure typed wrongly never leaves the last good answer on the screen: the figures would leave that amount out.
   const data = bad ? undefined : sheet.data;
+  // Debounce typing in the entered amount fields so rapid keystrokes do not burn the AI budget before asking for the plain-words explanation (#5293).
+  const [debouncedExplain, setDebouncedExplain] = useState(explainInput);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedExplain(explainInput), 600);
+    return () => clearTimeout(timer);
+  }, [explainInput]);
+  const explain = useQuery({
+    ...orpc.household.qttExplain.queryOptions({ input: { ...debouncedExplain, lang } }),
+    enabled: valid && !bad && data !== undefined && debouncedExplain === explainInput,
+    retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
   // The file is the worksheet as the screen shows it (the same typed amounts); a held worksheet has no file, and the server refuses it too.
   const download = useMutation({
     mutationFn: async () => {
@@ -887,7 +905,11 @@ function QttReturn({ entityId }: { entityId: string }) {
           {field('qtt-no-payment', t('qttNoPayment'), noPaymentText, setNoPaymentText)}
         </div>
       </fieldset>
-      {sheet.isLoading && valid && !bad && <CardSkeleton />}
+      {sheet.isLoading && valid && !bad && (
+        <div aria-busy="true">
+          <CardSkeleton />
+        </div>
+      )}
       {sheet.error && !bad && <ErrorText>{errorMessage(sheet.error)}</ErrorText>}
       {data && (
         <>
@@ -958,6 +980,19 @@ function QttReturn({ entityId }: { entityId: string }) {
                 <li key={note}>{t(`qttNotes.${note}`)}</li>
               ))}
           </ul>
+          <div aria-busy={explain.isFetching ? 'true' : undefined}>
+            {debouncedExplain === explainInput && explain.data?.ai === 'used' && explain.data.text && (
+              <section className="mt-4 rounded-md bg-muted/50 p-3" role="note" aria-labelledby="qtt-explain-title" data-testid="household-qtt-explanation">
+                <h3 id="qtt-explain-title" className="text-xs font-medium text-muted-foreground">
+                  {t('qttExplain.title')}
+                </h3>
+                <p className="mt-1 text-sm text-foreground" data-testid="household-qtt-explanation-text">
+                  {explain.data.text}
+                </p>
+                <p className="mt-2 text-xs text-subtle-foreground">{t('qttExplain.hint')}</p>
+              </section>
+            )}
+          </div>
         </>
       )}
     </Card>

@@ -5448,6 +5448,7 @@ export const vi = {
       draftSaved: 'Đã lưu vào bản nháp riêng tư của bạn.',
       draftRemoved: 'Đã xóa bản nháp riêng tư.',
       addedToNotes: 'Đã chép bản nháp vào ghi chú cuộc họp.',
+      addedToNotesTruncated: 'Đã chép một phần bản nháp vào ghi chú cuộc họp vì ghi chú đã chạm giới hạn độ dài; phần cuối bị cắt bớt.',
       researchHeading: 'Bản tóm tắt gợi ý của Dy (bản nháp)',
       researchSubmit: 'Nhờ Dy chuẩn bị',
       researchRunning: 'Dy đang chuẩn bị...',
@@ -5656,7 +5657,7 @@ export const vi = {
     // "Chia sẻ biên bản" (#4822): liên kết chỉ đọc tới biên bản đã xuất bản cho người ngoài tổ chức, ở trang cuộc họp của người ghi.
     minutesLink: {
       title: 'Chia sẻ biên bản',
-      hint: 'Tạo một liên kết cho người ngoài tổ chức xem phần tóm tắt, các quyết định và việc cần làm đã xuất bản. Họ không cần tài khoản và không sửa được gì. Họ không thấy bản ghi, video, các chương hay bản nháp.',
+      hint: 'Tạo một liên kết cho người ngoài tổ chức xem phần tóm tắt, các quyết định và việc cần làm đã xuất bản. Họ không cần tài khoản và không sửa được gì. Họ không thấy bản ghi lời, bản ghi âm, video, các chương hay bản nháp.',
       managerHint: 'Các liên kết người ghi cuộc họp đã tạo cho người ngoài tổ chức xem biên bản đã xuất bản. Là chủ sở hữu hoặc quản trị viên, bạn thu hồi được một liên kết khi cần; bạn không tạo liên kết ở đây.',
       offNote: 'Tổ chức chưa bật chia sẻ biên bản ra ngoài, nên chưa tạo được liên kết.',
       offAdmin: 'Bạn bật được ở trang Cuộc họp, mục Cài đặt, thẻ "Chia sẻ biên bản ra ngoài".',
@@ -5692,7 +5693,7 @@ export const vi = {
     // "Chia sẻ biên bản ra ngoài" (#4822): thẻ cài đặt của tổ chức; mặc định tắt, chủ sở hữu hoặc quản trị viên đổi.
     minutesLinkSwitch: {
       title: 'Chia sẻ biên bản ra ngoài',
-      hint: 'Khi bật, người ghi cuộc họp tạo được liên kết cho người ngoài tổ chức xem biên bản đã xuất bản. Ai có liên kết chỉ thấy phần tóm tắt, các quyết định và việc cần làm đã xuất bản, không thấy bản ghi, video, bản nháp hay danh sách người dự họp. Mỗi liên kết dùng được tối đa {days, number} ngày và thu hồi được bất cứ lúc nào. Khi tắt, mọi liên kết ngừng mở được cho tới khi bật lại.',
+      hint: 'Khi bật, người ghi cuộc họp tạo được liên kết cho người ngoài tổ chức xem biên bản đã xuất bản. Ai có liên kết chỉ thấy phần tóm tắt, các quyết định và việc cần làm đã xuất bản, không thấy bản ghi lời, bản ghi âm, video, bản nháp hay danh sách người dự họp. Mỗi liên kết dùng được tối đa {days, number} ngày và thu hồi được bất cứ lúc nào. Khi tắt, mọi liên kết ngừng mở được cho tới khi bật lại.',
       stateOn: 'Đang bật',
       stateOff: 'Đang tắt',
       turnOn: 'Bật',
@@ -8508,6 +8509,10 @@ export const vi = {
     qttCutNotApplies: 'Doanh thu năm vượt {ceiling} nên không được giảm.',
     qttCutColumns: { item: 'Khoản', before: 'Trước khi giảm', after: 'Sau khi giảm' },
     qttCutRows: { tax: 'Thuế phát sinh [13]', cut: 'Số được giảm', payable: 'Còn phải nộp [17]', exempt: 'Miễn từ 50.000 đồng trở xuống [18]', due: 'Còn phải nộp sau miễn [19]', overpaid: 'Nộp thừa [20]' },
+    qttExplain: {
+      title: 'Đồng nghiệp AI {finance} giải thích bảng tính này',
+      hint: 'Phần giải thích chỉ đọc các số và lý do tạm giữ trên bảng tính. Bạn kiểm tra lại từng chỉ tiêu; {brand} không tự nộp tờ khai hay nộp thuế.',
+    },
     ytdTitle: 'Doanh thu lũy kế năm {year}',
     ytdRevenue: 'Doanh thu từ đầu năm đến cuối kỳ',
     ytdThreshold: 'Ngưỡng doanh thu năm',
@@ -13138,6 +13143,7 @@ export const vi = {
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
+      finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
       finance_expense_variance_note: 'Gợi ý lý do có thể của khoản chi phí biến động',
       finance_unusual_entries_note: 'Gợi ý điều có thể đáng xem lại ở bút toán trông bất thường',
@@ -18366,6 +18372,7 @@ export const vi = {
       AGENDA_EVENT_LINKED: 'Sự kiện này đã gắn với một cuộc họp khác. Hãy gỡ liên kết cũ trước.',
       BRIEF_DRAFT_TARGET_MISMATCH: 'Bản nháp chuẩn bị này chưa được gắn với cuộc họp đang mở.',
       BRIEF_DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp chuẩn bị này.',
+      BRIEF_DRAFT_NOTES_FULL: 'Ghi chú cuộc họp đã đầy nên chưa thêm được bản nháp. Hãy rút gọn ghi chú trước.',
       MEETING_HAS_DEAL: 'Cuộc họp này đã liên kết với một cơ hội. Hãy gỡ liên kết đó trước.',
       LINK_NOT_FOUND: 'Không tìm thấy liên kết này',
       LINK_TARGET_NOT_FOUND: 'Không tìm thấy liên hệ, cơ hội hoặc lịch hẹn cần liên kết',
