@@ -22,6 +22,7 @@ const testState = vi.hoisted(() => ({
   handoffCalls: [] as Array<{ orderId: string }>,
   stockCalls: [] as Array<Record<string, unknown>>,
   deliverError: null as unknown,
+  stockGate: null as Promise<void> | null,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -138,6 +139,7 @@ vi.mock('../src/lib/api.ts', async () => {
         }
         if (route === 'stock.moveFromOrderLine') {
           testState.stockCalls.push(input);
+          if (testState.stockGate) await testState.stockGate;
           return { status: 'moved', moveId: '00000000-0000-4000-8000-000000000099' };
         }
         return {};
@@ -194,6 +196,7 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     testState.handoffCalls = [];
     testState.stockCalls = [];
     testState.deliverError = null;
+    testState.stockGate = null;
   });
 
   afterEach(async () => {
@@ -314,14 +317,14 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     expect(dialog.textContent).toContain(en.quotes.orders.delivery.confirmIrreversible);
 
     // Server refusal keeps confirmation open and displays error inside the dialog.
-    testState.deliverError = Object.assign(new Error('Returned'), { code: 'ORDER_LINE_RETURNED', status: 409 });
+    testState.deliverError = Object.assign(new Error('Reversed'), { code: 'ORDER_LINE_DELIVERY_REVERSED', status: 409 });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="order-delivery-confirm-submit"]')!);
       await flushAsync();
     });
     expect(testState.deliverCalls).toHaveLength(1);
     const dialogWithError = container.querySelector('[data-testid="order-delivery-confirm"]')!;
-    expect(dialogWithError.textContent).toContain(en.kernelErrors.codes.ORDER_LINE_RETURNED);
+    expect(dialogWithError.textContent).toContain(en.kernelErrors.codes.ORDER_LINE_DELIVERY_REVERSED);
 
     // Retrying after clearing error succeeds without stock move when finance is off, and moves focus to undo button.
     testState.deliverError = null;
@@ -365,5 +368,51 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     expect(undoBtn.className).toContain('min-h-11');
     expect(undoBtn.className).toContain('min-w-11');
     expect(activeElement()).toBe(undoBtn);
+  });
+
+  it('keeps focus out of document.body while stock move is pending and moves focus to order-delivery-undo once settled', async () => {
+    let releaseStock = () => {};
+    testState.stockGate = new Promise<void>((resolve) => {
+      releaseStock = resolve;
+    });
+
+    const container = await mountPanel('en');
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-mark"]') !== null, 'deliver trigger rendered');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-mark"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-confirm-submit"]')!);
+      await flushAsync();
+    });
+
+    // crm.salesOrders.get settles while stock.moveFromOrderLine is still pending: undo renders disabled, focus stays on row (not document.body).
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]') !== null, 'disabled undo rendered while stock pending');
+    const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
+    const rowNode = container.querySelector('[data-testid="order-delivery-line"]')!;
+    expect(container.querySelector('[data-testid="order-delivery-undo"]')!.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="order-delivery-stock"]')?.textContent).toContain(en.quotes.orders.delivery.stockWriting);
+    expect(activeElement()).not.toBe(docBody);
+    expect(activeElement()).toBe(rowNode);
+
+    // An intermediate order refetch while stock is still pending keeps focus anchored on the row instead of dropping to body.
+    await act(async () => {
+      await testState.queryClient.invalidateQueries({ queryKey: ['crm', 'salesOrders'] });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="order-delivery-undo"]')!.disabled).toBe(true);
+    expect(activeElement()).not.toBe(docBody);
+    expect(activeElement()).toBe(rowNode);
+
+    // Once stock.moveFromOrderLine settles, undo becomes enabled and receives focus cleanly.
+    await act(async () => {
+      releaseStock();
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]')?.disabled === false, 'undo enabled after stock settles');
+    const enabledUndo = container.querySelector('[data-testid="order-delivery-undo"]')!;
+    expect(activeElement()).toBe(enabledUndo);
+    expect(container.querySelector('[data-testid="order-delivery-stock"]')?.textContent).toContain(en.quotes.orders.delivery.stockDone);
   });
 });

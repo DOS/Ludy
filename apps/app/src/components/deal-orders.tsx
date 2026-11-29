@@ -175,6 +175,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const confirmId = useId();
   const confirmTitleId = `${confirmId}-title`;
   const confirmDescId = `${confirmId}-desc`;
+  const rowRef = useRef<HTMLLIElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
@@ -217,17 +218,30 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
     }),
   );
   useEffect(() => {
+    const focusRowIfWithin = () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || rowRef.current?.contains(active)) rowRef.current?.focus();
+    };
     if (confirming && delivery === undefined) {
       cancelRef.current?.focus();
-    } else if (moveToPostDeliverFocus.current && delivery !== undefined && !delivery.reversed) {
-      moveToPostDeliverFocus.current = false;
+    } else if (moveToPostDeliverFocus.current && delivery !== undefined) {
       returnFocus.current = false;
-      undoRef.current?.focus();
+      if (delivery.reversed) {
+        moveToPostDeliverFocus.current = false;
+        focusRowIfWithin();
+      } else if (stock.isPending) {
+        // Keep focus anchored on the row while stock.moveFromOrderLine runs: undoRef is disabled until it settles,
+        // and browsers ignore focus() on disabled buttons while triggerRef has unmounted.
+        focusRowIfWithin();
+      } else {
+        moveToPostDeliverFocus.current = false;
+        undoRef.current?.focus();
+      }
     } else if (returnFocus.current && delivery === undefined) {
       returnFocus.current = false;
       triggerRef.current?.focus();
     }
-  }, [confirming, delivery]);
+  }, [confirming, delivery, stock.isPending]);
   const cancelConfirm = () => {
     if (deliver.isPending) return;
     returnFocus.current = true;
@@ -245,7 +259,12 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const confirmOpen = canEdit && delivery === undefined && confirming;
   const rowError = (!confirmOpen ? deliver.error : null) ?? undeliver.error;
   return (
-    <li className="space-y-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="order-delivery-line">
+    <li
+      ref={rowRef}
+      tabIndex={-1}
+      className="space-y-2 rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      data-testid="order-delivery-line"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="font-medium text-foreground">{t('line', { no: String(line.lineNo), description: line.description })}</p>
@@ -275,6 +294,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
                   cancelConfirm();
                   return;
                 }
+                moveToPostDeliverFocus.current = false;
                 deliver.reset();
                 setConfirming(true);
               }}
