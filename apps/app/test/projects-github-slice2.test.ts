@@ -27,6 +27,7 @@ const SLICE2_GITHUB_KEYS = [
   'aiIssueMatchBtn',
   'aiIssueMatchConfirmBtn',
   'aiIssueMatchEmpty',
+  'aiIssueMatchCachedOnlyHint',
   'aiFallbackNotice',
   'aiMatchFallbackNotice',
   'aiBusyNotice',
@@ -65,6 +66,7 @@ describe('Projects GitHub Integration Slice 2 UI & i18n (#5159)', () => {
     }
 
     expect((vi.projects.github as Record<string, string>).outboundCloseIssueLabel).toMatch(/[ăâđêôơưàáảãạ]/i);
+    expect((vi.projects.github as Record<string, string>).aiIssueMatchCachedOnlyHint).toContain('tối đa 40 issue đã liên kết');
     expect((vi.projects.github as Record<string, string>).aiIssueMatchConfirmBtn).toBe('Xác nhận gắn');
     expect((en.projects.github as Record<string, string>).aiIssueMatchConfirmBtn).toBe('Confirm Link');
   });

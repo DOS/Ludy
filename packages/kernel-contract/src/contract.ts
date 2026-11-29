@@ -162,7 +162,9 @@ import {
   MAX_BATCH_FILES,
   zBatchFile,
   zFileStatus,
+  zFilesStagedInput,
   zId,
+  zStagedStatementsPage,
   zInboxDetail,
   zInboxItem,
   zInvite,
@@ -381,6 +383,14 @@ import {
 } from './hr.ts';
 import { zPayrollSettlement, zPayrollSettlementRef, zHrCoworkerAsk, zHrCoworkerExplained, zHrCoworkerFlagged, zHrCoworkerPayslipAsk, zHrCoworkerPrepared, zHrLineAdjust, zHrLineInputsSet, zHrPayrollDiffExplainAsk, zHrPayrollDiffExplained, zHrPayrollPreviewDiff, zHrPayrollPreviewDiffAsk, zHrPayslip, zHrPaymentRequest, zHrPostingRequest, zHrPayslipRef, zHrRunApplyThirteenthMonth, zHrRunApprove, zHrRunImportTimekeeping, zHrRunList, zHrRunOpen, zHrRunRecalculate, zHrRunRef, zHrRunSheet, zHrRunSummary, zHrRunSyncStage6b, zHrRunThirteenthMonthPreview, zHrRunWritten, zHrThirteenthMonthPreviewResult } from './hr-payroll.ts';
 import { zHrBankTemplate, zHrBankTemplateCreate, zHrBankTemplateEdit, zHrBankTemplateList, zHrBankTemplateRef, zHrBankTemplateWritten } from './hr-bank-template.ts';
+import {
+  zHrExecutiveDashboardAsk,
+  zHrExecutiveDashboardResult,
+  zHrExecutiveDigestAsk,
+  zHrExecutiveDigestResult,
+  zHrExecutiveExportAsk,
+  zHrExecutiveExportResult,
+} from './hr-executive.ts';
 import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
@@ -1652,6 +1662,11 @@ export const contract = {
     },
     employee: {
       contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+    },
+    executive: {
+      dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
+      exportFile: oc.input(zHrExecutiveExportAsk).output(zHrExecutiveExportResult),
+      digest: oc.input(zHrExecutiveDigestAsk).output(zHrExecutiveDigestResult),
     },
     self: {
       profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
@@ -3144,9 +3159,10 @@ export const contract = {
   },
   files: {
     recent: oc.output(z.array(zFileStatus)),
-    // Every role: the bank statements read from files that wait for a member to import or skip them (#2142), newest first,
-    // however many files came since (recent lists only the newest).
-    staged: oc.output(z.array(zFileStatus)),
+    // Every role: the bank statements read from files that wait for a member to import or skip them (#2142, #2187), newest first,
+    // however many files came since (recent lists only the newest). Callers omitting cursor and limit receive the legacy
+    // newest-100 array; passing cursor or limit returns a keyset page with nextCursor and totalCount.
+    staged: oc.input(zFilesStagedInput.optional()).output(z.union([z.array(zFileStatus), zStagedStatementsPage])),
     // Every role: the status of the given files of the org, in the order asked (ids it cannot see are left out), and
     // for a ZIP archive the entries it was opened into, each with its own file's status (bulk intake, #314).
     batch: oc.input(z.object({ ids: z.array(zId).min(1).max(MAX_BATCH_FILES) })).output(z.array(zBatchFile)),

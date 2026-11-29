@@ -65,7 +65,7 @@ import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
 import { pushCommands } from './push.ts';
 import { nativePushCommands } from './native-push.ts';
-import { inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
+import { INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
 import { savedViewCommands } from './saved-views.ts';
 import { todayMailCommands } from './today-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
@@ -501,6 +501,7 @@ export const receiveInbound = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
+  writes: INBOUND_RECEIVE_WRITES,
   handler: async (ctx, input) => {
     const message = await ctx.trx
       .insertInto('ludy_kernel.inbound_message')
@@ -532,7 +533,8 @@ export const receiveInbound = defineCommand({
     }
     // A mail with no invoice attachment but with the seller's lookup link or code (#2286): an Inbox item for each hint, so
     // the mail is not lost. A mail with an attachment is read through its file; the hash is the item's key, so the
-    // Message-ID itself is not kept in it.
+    // Message-ID itself is not kept in it. raiseOriginalNeeded re-checks URL hosts against the provider table and skips
+    // any 23514 CHECK violation inside a per-hint savepoint so bad hints never dead-letter the mail or leak row detail.
     const hints = (input.lookupHints ?? []).filter((hint) => hint.url !== null || hint.code !== null);
     if (input.files.length === 0 && hints.length > 0) {
       // Counts only in the audit row: never a code or a link.

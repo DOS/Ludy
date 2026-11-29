@@ -417,6 +417,82 @@ describe('HR Stage 5B UI & i18n (#4448)', () => {
     expect(sheetHtml).toContain(en.hrPayroll.syncOvertime);
   });
 
+  it('hides cap warning badges on cancelled and rejected OT rows and keeps Approve final disabled on pending_l1 while settings load (#4877)', () => {
+    const month = vietnamToday().slice(0, 7);
+    const base: HrOvertimeRequestView = {
+      id: '00000000-0000-7000-8000-000000000840',
+      employeeId: EMP_ID,
+      employeeName: 'Nguyễn Văn A',
+      legalEntityId: LE_ID,
+      departmentId: DEPT_ID,
+      departmentName: 'Kỹ thuật',
+      month,
+      workDate: `${month}-10`,
+      hours: '4',
+      dayType: 'weekday',
+      isNight: false,
+      multiplierPercent: 150,
+      ruleStatus: 'commentary',
+      ruleId: 'overtime_multiples.normal_day',
+      status: 'pending_final',
+      l1ApproverUserId: null,
+      l1ActedAt: null,
+      finalActedBy: null,
+      finalActedAt: null,
+      reason: null,
+      decisionNote: null,
+      monthHoursTotal: '44',
+      exceedsMonthlyCap: true,
+      dayHoursTotal: '26',
+      exceedsDailyCap: true,
+      createdAt: '2026-11-15T10:00:00.000Z',
+    };
+    const cancelled: HrOvertimeRequestView = { ...base, id: '00000000-0000-7000-8000-000000000841', status: 'cancelled' };
+    const rejected: HrOvertimeRequestView = { ...base, id: '00000000-0000-7000-8000-000000000842', status: 'rejected' };
+    const pendingL1: HrOvertimeRequestView = { ...base, id: '00000000-0000-7000-8000-000000000843', status: 'pending_l1' };
+    const buttonMarkup = (html: string, testId: string): string => {
+      const at = html.indexOf(`data-testid="${testId}"`);
+      expect(at).toBeGreaterThan(-1);
+      return html.slice(html.lastIndexOf('<button', at), html.indexOf('</button>', at));
+    };
+
+    // Admin queue: terminal rows show no cap badge even when the server totals exceed the caps.
+    cache.current.setQueryData(['hr', 'overtimeRequests', 'list', { limit: 100 }], [cancelled, rejected]);
+    cache.current.setQueryData(['hr', 'overtimeRequests', 'settings', 'get', {}], { requireL1: false });
+    const terminalQueue = wrap(<HrOvertimeReviewQueue />, 'en');
+    expect(terminalQueue).toContain('data-testid="hr-overtime-queue-row"');
+    expect(terminalQueue).not.toContain('data-testid="hr-overtime-monthly-cap-badge"');
+    expect(terminalQueue).not.toContain('data-testid="hr-overtime-daily-cap-badge"');
+
+    // An active row still shows them.
+    cache.current.setQueryData(['hr', 'overtimeRequests', 'list', { limit: 100 }], [pendingL1]);
+    const activeQueue = wrap(<HrOvertimeReviewQueue />, 'en');
+    expect(activeQueue).toContain('data-testid="hr-overtime-monthly-cap-badge"');
+    expect(activeQueue).toContain('data-testid="hr-overtime-daily-cap-badge"');
+    expect(buttonMarkup(activeQueue, 'hr-overtime-queue-approve-final')).not.toMatch(/\sdisabled(=|\s|>)/);
+
+    // Settings still loading: Approve final stays disabled on pending_l1, and enabled on pending_final.
+    cache.current.removeQueries({ queryKey: ['hr', 'overtimeRequests', 'settings'] });
+    const loadingL1 = wrap(<HrOvertimeReviewQueue />, 'en');
+    expect(buttonMarkup(loadingL1, 'hr-overtime-queue-approve-final')).toMatch(/\sdisabled(=|\s|>)/);
+    cache.current.setQueryData(['hr', 'overtimeRequests', 'list', { limit: 100 }], [{ ...base, id: '00000000-0000-7000-8000-000000000844' }]);
+    const loadingFinal = wrap(<HrOvertimeReviewQueue />, 'en');
+    expect(buttonMarkup(loadingFinal, 'hr-overtime-queue-approve-final')).not.toMatch(/\sdisabled(=|\s|>)/);
+
+    // Self card and team queue: terminal rows carry no cap badge.
+    cache.current.setQueryData(['hr', 'self', 'overtime', 'list', { month, limit: 100 }], {
+      requests: [cancelled, rejected],
+      teamPending: [{ ...cancelled, id: '00000000-0000-7000-8000-000000000845' }],
+      monthApprovedHours: '0',
+    } satisfies HrSelfOvertimeListResult);
+    const selfHtml = wrap(<HrSelfOvertimeCard />, 'en');
+    expect(selfHtml).toContain('data-testid="hr-my-ot-row"');
+    expect(selfHtml).not.toContain('hr-my-ot-monthly-badge');
+    expect(selfHtml).not.toContain('hr-my-ot-daily-badge');
+    expect(selfHtml).not.toContain('hr-my-ot-team-monthly-badge');
+    expect(selfHtml).not.toContain('hr-my-ot-team-daily-badge');
+  });
+
   it('renders probation panel with Projects badge, table headers, editable Ly draft, and human-only decisions', () => {
     const previewOn: HrProbationPreviewResult = {
       employeeId: EMP_ID,

@@ -127,7 +127,7 @@ describe('readMarketplaceColumns, with a mapping', () => {
     if (!answer.check?.ok) throw new Error('expected a passing check');
     const { orders } = answer.check;
     expect(orders).toMatchObject({ recognized: true, platform: 'shopee', tooMany: false, skippedCount: 0 });
-    expect(orders.profile).toEqual({ version: 'shopee-2026-11-a+columns', confirmed: false });
+    expect(orders.profile).toEqual({ version: 'shopee-2026-11-b+columns', confirmed: false });
     expect(orders.lines.map((l) => [l.rowNo, l.orderNo, l.stage, l.quantity, l.unitPrice, l.itemName])).toEqual([
       [3, '9001', 'completed', '2', '50000', 'Sản phẩm 9001'],
       [4, '9002', 'cancelled', '1', '120000', 'Sản phẩm 9002'],
@@ -183,6 +183,32 @@ describe('readMarketplaceColumns, with a mapping', () => {
     expect(answer.check.orders.lines.map((l) => l.lineKey)).toEqual([`Bút|${BUYER.name}`, 'Vở|Lê Văn Mua']);
     // The sheet itself never shows a name: only its shape.
     expect(JSON.stringify(answer.sheet)).not.toContain(BUYER.name);
+  });
+
+  it('reads a mapped lineKey column on non-rowPerUnit platforms like Shopee', () => {
+    const custom = (): XlsxCell[][] => [
+      ['Báo cáo'],
+      ['Số hiệu đơn', 'ID dòng', 'SKU', 'Số lượng'],
+      ['9001', 'LN-1', 'SAME', 1],
+      ['9001', 'LN-2', 'SAME', 2],
+    ];
+    const answer = readMarketplaceColumns(
+      envelope(buildXlsx(custom()), {
+        platform: 'shopee',
+        assignments: [
+          { index: 0, field: 'orderNo' },
+          { index: 1, field: 'lineKey' },
+          { index: 2, field: 'sku' },
+          { index: 3, field: 'quantity' },
+        ],
+      }),
+    );
+    expect(answer.check?.ok).toBe(true);
+    if (!answer.check?.ok) throw new Error('expected a passing check');
+    expect(answer.check.orders.lines.map((l) => [l.lineKey, l.quantity])).toEqual([
+      ['LN-1', '1'],
+      ['LN-2', '2'],
+    ]);
   });
 });
 

@@ -183,5 +183,44 @@ describe('payroll-coworker Stage 6B large advance & adjustment anomalies (#4527)
     const enDiffText = diffFactsText({ ...viDiff, language: 'en' });
     expect(enDiffText).toContain('retroactive pay');
     expect(enDiffText).toContain('offset deduction');
+
+    // Legacy pre-#4597 breakdown omits pay.retroPay and folds it into pay.bonus; inputs.retroPay splits it back out while reconciling to exact gross (#4764).
+    const legacyWithBonus = payrollFiguresOf(
+      { gross: '11300000', employeeInsurance: '1050000', pit: '0', net: '10050000' },
+      {
+        pay: {
+          baseWage: '10000000',
+          allowances: [],
+          otherRegularPay: '0',
+          overtime: [],
+          nightWork: '0',
+          bonus: '1300000',
+          unpaidReduction: '0',
+          sicknessBhxhReduction: '0',
+          maternityBhxhReduction: '0',
+          gross: '11300000',
+        },
+        deductions: { total: '200000' },
+      },
+      { bonus: '500000', retroPay: '800000' },
+    );
+    expect(legacyWithBonus.bonus).toBe('500000');
+    expect(legacyWithBonus.retro_pay).toBe('800000');
+
+    const legacyWithoutBonusInput = payrollFiguresOf(
+      { gross: '11300000', employeeInsurance: '1050000', pit: '0', net: '10050000' },
+      { pay: { baseWage: '10000000', bonus: '1300000' }, deductions: { total: '200000' } },
+      { retroPay: '800000' },
+    );
+    expect(legacyWithoutBonusInput.bonus).toBe('500000');
+    expect(legacyWithoutBonusInput.retro_pay).toBe('800000');
+
+    const legacySubDong = payrollFiguresOf(
+      { gross: '10500000', employeeInsurance: '1050000', pit: '0', net: '9450000' },
+      { pay: { baseWage: '10000000', bonus: '500000' }, deductions: { total: '0' } },
+      { bonus: '500000.3', retroPay: '0.1' },
+    );
+    expect(legacySubDong.bonus).toBe('500000');
+    expect(legacySubDong.retro_pay).toBeUndefined();
   });
 });

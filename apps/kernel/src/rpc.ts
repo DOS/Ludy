@@ -105,9 +105,15 @@ import {
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
 } from './hr-shifts-ai.ts';
+import {
+  generateHrExecutiveDigest,
+  type ExecutiveDigestAi,
+  type ExecutiveDigestPorts,
+} from './hr-executive-ai.ts';
 import type { HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
@@ -677,6 +683,10 @@ export function createRpcHandler(
     reader: conversationReader?.shiftCoverageSuggest ? { shiftCoverageSuggest: conversationReader.shiftCoverageSuggest.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
+  const hrExecutiveAi: ExecutiveDigestAi = {
+    reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const probationAi = hrProbationAi(
     conversationReader?.hrProbationSummary
       ? { hrProbationSummary: conversationReader.hrProbationSummary.bind(conversationReader) }
@@ -976,6 +986,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrShiftCoverageSnapshot>('hr.shift.coverage.read', input, { actor, orgId }),
     record: (legalEntityId, weekStart, aiReason, conflictCount) =>
       runtime.execute('hr.shift.coverage.audit', { legalEntityId, weekStart, aiReason, conflictCount }, { actor, orgId }),
+  });
+  const hrExecutivePorts = (orgId: string, actor: UserActor): ExecutiveDigestPorts => ({
+    read: (input) => runtime.query<HrExecutiveDigestSource>('hr.executive.digest.read', input, { actor, orgId }),
+    record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
+      runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
   });
   const hrProbationPorts = (orgId: string, actor: UserActor): HrProbationPorts => ({
     read: (input) => runtime.query<HrProbationBriefSource>('hr.probation.brief.read', input, { actor, orgId }),
@@ -1397,6 +1412,15 @@ export function createRpcHandler(
       },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
+      },
+      executive: {
+        dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
+        exportFile: os.hr.executive.exportFile.handler(hrQuery('hr.executive.export')),
+        digest: os.hr.executive.digest.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrExecutiveDigest(hrExecutiveAi, hrExecutivePorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
       },
       self: {
         profile: { get: os.hr.self.profile.get.handler(hrQuery('hr.self.profile.get')) },
@@ -3728,8 +3752,8 @@ export function createRpcHandler(
       recent: os.inbound.recent.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.inbound.recent', {}, { actor, orgId }))),
     },
     files: {
-      staged: os.files.staged.handler(({ context }) =>
-        inOrg(context, (orgId, actor) => runtime.query('kernel.files.staged', {}, { actor, orgId })),
+      staged: os.files.staged.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.files.staged', input ?? {}, { actor, orgId })),
       ),
       recent: os.files.recent.handler(({ context }) =>
         inOrg(context, (orgId, actor) => runtime.query('kernel.files.recent', {}, { actor, orgId })),
@@ -6220,17 +6244,17 @@ export function createRpcHandler(
               });
             };
 
-            if (
+            const canFetchLiveAppIssues = Boolean(
               source.githubEnabled &&
-              source.provider === 'github_app' &&
-              source.externalAccountId &&
-              channels?.github?.hasAppCredentials
-            ) {
-              const installationId = source.externalAccountId;
+                source.provider === 'github_app' &&
+                source.externalAccountId &&
+                channels?.github?.hasAppCredentials,
+            );
+            if (canFetchLiveAppIssues) {
+              const installationId = source.externalAccountId!;
+              const reposToFetch = source.repos.slice(0, 5);
               const repoBatches = await Promise.allSettled(
-                source.repos
-                  .slice(0, 5)
-                  .map((repo) => channels.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
+                reposToFetch.map((repo) => channels!.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
               );
               const repoLists = repoBatches.map((s) => (s.status === 'fulfilled' ? s.value : []));
               const maxLen = Math.max(0, ...repoLists.map((list) => list.length));
@@ -6273,6 +6297,7 @@ export function createRpcHandler(
                 githubEnabled: source.githubEnabled,
                 aiStopped: source.aiStopped,
                 aiBudgetSpent: source.aiBudgetSpent,
+                cachedOnly: source.githubEnabled && !canFetchLiveAppIssues,
               },
             );
           }),

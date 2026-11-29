@@ -223,6 +223,75 @@ describe('the lines of a Shopee file', () => {
     const mapping = findOrderColumns(g);
     expect(mapping && orderLines(g, mapping, 1)).toBeNull();
   });
+
+  it('reads an explicit Shopee line key column directly regardless of duplicate SKUs, mirrors or row order, and never mistakes package id for it', () => {
+    const head = ['Mã đơn hàng', 'Mã dòng đơn hàng', 'Ngày đặt hàng', 'Trạng Thái Đơn Hàng', 'Mã đóng gói', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)'];
+    const row = (order: string, lineKey: string, pkg: string, sku: string, itemName: string, status: string, qty: string): Cell[] => [
+      order,
+      lineKey,
+      '2026-11-20',
+      status,
+      pkg,
+      sku,
+      itemName,
+      '50000',
+      qty,
+      String(Number(qty) * 50000),
+    ];
+    // Package id ("Mã đóng gói") is shared across siblings and must not be claimed as lineKey; "Mã dòng đơn hàng" is claimed instead.
+    const forward = read([
+      head,
+      row('S1', '100-1', 'PKG-1', 'SAME', 'Áo', 'Hoàn thành', '1'),
+      row('S1', '100-2', 'PKG-1', 'SAME', 'Áo', 'Hoàn trả', '2'),
+      row('S2', '200-1', 'PKG-2', 'A|', 'Khác', 'Hoàn thành', '1'),
+      row('S2', '200-2', 'PKG-2', '', 'A', 'Hoàn trả', '2'),
+      row('S3', '300-1', 'PKG-3', "'=A|", 'Khác', 'Hoàn thành', '1'),
+      row('S3', '300-2', 'PKG-3', '', "'=A", 'Hoàn trả', '2'),
+    ]);
+    expect(forward.mapping.headers).toContainEqual({ field: 'lineKey', header: 'Mã dòng đơn hàng' });
+    expect(forward.lines.map((l) => [l.orderNo, l.lineKey, l.quantity, l.stage])).toEqual([
+      ['S1', '100-1', '1', 'completed'],
+      ['S1', '100-2', '2', 'returned'],
+      ['S2', '200-1', '1', 'completed'],
+      ['S2', '200-2', '2', 'returned'],
+      ['S3', '300-1', '1', 'completed'],
+      ['S3', '300-2', '2', 'returned'],
+    ]);
+    // Reordering rows (returned first, as the Shopee adapter writes) keeps the exact same lineKey per line.
+    const reversed = read([
+      head,
+      row('S1', '100-2', 'PKG-1', 'SAME', 'Áo', 'Hoàn trả', '2'),
+      row('S1', '100-1', 'PKG-1', 'SAME', 'Áo', 'Hoàn thành', '1'),
+    ]);
+    expect(reversed.lines.map((l) => [l.lineKey, l.quantity, l.stage])).toEqual([
+      ['100-2', '2', 'returned'],
+      ['100-1', '1', 'completed'],
+    ]);
+    // A file that only has "Mã đóng gói" (no "Mã dòng đơn hàng") leaves lineKey unmapped and falls back to SKU.
+    const noLineKey = read([
+      ['Mã đơn hàng', 'Ngày đặt hàng', 'Trạng Thái Đơn Hàng', 'Mã đóng gói', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)'],
+      ['S4', '2026-11-20', 'Hoàn thành', 'PKG-4', 'QC-1', 'Áo', '50000', '1', '50000'],
+      ['S4', '2026-11-20', 'Hoàn thành', 'PKG-4', 'QC-1', 'Áo', '50000', '2', '100000'],
+    ]);
+    expect(noLineKey.mapping.columns.lineKey).toBeNull();
+    expect(noLineKey.lines.map((l) => [l.lineKey, l.quantity])).toEqual([
+      ['QC-1', '1'],
+      ['QC-1#2', '2'],
+    ]);
+    // Explicit lineKey up to 120 chars is kept verbatim; over 120 chars or an Excel-broken numeric id is refused.
+    const exact120 = 'K'.repeat(120);
+    const bounds = read([
+      head,
+      row('B1', exact120, 'PKG', 'QC-1', 'Áo', 'Hoàn thành', '1'),
+      row('B2', 'K'.repeat(121), 'PKG', 'QC-1', 'Áo', 'Hoàn thành', '1'),
+      ['B3', { number: '2610123456789012345' }, '2026-11-20', 'Hoàn thành', 'PKG', 'QC-1', 'Áo', '50000', '1', '50000'],
+    ]);
+    expect(bounds.lines.map((l) => [l.orderNo, l.lineKey])).toEqual([['B1', exact120]]);
+    expect(bounds.skipped).toEqual([
+      { rowNo: 3, reason: 'too_long' },
+      { rowNo: 4, reason: 'bad_id' },
+    ]);
+  });
 });
 
 describe('a Lazada file, one row per unit', () => {

@@ -74,7 +74,7 @@ const monthBefore = (month: string, back: number): string => {
 };
 
 const payLines = (sheet: HrRunSheet | null): HrLineView[] => (sheet ? sheet.lines.filter((l) => l.kind === 'pay' && l.status === 'calculated' && l.figures !== null) : []);
-const figuresOfLine = (l: HrLineView) => payrollFiguresOf(l.figures as NonNullable<HrLineView['figures']>, l.breakdown);
+const figuresOfLine = (l: HrLineView) => payrollFiguresOf(l.figures as NonNullable<HrLineView['figures']>, l.breakdown, l.inputs);
 
 // The insured wage was cut down to a cap: the insurable pay is above the cap of a fund.
 function insuredAboveCap(breakdown: HrLineView['breakdown']): boolean {
@@ -323,7 +323,7 @@ export async function explainPayslip(ai: PayrollAi, reads: PayrollReads, orgId: 
     const insuranceSuspended = typeof breakdown.insurance?.suspended === 'string' ? breakdown.insurance.suspended : null;
     const request = {
       language,
-      figures: payrollFiguresOf(slip.figures, slip.breakdown),
+      figures: payrollFiguresOf(slip.figures, slip.breakdown, slip.inputs),
       dependentsCounted: dependentsCountedOf(slip.breakdown),
       ...(taxMode !== undefined ? { taxMode } : {}),
       ...(insuranceSuspended !== null ? { insuranceSuspended } : {}),
