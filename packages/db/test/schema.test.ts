@@ -26,6 +26,7 @@ describe('Database', () => {
     expectTypeOf<Updateable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<undefined>();
     // A table without a refinement is the generated type as is.
     expectTypeOf<Database['ludy_kernel.idempotency_key']>().toEqualTypeOf<G.KernelIdempotencyKeyTable>();
+    expectTypeOf<Selectable<Database['ludy_sign.template_document']>['inspect_status']>().toEqualTypeOf<'pending' | 'passed' | 'failed'>();
   });
 
   it('has no control-plane or definer-only table', () => {
@@ -87,7 +88,7 @@ describe('Database', () => {
     const invite: Updateable<Database['ludy_kernel.member_invite']> = { email: 'a@b.c' };
     // A file row never changes (trigger file_guard): the refinement keeps the union and drops every update.
     expectTypeOf<Selectable<Database['ludy_kernel.file']>['source']>().toEqualTypeOf<
-      'upload' | 'email' | 'social' | 'import' | 'meeting_audio' | 'meeting_video' | 'sign_document' | 'sign_sealed' | 'sign_certificate' | 'sign_attachment' | 'sign_deposit_qr' | 'agreement'
+      'upload' | 'email' | 'social' | 'import' | 'meeting_audio' | 'meeting_video' | 'sign_document' | 'sign_sealed' | 'sign_certificate' | 'sign_attachment' | 'sign_deposit_qr' | 'sign_template_docx' | 'agreement'
     >();
     // @ts-expect-error ludy_tenant holds UPDATE on file only to lock the row
     const fileUpdate: Updateable<Database['ludy_kernel.file']> = { filename: 'renamed.pdf' };

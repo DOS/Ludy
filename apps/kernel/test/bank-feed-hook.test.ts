@@ -76,7 +76,7 @@ function fixture(over: Partial<HttpDeps> = {}, answers: { lookup?: Array<{ hook_
     'x-signature': 'f'.repeat(128),
     ...extra,
   });
-  const post = (init: { path?: string; body?: string; headers?: Record<string, string> } = {}) =>
+  const post = (init: { path?: string; body?: RequestInit['body']; headers?: Record<string, string> } = {}) =>
     http.request(init.path ?? PATH, { method: 'POST', headers: init.headers ?? headers(), body: init.body ?? body });
   return { http, post, seen, headers, body, authenticate };
 }
@@ -131,6 +131,45 @@ describe('the hook route of a bank feed (Tingee webhook)', () => {
     expect(on.seen[1]?.parameters).toEqual([HOOK, createHash('sha256').update(KEY).digest('hex'), 'req-0001', expect.stringMatching(/^\d{17}$/), 'f'.repeat(128), on.body]);
     expect(JSON.stringify(on.seen)).not.toContain(KEY);
     expect(on.authenticate).not.toHaveBeenCalled();
+  });
+
+  it("reads the headers, the address check and the success answer from the provider's adapter when it declares them, so another provider's notice needs no change to the route (S0 of #5492)", async () => {
+    const other: BankFeedProvider = {
+      ...tingee,
+      hookHeaders: (h) => ({ requestId: h['x-acme-id'], timestamp: h['x-acme-time'], signature: h['x-acme-sig'] }),
+      hookIsValidation: (h) => h['x-acme-check'] === '1',
+      hookAck: { status: 201, body: { success: true } },
+    };
+    const on = fixture({ bankFeedHooks: { bank_tingee: other } });
+    const stamp = vietnamStamp(new Date(), true);
+    const acme = { 'content-type': 'application/json', 'x-acme-id': 'acme-1', 'x-acme-time': stamp, 'x-acme-sig': 'f'.repeat(128) };
+    const stored = await on.post({ headers: acme });
+    expect(stored.status).toBe(201);
+    expect(await stored.json()).toEqual({ success: true });
+    expect(on.seen).toHaveLength(2);
+    expect(on.seen[1]?.parameters).toEqual([HOOK, createHash('sha256').update(KEY).digest('hex'), 'acme-1', stamp, 'f'.repeat(128), on.body]);
+    // The headers Tingee uses mean nothing to this provider: the notice is malformed, nothing is looked up.
+    const tingeeShaped = fixture({ bankFeedHooks: { bank_tingee: other } });
+    const refused = await tingeeShaped.post();
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ code: 'WEBHOOK_MALFORMED' });
+    expect(tingeeShaped.seen).toEqual([]);
+    // Its own address check is answered with its own success body for a known key, and stores nothing.
+    const check = fixture({ bankFeedHooks: { bank_tingee: other } });
+    const checked = await check.post({ headers: { 'content-type': 'application/json', 'x-acme-check': '1' }, body: '{}' });
+    expect(checked.status).toBe(201);
+    expect(await checked.json()).toEqual({ success: true });
+    expect(check.seen).toHaveLength(1);
+    expect(check.seen[0]?.sql).toContain('bank_feed_hook_lookup');
+  });
+
+  it('keeps the shape Tingee\'s notices have for an adapter that declares none of these', async () => {
+    const bare = { id: tingee.id, hosts: tingee.hosts, accounts: tingee.accounts, pull: tingee.pull, hookTimestampFresh: tingee.hookTimestampFresh, verifyHook: tingee.verifyHook } as unknown as BankFeedProvider;
+    const on = fixture({ bankFeedHooks: { bank_tingee: bare } });
+    const response = await on.post();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ code: '00', message: 'Success' });
+    expect((await on.post({ headers: { 'content-type': 'application/json', 'webhook-type': 'url-validation' }, body: '{}' })).status).toBe(200);
   });
 
   it('takes the org from its own hook row: a body that names another client or account changes nothing in what is stored', async () => {
@@ -224,6 +263,51 @@ describe('the hook route of a bank feed (Tingee webhook)', () => {
     await fixture({}, { lookup: [] }).post();
     const text = logged.join('\n');
     for (const secret of [KEY, 'f'.repeat(128), 's'.repeat(128), CLIENT, 'T1']) expect(text).not.toContain(secret);
+  });
+
+  it('preserves raw non-ASCII UTF-8 and BOM bytes through storage and fails closed on invalid UTF-8 without DB lookup', async () => {
+    const nonAscii = Buffer.from(JSON.stringify({ clientId: CLIENT, transactionId: 'T-VN', content: 'Thanh toán Nguyễn Văn Á' }), 'utf8');
+    const bomPrefixed = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), nonAscii]);
+    const stamp = vietnamStamp(new Date(), true);
+    const sigNonAscii = signTingeeRequest(SECRET, stamp, nonAscii);
+    const sigBom = signTingeeRequest(SECRET, stamp, bomPrefixed);
+
+    const on = fixture();
+    const okRes = await on.post({ headers: on.headers({ 'x-request-timestamp': stamp, 'x-signature': sigNonAscii }), body: new Uint8Array(nonAscii) });
+    expect(okRes.status).toBe(200);
+    expect(on.seen[1]?.parameters[5]).toBe(nonAscii.toString('utf8'));
+
+    // BOM-prefixed bytes keep the BOM marker when stored so worker verification sees the exact wire bytes.
+    const bomRes = await on.post({ headers: on.headers({ 'x-request-id': 'req-bom', 'x-request-timestamp': stamp, 'x-signature': sigBom }), body: new Uint8Array(bomPrefixed) });
+    expect(bomRes.status).toBe(200);
+    const storedBomBody = on.seen[3]?.parameters[5] as string;
+    expect(Buffer.from(storedBomBody, 'utf8').equals(bomPrefixed)).toBe(true);
+
+    // Invalid UTF-8 bytes are rejected 400 before any DB lookup and log nothing of payload/key/signature.
+    const invalidBytes = Uint8Array.from([0x7b, 0xff, 0xfe, 0x7d]);
+    const badRes = await on.post({ headers: on.headers({ 'x-request-id': 'req-bad-utf8', 'x-request-timestamp': stamp, 'x-signature': sigNonAscii }), body: new Uint8Array(invalidBytes) });
+    expect(badRes.status).toBe(400);
+    expect(await badRes.json()).toEqual({ code: 'WEBHOOK_MALFORMED' });
+    expect(on.seen).toHaveLength(4);
+    expect(logged.join('\n')).not.toContain(KEY);
+    expect(logged.join('\n')).not.toContain(sigNonAscii);
+
+    // Worker verification over stored bodies: valid non-ASCII and valid BOM-signed pass; single-byte flip or unsigned BOM injection fails.
+    const rejected: Array<{ hookId: string; generation: number }> = [];
+    const runtime = {
+      query: async () => ({ provider: 'bank_tingee', externalAccountId: CLIENT, keyId: 'k1', envelope: Buffer.from('x').toString('base64') }),
+    } as unknown as Runtime;
+    const broker = { open: () => JSON.stringify({ clientId: CLIENT, secretToken: SECRET }) } as unknown as CredentialBroker;
+    const verdicts = await verifyBankFeedHookNotices(
+      { runtime, broker, providers: { bank_tingee: tingee }, reject: async (hookId, generation) => void rejected.push({ hookId, generation }) },
+      [
+        { orgId: 'org-1', hookId: HOOK, generation: 1, connectionId: 'conn-1', provider: 'bank_tingee', requestId: 'r1', timestamp: stamp, signature: sigNonAscii, body: nonAscii.toString('utf8') },
+        { orgId: 'org-1', hookId: HOOK, generation: 1, connectionId: 'conn-1', provider: 'bank_tingee', requestId: 'r2', timestamp: stamp, signature: sigBom, body: storedBomBody },
+        { orgId: 'org-1', hookId: HOOK, generation: 1, connectionId: 'conn-1', provider: 'bank_tingee', requestId: 'r3', timestamp: stamp, signature: sigNonAscii, body: storedBomBody },
+      ],
+    );
+    expect(verdicts).toEqual(['ok', 'ok', 'refused']);
+    expect(rejected).toEqual([{ hookId: HOOK, generation: 1 }]);
   });
 });
 

@@ -227,6 +227,8 @@ export const AI_FEATURES = {
   'sign.kyc_check': 'sign',
   // Vy (the general manager) checking cross-document consistency across 1-5 PDFs in a multi-document eSign packet (#4722): zero tools, 64 KiB text cap, every finding grounded to an exact document + page + verbatim quote and marked tainted ('De xuat').
   'sign.packet_consistency': 'sign',
+  // Vy (the general manager) pre-filling {{var_key}} placeholders on a native .docx eSign template from selected CRM contact/sales-order/notes context (#5436): zero tools, tainted values neutralized against {{}}/signing-tag injection, and 100% deterministic CRM mapping fallback when AI is off.
+  'sign.template_prefill': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

@@ -200,6 +200,8 @@ export const zConversationIngested = z.strictObject({
   stored: z.number().int().min(0),
   duplicates: z.number().int().min(0),
   ignored: z.number().int().min(0),
+  // A WhatsApp failed status that came before its reply's platform id was recorded (#3148): the worker keeps the notice and reads it again.
+  deferred: z.number().int().min(0).optional(),
   // Email images whose bytes the worker still has to write (#2758): the reserved rows of the mail's message, new or left by a worker that died.
   images: z.array(z.strictObject({ attachmentId: zId, storageKey: z.string().min(1).max(200) })).optional(),
 });

@@ -6,8 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
-import type { SignTemplateDetail } from '../src/lib/sign-api.ts';
+import type { SignTemplateDetail, SignTemplateDocumentSummary } from '../src/lib/sign-api.ts';
 import { buildDirectSigningUrl } from '../src/lib/sign-hash.ts';
+import { SignTemplatePacketManager } from '../src/components/sign/sign-template-packet-manager.tsx';
 import {
   CreateTemplateForm,
   DirectLinkCard,
@@ -678,6 +679,161 @@ describe('eSign templates UI components (#3526)', () => {
       expect(rotateBusy).toContain('data-loading=""');
       expect(rotateBusy).toContain('aria-busy="true"');
       expect(rotateBusy).toMatch(/<button[^>]*max-sm:min-h-11[^>]*>/);
+
+      const instMerge = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+          <InstantiateTemplateForm
+            roles={detail.roles}
+            title="Hop dong co bien"
+            recipients={{}}
+            mergeVariables={['company_name', 'tax_code']}
+            mergeValues={{ company_name: 'Cong ty ABC', tax_code: '' }}
+            crmEnabled={true}
+            crmContacts={[{ id: '01900000-0000-7000-8000-0000000000c1', name: 'Cong ty ABC', kind: 'company', taxCode: '0101234567' }]}
+            crmSalesOrders={[{ id: '01900000-0000-7000-8000-0000000000c2', number: 'SO-001', buyerName: 'Cong ty ABC', total: '15000000' }]}
+            selectedContactId="01900000-0000-7000-8000-0000000000c1"
+            selectedSalesOrderId=""
+            prefillNotes=""
+            prefillAiSuggested={true}
+            prefillSummary={null}
+            prefillWarning={null}
+            prefillPending={false}
+            autoSend={false}
+            autoSendAllowed={false}
+            error={null}
+            pending={false}
+            onChangeTitle={() => {}}
+            onChangeRecipient={() => {}}
+            onChangeMergeValue={() => {}}
+            onChangeSelectedContactId={() => {}}
+            onChangeSelectedSalesOrderId={() => {}}
+            onChangePrefillNotes={() => {}}
+            onRunPrefill={() => {}}
+            onChangeAutoSend={() => {}}
+            onSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+      assertPairedLabels(instMerge);
+      expect(instMerge).toContain('data-testid="sign-tpl-inst-merge-section"');
+      expect(instMerge).toContain('data-testid="sign-tpl-crm-contact-select"');
+      expect(instMerge).toContain('data-testid="sign-tpl-crm-order-select"');
+      expect(instMerge).toContain('data-testid="sign-tpl-prefill-btn"');
+      expect(instMerge).toContain('data-testid="sign-tpl-prefill-ai-badge"');
+      expect(instMerge).toContain('data-testid="sign-tpl-merge-var-input-company_name"');
+      expect(instMerge).toContain('data-testid="sign-tpl-merge-var-input-tax_code"');
+    }
+  });
+
+  it('supports multi-document template bundles in SignTemplatePacketManager, DirectLinkCard, canAutoSendTemplate, and InstantiateTemplateForm', () => {
+    const base = makeTemplateDetail();
+    const docs: SignTemplateDocumentSummary[] = [
+      {
+        id: '01900000-0000-7000-8000-0000000000d1',
+        docIndex: 1,
+        title: 'Hop dong chinh',
+        fileId: base.template.sourceFileId,
+        sourceSha256: base.template.sourceSha256,
+        inspectStatus: 'passed',
+        inspectError: null,
+        pageCount: 2,
+        pageDimensions: null,
+        detectedTags: [],
+        sizeBytes: 1024 * 512,
+        createdAt: base.template.createdAt,
+        updatedAt: base.template.updatedAt,
+      },
+      {
+        id: '01900000-0000-7000-8000-0000000000d2',
+        docIndex: 2,
+        title: 'Phu luc bien',
+        fileId: '01900000-0000-7000-8000-000000000012',
+        sourceSha256: 'b'.repeat(64),
+        sourceDocxFileId: '01900000-0000-7000-8000-000000000013',
+        sourceDocxSha256: 'c'.repeat(64),
+        mergeVariables: ['company_name'],
+        inspectStatus: 'passed',
+        inspectError: null,
+        pageCount: 3,
+        pageDimensions: null,
+        detectedTags: [],
+        sizeBytes: 1024 * 1024,
+        createdAt: base.template.createdAt,
+        updatedAt: base.template.updatedAt,
+      },
+    ];
+
+    const multiDocPending = makeTemplateDetail({
+      documents: [docs[0]!, { ...docs[1]!, inspectStatus: 'pending', pageCount: null }],
+    });
+    expect(canAutoSendTemplate(multiDocPending)).toBe(false);
+    expect(canAutoSendTemplate(makeTemplateDetail({ documents: docs }))).toBe(true);
+
+    const qc = new QueryClient();
+    for (const locale of ['vi', 'en'] as const) {
+      const msg = catalog(locale);
+      const expectedMultiHint = (msg.sign as { templates: { directLinkMultiDocBlockedHint: string } }).templates.directLinkMultiDocBlockedHint;
+      const directMulti = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <DirectLinkCard
+            detail={makeTemplateDetail({ documents: docs })}
+            freshDirectUrl={null}
+            pending={false}
+            onToggleEnabled={() => {}}
+            onToggleOtp={() => {}}
+            onRotate={() => {}}
+            onCopyUrl={() => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(directMulti).toContain(expectedMultiHint);
+      expect(directMulti).not.toContain('sign-tpl-direct-enabled');
+
+      const bundleMarkup = renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+            <SignTemplatePacketManager
+              templateId={base.template.id}
+              canEdit={true}
+              documents={docs}
+              activeDocIndex={1}
+              fields={[]}
+              onSelectDocument={() => {}}
+              onBundleChanged={() => {}}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      expect(bundleMarkup).toContain('data-testid="sign-tpl-packet-manager"');
+      expect(bundleMarkup).toContain('2/5');
+      expect(bundleMarkup).toContain('5/200');
+      expect(bundleMarkup).toContain('data-testid="sign-tpl-packet-move-up-1"');
+      expect(bundleMarkup).toContain('data-testid="sign-tpl-packet-remove-2"');
+      expect(bundleMarkup).toContain('data-testid="sign-tpl-packet-add-btn"');
+      expect(bundleMarkup).toContain('min-h-11');
+
+      const instBundle = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <InstantiateTemplateForm
+            roles={base.roles}
+            documents={docs}
+            title="Hop dong tron goi"
+            recipients={{}}
+            autoSend={false}
+            autoSendAllowed={true}
+            error={null}
+            pending={false}
+            onChangeTitle={() => {}}
+            onChangeRecipient={() => {}}
+            onChangeAutoSend={() => {}}
+            onSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+      assertPairedLabels(instBundle);
+      expect(instBundle).toContain('data-testid="sign-tpl-inst-bundle-summary"');
+      expect(instBundle).toContain('Hop dong chinh');
+      expect(instBundle).toContain('Phu luc bien');
     }
   });
 });

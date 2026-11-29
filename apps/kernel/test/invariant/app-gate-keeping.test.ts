@@ -62,6 +62,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'crm.import.expire',
       'crm.quote.revoke_link',
       'finance.marketplace_retention.apply',
+      // Empties a list of catalogue item names a person asked for within 10 minutes (#4153), so it runs while Finance is off.
+      'finance.misa_amis_item_lookup.expire',
       'finance.supplier_bank_account.erase',
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',

@@ -5,7 +5,7 @@
 // moves money, and this file names no path of any other Tingee product (a test reads this source to keep it so; it is a guard rail, and review is what holds the line).
 // Every call goes through the fetch it is given, which the caller binds to the hosts below (allowlistedFetch(TINGEE_HOSTS)).
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { BankFeedAccount, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
+import type { BankFeedAccount, BankFeedHookAck, BankFeedHookHeaders, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 
 export const TINGEE_PRODUCTION_HOST = 'open-api.tingee.vn';
 const PRODUCTION_HOST = TINGEE_PRODUCTION_HOST;
@@ -99,9 +99,13 @@ export function parseTingeeSecret(secret: string): Credential {
 }
 
 // HMAC_SHA512(timestamp + ":" + body, secretToken), hex: how Tingee signs a request (config-info, "Sinh chu ky").
-export function signTingeeRequest(secretToken: string, timestamp: string, body: string): string {
-  return createHmac('sha512', secretToken).update(`${timestamp}:${body}`, 'utf8').digest('hex');
+export function signTingeeRequest(secretToken: string, timestamp: string, body: Uint8Array | string): string {
+  const mac = createHmac('sha512', secretToken).update(`${timestamp}:`, 'utf8');
+  return (typeof body === 'string' ? mac.update(body, 'utf8') : mac.update(body)).digest('hex');
 }
+
+// The answer Tingee reads as a delivered webhook.
+const TINGEE_HOOK_ACK: BankFeedHookAck = { status: 200, body: { code: '00', message: 'Success' } };
 
 // A webhook's timestamp is yyyyMMddHHmmssSSS in Vietnam time, as for a request. Fresh: at most 90 seconds ahead of this clock and at most 10 minutes behind it (the stricter of the two readings of Tingee's pages).
 const HOOK_AHEAD_MS = 90_000;
@@ -291,6 +295,16 @@ export function tingeeBankFeed(options: TingeeOptions): BankFeedProvider {
       if (!Array.isArray(data.items)) throw new TingeeError('upstream', 'tingee: the account list has an unexpected shape');
     },
 
+    // Where a Tingee notice carries its request id, timestamp and signature (headers x-request-id, x-request-timestamp, x-signature), what its portal's address check looks like (webhook-type: url-validation) and the answer
+    // it reads as success ({"code":"00","message":"Success"} with 200). These are what the route assumed for every provider before S0 of #5492; they are declared here so another provider can declare its own.
+    hookHeaders(headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders {
+      return { requestId: headers['x-request-id'], timestamp: headers['x-request-timestamp'], signature: headers['x-signature'] };
+    },
+    hookIsValidation(headers: Readonly<Record<string, string | undefined>>): boolean {
+      return (headers['webhook-type'] ?? '').toLowerCase() === 'url-validation';
+    },
+    hookAck: TINGEE_HOOK_ACK,
+
     // The timestamp of a webhook, checked by the API before it stores anything (no secret needed).
     hookTimestampFresh(timestamp: string, nowMs: number): boolean {
       const m = /^(\d{14})(\d{3})$/.exec(timestamp);
@@ -301,19 +315,33 @@ export function tingeeBankFeed(options: TingeeOptions): BankFeedProvider {
       return stamped <= nowMs + HOOK_AHEAD_MS && stamped >= nowMs - HOOK_BEHIND_MS;
     },
 
-    // The worker's check of a stored notice: HMAC-SHA512 over `timestamp:body` with the connection's Secret Token, on the raw bytes first and on the minified form second (whether Tingee signs the bytes it sends or its own
-    // minified text is settled by the UAT run), then a consistency check that the body names the connection's own Client ID. Never throws for a bad notice, only for a credential that cannot be read.
+    // The worker's check of a stored notice: HMAC-SHA512 over `timestamp:body` with the connection's Secret Token, on the exact raw bytes first and on the minified form second (whether Tingee signs the bytes it sends or its own
+    // minified text is settled by the UAT run), then a consistency check that the body names the connection's own Client ID. Strict UTF-8 decoding with ignoreBOM preserves byte boundaries on the fallback path. Never throws for a bad notice, only for a credential that cannot be read.
     verifyHook(secret: string, notice: BankFeedHookNotice): BankFeedHookVerdict {
       const credential = parseTingeeSecret(secret);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(notice.body);
-      } catch {
-        parsed = undefined;
-      }
       const raw = sameSignature(signTingeeRequest(credential.secretToken, notice.timestamp, notice.body), notice.signature);
-      const minified = !raw && parsed !== undefined && sameSignature(signTingeeRequest(credential.secretToken, notice.timestamp, minifyJson(notice.body)), notice.signature);
+      let strictText: string | undefined;
+      let strictParsed: unknown;
+      try {
+        strictText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(notice.body);
+        strictParsed = JSON.parse(strictText);
+      } catch {
+        strictParsed = undefined;
+      }
+      const minified =
+        !raw &&
+        strictText !== undefined &&
+        strictParsed !== undefined &&
+        sameSignature(signTingeeRequest(credential.secretToken, notice.timestamp, minifyJson(strictText)), notice.signature);
       if (!raw && !minified) return 'signature';
+      let parsed = strictParsed;
+      if (parsed === undefined && raw) {
+        try {
+          parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(notice.body));
+        } catch {
+          parsed = undefined;
+        }
+      }
       if (!isRecord(parsed) || typeof parsed.clientId !== 'string') return 'malformed';
       return parsed.clientId === credential.clientId ? 'ok' : 'client';
     },

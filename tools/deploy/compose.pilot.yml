@@ -27,6 +27,7 @@ services:
       file: docker-compose.yml
       service: ludy
     command: ['api']
+    stop_grace_period: 20s
     environment:
       LUDY_MODULES: ${LUDY_MODULES:-finance}
       MARKETPLACE_PROVIDERS: ${MARKETPLACE_PROVIDERS:-}
@@ -73,6 +74,7 @@ services:
       file: docker-compose.yml
       service: ludy
     command: ['worker']
+    stop_grace_period: 20s
     healthcheck:
       disable: true
     environment:

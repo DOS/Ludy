@@ -28,6 +28,8 @@ import {
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
+import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -43,6 +45,7 @@ import {
   type SignSharedSummary,
   type SignSignerRecord,
   type SignTemplateDetail,
+  type SignTemplateDocumentSummary,
   type SignTemplateFieldRecord,
   type SignTemplateRoleRecord,
   type SignTemplateStatus,
@@ -114,6 +117,7 @@ function toEditableRoles(roles: readonly SignTemplateRoleRecord[]): EditableTemp
 function toDraftFields(fields: readonly SignTemplateFieldRecord[]): DraftFieldPlacement[] {
   return fields.map((f) => ({
     localId: f.id,
+    docIndex: f.docIndex ?? 1,
     signerId: f.templateRoleId,
     fieldType: f.fieldType,
     pageNumber: f.pageNumber,
@@ -165,8 +169,12 @@ function nextRoleKey(existing: readonly EditableTemplateRole[]): string {
 }
 
 export function canAutoSendTemplate(detail: SignTemplateDetail): boolean {
-  const { template, roles, fields } = detail;
+  const { template, documents, roles, fields } = detail;
+  if ((template.mergeVariables?.length ?? 0) > 0) return false;
   if (template.inspectStatus !== 'passed' || template.pageCount === null) return false;
+  if (documents && documents.some((d) => d.inspectStatus !== 'passed' || d.pageCount === null)) {
+    return false;
+  }
   const nonCc = roles.filter((r) => r.signerRole !== 'cc');
   if (nonCc.length === 0) return false;
   if (fields.some((f) => isChoiceFieldType(f.fieldType) && normalizeChoiceOptions(f.options).length === 0)) {
@@ -264,6 +272,9 @@ export function createTemplateDraftRevisionTracker() {
       const next = fieldsRev(id) + 1;
       fieldsRevByTemplate.set(id, next);
       return next;
+    },
+    hasDirtyFields(templateId: string): boolean {
+      return loaded?.id === templateId && fieldsRev(templateId) !== loaded.syncedFieldsRev;
     },
     markFieldsSavedClean(savedTemplateId: string, submittedRevision: number): void {
       if (loaded?.id === savedTemplateId && fieldsRev(savedTemplateId) === submittedRevision) {
@@ -574,7 +585,14 @@ export function DirectLinkCard({
 }) {
   const t = useTranslations('sign.templates');
   const nonCcCount = detail.roles.filter((r) => r.signerRole !== 'cc').length;
-  const eligible = detail.template.status === 'active' && detail.template.inspectStatus === 'passed' && nonCcCount === 1;
+  const isMultiDoc = (detail.documents?.length ?? 1) > 1;
+  const hasMergeVars = (detail.template.mergeVariables?.length ?? 0) > 0;
+  const eligible =
+    !isMultiDoc &&
+    !hasMergeVars &&
+    detail.template.status === 'active' &&
+    detail.template.inspectStatus === 'passed' &&
+    nonCcCount === 1;
   const enabled = Boolean(detail.directLink?.enabled);
   const requireEmailOtp = Boolean(detail.directLink?.requireEmailOtp);
   const listedOnPublicHub = Boolean(detail.directLink?.listedOnPublicHub);
@@ -588,7 +606,13 @@ export function DirectLinkCard({
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         {!eligible ? (
-          <p className="text-xs text-muted-foreground">{t('directLinkRuleHint', { count: String(nonCcCount) })}</p>
+          <p className="text-xs text-muted-foreground">
+            {isMultiDoc
+              ? t('directLinkMultiDocBlockedHint')
+              : hasMergeVars
+                ? t('directLinkMergeVarsBlockedHint')
+                : t('directLinkRuleHint', { count: String(nonCcCount) })}
+          </p>
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -809,36 +833,102 @@ export function CreateTemplateForm({
   );
 }
 
+const EMPTY_MERGE_VARIABLES: readonly string[] = [];
+const EMPTY_TEMPLATE_DOCUMENTS: readonly SignTemplateDocumentSummary[] = [];
+const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
+const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
+const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
+const NOOP_STR_CHANGE = (_value: string) => {};
+const NOOP_VOID = () => {};
+
 export function InstantiateTemplateForm({
   roles,
+  documents = EMPTY_TEMPLATE_DOCUMENTS,
   title,
   recipients,
+  mergeVariables = EMPTY_MERGE_VARIABLES,
+  mergeValues = EMPTY_MERGE_VALUES,
+  crmEnabled = false,
+  crmContacts = EMPTY_CRM_CONTACTS,
+  crmSalesOrders = EMPTY_CRM_SALES_ORDERS,
+  selectedContactId = '',
+  selectedSalesOrderId = '',
+  prefillNotes = '',
+  prefillAiSuggested = false,
+  prefillSummary = null,
+  prefillWarning = null,
+  prefillPending = false,
   autoSend,
   autoSendAllowed,
   error,
   pending,
   onChangeTitle,
   onChangeRecipient,
+  onChangeMergeValue = NOOP_VAR_CHANGE,
+  onChangeSelectedContactId = NOOP_STR_CHANGE,
+  onChangeSelectedSalesOrderId = NOOP_STR_CHANGE,
+  onChangePrefillNotes = NOOP_STR_CHANGE,
+  onRunPrefill = NOOP_VOID,
   onChangeAutoSend,
   onSubmit,
 }: {
   roles: readonly SignTemplateRoleRecord[];
+  documents?: readonly SignTemplateDocumentSummary[];
   title: string;
   recipients: Readonly<Record<string, RecipientDraft>>;
+  mergeVariables?: readonly string[];
+  mergeValues?: Readonly<Record<string, string>>;
+  crmEnabled?: boolean;
+  crmContacts?: readonly { id: string; name: string; kind: string; taxCode: string | null }[];
+  crmSalesOrders?: readonly { id: string; number: string; buyerName: string; total: string }[];
+  selectedContactId?: string;
+  selectedSalesOrderId?: string;
+  prefillNotes?: string;
+  prefillAiSuggested?: boolean;
+  prefillSummary?: string | null;
+  prefillWarning?: string | null;
+  prefillPending?: boolean;
   autoSend: boolean;
   autoSendAllowed: boolean;
   error: string | null;
   pending: boolean;
   onChangeTitle: (value: string) => void;
   onChangeRecipient: (roleKey: string, next: RecipientDraft) => void;
+  onChangeMergeValue?: (varKey: string, value: string) => void;
+  onChangeSelectedContactId?: (contactId: string) => void;
+  onChangeSelectedSalesOrderId?: (orderId: string) => void;
+  onChangePrefillNotes?: (value: string) => void;
+  onRunPrefill?: () => void;
   onChangeAutoSend: (value: boolean) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
+  const hasMergeVars = mergeVariables.length > 0;
+  const totalPages = documents.reduce((sum, d) => sum + (d.pageCount ?? 0), 0);
 
   return (
     <form onSubmit={onSubmit} className="space-y-3">
+      {documents.length > 1 ? (
+        <div
+          className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
+          data-testid="sign-tpl-inst-bundle-summary"
+        >
+          <p className="font-medium text-foreground">
+            {t('bundleSummary', { docs: String(documents.length), pages: String(totalPages) })}
+          </p>
+          <ul className="space-y-0.5 text-muted-foreground">
+            {documents.map((doc) => (
+              <li key={doc.id ?? doc.docIndex} className="truncate">
+                {tSign('packet.docTabLabel', { index: String(doc.docIndex), title: doc.title })}
+                {doc.pageCount !== null ? ` (${tSign('packet.pagesCount', { count: String(doc.pageCount) })})` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       <div className="space-y-1">
         <Label htmlFor="sign-tpl-inst-title">{t('envelopeTitleLabel')}</Label>
         <Input
@@ -848,6 +938,112 @@ export function InstantiateTemplateForm({
           onChange={(e) => onChangeTitle(e.target.value)}
         />
       </div>
+
+      {hasMergeVars ? (
+        <div className="space-y-3 rounded-md border border-border bg-muted/20 p-3" data-testid="sign-tpl-inst-merge-section">
+          <div className="space-y-2 rounded-md border border-border bg-card p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium text-foreground">{t('crmPickerTitle')}</p>
+              {prefillAiSuggested ? (
+                <Badge variant="outline" data-testid="sign-tpl-prefill-ai-badge">
+                  {t('prefillAiBadge')}
+                </Badge>
+              ) : null}
+            </div>
+            {crmEnabled ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="sign-tpl-crm-contact">{t('crmContactLabel')}</Label>
+                  <NativeSelect
+                    id="sign-tpl-crm-contact"
+                    value={selectedContactId}
+                    onChange={(e) => onChangeSelectedContactId(e.target.value)}
+                    data-testid="sign-tpl-crm-contact-select"
+                  >
+                    <NativeSelectOption value="">{t('crmContactNone')}</NativeSelectOption>
+                    {crmContacts.map((c) => (
+                      <NativeSelectOption key={c.id} value={c.id}>
+                        {c.name}
+                        {c.taxCode ? ` (${c.taxCode})` : ''}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="sign-tpl-crm-order">{t('crmSalesOrderLabel')}</Label>
+                  <NativeSelect
+                    id="sign-tpl-crm-order"
+                    value={selectedSalesOrderId}
+                    onChange={(e) => onChangeSelectedSalesOrderId(e.target.value)}
+                    data-testid="sign-tpl-crm-order-select"
+                  >
+                    <NativeSelectOption value="">{t('crmSalesOrderNone')}</NativeSelectOption>
+                    {crmSalesOrders.map((o) => (
+                      <NativeSelectOption key={o.id} value={o.id}>
+                        {o.number} - {o.buyerName} ({o.total})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+            ) : null}
+            <div className="space-y-1">
+              <Label htmlFor="sign-tpl-prefill-notes">{t('prefillNotesLabel')}</Label>
+              <Textarea
+                id="sign-tpl-prefill-notes"
+                rows={2}
+                maxLength={2000}
+                placeholder={t('prefillNotesPlaceholder')}
+                value={prefillNotes}
+                onChange={(e) => onChangePrefillNotes(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={prefillPending}
+                disabled={prefillPending || (!selectedContactId && !selectedSalesOrderId && !prefillNotes.trim())}
+                onClick={onRunPrefill}
+                data-testid="sign-tpl-prefill-btn"
+              >
+                {t('prefillButton')}
+              </Button>
+            </div>
+            {prefillSummary ? <p className="text-xs text-muted-foreground">{prefillSummary}</p> : null}
+            {prefillWarning ? <p className="text-xs text-warning">{prefillWarning}</p> : null}
+          </div>
+
+          <div className="space-y-2">
+            <div>
+              <p className="text-sm font-medium text-foreground">
+                {t('mergeValuesSectionTitle', { count: String(mergeVariables.length) })}
+              </p>
+              <p className="text-xs text-muted-foreground">{t('mergeValuesSectionHint')}</p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {mergeVariables.map((varKey) => {
+                const inputId = `sign-tpl-merge-var-${varKey}`;
+                return (
+                  <div key={varKey} className="space-y-1">
+                    <Label htmlFor={inputId}>
+                      {t('mergeVarValueLabel', { name: `{{${varKey}}}` })}
+                    </Label>
+                    <Input
+                      id={inputId}
+                      maxLength={500}
+                      value={mergeValues[varKey] ?? ''}
+                      onChange={(e) => onChangeMergeValue(varKey, e.target.value)}
+                      data-testid={`sign-tpl-merge-var-input-${varKey}`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {roles.map((role) => {
         const draft = recipients[role.roleKey] ?? {
@@ -930,7 +1126,11 @@ export function InstantiateTemplateForm({
           />
           <Label htmlFor="sign-tpl-inst-autosend">{t('autoSendLabel')}</Label>
         </div>
-        {!autoSendAllowed ? <p className="text-xs text-muted-foreground">{t('autoSendBlockedHint')}</p> : null}
+        {!autoSendAllowed ? (
+          <p className="text-xs text-muted-foreground">
+            {hasMergeVars ? t('mergeAutoSendBlockedHint') : t('autoSendBlockedHint')}
+          </p>
+        ) : null}
       </div>
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
@@ -996,6 +1196,7 @@ export function SignTemplatesPage() {
   const [fieldsDraft, setFieldsDraft] = useState<DraftFieldPlacement[]>([]);
   const [initialAllPosition, setInitialAllPosition] = useState<InitialAllPosition>('bottom-right');
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
+  const [activeDocIndex, setActiveDocIndex] = useState(1);
   const [activeRoleId, setActiveRoleId] = useState<string>('');
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(1);
@@ -1008,6 +1209,13 @@ export function SignTemplatesPage() {
   const [instTitle, setInstTitle] = useState('');
   const [instAutoSend, setInstAutoSend] = useState(false);
   const [instRecipients, setInstRecipients] = useState<Record<string, RecipientDraft>>({});
+  const [instMergeValues, setInstMergeValues] = useState<Record<string, string>>({});
+  const [instCrmContactId, setInstCrmContactId] = useState('');
+  const [instCrmSalesOrderId, setInstCrmSalesOrderId] = useState('');
+  const [instPrefillNotes, setInstPrefillNotes] = useState('');
+  const [instPrefillAiSuggested, setInstPrefillAiSuggested] = useState(false);
+  const [instPrefillSummary, setInstPrefillSummary] = useState<string | null>(null);
+  const [instPrefillWarning, setInstPrefillWarning] = useState<string | null>(null);
   const [instError, setInstError] = useState<string | null>(null);
   const [instCompleted, setInstCompleted] = useState<{
     envelopeId: string;
@@ -1104,6 +1312,59 @@ export function SignTemplatesPage() {
   });
 
   const detail = detailQuery.data ?? null;
+  const detailMergeVars = detail?.template.mergeVariables ?? [];
+
+  const hasOrgAppsQuery = Boolean(
+    (orpc as { org?: { apps?: { queryOptions?: () => unknown } } }).org?.apps?.queryOptions,
+  );
+  const orgAppsQuery = useQuery(
+    hasOrgAppsQuery
+      ? {
+          ...orpc.org.apps.queryOptions(),
+          enabled: instOpen && detailMergeVars.length > 0,
+        }
+      : {
+          queryKey: ['org', 'apps', 'noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const crmEnabled = Boolean(orgAppsQuery.data?.apps.find((a) => a.id === 'crm')?.effective === true);
+
+  const hasCrmContactsQuery = Boolean(
+    (orpc as { crm?: { contacts?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.contacts?.list
+      ?.queryOptions,
+  );
+  const crmContactsQuery = useQuery(
+    hasCrmContactsQuery
+      ? {
+          ...orpc.crm.contacts.list.queryOptions({ input: { limit: 50 } }),
+          enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
+          retry: false,
+        }
+      : {
+          queryKey: ['crm', 'contacts', 'list', 'noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const hasCrmSalesOrdersQuery = Boolean(
+    (orpc as { crm?: { salesOrders?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.salesOrders
+      ?.list?.queryOptions,
+  );
+  const crmSalesOrdersQuery = useQuery(
+    hasCrmSalesOrdersQuery
+      ? {
+          ...orpc.crm.salesOrders.list.queryOptions({ input: { limit: 50 } }),
+          enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
+          retry: false,
+        }
+      : {
+          queryKey: ['crm', 'salesOrders', 'list', 'noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
 
   useEffect(() => {
     if (!detailQuery.isFetching && pendingDetailRetryFocusRef.current) {
@@ -1114,10 +1375,43 @@ export function SignTemplatesPage() {
     }
   }, [detailQuery.isFetching, detailQuery.error]);
 
+  const bundleDocuments = useMemo<SignTemplateDocumentSummary[]>(() => {
+    if (!detail) return [];
+    if (detail.documents && detail.documents.length > 0) {
+      return detail.documents;
+    }
+    return [
+      {
+        id: null,
+        docIndex: 1,
+        title: detail.template.title,
+        fileId: detail.template.sourceFileId,
+        sourceSha256: detail.template.sourceSha256,
+        sourceDocxFileId: detail.template.sourceDocxFileId ?? null,
+        sourceDocxSha256: detail.template.sourceDocxSha256 ?? null,
+        mergeVariables: detail.template.mergeVariables ?? [],
+        inspectStatus: detail.template.inspectStatus,
+        inspectError: detail.template.inspectError,
+        pageCount: detail.template.pageCount,
+        pageDimensions: detail.template.pageDimensions,
+        detectedTags: detail.template.detectedTags ?? [],
+        sizeBytes: null,
+        createdAt: detail.template.createdAt,
+        updatedAt: detail.template.updatedAt,
+      },
+    ];
+  }, [detail]);
+
+  const activeDoc = useMemo(
+    () => bundleDocuments.find((d) => d.docIndex === activeDocIndex) ?? bundleDocuments[0] ?? null,
+    [bundleDocuments, activeDocIndex],
+  );
+
+  const activePdfFileId = activeDoc?.fileId ?? detail?.template.sourceFileId;
   const pdfQuery = useQuery({
-    queryKey: ['sign', 'templates', 'pdf', detail?.template.sourceFileId],
-    queryFn: () => downloadSignPdfBytes(detail!.template.sourceFileId),
-    enabled: Boolean(detail?.template.sourceFileId),
+    queryKey: ['sign', 'templates', 'pdf', activePdfFileId],
+    queryFn: () => downloadSignPdfBytes(activePdfFileId!),
+    enabled: Boolean(activePdfFileId),
     staleTime: 60_000,
   });
 
@@ -1138,7 +1432,9 @@ export function SignTemplatesPage() {
       setRolesDraft(toEditableRoles(detail.roles));
       setFieldsDraft(toDraftFields(detail.fields));
       setSelectedFieldId(null);
+      setActiveDocIndex(1);
       setPageNumber(1);
+      setDetectedPages(null);
       setFreshDirectUrl(null);
       const firstNonCc = detail.roles.find((r) => r.signerRole !== 'cc');
       setActiveRoleId(firstNonCc?.id ?? '');
@@ -1155,7 +1451,11 @@ export function SignTemplatesPage() {
       setFieldsDraft(nextFields);
       setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
     }
-  }, [resolvedSelectedId, detail, draftTracker]);
+    if (bundleDocuments.length > 0 && activeDocIndex > bundleDocuments.length) {
+      setActiveDocIndex(bundleDocuments.length);
+      setPageNumber(1);
+    }
+  }, [resolvedSelectedId, detail, draftTracker, bundleDocuments.length, activeDocIndex]);
 
   const invalidateTemplates = async (id?: string) => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'list'] });
@@ -1214,6 +1514,7 @@ export function SignTemplatesPage() {
             subject: createSubject.trim() || null,
             message: createMessage.trim() || null,
             sourceFileId: vars.converted.fileId,
+            ...(vars.converted.sourceDocxFileId ? { sourceDocxFileId: vars.converted.sourceDocxFileId } : {}),
             sourceDocxSha256: vars.converted.sourceDocxSha256,
           }),
           warnings: vars.converted.warnings,
@@ -1335,6 +1636,7 @@ export function SignTemplatesPage() {
       fieldsRev: number;
       fields: Array<{
         templateRoleId: string;
+        docIndex?: number;
         fieldType: SignFieldType;
         pageNumber: number;
         xNorm: number;
@@ -1453,11 +1755,13 @@ export function SignTemplatesPage() {
           },
         ];
       });
+      const mergeVariables = detail.template.mergeVariables ?? [];
       const res = await signApi.instantiateTemplate({
         templateId: detail.template.id,
         title: instTitle.trim() || detail.template.title,
-        autoSend: instAutoSend,
+        autoSend: mergeVariables.length > 0 ? false : instAutoSend,
         recipients,
+        ...(mergeVariables.length > 0 ? { mergeValues: instMergeValues } : {}),
       });
       return { res, capturedSlug: vars.capturedSlug };
     },
@@ -1484,12 +1788,52 @@ export function SignTemplatesPage() {
     },
   });
 
+  const prefillMutation = useMutation({
+    mutationFn: async (vars: { capturedSlug: string | undefined }) => {
+      if (!detail) throw new Error('No template selected');
+      const res = await signApi.prefillTemplateVariables({
+        templateId: detail.template.id,
+        ...(instCrmContactId ? { crmContactId: instCrmContactId } : {}),
+        ...(instCrmSalesOrderId ? { crmSalesOrderId: instCrmSalesOrderId } : {}),
+        ...(instPrefillNotes.trim() ? { notes: instPrefillNotes.trim() } : {}),
+      });
+      return { res, capturedSlug: vars.capturedSlug };
+    },
+    onSuccess: ({ res, capturedSlug }) => {
+      if (!isSameActiveOrgContext(capturedSlug)) return;
+      setInstMergeValues((prev) => ({ ...prev, ...res.values }));
+      setInstPrefillAiSuggested(res.proposedByAi);
+      setInstPrefillSummary(res.summary);
+      setInstPrefillWarning(res.warning);
+      if (Object.keys(res.values).length === 0) {
+        toast(t('prefillNoMatchToast'));
+        return;
+      }
+      toast(res.proposedByAi ? t('prefillAiToast') : t('prefillDeterministicToast'));
+    },
+    onError: (err, vars) => {
+      if (!isSameActiveOrgContext(vars.capturedSlug)) return;
+      toast(errorMessage(err), 'error');
+    },
+  });
+
   const openInstantiateDialog = () => {
     if (!detail) return;
     setInstTitle(detail.template.title);
     setInstAutoSend(false);
     setInstError(null);
     setInstCompleted(null);
+    setInstCrmContactId('');
+    setInstCrmSalesOrderId('');
+    setInstPrefillNotes('');
+    setInstPrefillAiSuggested(false);
+    setInstPrefillSummary(null);
+    setInstPrefillWarning(null);
+    const nextVars: Record<string, string> = {};
+    for (const v of detail.template.mergeVariables ?? []) {
+      nextVars[v] = '';
+    }
+    setInstMergeValues(nextVars);
     const nextRecipients: Record<string, RecipientDraft> = {};
     for (const r of detail.roles) {
       nextRecipients[r.roleKey] = {
@@ -1505,28 +1849,33 @@ export function SignTemplatesPage() {
 
   const overlaySigners = useMemo(() => (detail ? toOverlaySigners(detail.roles) : []), [detail]);
   const nonCcSavedRoles = useMemo(() => (detail ? detail.roles.filter((r) => r.signerRole !== 'cc') : []), [detail]);
+  const fieldsForActiveDoc = useMemo(
+    () => fieldsDraft.filter((f) => (f.docIndex ?? 1) === (activeDoc?.docIndex ?? 1)),
+    [fieldsDraft, activeDoc?.docIndex],
+  );
   const selectedField = useMemo(
-    () => fieldsDraft.find((f) => f.localId === selectedFieldId) ?? null,
-    [fieldsDraft, selectedFieldId],
+    () => fieldsForActiveDoc.find((f) => f.localId === selectedFieldId) ?? null,
+    [fieldsForActiveDoc, selectedFieldId],
   );
   const editable = detail ? detail.template.status !== 'archived' : false;
   const fieldsSaving = fieldsMutation.isPending;
   const fieldsEditable = editable && !fieldsSaving;
-  const effectivePageCount = detail?.template.pageCount ?? detectedPages ?? 1;
+  const effectivePageCount = activeDoc?.pageCount ?? detectedPages ?? 1;
   const autoSendAllowed = detail ? canAutoSendTemplate(detail) : false;
-  const detectedTags = detail?.template.detectedTags ?? [];
+  const detectedTags = activeDoc?.detectedTags ?? detail?.template.detectedTags ?? [];
   const tplTagPlan = useMemo(() => {
+    const curDocIndex = activeDoc?.docIndex ?? 1;
     const effectiveExisting =
       detail && draftTracker.getLoadedTemplateId() !== detail.template.id
-        ? toDraftFields(detail.fields)
-        : fieldsDraft;
+        ? toDraftFields(detail.fields).filter((f) => (f.docIndex ?? 1) === curDocIndex)
+        : fieldsForActiveDoc;
     return planDetectedTagsForTemplateRoles({
       detectedTags,
       roles: nonCcSavedRoles,
       existingFields: effectiveExisting,
       pageCount: effectivePageCount,
     });
-  }, [detail, detectedTags, nonCcSavedRoles, fieldsDraft, effectivePageCount, draftTracker]);
+  }, [detail, activeDoc?.docIndex, detectedTags, nonCcSavedRoles, fieldsForActiveDoc, effectivePageCount, draftTracker]);
 
   const defaultTplChoiceOptions = () => [
     tSign('fields.defaultOptionN', { index: '1' }),
@@ -1535,8 +1884,10 @@ export function SignTemplatesPage() {
 
   const handleApplyDetectedTags = () => {
     if (!fieldsEditable || tplTagPlan.applicable.length === 0) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
     const placed: DraftFieldPlacement[] = tplTagPlan.applicable.map((item) => ({
       localId: `tpl-tag-${crypto.randomUUID()}`,
+      docIndex: curDocIndex,
       signerId: item.signerId,
       fieldType: item.fieldType,
       pageNumber: item.pageNumber,
@@ -1560,10 +1911,12 @@ export function SignTemplatesPage() {
 
   const handleAddField = (fieldType: SignFieldType) => {
     if (!fieldsEditable || !activeRoleId) return;
-    const samePageCount = fieldsDraft.filter((f) => f.pageNumber === pageNumber).length;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const samePageCount = fieldsForActiveDoc.filter((f) => f.pageNumber === pageNumber).length;
     const box = createPlacedFieldBox({ fieldType, existingOnPageCount: samePageCount });
     const next: DraftFieldPlacement = {
       localId: `tpl-field-${crypto.randomUUID()}`,
+      docIndex: curDocIndex,
       signerId: activeRoleId,
       fieldType,
       pageNumber,
@@ -1580,10 +1933,11 @@ export function SignTemplatesPage() {
 
   const handleInitialAllPrecedingPages = () => {
     if (!fieldsEditable || !activeRoleId || effectivePageCount < 2) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
     const plan = planInitialAllPrecedingPages({
       signerId: activeRoleId,
       pageCount: effectivePageCount,
-      existingFields: fieldsDraft,
+      existingFields: fieldsForActiveDoc,
       position: initialAllPosition,
     });
     if (plan.added.length === 0) {
@@ -1592,6 +1946,7 @@ export function SignTemplatesPage() {
     }
     const placed: DraftFieldPlacement[] = plan.added.map((item) => ({
       localId: `tpl-field-${crypto.randomUUID()}`,
+      docIndex: curDocIndex,
       signerId: item.signerId,
       fieldType: 'initials',
       pageNumber: item.pageNumber,
@@ -1608,6 +1963,36 @@ export function SignTemplatesPage() {
     setSelectedFieldId(placed[0]!.localId);
     setPageNumber(placed[0]!.pageNumber);
     toast(tSign('fields.initialAllAddedToast', { count: String(placed.length) }));
+  };
+
+  const handleSelectBundleDoc = (docIndex: number, targetPage = 1) => {
+    setActiveDocIndex(docIndex);
+    setSelectedFieldId(null);
+    setDetectedPages(null);
+    setPageNumber(targetPage);
+  };
+
+  const saveDraftFieldsBeforeBundleMutation = async () => {
+    if (!detail || !editable || nonCcSavedRoles.length === 0) return;
+    if (!draftTracker.hasDirtyFields(detail.template.id)) return;
+    await fieldsMutation.mutateAsync({
+      templateId: detail.template.id,
+      fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
+      fields: fieldsDraft.map((f) => ({
+        templateRoleId: f.signerId,
+        docIndex: f.docIndex ?? 1,
+        fieldType: f.fieldType,
+        pageNumber: f.pageNumber,
+        xNorm: f.xNorm,
+        yNorm: f.yNorm,
+        wNorm: f.wNorm,
+        hNorm: f.hNorm,
+        label: f.label,
+        required: f.required,
+        fontSizePt: f.fontSizePt ?? null,
+        options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
+      })),
+    });
   };
 
   const handleCopy = async (value: string) => {
@@ -1736,10 +2121,20 @@ export function SignTemplatesPage() {
                   <p className="mt-1 text-xs text-muted-foreground">
                     {t('roleSummary', { roles: String(item.roleCount), fields: String(item.fieldCount) })}
                   </p>
-                  {item.directLink?.enabled ? (
+                  {item.directLink?.enabled || (item.mergeVariables?.length ?? 0) > 0 || (item.documentCount ?? 1) > 1 ? (
                     <div className="mt-2 flex flex-wrap gap-1.5">
-                      <Badge variant="outline">{t('directLinkBadge')}</Badge>
-                      {item.directLink.listedOnPublicHub ? (
+                      {(item.documentCount ?? 1) > 1 ? (
+                        <Badge variant="outline" data-testid={`sign-tpl-multi-doc-badge-${item.id}`}>
+                          {t('multiDocBadge', { count: String(item.documentCount) })}
+                        </Badge>
+                      ) : null}
+                      {item.mergeVariables && item.mergeVariables.length > 0 ? (
+                        <Badge variant="secondary">
+                          {t('mergeVarsBadge', { count: String(item.mergeVariables.length) })}
+                        </Badge>
+                      ) : null}
+                      {item.directLink?.enabled ? <Badge variant="outline">{t('directLinkBadge')}</Badge> : null}
+                      {item.directLink?.enabled && item.directLink.listedOnPublicHub ? (
                         <Badge variant="secondary">{t('publicHubBadge')}</Badge>
                       ) : null}
                     </div>
@@ -1859,6 +2254,24 @@ export function SignTemplatesPage() {
                       <Alert variant="destructive">
                         <AlertDescription>{t('inspectFailed', { reason: detail.template.inspectError ?? '' })}</AlertDescription>
                       </Alert>
+                    ) : null}
+                    {(detail.template.mergeVariables?.length ?? 0) > 0 ? (
+                      <div
+                        className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3"
+                        data-testid="sign-tpl-merge-variables"
+                      >
+                        <p className="text-xs font-semibold text-foreground">
+                          {t('mergeVarsTitle', { count: String(detail.template.mergeVariables!.length) })}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{t('mergeVarsHint')}</p>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {detail.template.mergeVariables!.map((v) => (
+                            <Badge key={v} variant="outline" className="font-mono text-xs">
+                              {`{{${v}}}`}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
                     ) : null}
                   </CardContent>
                 </Card>
@@ -2008,6 +2421,18 @@ export function SignTemplatesPage() {
                   />
                 ) : null}
 
+                <SignTemplatePacketManager
+                  templateId={detail.template.id}
+                  orgSlug={slug ?? undefined}
+                  canEdit={editable}
+                  documents={bundleDocuments}
+                  activeDocIndex={activeDoc?.docIndex ?? 1}
+                  fields={fieldsDraft}
+                  onSelectDocument={handleSelectBundleDoc}
+                  onBeforeMutatePacket={saveDraftFieldsBeforeBundleMutation}
+                  onBundleChanged={() => invalidateTemplates(detail.template.id)}
+                />
+
                 <Card>
                   <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
                     <CardTitle className="text-base">{t('fieldsSectionTitle', { count: String(fieldsDraft.length) })}</CardTitle>
@@ -2023,6 +2448,7 @@ export function SignTemplatesPage() {
                             fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
                             fields: fieldsDraft.map((f) => ({
                               templateRoleId: f.signerId,
+                              docIndex: f.docIndex ?? 1,
                               fieldType: f.fieldType,
                               pageNumber: f.pageNumber,
                               xNorm: f.xNorm,
@@ -2043,6 +2469,25 @@ export function SignTemplatesPage() {
                     ) : null}
                   </CardHeader>
                   <CardContent className="space-y-3">
+                    <SignPacketTabs
+                      items={bundleDocuments.map((doc) => ({
+                        key: String(doc.docIndex),
+                        documentId: doc.id,
+                        docIndex: doc.docIndex,
+                        title: doc.title,
+                        pageCount: doc.pageCount,
+                        inspectStatus: doc.inspectStatus,
+                        badgeCount: fieldsDraft.filter((f) => (f.docIndex ?? 1) === doc.docIndex).length,
+                      }))}
+                      activeKey={String(activeDoc?.docIndex ?? 1)}
+                      onSelect={(nextKey) => {
+                        const parsed = Number(nextKey);
+                        if (Number.isInteger(parsed) && parsed >= 1) {
+                          handleSelectBundleDoc(parsed);
+                        }
+                      }}
+                      idPrefix="sign-tpl-bundle"
+                    />
                     {editable && tplTagPlan.totalTags > 0 ? (
                       <div
                         className="flex flex-col gap-2.5 rounded-md border border-border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -2249,7 +2694,7 @@ export function SignTemplatesPage() {
                       renderOverlay={(page) => (
                         <FieldOverlayLayer
                           pageNumber={page}
-                          fields={fieldsDraft}
+                          fields={fieldsForActiveDoc}
                           proposals={[]}
                           signers={overlaySigners}
                           selectedFieldId={selectedFieldId}
@@ -2449,8 +2894,31 @@ export function SignTemplatesPage() {
           ) : (
             <InstantiateTemplateForm
               roles={detail?.roles ?? []}
+              documents={bundleDocuments}
               title={instTitle}
               recipients={instRecipients}
+              mergeVariables={detail?.template.mergeVariables ?? []}
+              mergeValues={instMergeValues}
+              crmEnabled={crmEnabled}
+              crmContacts={(crmContactsQuery.data?.items ?? []).map((c) => ({
+                id: c.id,
+                name: c.name,
+                kind: c.kind,
+                taxCode: c.taxCode,
+              }))}
+              crmSalesOrders={(crmSalesOrdersQuery.data?.items ?? []).map((o) => ({
+                id: o.id,
+                number: o.number,
+                buyerName: o.buyerName,
+                total: o.total,
+              }))}
+              selectedContactId={instCrmContactId}
+              selectedSalesOrderId={instCrmSalesOrderId}
+              prefillNotes={instPrefillNotes}
+              prefillAiSuggested={instPrefillAiSuggested}
+              prefillSummary={instPrefillSummary}
+              prefillWarning={instPrefillWarning}
+              prefillPending={prefillMutation.isPending}
               autoSend={instAutoSend}
               autoSendAllowed={autoSendAllowed}
               error={instError}
@@ -2459,6 +2927,13 @@ export function SignTemplatesPage() {
               onChangeRecipient={(roleKey, next) =>
                 setInstRecipients((prev) => ({ ...prev, [roleKey]: next }))
               }
+              onChangeMergeValue={(varKey, value) =>
+                setInstMergeValues((prev) => ({ ...prev, [varKey]: value }))
+              }
+              onChangeSelectedContactId={setInstCrmContactId}
+              onChangeSelectedSalesOrderId={setInstCrmSalesOrderId}
+              onChangePrefillNotes={setInstPrefillNotes}
+              onRunPrefill={() => prefillMutation.mutate({ capturedSlug: slug })}
               onChangeAutoSend={setInstAutoSend}
               onSubmit={onSubmitInstantiate}
             />

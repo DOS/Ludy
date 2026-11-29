@@ -4,7 +4,7 @@
 // Social's have their own screen (#637).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -39,6 +39,7 @@ import {
   notificationRowId,
   parseNotificationsSearch,
   resolveNotificationSelection,
+  restoreNotificationFallbackFocus,
   restoreNotificationRowFocus,
   stepNotificationRowIndex,
   unreadIdChunks,
@@ -49,6 +50,7 @@ import {
 } from '../lib/notifications.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { withSearch } from '../lib/search.ts';
+import { unreadLabel } from '../lib/social-notifications.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { SETTINGS_CARD } from './settings/tabs.ts';
@@ -90,10 +92,23 @@ export function NotificationsPage() {
   useScreenTitle(t('title'));
 
   const [pendingScope, setPendingScope] = useState<'all' | 'group' | string | null>(null);
+  const mountedRef = useRef(true);
+  const mobileFocusTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (mobileFocusTimerRef.current !== null) {
+        window.clearTimeout(mobileFocusTimerRef.current);
+        mobileFocusTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const read = useMutation({
     mutationFn: (input: { ids: string[] } | { all: true }) => client.notifications.read(input),
     onSettled: () => {
-      setPendingScope((cur) => (cur === 'group' ? cur : null));
+      if (mountedRef.current) setPendingScope((cur) => (cur === 'group' ? cur : null));
       refresh();
     },
   });
@@ -101,6 +116,7 @@ export function NotificationsPage() {
   const feedScrollRef = useRef<HTMLDivElement>(null);
   const feedListRef = useRef<HTMLUListElement>(null);
   const filterAreaRef = useRef<HTMLDivElement>(null);
+  const emptyShowAllButtonRef = useRef<HTMLButtonElement>(null);
   const detailPaneRef = useRef<HTMLElement>(null);
   const lastTriggerRowIdRef = useRef<string | null>(null);
   const pendingFocusRowIdRef = useRef<string | null>(null);
@@ -134,6 +150,53 @@ export function NotificationsPage() {
   );
   const activeRowId = activeRow ? notificationRowId(activeRow) : null;
 
+  const latestStateRef = useRef({
+    rows,
+    activeRow,
+    activeRowId,
+    activeFilter,
+    selected: search.selected,
+    isDesktop,
+    updateSearch,
+  });
+  latestStateRef.current = {
+    rows,
+    activeRow,
+    activeRowId,
+    activeFilter,
+    selected: search.selected,
+    isDesktop,
+    updateSearch,
+  };
+
+  const scheduleMobileSheetFocusRestore = useCallback((closingId: string | null) => {
+    if (mobileFocusTimerRef.current !== null) {
+      window.clearTimeout(mobileFocusTimerRef.current);
+    }
+    mobileFocusTimerRef.current = window.setTimeout(() => {
+      mobileFocusTimerRef.current = null;
+      if (!mountedRef.current || latestStateRef.current.isDesktop) return;
+      const blocked = hasBlockingOverlayForPeek('', document);
+      if (blocked) return;
+      if (restoreNotificationRowFocus(feedListRef.current, closingId, false)) return;
+      restoreNotificationFallbackFocus(filterAreaRef.current, emptyShowAllButtonRef.current, false);
+    }, 0);
+  }, []);
+
+  const closeMobileSheet = useCallback(
+    (fallbackRowId: string | null = null) => {
+      const latest = latestStateRef.current;
+      const closingId = lastTriggerRowIdRef.current ?? latest.activeRowId ?? fallbackRowId;
+      if (latest.activeRow === null) {
+        if (!latest.isDesktop) scheduleMobileSheetFocusRestore(closingId);
+      } else {
+        pendingFocusRowIdRef.current = closingId;
+      }
+      latest.updateSearch({ selected: undefined });
+    },
+    [scheduleMobileSheetFocusRestore],
+  );
+
   const markSingleRead = (id: string, trackPending = false) => {
     if (trackPending) setPendingScope(id);
     read.mutate({ ids: [id] });
@@ -142,15 +205,30 @@ export function NotificationsPage() {
   const markGroupRead = (group: WorkNotification[], options?: { clearGroupSearch?: boolean }) => {
     const chunks = unreadIdChunks(group);
     if (chunks.length === 0) return;
+    const startedSelected = latestStateRef.current.selected;
+    const fallbackRowId = lastTriggerRowIdRef.current ?? latestStateRef.current.activeRowId ?? `group:${group[0]!.id}`;
     setPendingScope('group');
     void (async () => {
-      for (const ids of chunks) await read.mutateAsync({ ids });
-      if (options?.clearGroupSearch && activeFilter === 'unread' && search.selected?.startsWith('group:')) {
-        updateSearch({ selected: undefined });
+      for (const ids of chunks) {
+        if (!mountedRef.current) return;
+        await read.mutateAsync({ ids });
+      }
+      if (!mountedRef.current) return;
+      const latest = latestStateRef.current;
+      const sameOrUnsetGroup =
+        latest.selected?.startsWith('group:') && (startedSelected === undefined || latest.selected === startedSelected);
+      if (options?.clearGroupSearch && latest.activeFilter === 'unread' && sameOrUnsetGroup) {
+        if (!latest.isDesktop) {
+          closeMobileSheet(fallbackRowId);
+        } else {
+          latest.updateSearch({ selected: undefined });
+        }
       }
     })()
       .catch(() => undefined)
-      .finally(() => setPendingScope(null));
+      .finally(() => {
+        if (mountedRef.current) setPendingScope(null);
+      });
   };
 
   const isRowMarkPending = (row: NotificationRow<WorkNotification> | null): boolean => {
@@ -180,34 +258,19 @@ export function NotificationsPage() {
     }
   };
 
-  const closeMobileSheet = () => {
-    pendingFocusRowIdRef.current = lastTriggerRowIdRef.current ?? activeRowId;
-    updateSearch({ selected: undefined });
-  };
-
   // Restore focus after TanStack Router finishes clearing ?selected= and the Sheet closes cleanly.
   useEffect(() => {
     if (isDesktop || activeRow !== null) return;
     const closingId = pendingFocusRowIdRef.current;
     if (closingId === null) return;
     pendingFocusRowIdRef.current = null;
-    const timer = window.setTimeout(() => {
-      const blocked = hasBlockingOverlayForPeek('', document);
-      if (blocked) return;
-      if (restoreNotificationRowFocus(feedListRef.current, closingId, false)) return;
-      const fallback = filterAreaRef.current?.querySelector<HTMLElement>('button, [role="radio"]');
-      fallback?.focus();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [isDesktop, activeRow]);
+    scheduleMobileSheetFocusRestore(closingId);
+  }, [isDesktop, activeRow, scheduleMobileSheetFocusRestore]);
 
   // J/K and ArrowDown/ArrowUp move through visible rows without hijacking inputs, dialogs, sheets, or SegmentedControl.
-  const latestNavRef = useRef({ rows, activeRowId, isDesktop, updateSearch });
-  latestNavRef.current = { rows, activeRowId, isDesktop, updateSearch };
-
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const current = latestNavRef.current;
+      const current = latestStateRef.current;
       if (current.rows.length === 0) return;
       const activeEl = document.activeElement;
       const blocked =
@@ -252,25 +315,21 @@ export function NotificationsPage() {
   }, []);
 
   const unreadCount = list.data?.unread ?? 0;
+  const unreadBadge = unreadLabel(unreadCount);
 
   const headerControls = (compact = false) => (
     <div className={cn('flex flex-wrap items-center justify-between gap-2', compact ? '' : 'mb-4')}>
       <div className="flex min-w-0 items-center gap-2">
         <h1 className="text-xl font-semibold tracking-tight text-foreground outline-none">{t('title')}</h1>
-        {unreadCount > 0 && (
+        {unreadBadge && (
           <Badge variant="brand" data-testid="notifications-unread-count">
-            {unreadCount}
+            {unreadBadge}
           </Badge>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {/* The preferences are a card of Settings (NT-1, #3592), the tab "Thông báo của tôi". */}
-        <Link
-          to="/o/$slug/settings/notifications"
-          params={{ slug }}
-          hash={NOTIFICATION_SETTINGS_ID}
-          className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET)}
-        >
+        <Link to="/o/$slug/settings/notifications" params={{ slug }} hash={NOTIFICATION_SETTINGS_ID} className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET)}>
           {t('settingsLink')}
         </Link>
         <Button
@@ -441,9 +500,11 @@ export function NotificationsPage() {
           hint={t('filters.filteredEmptyHint')}
           action={
             <Button
+              ref={emptyShowAllButtonRef}
               type="button"
               variant="outline"
               size="sm"
+              data-testid="notifications-show-all"
               onClick={() => updateSearch({ filter: undefined, app: undefined, selected: undefined })}
             >
               {t('filters.showAll')}
@@ -506,7 +567,7 @@ export function NotificationsPage() {
             tabIndex={-1}
             aria-label={t('detail.regionLabel')}
             data-testid="notification-detail-pane"
-            className="min-h-0 min-w-0 overflow-y-auto outline-none"
+            className="min-h-0 min-w-0 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
           >
             <NotificationDetailPane
               slug={slug}

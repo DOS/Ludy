@@ -1210,6 +1210,20 @@ function roadmapSignalRowExpr(alias: 't' | 's'): RawBuilder<Record<string, unkno
   END`;
 }
 
+// Maps roadmap_signal.source_type to its human-readable customer label prefix for party-matched personal-data findings.
+const PARTY_SIGNAL_SOURCE_LABEL: Readonly<Record<string, string>> = {
+  'crm.deal': 'CRM deal roadmap signal customer label',
+  'kernel.conversation': 'Conversation roadmap signal customer label',
+  'meetings.meeting': 'Meeting roadmap signal customer label',
+};
+
+function partySignalReason(sourceType: string, documented: boolean): string {
+  const prefix = PARTY_SIGNAL_SOURCE_LABEL[sourceType] ?? 'Roadmap signal customer label';
+  return documented
+    ? `${prefix} for a party named on accounting records`
+    : `${prefix} copied from a matched party`;
+}
+
 // Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
 // how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 async function findPersonalData(
@@ -1434,8 +1448,9 @@ async function findPersonalData(
     documentedPartyIds.length > 0
       ? sql<boolean>`(${partySignalMatch} OR p.id = ANY(${documentedPartyIds}::uuid[]))`
       : partySignalMatch;
-  const partyDealSignals = await sql<{ id: string; documented: boolean; row: Record<string, unknown> }>`
+  const partyDealSignals = await sql<{ id: string; source_type: string; documented: boolean; row: Record<string, unknown> }>`
     SELECT s.id,
+           s.source_type,
            pg_catalog.bool_or(
              EXISTS (SELECT 1 FROM ludy_finance.purchase_document pd WHERE pd.org_id = p.org_id AND pd.party_id = p.id)
              OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
@@ -1459,9 +1474,7 @@ async function findPersonalData(
     matches.push({
       column: 'ludy_projects.roadmap_signal.account_label',
       handling: r.documented ? 'keep_org' : 'erase',
-      reason: r.documented
-        ? 'CRM deal roadmap signal customer label for a party named on accounting records'
-        : 'CRM deal roadmap signal customer label copied from a matched party',
+      reason: partySignalReason(r.source_type, r.documented),
       rowId: r.id,
       row: r.row,
     });

@@ -142,8 +142,6 @@ const PENDING_TABLES = new Set<string>([
   'crove_meetings.morning_brief_lines',
   // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).
   'crove_projects.member_capacity',
-  // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.
-  'crove_sign.template_document',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -303,7 +301,6 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_social.notification', () => 'false'], // Per member.
   ['crove_social.notification_mail_off', () => 'false'], // Per member.
   ['crove_social.notification_mute', () => 'false'], // Per member.
-  ['crove_social.push_subscription', () => 'false'], // Per member.
   ['crove_social.saved_view', () => 'false'], // Per member.
 ]);
 // The tables whose rows member mode reads but whose own update or delete policy reaches none of them, so an UPDATE or DELETE of it runs and
@@ -5525,22 +5522,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A hold on all of an org's publishing (#946), by an owner or admin with a reason. The commands keep one live hold per
   // org under an advisory lock; the table has no unique index, so an org's rows may all be live.
   'crove_social.publish_hold': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), reason: `RLS matrix hold ${tag()}`, held_by: o.owner } }) },
-  // A member's browser push subscription on one device (#1238), under a restrictive policy like the mutes: each member
-  // sees and changes only their own. One endpoint per member, so every row gets its own; the keys are a P-256 point and
-  // a 16-byte secret, base64url.
-  'crove_social.push_subscription': {
-    make: (o) => ({
-      row: {
-        org_id: o.id,
-        id: randomUUID(),
-        user_id: o.owner,
-        endpoint: `https://push.example.com/rls-${tag()}`,
-        p256dh: Buffer.concat([Buffer.from([4]), randomBytes(64)]).toString('base64url'),
-        auth: randomBytes(16).toString('base64url'),
-        user_agent: 'RLS matrix',
-      },
-    }),
-  },
   // One queue per connection, so every queue row gets its own connection.
   'crove_social.queue': {
     make: (o) => {

@@ -322,6 +322,54 @@ describe('MarketplaceConnectionsCard', () => {
     expect(controlByLabel(form, 'Mã bí mật ứng dụng (App Secret)')).toContain('type="password"');
   });
 
+  it('words Shopee on its own: not authorized yet, refused, the shop failure, the Partner ID as plain text and the Partner Key as a secret, and Authorize opens the retype step (#5471)', () => {
+    const shopee: MarketplaceProviders = { adapters: [{ id: 'shopee', offline: false, push: true, connectFields: ['partnerId', 'partnerKey', 'shopId'], platforms: ['shopee'] }], platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
+    const mine = (over: Partial<MarketplaceConnection>) => connection({ provider: 'marketplace_shopee', platform: 'shopee', displayName: 'shopee (shopee)', ...over });
+    const notYet = card('owner', { providers: shopee, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at, lastPolledAt: at, lastPollState: 'credentials' })] });
+    expect(notYet).toContain(esc(en.marketplaceConnections.testStatesShopee.api_not_enabled));
+    expect(notYet).toContain(esc(en.marketplaceConnections.pollStatesShopee.not_authorized));
+    // The Authorize button is there, and the key field only after it is pressed (nothing is asked at rest).
+    expect(notYet).toContain(`>${en.marketplaceConnections.authorize}<`);
+    expect(notYet).not.toContain('data-testid="shopee-authorize"');
+    const refused = card('owner', { providers: shopee, connections: [mine({ lastTestState: 'wrong_credentials', lastTestedAt: at, lastPolledAt: at, lastPollState: 'credentials' })] });
+    expect(refused).toContain(esc(en.marketplaceConnections.testStatesShopee.wrong_credentials));
+    expect(refused).not.toContain(esc(en.marketplaceConnections.pollStatesShopee.not_authorized));
+    const failed = card('owner', { providers: shopee, connections: [mine({ authorizeState: 'failed' })] });
+    expect(failed).toContain(esc(en.marketplaceConnections.authorizeStatesShopee.failed));
+    expect(authorizeStateKey('shopee', 'failed')).toBe('authorizeStatesShopee.failed');
+    expect(authorizeStateKey('shopee', 'refused')).toBe('authorizeStates.refused');
+    expect(testStateKey('shopee', 'api_not_enabled')).toBe('testStatesShopee.api_not_enabled');
+    expect(testStateKey('shopee', 'unreachable')).toBe('testStates.unreachable');
+    expect(canAuthorize(mine({}), shopee.adapters)).toBe(true);
+    expect(fieldIsSecret('partnerId')).toBe(false);
+    expect(fieldIsSecret('partnerKey')).toBe(true);
+    const form = card('owner', { providers: shopee, connections: [], locale: 'vi' });
+    expect(controlByLabel(form, catalog('vi').marketplaceConnections.fieldLabels.partnerId)).toContain('type="text"');
+    expect(controlByLabel(form, catalog('vi').marketplaceConnections.fieldLabels.partnerKey)).toContain('type="password"');
+  });
+
+  it('on Ludy\'s own partner app (#5491): the form asks for no key and says there is nothing to type, a connection says its orders are read every 15 minutes, and no push address is drawn (and an own-app adapter shows none of it)', () => {
+    const partner: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
+    const ownApp: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: ['appKey', 'appSecret'], platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
+    const mine = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_lazada', platform: 'lazada', displayName: 'lazada (lazada)', ...over });
+    const form = card('owner', { providers: partner, connections: [] });
+    // No key field at all, and the words that say so.
+    expect(form).not.toContain('type="password"');
+    expect(form).toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
+    expect(form).not.toContain(esc(en.marketplaceConnections.fieldsNote));
+    const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
+    expect(listed).toContain(esc(en.marketplaceConnections.partnerPollNote));
+    expect(listed).toContain(`>${en.marketplaceConnections.authorize}<`);
+    // The viewer reads the same line of the connection; a deployment where the seller brings their own app shows neither note, and still asks for the fields.
+    expect(card('viewer', { providers: partner, connections: [mine()] })).toContain(esc(en.marketplaceConnections.partnerPollNote));
+    const own = card('owner', { providers: ownApp, connections: [mine()] });
+    expect(own).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
+    expect(own).not.toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
+    expect(own).toContain('type="password"');
+    // Vietnamese words exist, in plain words.
+    expect(card('owner', { providers: partner, connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
+  });
+
   it('is in Vietnamese with the same keys', () => {
     const html = card('owner', { locale: 'vi', connections: [connection({ lastTestState: 'works', lastTestedAt: at })] });
     expect(html).toContain('Kết nối dùng được');

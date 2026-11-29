@@ -11,8 +11,13 @@
 // is never kept as text (no room name or street address is kept). No `body`, `bodyPreview`, organizer or attachment is ever asked for, and no raw location text, description, attachment or
 // invitee address is ever kept.
 //
-// Not offered here: writing events (the booking write-back is Google's) and revoking a grant (Microsoft has no token revocation endpoint for this; a disconnect removes the connection and the
-// member removes the app's access in their Microsoft account, which the screen says).
+// Write-back (C6c, #2125). A member who turns "write bookings to this calendar" on connects again and the dialog asks for MICROSOFT_CALENDAR_WRITE_SCOPE (Calendars.ReadWrite, which also covers the
+// read) in place of the basic read. Each confirmed booking is then an event in the member's primary calendar (private, shown as busy, no attendee), found again by an extended property that holds the
+// id the kernel chose, so a retry or a crash between the call and its record never makes a second event. Microsoft does not let a client pick an event's own id, which is why the id travels in
+// that property and in the create call's `transactionId`.
+//
+// Not offered here: revoking a grant (Microsoft has no token revocation endpoint for this; a disconnect removes the connection and the member removes the app's access in their Microsoft
+// account, which the screen says).
 import { normalizeAttendeeEmails } from './calendar-attendees.ts';
 import { ConnectorError, allowlistedFetch, type ExchangeInput, type Fetch } from './oauth.ts';
 import {
@@ -26,6 +31,7 @@ import {
   type CalendarAuthorizeInput,
   type CalendarBusyResult,
   type CalendarEventsResult,
+  type CalendarEventWrite,
   type CalendarRefreshResult,
   type CalendarWriteResult,
 } from './calendar-google.ts';
@@ -34,6 +40,12 @@ export const MICROSOFT_CALENDAR_HOSTS = ['login.microsoftonline.com', 'graph.mic
 // The delegated Graph permission that reads the member's own events. To be confirmed against Microsoft's permissions reference before the app is registered (docs/runbooks/calendar-oauth.md):
 // it is the narrowest calendar read, and what it returns (subject, times, online meeting) decides whether it is enough.
 export const MICROSOFT_CALENDAR_READ_SCOPE = 'Calendars.ReadBasic';
+// The delegated Graph permission that creates, changes and deletes the member's own events (write-back, C6c). Asked for, in place of the basic read, only when the member opts in; it covers the read.
+export const MICROSOFT_CALENDAR_WRITE_SCOPE = 'Calendars.ReadWrite';
+// The extended property that carries the kernel's event id on an event Ludy wrote (a private GUID of this app, a name that is ours alone): the way to find the event again.
+const EVENT_PROPERTY = 'String {5d1b9d0c-2f6e-4a52-9b53-6c1f4a7e3b10} Name ludyBookingEvent';
+// The kernel's ids are base32hex; this is the shape the filter below accepts, so nothing else reaches a query.
+const EVENT_ID = /^[A-Za-z0-9_-]{5,128}$/;
 const AUTH_SCOPES = ['openid', 'profile', 'email', 'offline_access'] as const;
 // A tenant segment of the authority: a well-known one, a directory id or a verified domain. Nothing else reaches the URL.
 const TENANT = /^(?:common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63})$/;
@@ -48,12 +60,16 @@ export interface MicrosoftCalendarAppConfig {
 export interface MicrosoftCalendarSecret {
   accessToken: string;
   refreshToken: string;
+  // The calendar permission the grant carries when it is the write one, so a renewal asks for the same (a renewal that named the narrower read would give a token that cannot write). Absent: the read.
+  calendarScope?: typeof MICROSOFT_CALENDAR_WRITE_SCOPE;
 }
 
 export function microsoftCalendarSecretOf(secret: string): MicrosoftCalendarSecret | null {
   try {
     const s = JSON.parse(secret) as Partial<MicrosoftCalendarSecret>;
-    return typeof s.accessToken === 'string' && s.accessToken && typeof s.refreshToken === 'string' && s.refreshToken ? { accessToken: s.accessToken, refreshToken: s.refreshToken } : null;
+    return typeof s.accessToken === 'string' && s.accessToken && typeof s.refreshToken === 'string' && s.refreshToken
+      ? { accessToken: s.accessToken, refreshToken: s.refreshToken, ...(s.calendarScope === MICROSOFT_CALENDAR_WRITE_SCOPE ? { calendarScope: MICROSOFT_CALENDAR_WRITE_SCOPE } : {}) }
+      : null;
   } catch {
     return null;
   }
@@ -110,7 +126,7 @@ export function grantedScopesOf(scope: unknown): string[] {
     .split(/\s+/)
     .filter(Boolean)
     .map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//i, ''))
-    .map((s) => (s.toLowerCase() === MICROSOFT_CALENDAR_READ_SCOPE.toLowerCase() ? MICROSOFT_CALENDAR_READ_SCOPE : s));
+    .map((s) => (s.toLowerCase() === MICROSOFT_CALENDAR_READ_SCOPE.toLowerCase() ? MICROSOFT_CALENDAR_READ_SCOPE : s.toLowerCase() === MICROSOFT_CALENDAR_WRITE_SCOPE.toLowerCase() ? MICROSOFT_CALENDAR_WRITE_SCOPE : s));
 }
 
 // What the ID token says of the member: the address and the name. It came straight from the token endpoint over TLS (OpenID Connect lets a client read it without checking the signature then); it
@@ -246,8 +262,9 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('redirect_uri', input.redirectUri);
     url.searchParams.set('response_mode', 'query');
-    // The permission is not a second step (Microsoft has no narrower one), so it is asked for at the connect whatever `readEvents` says; what Ludy reads is the member's switch.
-    url.searchParams.set('scope', [...AUTH_SCOPES, MICROSOFT_CALENDAR_READ_SCOPE].join(' '));
+    // The read permission is not a second step (Microsoft has no narrower one), so it is asked for at the connect whatever `readEvents` says; what Ludy reads is the member's switch. A member who
+    // opts in to write-back asks for the write permission instead, which covers the read.
+    url.searchParams.set('scope', [...AUTH_SCOPES, input.writeBack ? MICROSOFT_CALENDAR_WRITE_SCOPE : MICROSOFT_CALENDAR_READ_SCOPE].join(' '));
     url.searchParams.set('state', input.state);
     url.searchParams.set('prompt', 'select_account');
     if (input.codeChallenge) {
@@ -285,18 +302,21 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
       grant_type: 'authorization_code',
       code: input.code,
       redirect_uri: input.redirectUri,
-      scope: [...AUTH_SCOPES, MICROSOFT_CALENDAR_READ_SCOPE].join(' '),
+      // No `scope`: the code carries what the member was asked for (the read, or the write when they opted in), and the answer names what was granted. Naming the read here would narrow a write grant's token.
       ...(input.codeVerifier ? { code_verifier: input.codeVerifier } : {}),
     }).catch((error: unknown) => {
       throw connectorError(error, true);
     });
     if (typeof answer.access_token !== 'string' || !answer.access_token) throw new ConnectorError('provider', 'Microsoft answered without an access token');
     if (typeof answer.refresh_token !== 'string' || !answer.refresh_token) throw new ConnectorError('provider', 'Microsoft answered without a refresh token');
-    const granted = grantedScopesOf(answer.scope);
+    const grantedRaw = grantedScopesOf(answer.scope);
+    const writes = grantedRaw.includes(MICROSOFT_CALENDAR_WRITE_SCOPE);
+    // The write permission covers the read: the connection carries both names, so every check of "can read" holds.
+    const granted = writes && !grantedRaw.includes(MICROSOFT_CALENDAR_READ_SCOPE) ? [...grantedRaw, MICROSOFT_CALENDAR_READ_SCOPE] : grantedRaw;
     if (!granted.includes(MICROSOFT_CALENDAR_READ_SCOPE)) throw new ConnectorError('denied', 'Microsoft did not grant the calendar permission this app needs', 'MISSING_PERMISSION');
     const who = idTokenClaims(answer.id_token, this.app.clientId);
     if (!who) throw new ConnectorError('denied', 'Microsoft did not give an email address for this account', 'NO_EMAIL');
-    const secret: MicrosoftCalendarSecret = { accessToken: answer.access_token, refreshToken: answer.refresh_token };
+    const secret: MicrosoftCalendarSecret = { accessToken: answer.access_token, refreshToken: answer.refresh_token, ...(writes ? { calendarScope: MICROSOFT_CALENDAR_WRITE_SCOPE } : {}) };
     return { externalAccount: who.email, displayName: who.name, scopes: granted.slice(0, 20), expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) };
   }
 
@@ -305,9 +325,13 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     const s = microsoftCalendarSecretOf(secret);
     if (!s) return { refused: 'NO_REFRESH_TOKEN' };
     try {
-      const answer = await this.token({ grant_type: 'refresh_token', refresh_token: s.refreshToken, scope: [...AUTH_SCOPES, MICROSOFT_CALENDAR_READ_SCOPE].join(' ') });
+      const answer = await this.token({ grant_type: 'refresh_token', refresh_token: s.refreshToken, scope: [...AUTH_SCOPES, s.calendarScope ?? MICROSOFT_CALENDAR_READ_SCOPE].join(' ') });
       if (typeof answer.access_token !== 'string' || !answer.access_token) return { failed: 'NO_ACCESS_TOKEN' };
-      const next: MicrosoftCalendarSecret = { accessToken: answer.access_token, refreshToken: typeof answer.refresh_token === 'string' && answer.refresh_token ? answer.refresh_token : s.refreshToken };
+      const next: MicrosoftCalendarSecret = {
+        accessToken: answer.access_token,
+        refreshToken: typeof answer.refresh_token === 'string' && answer.refresh_token ? answer.refresh_token : s.refreshToken,
+        ...(s.calendarScope ? { calendarScope: s.calendarScope } : {}),
+      };
       return { secret: JSON.stringify(next), expiresAt: expiryOf(answer) };
     } catch (error) {
       // invalid_grant: revoked, expired (a refresh token unused for 90 days), or the password changed; interaction_required and consent_required: the tenant now asks the member or its administrator for
@@ -411,13 +435,89 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     return microsoftCalendarSecretOf(secret) ? { revoked: false, reason: 'no_provider_revoke' } : { revoked: false, reason: 'no_token' };
   }
 
-  // Writing events is Google's (the booking write-back); nothing in the kernel asks a Microsoft connection for it.
-  async writeEvent(): Promise<CalendarWriteResult> {
-    return { failed: 'UNSUPPORTED' };
+  // One call of Graph for the write-back: JSON in and out, a 204 answers with no body.
+  private async send(method: 'POST' | 'PATCH' | 'DELETE' | 'GET', url: string, token: string, body?: unknown): Promise<Record<string, unknown>> {
+    const response = await this.fetch(url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const answer = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!response.ok) throw new MicrosoftCalendarError(response.status, answer);
+    return answer ?? {};
   }
 
-  async removeEvent(): Promise<CalendarWriteResult> {
-    return { failed: 'UNSUPPORTED' };
+  // The id of the event Ludy wrote for this kernel id, or null when the calendar has none (never written, or the member deleted it).
+  private async findEvent(token: string, externalId: string): Promise<string | null> {
+    const filter = `singleValueExtendedProperties/any(ep: ep/id eq '${EVENT_PROPERTY}' and ep/value eq '${externalId}')`;
+    const body = await this.send('GET', `https://graph.microsoft.com/v1.0/me/events?$filter=${encodeURIComponent(filter)}&$select=id&$top=1`, token);
+    const first = Array.isArray(body.value) ? (body.value[0] as { id?: unknown } | undefined) : undefined;
+    return typeof first?.id === 'string' && first.id !== '' ? first.id : null;
+  }
+
+  // The answer of a write that did not succeed, as the result the worker acts on.
+  private writeFailure(error: unknown): CalendarWriteResult {
+    if (!(error instanceof MicrosoftCalendarError)) return { failed: 'NETWORK', transient: true };
+    if (error.status === 401) return { refused: 'invalid_token' };
+    if (error.status === 403) return { scope: true };
+    const failed = error.reason ?? String(error.status);
+    return error.status >= 500 || error.status === 429 || error.status === 408 ? { failed, transient: true } : { failed };
+  }
+
+  // Makes the event exist as given: found by the kernel's id and changed, or created. Microsoft picks the event's own id, so the kernel's travels as an extended property (to find it again) and as
+  // the create call's transactionId (so a create repeated before the property is searchable still makes no second event). A member who deleted the event by hand has it created again when its
+  // booking changes, which is also what a moved booking should do; an unchanged booking costs no call (the link keeps its hash).
+  async writeEvent(secret: string, event: CalendarEventWrite): Promise<CalendarWriteResult> {
+    const s = microsoftCalendarSecretOf(secret);
+    if (!s) return { refused: 'NO_ACCESS_TOKEN' };
+    if (!EVENT_ID.test(event.externalId)) return { failed: 'BAD_EVENT_ID' };
+    // Graph reads these times in the zone named, UTC, and wants them with no offset.
+    const time = (iso: string) => ({ dateTime: iso.replace(/Z$/, ''), timeZone: 'UTC' });
+    // private and busy: people the member shares their calendar with see a busy block, never the visitor's name. No attendee, no body, no online meeting.
+    const plain = { subject: event.summary, start: time(event.startsAt), end: time(event.endsAt), showAs: 'busy', sensitivity: 'private' };
+    try {
+      const id = await this.findEvent(s.accessToken, event.externalId);
+      if (id !== null) {
+        try {
+          await this.send('PATCH', `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}`, s.accessToken, plain);
+          return { ok: true };
+        } catch (error) {
+          // Deleted between the look and the change: gone for good, until its booking changes.
+          if (error instanceof MicrosoftCalendarError && error.status === 404) return { gone: true };
+          throw error;
+        }
+      }
+      await this.send('POST', 'https://graph.microsoft.com/v1.0/me/events', s.accessToken, {
+        ...plain,
+        transactionId: event.externalId,
+        singleValueExtendedProperties: [{ id: EVENT_PROPERTY, value: event.externalId }],
+      });
+      return { ok: true };
+    } catch (error) {
+      return this.writeFailure(error);
+    }
+  }
+
+  // DELETE the event the kernel's id names; one that is not there is as good.
+  async removeEvent(secret: string, externalId: string): Promise<CalendarWriteResult> {
+    const s = microsoftCalendarSecretOf(secret);
+    if (!s) return { refused: 'NO_ACCESS_TOKEN' };
+    if (!EVENT_ID.test(externalId)) return { failed: 'BAD_EVENT_ID' };
+    try {
+      // A failure of the look (no mailbox, a refused token) is a failure, not "gone": only the delete itself may say the event is not there.
+      const id = await this.findEvent(s.accessToken, externalId);
+      if (id === null) return { gone: true };
+      try {
+        await this.send('DELETE', `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}`, s.accessToken);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof MicrosoftCalendarError && error.status === 404) return { gone: true };
+        throw error;
+      }
+    } catch (error) {
+      return this.writeFailure(error);
+    }
   }
 }
 

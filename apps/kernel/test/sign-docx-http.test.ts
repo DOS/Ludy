@@ -326,6 +326,7 @@ describe('sign-docx-http authorization ordering and cache/limiter hardening (#47
         pdfStorageKey,
         pdfSizeBytes: PDF_BYTES.byteLength,
         pageCount: 1,
+        detectedVariables: [],
         warnings: ['images_skipped'],
         errorCode: null,
       });
@@ -387,6 +388,7 @@ describe('sign-docx-http authorization ordering and cache/limiter hardening (#47
       pdfStorageKey: null,
       pdfSizeBytes: null,
       pageCount: null,
+      detectedVariables: [],
       warnings: [],
       errorCode: 'SIGN_DOCX_TRACK_CHANGES',
     });
@@ -495,6 +497,7 @@ describe('sign-docx-http authorization ordering and cache/limiter hardening (#47
         pdfStorageKey,
         pdfSizeBytes: PDF_BYTES.byteLength,
         pageCount: 1,
+        detectedVariables: [],
         warnings: [],
         errorCode: null,
       })),

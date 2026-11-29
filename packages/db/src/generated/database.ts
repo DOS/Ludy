@@ -318,6 +318,7 @@ export interface LudySignSchema {
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
 }
@@ -359,7 +360,6 @@ export interface LudySocialSchema {
   'ludy_social.post_variant': SocialPostVariantTable;
   'ludy_social.post_version': SocialPostVersionTable;
   'ludy_social.publish_hold': SocialPublishHoldTable;
-  'ludy_social.push_subscription': SocialPushSubscriptionTable;
   'ludy_social.queue': SocialQueueTable;
   'ludy_social.queue_slot': SocialQueueSlotTable;
   'ludy_social.report_branding': SocialReportBrandingTable;
@@ -1652,6 +1652,13 @@ export interface FinanceMisaAmisConnectionTable {
   default_sales_item_code: string | null;
   default_sales_stock_code: string | null;
   unit_aliases: ColumnType<unknown, string | undefined, string>;
+  item_lookup_state: string | null;
+  item_lookup_term: string | null;
+  item_lookup_requested_by: string | null;
+  item_lookup_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  item_lookup_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  item_lookup_failure: string | null;
+  item_lookup_result: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_finance.misa_amis_match_check */
@@ -4966,6 +4973,7 @@ export interface SignEnvelopeTable {
   retained_org_visible: boolean | null;
   retained_reader_ids: string[] | null;
   source_revision: string | null;
+  pending_merge_values_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.field */
@@ -5135,6 +5143,31 @@ export interface SignSigningEventTable {
   host_user_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_sign.template_document */
+export interface SignTemplateDocumentTable {
+  org_id: string;
+  id: Generated<string>;
+  template_id: string;
+  doc_index: number;
+  title: string;
+  file_id: string;
+  storage_key: string;
+  generation: string;
+  source_sha256: string;
+  source_docx_file_id: string | null;
+  source_docx_storage_key: string | null;
+  source_docx_generation: string | null;
+  source_docx_sha256: string | null;
+  merge_variables_json: ColumnType<unknown, string | undefined, string>;
+  inspect_status: Generated<string>;
+  inspect_error: string | null;
+  page_count: number | null;
+  page_dimensions_json: ColumnType<unknown, string | null | undefined, string | null>;
+  detected_tags_json: ColumnType<unknown, string | null | undefined, string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.template_field */
 export interface SignTemplateFieldTable {
   org_id: string;
@@ -5153,6 +5186,7 @@ export interface SignTemplateFieldTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   options_json: ColumnType<unknown, string | null | undefined, string | null>;
+  doc_index: Generated<number>;
 }
 
 /** ludy_sign.template_role */
@@ -5199,6 +5233,11 @@ export interface SignTemplateTable {
   share_summary_with_signers: Generated<boolean>;
   shared_summary_json: ColumnType<unknown, string | null | undefined, string | null>;
   allow_delegation: Generated<boolean>;
+  source_docx_file_id: string | null;
+  source_docx_storage_key: string | null;
+  source_docx_generation: string | null;
+  source_docx_sha256: string | null;
+  merge_variables_json: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_social.account_snapshot */
@@ -5732,20 +5771,6 @@ export interface SocialPublishHoldTable {
   held_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   released_by: string | null;
   released_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
-/** ludy_social.push_subscription */
-export interface SocialPushSubscriptionTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  user_id: ColumnType<string, string, NotGranted>;
-  endpoint: ColumnType<string, string, NotGranted>;
-  p256dh: string;
-  auth: string;
-  user_agent: string | null;
-  failure_count: Generated<number>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  last_used_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_social.queue_slot */

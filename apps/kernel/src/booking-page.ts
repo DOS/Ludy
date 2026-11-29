@@ -7,6 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  BOOKING_MANAGE_TOKEN,
   DEFAULT_WORKING_HOURS,
   freeSlots,
   isTimeZone,
@@ -184,7 +185,7 @@ const iso = (value: unknown) => new Date(String(value)).toISOString();
 /** The booking a manage token names on this page (#1319), or null when it names none. */
 export async function bookingManageView(runtime: Runtime, org: string, type: string, body: unknown): Promise<BookingManage | null> {
   const s = slugs(org, type);
-  const parsed = z.strictObject({ manage: z.string().max(100) }).safeParse(body);
+  const parsed = z.strictObject({ manage: z.string().regex(BOOKING_MANAGE_TOKEN) }).safeParse(body);
   if (!parsed.success) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_manage' }, `${s.org}/${s.type}/${parsed.data.manage}`))) return null;
   const row = await runtime.orgless(async (db) => {

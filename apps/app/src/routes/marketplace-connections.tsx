@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
+import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -117,11 +118,15 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
               {t('test')}
             </Button>
           )}
-          {canAuthorize(connection, adapters) && (
-            <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
-              {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}
-            </Button>
-          )}
+          {canAuthorize(connection, adapters) &&
+            (adapterIdOf(connection) === 'shopee' ? (
+              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API.
+              <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
+            ) : (
+              <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
+                {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}
+              </Button>
+            ))}
           {canPollNow(connection, adapters) && (
             <Button loading={pull.isPending} size="sm" variant="outline" onClick={() => pull.mutate({ id: connection.id })}>
               {t('pollNow')}
@@ -159,6 +164,8 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). */}
       {canManage && live && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {/* Ludy's own partner app (#5491) has no push address for a connection yet (one app has one callback address): the orders are read on the schedule, said in plain words. */}
+      {live && adapters.find((a) => a.id === adapterIdOf(connection))?.partnerApp === true && <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>}
       {watching && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {t('testQueued')}
@@ -296,6 +303,8 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
         </Button>
       </div>
       {adapter.connectFields.length > 0 && <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>}
+      {/* Ludy's own partner app (#5491): there is nothing to type, the seller only authorizes after connecting. */}
+      {adapter.partnerApp === true && <p className="text-xs text-subtle-foreground">{t('partnerAppNote')}</p>}
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );

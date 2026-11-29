@@ -8,12 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AiBudgetExhaustedError, metered, withAiScope, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { WAITING_FOR_AI_BUDGET, createOrg, kernelCommands, kernelQueries, lockAiBudgetOrg, runAgentWake, upsertIdentity } from '@ludy/kernel';
+import { WAITING_FOR_AI_BUDGET, createOrg, kernelCommands, kernelQueries, runAgentWake, upsertIdentity } from '@ludy/kernel';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { AI_BUDGET_RECHECK_MS, extractAndPropose, financeAgentPrograms, financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
@@ -397,10 +396,9 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     const asMember = () => withAiScope({ orgId: o.orgId, meter: memberMeter(rt, asUser(o.owner), { price: PRICE }) }, () => metered('social.rewrite', async () => ({ usage })));
     await asMember();
     await expect(asMember()).rejects.toMatchObject({ name: 'AiBudgetExhaustedError', scope: 'org' });
-    // The commands the meter reserves, releases and records with are for the meter: nobody calls one for itself, and no user calls the system's.
+    // The commands the meter records with are for the meter: nobody calls one for itself, and no user calls the system's.
+    // Reservation authorization and cross-tenant isolation invariants live in test/invariant/ai-budget-reservation.db.test.ts.
     await expect(rt.execute('kernel.ai.usage.record', { feature: 'social.draft', module: 'social', agentId: null, inputTokens: 1, outputTokens: 1, cost: '0' }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(rt.execute('kernel.ai.budget.reserve', { feature: 'social.draft', module: 'social', agentId: null, projectedCost: '0' }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(rt.execute('kernel.ai.budget.release', { reservationId: randomUUID() }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(rt.query('kernel.ai.budget.check', { module: 'social', agentId: null }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(worker.execute('kernel.ai.budget.ensure_default', { monthlyLimit: '9' }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
@@ -551,137 +549,35 @@ suite('the AI budget meter on PostgreSQL (#2382)', () => {
     expect(remainingIds).toEqual([sweptRes.reservationId]);
     expect(await rt.execute('kernel.ai.budget.release_member', { reservationId: sweptRes.reservationId }, { actor: asUser(memOrg.owner), orgId: memOrg.orgId })).toEqual({ released: true });
 
-    // Cross-org isolation: one org cannot release another org's active reservation (system release and member release_member).
+    // Admitting over the spent budget is refused; reservation authorization, cross-org isolation, and ID canonicalization live in test/invariant/ai-budget-reservation.db.test.ts.
     const activeRes = await worker.execute<{ allowed: boolean; reservationId?: string }>(
       'kernel.ai.budget.reserve',
       { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '0.001000' },
       { actor: system, orgId: sysOrg.orgId },
     );
     expect(activeRes).toMatchObject({ allowed: false }); // sysOrg already spent 0.009000 + 0.001000 >= 0.009500
-    const openOrg = await org();
-    await setBudget(openOrg, '5');
-    const held = await worker.execute<{ allowed: true; reservationId: string }>(
-      'kernel.ai.budget.reserve',
-      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '0.001000' },
-      { actor: system, orgId: openOrg.orgId },
-    );
-    expect(held.allowed).toBe(true);
-    expect(
-      await worker.execute('kernel.ai.budget.release', { reservationId: held.reservationId }, { actor: system, orgId: memOrg.orgId }),
-    ).toEqual({ released: false });
-    // Same-org user cannot release or settle a system hold via release_member / record_member.
-    expect(
-      await rt.execute('kernel.ai.budget.release_member', { reservationId: held.reservationId }, { actor: asUser(openOrg.owner), orgId: openOrg.orgId }),
-    ).toEqual({ released: false });
-    await rt.execute(
-      'kernel.ai.usage.record_member',
-      { feature: 'social.draft', module: 'social', agentId: null, inputTokens: 1, outputTokens: 1, cost: '0', reservationId: held.reservationId },
-      { actor: asUser(openOrg.owner), orgId: openOrg.orgId },
-    );
-    expect(await admin((c) => c.query('SELECT 1 FROM ludy_kernel.ai_budget_reservation WHERE org_id = $1 AND id = $2', [openOrg.orgId, held.reservationId]).then((r) => r.rowCount))).toBe(1);
-    expect(
-      await worker.execute('kernel.ai.budget.release', { reservationId: held.reservationId }, { actor: system, orgId: openOrg.orgId }),
-    ).toEqual({ released: true });
-    // Cross-org isolation for member holds via release_member.
-    const memberHeld = await rt.execute<{ allowed: true; reservationId: string }>(
-      'kernel.ai.budget.reserve_member',
-      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '0.001000' },
-      { actor: asUser(openOrg.owner), orgId: openOrg.orgId },
-    );
-    expect(memberHeld.allowed).toBe(true);
-    expect(
-      await rt.execute('kernel.ai.budget.release_member', { reservationId: memberHeld.reservationId }, { actor: asUser(memOrg.owner), orgId: memOrg.orgId }),
-    ).toEqual({ released: false });
-    expect(
-      await rt.execute('kernel.ai.budget.release_member', { reservationId: memberHeld.reservationId }, { actor: asUser(openOrg.owner), orgId: openOrg.orgId }),
-    ).toEqual({ released: true });
-    // reserve_member refuses defaultMonthlyBudget and refuses non-null agentId via strict input schema.
-    await expect(
-      rt.execute(
-        'kernel.ai.budget.reserve_member',
-        { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '0', defaultMonthlyBudget: '99' },
-        { actor: asUser(openOrg.owner), orgId: openOrg.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
-    await expect(
-      rt.execute(
-        'kernel.ai.budget.reserve_member',
-        { module: 'social', agentId: randomUUID(), feature: 'social.draft', projectedCost: '0' },
-        { actor: asUser(openOrg.owner), orgId: openOrg.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
-    // B2: PostgreSQL CHECK rejects NaN and Infinity numeric reservation amounts.
-    for (const badAmount of ['NaN', 'Infinity']) {
-      await expect(
-        admin((c) =>
-          c.query(
-            `INSERT INTO ludy_kernel.ai_budget_reservation (org_id, id, module, agent_id, feature, amount, expires_at)
-             VALUES ($1, $2, 'social', NULL, 'social.draft', $3::numeric, pg_catalog.now() + pg_catalog.make_interval(mins => 1))`,
-            [openOrg.orgId, randomUUID(), badAmount],
-          ),
-        ),
-      ).rejects.toThrow(/check constraint|ai_budget_reservation_amount_check|numeric field overflow/);
-    }
 
-    // Finding 1, 2, 4: canonicalize orgId before advisory lock, match uppercase agentId to lowercase budget_policy.target,
-    // and issue a 15-minute reservation lease so it outlasts 10-minute transcription calls.
-    const lockIdsFor = (candidateOrgId: string) =>
-      db.transaction().execute(async (trx) => {
-        const canonical = await lockAiBudgetOrg(trx, candidateOrgId);
-        const locks = await sql<{ classid: number; objid: number }>`
-          SELECT classid, objid FROM pg_catalog.pg_locks
-          WHERE locktype = 'advisory' AND pid = pg_catalog.pg_backend_pid()`.execute(trx);
-        return { canonical, locks: locks.rows };
-      });
-    const upperLock = await lockIdsFor(openOrg.orgId.toUpperCase());
-    const lowerLock = await lockIdsFor(openOrg.orgId.toLowerCase());
-    expect(upperLock.canonical).toBe(openOrg.orgId.toLowerCase());
-    expect(upperLock.locks).toHaveLength(1);
-    expect(upperLock.locks).toEqual(lowerLock.locks);
-
-    const { agentId } = await rt.execute<{ agentId: string }>(
-      'kernel.agent.template.install',
-      { templateKey: 'finance.chief_accountant' },
-      { actor: asMfa(openOrg.owner), orgId: openOrg.orgId },
-    );
-    await setBudget(openOrg, '0.005000', 'agent', agentId);
-    const upperAgentBlocked = await worker.execute<{ allowed: boolean; scope?: string }>(
+    // Reservations issue a 15-minute lease so holds outlast 10-minute transcription calls.
+    const leaseOrg = await org();
+    await setBudget(leaseOrg, '5');
+    const leaseHold = await worker.execute<{ allowed: true; reservationId: string }>(
       'kernel.ai.budget.reserve',
-      { module: 'finance', agentId: agentId.toUpperCase(), feature: 'finance.invoice_extract', projectedCost: '0.005000' },
-      { actor: system, orgId: openOrg.orgId.toUpperCase() },
+      { module: 'finance', agentId: null, feature: 'finance.invoice_extract', projectedCost: '0.004500' },
+      { actor: system, orgId: leaseOrg.orgId },
     );
-    expect(upperAgentBlocked).toMatchObject({ allowed: false, scope: 'agent' });
-
-    const upperAgentHold = await worker.execute<{ allowed: true; reservationId: string }>(
-      'kernel.ai.budget.reserve',
-      { module: 'finance', agentId: agentId.toUpperCase(), feature: 'finance.invoice_extract', projectedCost: '0.004500' },
-      { actor: system, orgId: openOrg.orgId.toUpperCase() },
-    );
-    expect(upperAgentHold).toMatchObject({ allowed: true, reservationId: expect.any(String) });
+    expect(leaseHold).toMatchObject({ allowed: true, reservationId: expect.any(String) });
     const leaseLongEnough = await admin((c) =>
       c
         .query<{ ok: boolean }>(
           `SELECT expires_at > pg_catalog.now() + pg_catalog.make_interval(mins => 14) AS ok
            FROM ludy_kernel.ai_budget_reservation WHERE org_id = $1 AND id = $2`,
-          [openOrg.orgId, upperAgentHold.reservationId],
+          [leaseOrg.orgId, leaseHold.reservationId],
         )
         .then((r) => r.rows[0]?.ok),
     );
     expect(leaseLongEnough).toBe(true);
     expect(
-      await worker.execute(
-        'kernel.ai.budget.release',
-        { reservationId: upperAgentHold.reservationId.toUpperCase() },
-        { actor: system, orgId: openOrg.orgId.toUpperCase() },
-      ),
+      await worker.execute('kernel.ai.budget.release', { reservationId: leaseHold.reservationId }, { actor: system, orgId: leaseOrg.orgId }),
     ).toEqual({ released: true });
-    await worker.execute(
-      'kernel.ai.usage.record',
-      { feature: 'finance.invoice_extract', module: 'finance', agentId, inputTokens: 1000, outputTokens: 100, cost: '0.005000' },
-      { actor: system, orgId: openOrg.orgId },
-    );
-    expect(
-      await worker.query('kernel.ai.budget.check', { module: 'finance', agentId: agentId.toUpperCase() }, { actor: system, orgId: openOrg.orgId.toUpperCase() }),
-    ).toMatchObject({ allowed: false, scope: 'agent' });
   });
 });

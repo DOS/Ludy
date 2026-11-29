@@ -6,6 +6,8 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
@@ -57,8 +59,8 @@ const order = (deliveries: Array<{ lineNo: number; deliveredOn: string; reversed
   deliveries,
 });
 
-function render(canEdit: boolean, deliveries: Array<{ lineNo: number; deliveredOn: string; reversed: boolean }>, modules: string[] = []): string {
-  setActiveLocale('vi');
+function render(canEdit: boolean, deliveries: Array<{ lineNo: number; deliveredOn: string; reversed: boolean }>, modules: string[] = [], locale: 'vi' | 'en' = 'vi'): string {
+  setActiveLocale(locale);
   config.modules = modules;
   client.current.setQueryData(['crm', 'salesOrders', 'get'], order(deliveries));
   return renderToStaticMarkup(
@@ -124,6 +126,25 @@ describe('the delivery panel of an order (#2697)', () => {
     expect(count(html, 'data-testid="order-delivery-mark"')).toBe(0);
     expect(count(html, 'data-testid="order-delivery-undo"')).toBe(0);
     expect(html).toContain('Chưa giao');
+  });
+
+  it('gives delivery buttons 44 px touch targets and line-specific accessible labels, keeping confirmation closed until clicked (#2848)', () => {
+    const viHtml = render(true, [], ['finance'], 'vi');
+    expect(count(viHtml, 'data-testid="order-delivery-confirm"')).toBe(0);
+    expect(count(viHtml, 'aria-expanded="false"')).toBeGreaterThanOrEqual(2);
+    expect(viHtml).toContain('aria-label="Đã giao dòng 1: Gói kế toán năm"');
+    expect(viHtml).toContain('min-h-11');
+
+    const enHtml = render(true, [{ lineNo: 1, deliveredOn: '2026-11-15', reversed: false }], ['finance'], 'en');
+    expect(enHtml).toContain('aria-label="Take back line 1: Gói kế toán năm"');
+    expect(enHtml).toContain('aria-label="Delivered line 2: Gói hóa đơn"');
+    expect(enHtml).toContain('min-h-11');
+
+    // Bilingual confirmation messages clearly explain permanent reversal lock without color-only reliance or internal codes.
+    expect(viMessages.quotes.orders.delivery.confirmIrreversible).toContain('hoàn trả vĩnh viễn');
+    expect(viMessages.quotes.orders.delivery.confirmIrreversible).toContain('không thể giao lại');
+    expect(en.quotes.orders.delivery.confirmIrreversible).toContain('permanently marked returned');
+    expect(en.quotes.orders.delivery.confirmIrreversible).toContain('cannot be delivered again');
   });
 });
 

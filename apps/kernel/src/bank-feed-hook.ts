@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import type { Database, Db } from '@ludy/db';
-import type { BankFeedProvider } from '@ludy/bank-feed';
+import type { BankFeedHookAck, BankFeedHookHeaders, BankFeedProvider } from '@ludy/bank-feed';
 import { BANK_FEED_HOOK_KEY_LENGTH } from '@ludy/kernel-contract';
 import type { CredentialBroker, Runtime } from '@ludy/kernel-runtime';
 
@@ -30,6 +30,18 @@ const hasControlCharacter = (text: string): boolean => [...text].some((ch) => ch
 
 export const bankFeedHookKeyHash = (key: string): string => createHash('sha256').update(key, 'utf8').digest('hex');
 
+// What a provider's notice looks like when its adapter declares nothing of its own (S0 of #5492): the shape Tingee's are, which is all the route knew before the adapter could say (BankFeedProvider.hookHeaders, hookIsValidation, hookAck).
+const defaultHookHeaders = (headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders => ({
+  requestId: headers['x-request-id'],
+  timestamp: headers['x-request-timestamp'],
+  signature: headers['x-signature'],
+});
+const defaultHookIsValidation = (headers: Readonly<Record<string, string | undefined>>): boolean => (headers['webhook-type'] ?? '').toLowerCase() === 'url-validation';
+const DEFAULT_HOOK_ACK: BankFeedHookAck = { status: 200, body: { code: '00', message: 'Success' } };
+
+// The answer the route gives for a notice it stored or deliberately did not: the provider's own, else the default.
+export const bankFeedHookAckOf = (provider: BankFeedProvider): BankFeedHookAck => provider.hookAck ?? DEFAULT_HOOK_ACK;
+
 // What the provider answers to: 200 with its own success body for a notice that is stored or deliberately not (a duplicate, a stopped hook, a validation challenge); the codes below otherwise. An unknown key is a 404 and
 // nothing is stored for it.
 export type BankFeedHookOutcome =
@@ -42,7 +54,7 @@ export type BankFeedHookOutcome =
 export interface BankFeedHookRequest {
   key: string;
   headers: Readonly<Record<string, string | undefined>>;
-  body: string;
+  body: Uint8Array | string;
 }
 
 export interface BankFeedHookBudget {
@@ -61,14 +73,29 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
       return row ? { hookId: row.hook_id, standing: row.standing } : null;
     });
   // The provider's check of an address, when a customer saves it in its portal: answered for a key we know, nothing stored.
-  if ((request.headers['webhook-type'] ?? '').toLowerCase() === 'url-validation') {
+  if (provider.hookIsValidation ? provider.hookIsValidation(request.headers) : defaultHookIsValidation(request.headers)) {
     return (await lookup()) ? { status: 200 } : { status: 404 };
   }
-  const requestId = request.headers['x-request-id'];
-  const timestamp = request.headers['x-request-timestamp'];
-  const signature = request.headers['x-signature'];
+  const { requestId, timestamp, signature } = provider.hookHeaders ? provider.hookHeaders(request.headers) : defaultHookHeaders(request.headers);
   const fine = (v: string | undefined, max: number): v is string => typeof v === 'string' && v.length >= 1 && v.length <= max && !hasControlCharacter(v);
-  if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256) || request.body.length === 0 || request.body.includes('\u0000')) return { status: 400, code: 'WEBHOOK_MALFORMED' };
+  if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256)) return { status: 400, code: 'WEBHOOK_MALFORMED' };
+  let bodyText: string;
+  if (typeof request.body === 'string') {
+    if (request.body.length === 0 || request.body.includes('\u0000') || Buffer.byteLength(request.body, 'utf8') > MAX_BANK_FEED_HOOK_BYTES) {
+      return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    }
+    bodyText = request.body;
+  } else {
+    if (request.body.byteLength === 0 || request.body.byteLength > MAX_BANK_FEED_HOOK_BYTES || request.body.includes(0)) {
+      return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    }
+    try {
+      // Preserve any leading UTF-8 BOM (ignoreBOM: true) so the worker verifies HMAC over the exact wire bytes.
+      bodyText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(request.body);
+    } catch {
+      return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    }
+  }
   if (!provider.hookTimestampFresh(timestamp, now)) return { status: 400, code: 'WEBHOOK_STALE' };
   const hook = await lookup();
   if (!hook) return { status: 404 };
@@ -79,7 +106,7 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
   const put = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ put: string }>`
-        SELECT ludy_finance.bank_feed_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${requestId}, ${timestamp}, ${signature}, ${request.body}) AS put`.execute(db);
+        SELECT ludy_finance.bank_feed_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${requestId}, ${timestamp}, ${signature}, ${bodyText}) AS put`.execute(db);
       return rows[0]?.put ?? 'gone';
     } catch (error) {
       // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000 into an INTERNAL DomainError.
@@ -227,7 +254,7 @@ export async function verifyBankFeedHookNotices(deps: BankFeedHookDeps, rows: re
     }
     let verdict: ReturnType<NonNullable<BankFeedProvider['verifyHook']>>;
     try {
-      verdict = provider.verifyHook(secret, { timestamp: row.timestamp, signature: row.signature, body: row.body });
+      verdict = provider.verifyHook(secret, { timestamp: row.timestamp, signature: row.signature, body: new TextEncoder().encode(row.body) });
     } catch {
       // A stored credential the adapter cannot read: not the notice's fault, so it is not counted against the hook.
       verdicts.push('dropped');

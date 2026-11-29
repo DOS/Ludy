@@ -432,6 +432,16 @@ const schema = z.object({
     .string()
     .default('')
     .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
+  // Ludy's OWN Lazada partner app (#5491, owner decision 2026-11-21 on #2523), the app of Ludy Cloud: with both set AND `lazada` named in MARKETPLACE_PROVIDERS, a seller only presses Authorize and signs in to
+  // Lazada, with no App Key or Secret of their own to register or type; the connection seals no app secret, the worker adds this one when it calls Lazada. Both or neither; unset, the own-app form stays (self-hosted).
+  // The key is the app's public id; the SECRET is a secret of the deployment: never logged, never in an error, an answer, an audit row or a tenant row, never in the repository or a browser.
+  MARKETPLACE_LAZADA_APP_KEY: optional,
+  MARKETPLACE_LAZADA_APP_SECRET: optional,
+  // Ludy's OWN TikTok Shop partner app (#5491, slice 2): the same, for TikTok Shop. Three values, all or none: the app's key and secret (Partner Center, the app) and its Service ID (the id of the consent page, public).
+  // The Service ID is the connection's public id; the key and the SECRET are secrets of the deployment, never logged, never in an error, an answer, an audit row or a tenant row.
+  MARKETPLACE_TIKTOK_APP_KEY: optional,
+  MARKETPLACE_TIKTOK_APP_SECRET: optional,
+  MARKETPLACE_TIKTOK_SERVICE_ID: optional,
   // The integrator's ClientID that MISA issued for the MISA AMIS Kế toán API (#3854): a SECRET of the deployment (it is also the key that signs the callbacks of AMIS), never logged, never in an
   // error or an audit row. Unset, the connector is off: the card says so and no route that uses it is reachable. Ludy Cloud sets DOS's own; a self-hoster sets the one MISA issued to their app.
   MISA_AMIS_CLIENT_ID: optional.pipe(z.string().regex(/^[0-9A-Za-z._-]{8,128}$/, 'MISA_AMIS_CLIENT_ID is not in the shape of a ClientID').optional()),
@@ -1159,6 +1169,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CHANNEL_GOOGLE_BUSINESS === 'true' && !config.CHANNEL_GOOGLE_CLIENT_ID) throw new Error('CHANNEL_GOOGLE_BUSINESS needs CHANNEL_GOOGLE_CLIENT_ID and CHANNEL_GOOGLE_CLIENT_SECRET');
   if (config.CHANNEL_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CHANNEL_GOOGLE_CLIENT_ID)) throw new Error('CHANNEL_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CHANNEL_X_CLIENT_ID) !== Boolean(config.CHANNEL_X_CLIENT_SECRET)) throw new Error('set both CHANNEL_X_CLIENT_ID and CHANNEL_X_CLIENT_SECRET, or neither');
+  // Ludy's own Lazada partner app (#5491): both or neither, in the shape the connection's secret allows (printable ASCII without spaces, the key short enough for the `app_key` column). Nothing here echoes a value.
+  if (Boolean(config.MARKETPLACE_LAZADA_APP_KEY) !== Boolean(config.MARKETPLACE_LAZADA_APP_SECRET)) throw new Error('set both MARKETPLACE_LAZADA_APP_KEY and MARKETPLACE_LAZADA_APP_SECRET, or neither');
+  if (config.MARKETPLACE_LAZADA_APP_KEY && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_LAZADA_APP_KEY)) throw new Error('MARKETPLACE_LAZADA_APP_KEY is the app key of the Lazada app (printable characters, no spaces, at most 100)');
+  if (config.MARKETPLACE_LAZADA_APP_SECRET && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_LAZADA_APP_SECRET)) throw new Error('MARKETPLACE_LAZADA_APP_SECRET is the app secret of the Lazada app (printable characters, no spaces, at most 400)');
+  // Ludy's own TikTok Shop partner app (#5491, slice 2): all three or none, in the shape the connection's secret allows (the Service ID short enough for the `app_key` column). Nothing here echoes a value.
+  const tiktokApp = [config.MARKETPLACE_TIKTOK_APP_KEY, config.MARKETPLACE_TIKTOK_APP_SECRET, config.MARKETPLACE_TIKTOK_SERVICE_ID];
+  if (tiktokApp.some(Boolean) && !tiktokApp.every(Boolean)) throw new Error('set all of MARKETPLACE_TIKTOK_APP_KEY, MARKETPLACE_TIKTOK_APP_SECRET and MARKETPLACE_TIKTOK_SERVICE_ID, or none');
+  if (config.MARKETPLACE_TIKTOK_APP_KEY && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_TIKTOK_APP_KEY)) throw new Error('MARKETPLACE_TIKTOK_APP_KEY is the app key of the TikTok Shop app (printable characters, no spaces, at most 100)');
+  if (config.MARKETPLACE_TIKTOK_APP_SECRET && !/^[\x21-\x7e]{1,400}$/.test(config.MARKETPLACE_TIKTOK_APP_SECRET)) throw new Error('MARKETPLACE_TIKTOK_APP_SECRET is the app secret of the TikTok Shop app (printable characters, no spaces, at most 400)');
+  if (config.MARKETPLACE_TIKTOK_SERVICE_ID && !/^[\x21-\x7e]{1,100}$/.test(config.MARKETPLACE_TIKTOK_SERVICE_ID)) throw new Error('MARKETPLACE_TIKTOK_SERVICE_ID is the Service ID of the TikTok Shop app (printable characters, no spaces, at most 100)');
   if (Boolean(config.CHANNEL_PINTEREST_APP_ID) !== Boolean(config.CHANNEL_PINTEREST_APP_SECRET)) throw new Error('set both CHANNEL_PINTEREST_APP_ID and CHANNEL_PINTEREST_APP_SECRET, or neither');
   if (config.CHANNEL_PINTEREST_APP_ID && !/^\d{4,32}$/.test(config.CHANNEL_PINTEREST_APP_ID)) throw new Error('CHANNEL_PINTEREST_APP_ID is the numeric id of the Pinterest app');
   if (config.CHANNEL_X_CLIENT_ID && !/^[A-Za-z0-9_-]{16,64}$/.test(config.CHANNEL_X_CLIENT_ID)) throw new Error('CHANNEL_X_CLIENT_ID is the OAuth 2.0 client id of the X app');

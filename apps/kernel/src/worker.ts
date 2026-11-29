@@ -90,14 +90,18 @@ import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-
 import {
   SIGN_DOCX_RETRY_LIMIT,
   isSignDocxConvertJob,
+  isSignDocxMergeJob,
   runSignDocxConvertJob,
+  runSignDocxMergeJob,
   type SignDocxConvertJob,
+  type SignDocxMergeJob,
 } from './sign-docx-worker.ts';
 import {
   SIGN_CLEANUP_CRON,
   SIGN_EXPIRE_SWEEP_CRON,
   SIGN_JOB_RETRY_LIMIT,
   isSignEnvelopeDocumentInspectJob,
+  isSignTemplateDocumentInspectJob,
   isSignTemplateInspectJob,
   runSignCaReconcileJob,
   runSignPdfInspectJob,
@@ -112,6 +116,7 @@ import {
   type SignEnvelopeJob,
   type SignKycAttachmentInspectJob,
   type SignPdfInspectJob,
+  type SignTemplateDocumentInspectJob,
   type SignTemplateInspectJob,
 } from './sign-worker.ts';
 import {
@@ -138,6 +143,7 @@ import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, pruneBankFeedListings, runBankFeedSy
 import { runEInvoiceIssue, type EInvoiceIssueJob } from './einvoice-issue-job.ts';
 import { marketplaceJobKind, runMarketplaceAuthorize, runMarketplacePoll, runMarketplaceTest, zMarketplaceJob, type MarketplacePollJob } from './marketplace-poll-job.ts';
 import { runMarketplaceColumns, type MarketplaceColumnsJob } from './marketplace-columns-job.ts';
+import { runMisaAmisItemLookup, runMisaAmisItemLookupExpire, type MisaAmisItemLookupJob } from './misa-amis-item-lookup-job.ts';
 import { runMisaAmisMatch, type MisaAmisMatchJob } from './misa-amis-match-job.ts';
 import { runMisaAmisTest, type MisaAmisTestJob } from './misa-amis-test-job.ts';
 import { pushFollowUp, pushGiveUp, pushPressKeyTail, runMisaAmisPush, type MisaAmisPushJob } from './misa-amis-push-job.ts';
@@ -519,6 +525,24 @@ async function enqueueSignTemplateInspect(boss: JobSender, orgId: string, templa
   );
 }
 
+async function enqueueSignTemplateDocumentInspect(
+  boss: JobSender,
+  orgId: string,
+  templateId: string,
+  documentId: string,
+): Promise<void> {
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'template_document', templateId, documentId } satisfies SignTemplateDocumentInspectJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `tpl-doc-${documentId}`),
+      retryLimit: SIGN_JOB_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
 async function enqueueSignKycAttachmentInspect(
   boss: JobSender,
   orgId: string,
@@ -547,6 +571,24 @@ async function enqueueSignDocxConvert(
     { orgId, targetKind: 'docx_convert', ...item } satisfies SignDocxConvertJob,
     {
       singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-${item.jobId}`),
+      retryLimit: SIGN_DOCX_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignDocxMerge(
+  boss: JobSender,
+  orgId: string,
+  item: Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>,
+): Promise<void> {
+  const docSuffix = item.documentId ? `-${item.documentId}` : '';
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'docx_merge', ...item } satisfies SignDocxMergeJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-merge-${item.envelopeId}${docSuffix}`),
       retryLimit: SIGN_DOCX_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
@@ -591,6 +633,8 @@ const MARKETPLACE_POLL_CRON = '*/15 * * * *';
 const MARKETPLACE_POLL_RETRY_LIMIT = 3;
 // A MISA AMIS connection's test (#3885): queued by the relay when an owner or admin asks, nothing else queues it. The job records its own outcomes, so a retry is for a database failure only.
 const MISA_AMIS_TEST_RETRY_LIMIT = 2;
+// A list of a MISA connection's items is held 10 minutes at most (#4153): the delayed job that empties it runs this many seconds after the request, a little after the list's own time is up.
+const MISA_AMIS_ITEM_LOOKUP_EXPIRE_AFTER_S = 11 * 60;
 // How many more times a catalogue check runs in the same job when its record was dropped because the request was filed again meanwhile (#4124).
 const MISA_AMIS_MATCH_SUPERSEDED_RUNS = 2;
 // The same for the column check of an unrecognised order report (#4036): a record the request time did not match was dropped, and the job runs again a few times at most.
@@ -1660,7 +1704,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // stale secret cleanup sweeps run across all active orgs regardless of whether the org turned Sign off.
   if (sign) {
     const signConcurrency = extractWorkers(deps.extract);
-    await boss.work<SignPdfInspectJob | SignDocxConvertJob>(
+    await boss.work<SignPdfInspectJob | SignDocxConvertJob | SignDocxMergeJob>(
       QUEUES.signPdfInspect,
       { batchSize: 1, localConcurrency: signConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
       async ([job]) => {
@@ -1676,6 +1720,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           return;
         }
+        if (isSignDocxMergeJob(job.data)) {
+          const done = await runSignDocxMergeJob(
+            { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+            job.data,
+            job.retryCount ?? 0,
+          );
+          if (done.status !== 'skipped_app_off') {
+            console.log(`[sign-docx-merge] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
+          }
+          return;
+        }
         const done = await runSignPdfInspectJob(
           { workerDb: deps.workerDb, runtime: deps.runtime, store: deps.store, extract: deps.extract },
           job.data,
@@ -1683,7 +1738,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (done.status !== 'skipped_not_pending') {
           const id = isSignTemplateInspectJob(job.data)
             ? job.data.templateId
-            : isSignEnvelopeDocumentInspectJob(job.data)
+            : isSignTemplateDocumentInspectJob(job.data) || isSignEnvelopeDocumentInspectJob(job.data)
               ? job.data.documentId
               : job.data.envelopeId;
           console.log(`[sign-inspect] ${id.slice(0, 8)}: ${done.status}`);
@@ -2266,6 +2321,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       console.log(`[misa-amis] match ${job.data.connectionId.slice(0, 8)}: ${done.state}`);
       // Still superseded after the runs above (the request was filed again every time): fail the job so the queue runs it again after its retry delay, instead of leaving the check waiting.
       if ('superseded' in done && done.superseded) throw new Error('misa-amis match: the request was filed again during every run');
+    });
+  }
+
+  // Browsing the items of a MISA connection's catalogue to pick its default item (#4153): queued by the relay below when an owner or admin asks. It reads the item catalogue in memory with the client of the
+  // connection's product and records at most 300 active entries for that member; a product the deployment holds no ClientID for is left alone. The delayed expiry queued with each request empties what is still there.
+  if (finance && (misaAmisClient || misaAspClient) && marketplaceBroker) {
+    await boss.work<MisaAmisItemLookupJob>(QUEUES.misaAmisItemLookup, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runMisaAmisItemLookup({ runtime: deps.runtime, broker: marketplaceBroker, client: misaAmisClient ?? null, aspClient: misaAspClient ?? null }, job.data);
+      console.log(`[misa-amis] items ${job.data.connectionId.slice(0, 8)}: ${done.state}`);
+    });
+  }
+  // The expiry reaches no provider and opens nothing, so it runs wherever the finance module does (a list is emptied even where the connector has since been switched off).
+  if (finance) {
+    await boss.work<MisaAmisItemLookupJob>(QUEUES.misaAmisItemLookupExpire, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMisaAmisItemLookupExpire({ runtime: deps.runtime }, job.data);
     });
   }
 
@@ -3653,6 +3725,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (sign && row.type === 'sign.template.inspect_queued') {
                 await enqueueSignTemplateInspect(boss, row.org_id, String(row.payload.templateId));
               }
+              if (sign && row.type === 'sign.template.document_inspect_queued') {
+                await enqueueSignTemplateDocumentInspect(
+                  boss,
+                  row.org_id,
+                  String(row.payload.templateId),
+                  String(row.payload.documentId),
+                );
+              }
               if (sign && row.type === 'sign.kyc.inspect_queued') {
                 await enqueueSignKycAttachmentInspect(
                   boss,
@@ -3673,6 +3753,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   storageKey: String(row.payload.storageKey),
                   sha256: String(row.payload.sha256),
                   sizeBytes: Number(row.payload.sizeBytes),
+                });
+              }
+              if (sign && row.type === 'sign.docx_merge.queued') {
+                await enqueueSignDocxMerge(boss, row.org_id, {
+                  envelopeId: String(row.payload.envelopeId),
+                  templateId: String(row.payload.templateId),
+                  ...(typeof row.payload.documentId === 'string' && row.payload.documentId
+                    ? { documentId: row.payload.documentId }
+                    : {}),
+                  ...(typeof row.payload.docIndex === 'number' ? { docIndex: row.payload.docIndex } : {}),
+                  sourceDocxFileId: String(row.payload.sourceDocxFileId),
+                  sourceDocxStorageKey: String(row.payload.sourceDocxStorageKey),
+                  sourceDocxGeneration: String(row.payload.sourceDocxGeneration),
+                  sourceDocxSha256: String(row.payload.sourceDocxSha256),
                 });
               }
               let signDocxRecoveryError: unknown;
@@ -3703,19 +3797,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   signKycRecoveryError = error;
                   console.error('[relay] sign pending kyc on apps_changed', error);
                 });
-                await deps.runtime.query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
-                  'sign.docx_convert.pending',
-                  {},
-                  { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
-                )
-                  .then((pendingDocx) =>
-                    Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
-                  )
-                  .catch((error: unknown) => {
-                    // sign.docx_convert_queued is not parked while sign is off, so preserve failure to retry after releaseHeldOfOrg.
-                    signDocxRecoveryError = error;
-                    console.error('[relay] sign pending docx on apps_changed', error);
-                  });
+                await Promise.all([
+                  deps.runtime
+                    .query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
+                      'sign.docx_convert.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
+                    )
+                    .then((pendingDocx) =>
+                      Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
+                    ),
+                  deps.runtime
+                    .query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind' | 'mergeValues'>>>(
+                      'sign.docx_merge.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: row.org_id },
+                    )
+                    .then((pendingMerges) =>
+                      Promise.all(pendingMerges.map((item) => enqueueSignDocxMerge(boss, row.org_id, item))),
+                    ),
+                ]).catch((error: unknown) => {
+                  // sign.docx_convert_queued / sign.docx_merge.queued skipped while sign is off are re-queued here on re-enable.
+                  signDocxRecoveryError = error;
+                  console.error('[relay] sign pending docx on apps_changed', error);
+                });
               }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.
@@ -3823,6 +3928,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const connectionId = String(row.payload.connection_id);
                 await boss.send(QUEUES.misaAmisMatch, { orgId: row.org_id, connectionId } satisfies MisaAmisMatchJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.misaAmisMatch, connectionId),
+                  retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
+                  retryDelay: 30,
+                  retryBackoff: true,
+                });
+              }
+              // An owner or admin asked for the items of a MISA connection's catalogue (#4153): its job reads them in memory and records the list for that member. Ids only in the job. The delayed expiry is queued whatever
+              // the connector's switch says, one per request, so a list is emptied even if the job never ran.
+              if (finance && row.type === 'finance.misa_amis_item_lookup.requested') {
+                const connectionId = String(row.payload.connection_id);
+                if ((deps.channels?.misaAmis || deps.channels?.misaAsp) && deps.channels.broker) {
+                  await boss.send(QUEUES.misaAmisItemLookup, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookup, `${connectionId}:${row.event_id}`),
+                    retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
+                    retryDelay: 30,
+                    retryBackoff: true,
+                  });
+                }
+                await boss.send(QUEUES.misaAmisItemLookupExpire, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookupExpire, `${connectionId}:${row.event_id}`),
+                  startAfter: MISA_AMIS_ITEM_LOOKUP_EXPIRE_AFTER_S,
                   retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
                   retryDelay: 30,
                   retryBackoff: true,

@@ -4,7 +4,7 @@
 // path and one set of rules for the key, the file row, the segment and the live pieces.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import type { MeetingMediaRecord } from '@ludy/kernel-contract';
+import { IMPORT_CONSENT_NOTICE_VERSION, type MeetingMediaRecord } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { endCapture } from './capture.ts';
 import { readRetentionSettings, retentionDates } from './retention.ts';
@@ -51,10 +51,16 @@ export interface RecordSealedMedia {
  */
 export async function recordSealedMedia(ctx: CommandContext, p: RecordSealedMedia): Promise<{ fileId: string; liveChunksDiscarded: number; replaced: boolean }> {
   const { input, meetingId, userId } = p;
-  // A meeting made by importing a platform recording (consent method `platform_notice`, C1 #3173) holds only that import: an upload, a presigned upload or a live assembly into it is refused, because the consent
-  // on record is the platform's own notice for that one recording and says nothing of any other audio. The import's own request passes: its recording row was claimed by this member for this meeting.
+  // A meeting made by importing a platform recording (C1 #3173; strict-org written route #3289) holds only that import: an upload, a presigned upload or a live assembly into it is refused, because the
+  // consent on record covers that imported platform recording alone (whether `platform_notice` or a written method confirmed on import) and says nothing of any other audio. The import's own request
+  // passes: its recording row was claimed by this member for this meeting. Keying on the link row (and keeping `platform_notice` + import notice version so disconnecting the platform never reopens the
+  // meeting to manual uploads) enforces IMPORT_ONLY for written-consent imports too.
   const { rows: made } = await sql<{ imported: boolean; claimed: boolean }>`
-    SELECT m.consent_method = 'platform_notice' AS imported,
+    SELECT (
+             m.consent_method = 'platform_notice'
+             OR m.consent_notice_version = ${IMPORT_CONSENT_NOTICE_VERSION}
+             OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_platform_recording r WHERE r.org_id = m.org_id AND r.meeting_id = m.id)
+           ) AS imported,
            EXISTS (SELECT 1 FROM ludy_kernel.meeting_platform_recording r
                    WHERE r.org_id = m.org_id AND r.meeting_id = m.id AND r.user_id = ${userId}::uuid AND r.status = 'claimed') AS claimed
     FROM ludy_meetings.meeting m WHERE m.org_id = ${ctx.orgId}::uuid AND m.id = ${meetingId}::uuid`.execute(ctx.trx);

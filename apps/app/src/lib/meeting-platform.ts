@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The facts the Meetings screens use about recordings a meeting platform finished (meetings integrations C1, #3173): what a row offers, why it cannot be imported, how often to look again
 // and which words a failure code gets. Pure functions, so the screens and their tests share one reading of a row.
-import { MEETING_PLATFORM_ERROR_CODES, MEETING_PLATFORM_IMPORT_MAX_BYTES, MEETING_PLATFORM_TRANSCRIPT_PROVIDERS, MEETING_PLATFORM_VIDEO_MAX_BYTES, TRANSCRIPT_SEGMENTS_MAX, type MeetingPlatformErrorCode, type MeetingPlatformRecordingView, type TranscriptionMaker } from '@ludy/kernel-contract';
+import {
+  IMPORT_CONSENT_METHODS,
+  MEETING_PLATFORM_ERROR_CODES,
+  MEETING_PLATFORM_IMPORT_MAX_BYTES,
+  MEETING_PLATFORM_TRANSCRIPT_PROVIDERS,
+  MEETING_PLATFORM_VIDEO_MAX_BYTES,
+  TRANSCRIPT_SEGMENTS_MAX,
+  consentMethodAllowed,
+  type ImportConsentMethod,
+  type MeetingConsentPolicy,
+  type MeetingPlatformErrorCode,
+  type MeetingPlatformRecordingView,
+  type TranscriptionMaker,
+} from '@ludy/kernel-contract';
 
 // The guide for the Microsoft 365 administrator of a Teams connection (the two steps in their own admin pages): the runbook of the repository, which is public.
 export const MEETINGS_TEAMS_GUIDE = 'https://github.com/DOS/Ludy/blob/main/docs/runbooks/meetings-teams.md';
@@ -71,9 +84,16 @@ export function lengthParts(seconds: number): { hours: number; minutes: number }
   return { hours: Math.floor(total / 60), minutes: total % 60 };
 }
 
-// The submit button of the import dialog: the consent box is ticked, the title is not blank, the org accepts the platform notice and nothing is being sent.
-export function canSubmitImport(input: { consentTicked: boolean; title: string; strict: boolean; pending: boolean }): boolean {
-  return input.consentTicked && input.title.trim().length > 0 && !input.strict && !input.pending;
+// The submit button of the import dialog: a consent method accepted by the org's policy is selected, the consent box is ticked, the title is not blank and nothing is being sent.
+export function canSubmitImport(input: { consentMethod: ImportConsentMethod | ''; consentTicked: boolean; title: string; policy: MeetingConsentPolicy; pending: boolean }): boolean {
+  return (
+    input.consentMethod !== '' &&
+    (IMPORT_CONSENT_METHODS as readonly string[]).includes(input.consentMethod) &&
+    consentMethodAllowed(input.policy, input.consentMethod) &&
+    input.consentTicked &&
+    input.title.trim().length > 0 &&
+    !input.pending
+  );
 }
 
 // A failed row can be tried again unless the same failure would come back: the platform no longer has it, it has no audio, or it is too large or too long.
