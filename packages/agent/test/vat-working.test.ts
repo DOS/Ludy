@@ -139,10 +139,10 @@ describe('checkVatWorkingNote: grounding of presence, rates and the choices', ()
     refused('There are no purchase invoices in this period.', 'GROUNDING', EN_FACTS);
     refused('Kỳ này không có hóa đơn bán ra.', 'GROUNDING');
     // a side with no invoice: saying so is fine, describing what it holds is not
-    const noPurchases: VatWorkingFacts = { ...FACTS, hasInput: false };
+    const noPurchases: VatWorkingFacts = { ...FACTS, hasInput: false, unchecked: false, warnings: [] };
     refused('Các chỉ tiêu lấy từ hóa đơn mua vào của kỳ này.', 'GROUNDING', noPurchases);
     ok('Kỳ này không có hóa đơn mua vào, nên [22] lấy từ [43] của tờ khai kỳ trước.', noPurchases);
-    const noSales: VatWorkingFacts = { ...FACTS, hasOutput: false, outputAvailable: false, rates: [] };
+    const noSales: VatWorkingFacts = { ...FACTS, hasOutput: false, outputAvailable: false, rates: [], supplementary: false, lateSalesHere: false };
     refused('Doanh thu lấy từ hóa đơn bán ra của kỳ này.', 'GROUNDING', noSales);
     ok('Chưa có nguồn hóa đơn bán ra, nên chỉ có phần mua vào.', noSales);
     ok('There is no source of sales invoices yet, so only purchases are shown.', { ...noSales, language: 'en' });
@@ -172,6 +172,32 @@ describe('checkVatWorkingNote: grounding of presence, rates and the choices', ()
     ok('The person typed another amount in [22].', { ...EN_FACTS, carryEdited: true });
     // "[22] is empty unless typed" is no claim that it was edited
     ok('Line [22] stays empty unless the person types an amount.', { ...EN_FACTS, carry: 'missing' });
+  });
+});
+
+describe('checkVatWorkingNote: grounding, review follow-ups', () => {
+  const ok = (text: string, facts: VatWorkingFacts = FACTS) => expect(check(text, facts), text).toEqual({ kind: 'note', text });
+
+  it('lets a side be described when the facts speak of it some other way (a supplementary block, a late sale, a payment check)', () => {
+    ok('Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng.', { ...FACTS, hasOutput: false, rates: [] });
+    ok('Some sales invoiced here are counted in that earlier period.', { ...EN_FACTS, hasOutput: false, supplementary: false, lateSalesHere: true, rates: [] });
+    ok('Some purchase invoices have no checked proof of non-cash payment yet.', { ...EN_FACTS, hasInput: false });
+    // [25] is always shown, so the purchase VAT is named even when there is no purchase invoice
+    ok('Thuế đầu vào ở [25] do người lập chọn cách tính.', { ...FACTS, hasInput: false, unchecked: false });
+  });
+
+  it('keeps faithful paraphrases of the unknown rate and of an amount shown apart', () => {
+    ok('Hóa đơn bị cảnh báo vì thuế suất không được xác định.', { ...FACTS, warnings: ['rate_unknown'] });
+    ok('Các khoản này được tách riêng khỏi các dòng của tờ khai.', { ...FACTS, deduct: 'none' });
+  });
+
+  it('refuses a quarter, a turn or a count said with "một", "tư" or "năm", and the empty-side synonyms', () => {
+    for (const text of ['Đây là quý tư.', 'Đây là quý một.', 'Kỳ này là kỳ quý tư.', 'Có năm mức thuế suất.', 'Có tư chứng từ.', 'Chỉ có một hóa đơn mua vào.']) refused(text, 'FIGURES');
+    refused('Kỳ này không phát sinh hóa đơn mua vào.', 'GROUNDING');
+    refused('Kỳ này không có doanh thu.', 'GROUNDING');
+    refused('There are no invoices for purchases.', 'GROUNDING', EN_FACTS);
+    refused('Chưa có kỳ trước nào được đánh dấu.', 'GROUNDING');
+    refused('Some sales are at the normal rate.', 'GROUNDING', { ...EN_FACTS, rates: ['5'] });
   });
 });
 
