@@ -204,7 +204,7 @@ suite('the privacy pin of finance.mcp.payment_reminder (#3849)', () => {
     const p = await o.party('Khách hàng');
     const supplier = await o.party('NCC bí mật');
     const custBank = await o.supplierBank(p, '4455669876', 'cust');
-    const suppBank = await o.supplierBank(supplier, '4455669874', 'supp');
+    const suppBank = await o.supplierBank(supplier, '4455669873', 'supp');
     const saleLine = 'Mô tả dòng hóa đơn bán bí mật';
     const purchaseLine = 'Mô tả dòng hóa đơn mua bí mật';
     await o.invoice(p, 'S1', daysAgo(90), '1000000', 'sale', saleLine);
@@ -250,7 +250,7 @@ suite('the privacy pin of finance.mcp.payment_reminder (#3849)', () => {
     const ownCustomer = await o.party('Khách nội bộ');
     await o.invoice(ownCustomer, 'OWN-1', daysAgo(90), '1000000', 'sale', 'Dòng nội bộ');
     const ownSupplier = await o.party('NCC nội bộ');
-    const ownSuppBank = await o.supplierBank(ownSupplier, '4455669874', 'own-supp');
+    const ownSuppBank = await o.supplierBank(ownSupplier, '4455669873', 'own-supp');
     await o.invoice(ownSupplier, 'OWN-B1', daysAgo(90), '800000', 'purchase', 'Dòng mua nội bộ');
 
     const otherCustomer = await other.party('Khách org khác');
