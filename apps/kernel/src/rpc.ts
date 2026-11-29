@@ -2,10 +2,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
+import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
@@ -572,6 +574,8 @@ export function createRpcHandler(
   signAiReader: SignAi['reader'] = null,
   // Optional BlobStore for inline base64 image ingest (e.g., eSign VietQR deposit profile PNG #4723).
   store?: BlobStore,
+  // Optional offline ludy-extract client (used for PDPL-safe memory-only CCCD/BHXH OCR autofill).
+  extract?: ExtractClient,
 ) {
   const os = implement(contract).$context<RpcContext>();
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
@@ -1446,6 +1450,19 @@ export function createRpcHandler(
           get: os.hr.self.onboarding.get.handler(hrQuery('hr.self.onboarding.get')),
           submit: os.hr.self.onboarding.submit.handler(hrCommand('hr.self.onboarding.submit')),
           cancel: os.hr.self.onboarding.cancel.handler(hrCommand('hr.self.onboarding.cancel')),
+          ocrAutofill: os.hr.self.onboarding.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
+            return inHr(context, (orgId, actor) =>
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'self',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
@@ -1665,6 +1682,23 @@ export function createRpcHandler(
           erase: os.hr.payroll.employees.erase.handler(hrCommand('hr.payroll.employee.erase')),
           severance: os.hr.payroll.employees.severance.handler(hrQuery('hr.payroll.employee.severance')),
           job_loss: os.hr.payroll.employees.job_loss.handler(hrQuery('hr.payroll.employee.job_loss')),
+          bulkTemplate: os.hr.payroll.employees.bulkTemplate.handler(hrQuery('hr.employee.bulk_import.template')),
+          bulkPreview: os.hr.payroll.employees.bulkPreview.handler(hrQuery('hr.employee.bulk_import.preview')),
+          bulkCommit: os.hr.payroll.employees.bulkCommit.handler(hrCommand('hr.employee.bulk_import.commit')),
+          bulkExport: os.hr.payroll.employees.bulkExport.handler(hrQuery('hr.employee.bulk_export')),
+          ocrAutofill: os.hr.payroll.employees.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
+            return inHr(context, (orgId, actor) =>
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'admin',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
         },
         bankTemplates: {
           list: os.hr.payroll.bankTemplates.list.handler(hrQuery('hr.payroll.bank_template.list')),
