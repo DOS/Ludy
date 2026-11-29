@@ -416,7 +416,7 @@ function normalizeContractTypeCell(raw: string | undefined): HrContractType | 'i
   if (!folded) return null;
   if ((HR_CONTRACT_TYPES as readonly string[]).includes(folded)) return folded as HrContractType;
   if (folded === 'khong xac dinh thoi han' || folded === 'vo thoi han') return 'indefinite';
-  if (folded === 'xac dinh thoi han' || folded === 'co thoi han') return 'fixed_term';
+  if (folded === 'fixed term' || folded === 'xac dinh thoi han' || folded === 'co thoi han') return 'fixed_term';
   if (folded === 'duoi 1 thang' || folded === 'khong hop dong' || folded === 'thu viec' || folded === 'khoan') return 'none';
   return 'invalid';
 }
