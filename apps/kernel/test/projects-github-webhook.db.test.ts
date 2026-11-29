@@ -1511,6 +1511,36 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     );
     expect(secLinks).toEqual([{ task_id: taskSec }]);
 
+    // #5177 (R2 N3): last_event_at still updates by immutable github_repo_id after GitHub repository rename.
+    const renamedRepoRows = await rows<{ last_event_at: string | null }>(
+      'SELECT last_event_at::text FROM ludy_projects.github_project_repo WHERE org_id = $1 AND project_id = $2 AND github_repo_id = 1001',
+      [orgOne.orgId, proj1a],
+    );
+    expect(renamedRepoRows[0]?.last_event_at).not.toBeNull();
+
+    // #5177 (R2 N3): When githubRepoId is omitted/null, apply_inbound_event falls back to lower(repo_full_name).
+    await rows(
+      'UPDATE ludy_projects.github_project_repo SET last_event_at = NULL WHERE org_id = $1 AND project_id = $2 AND github_repo_id = 1001',
+      [orgOne.orgId, proj1a],
+    );
+    await workerRuntime.execute(
+      'projects.github.apply_inbound_event',
+      {
+        projectId: proj1a,
+        githubRepoId: null,
+        repoFullName: 'OCTO-ORG/LEGACY-NAME',
+        eventKind: 'push',
+        action: 'push',
+        matches: [],
+      },
+      { actor: { type: 'system', component: 'projects.github' }, orgId: orgOne.orgId },
+    );
+    const fallbackRepoRows = await rows<{ last_event_at: string | null }>(
+      'SELECT last_event_at::text FROM ludy_projects.github_project_repo WHERE org_id = $1 AND project_id = $2 AND github_repo_id = 1001',
+      [orgOne.orgId, proj1a],
+    );
+    expect(fallbackRepoRows[0]?.last_event_at).not.toBeNull();
+
     // B5: Verify github_pat_org_bindings enforces p_org_id on a real github_pat connection.
     const { projectId: projPatScope } = await runtime.execute<{ projectId: string }>(
       'projects.project.create',
@@ -1689,7 +1719,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     );
     expect(okOrgTwo.status).toBe(200);
 
-    // N6: Without credential broker (broker.id === 'none'), GITHUB_PAT_WEBHOOK_PATH is not registered -> 404.
+    // N6: Without credential broker (broker.id === 'none'), GITHUB_PAT_WEBHOOK_PATH is not registered -> 401 (/api/* unauthenticated fallback).
     const noBrokerConfig = loadConfig({
       DATABASE_URL: 'postgres://localhost/x',
       AUTH_JWT_SECRET: SECRET,
@@ -2831,5 +2861,216 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       { status: 'skipped', error_code: 'EXPIRED' },
     ]);
     expect(await hasGithubOutboundWork(workerDb)).toBe(false);
+  });
+
+  it('enforces #5177 Slice 1 polish: active/offboarding installation targets, PAT off-app no-decrypt, and connectApp publicUrl 503 guard', async () => {
+    const appConnUrl = (() => {
+      const u = new URL(adminUrl);
+      u.username = 'ludy_app';
+      u.password = 'gh-app-pw';
+      return u.toString();
+    })();
+    const polishHttpConfig = loadConfig({
+      DATABASE_URL: appConnUrl,
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      PUBLIC_URL: 'http://localhost:8080',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+    });
+
+    // 1) connectApp publicUrl guard parity (#5177 R2 N5): unset channels.publicUrl returns 503 BEFORE consuming OAuth state or calling GitHub.
+    const appNoPublicUrl = createHttpApp({
+      config: polishHttpConfig,
+      runtime,
+      store,
+      authenticate: createAuthenticator(polishHttpConfig, appDb),
+      pool: appPool,
+      aiEnabled: false,
+      billing: { entitlements: async () => ['full'] },
+      channels: { broker: vault, sandbox: false, github: githubClient },
+    });
+
+    const polishOrg = await createOrg(runtime, asUser(owner.userId), 'Cong ty Polish 5177');
+    const { projectId: polishProj } = await runtime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: 'Polish 5177 Project', visibility: 'org' },
+      { actor: asUser(owner.userId), orgId: polishOrg.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const startNoUrl = await rpc(appNoPublicUrl, 'projects/github/appOAuthStart', owner, { projectId: polishProj }, polishOrg.slug);
+    expect(startNoUrl.status).toBe(503);
+    expect(startNoUrl.body?.code).toBe('GITHUB_APP_NOT_CONFIGURED');
+
+    const oauthStart = await rpc(app, 'projects/github/appOAuthStart', owner, { projectId: polishProj }, polishOrg.slug);
+    expect(oauthStart.status).toBe(200);
+    const oauthState = String(oauthStart.body?.state ?? '');
+
+    const callsBeforeConnect = githubCalls.length;
+    const connectNoUrl = await rpc(
+      appNoPublicUrl,
+      'projects/github/connectApp',
+      owner,
+      { projectId: polishProj, state: oauthState, code: 'code-install-777', installationId: '777', idempotencyKey: randomUUID() },
+      polishOrg.slug,
+    );
+    expect(connectNoUrl.status).toBe(503);
+    expect(connectNoUrl.body?.code).toBe('GITHUB_APP_NOT_CONFIGURED');
+    expect(githubCalls.length).toBe(callsBeforeConnect);
+
+    // Same state was NOT consumed when publicUrl was unset, so completing on app succeeds cleanly.
+    const connectOk = await rpc(
+      app,
+      'projects/github/connectApp',
+      owner,
+      { projectId: polishProj, state: oauthState, code: 'code-install-777', installationId: '777', idempotencyKey: randomUUID() },
+      polishOrg.slug,
+    );
+    expect(connectOk.status).toBe(200);
+    const polishConnId = String((connectOk.body as { connectionId: string }).connectionId);
+
+    // 2) github_app_installation_targets active/offboarding tenant filter (#5177 R2 N2).
+    const activeTargets = await workerDb.executeQuery(
+      sql<{ org_id: string; channel_connection_id: string }>`
+        SELECT org_id, channel_connection_id
+        FROM ludy_projects.github_app_installation_targets('777')`.compile(workerDb),
+    );
+    expect(activeTargets.rows).toEqual([{ org_id: polishOrg.orgId, channel_connection_id: polishConnId }]);
+
+    await rows(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [polishOrg.orgId]);
+    const offboardingTargets = await workerDb.executeQuery(
+      sql<{ org_id: string; channel_connection_id: string }>`
+        SELECT org_id, channel_connection_id
+        FROM ludy_projects.github_app_installation_targets('777')`.compile(workerDb),
+    );
+    expect(offboardingTargets.rows).toEqual([{ org_id: polishOrg.orgId, channel_connection_id: polishConnId }]);
+
+    await rows(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [polishOrg.orgId]);
+    const closedTargets = await workerDb.executeQuery(
+      sql<{ org_id: string; channel_connection_id: string }>`
+        SELECT org_id, channel_connection_id
+        FROM ludy_projects.github_app_installation_targets('777')`.compile(workerDb),
+    );
+    expect(closedTargets.rows).toEqual([]);
+
+    // 3) PAT drain checks appOn BEFORE decrypting PAT secret (#5177 R2 N4).
+    const patEntitledOrgs = new Set<string>();
+    const patRegistry = {
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+    };
+    const patRuntime = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'off',
+      entitlements: async (orgId) => (patEntitledOrgs.has(orgId) ? ['full'] : ['notes']),
+    }).register(patRegistry);
+    const patApp = createHttpApp({
+      config: polishHttpConfig,
+      runtime: patRuntime,
+      store,
+      authenticate: createAuthenticator(polishHttpConfig, appDb),
+      pool: appPool,
+      aiEnabled: false,
+      billing: { entitlements: async (orgId) => (patEntitledOrgs.has(orgId) ? ['full'] : ['notes']) },
+      channels: { broker: vault, sandbox: false, github: githubClient, publicUrl: 'http://localhost:8080' },
+      githubWebhook: { appWebhookSecret: APP_WEBHOOK_SECRET },
+      githubWebhookLimits: { address: new RateLimiter({ perMinute: 1000 }), hook: new RateLimiter({ perMinute: 1000 }) },
+    });
+
+    const patOffOrg = await createOrg(patRuntime, asUser(owner.userId), 'Cong ty PAT Off No Decrypt');
+    patEntitledOrgs.add(patOffOrg.orgId);
+
+    const { projectId: patOffProj } = await patRuntime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: 'PAT Off Project', visibility: 'org' },
+      { actor: asUser(owner.userId), orgId: patOffOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const patOffConn = await rpc(
+      patApp,
+      'projects/github/connectPat',
+      owner,
+      {
+        projectId: patOffProj,
+        accessToken: 'github_pat_fake_off_decrypt',
+        webhookSecret: PAT_WEBHOOK_SECRET,
+        idempotencyKey: randomUUID(),
+      },
+      patOffOrg.slug,
+    );
+    expect(patOffConn.status).toBe(200);
+    const patOffHookKey = String(patOffConn.body?.webhookUrl ?? '').split('/').pop()!;
+
+    const patOffBind = await rpc(
+      patApp,
+      'projects/github/repoBind',
+      owner,
+      {
+        projectId: patOffProj,
+        githubRepoId: '1001',
+        repoFullName: 'octo-org/core-api',
+        defaultBranch: 'main',
+        webhookConfigured: true,
+        idempotencyKey: randomUUID(),
+      },
+      patOffOrg.slug,
+    );
+    expect(patOffBind.status).toBe(200);
+
+    const patNoticeBody = JSON.stringify({
+      action: 'opened',
+      repository: { id: 1001, full_name: 'octo-org/core-api' },
+      issue: {
+        number: 404,
+        html_url: 'https://github.com/octo-org/core-api/issues/404',
+        title: 'Queued while entitled, drained while off',
+        state: 'open',
+      },
+    });
+    const patAccepted = await patApp.request(GITHUB_PAT_WEBHOOK_PATH.replace(':hookKey', patOffHookKey), {
+      method: 'POST',
+      headers: {
+        'x-github-event': 'issues',
+        'x-github-delivery': randomUUID(),
+        'x-hub-signature-256': signGithubPayload(patNoticeBody, PAT_WEBHOOK_SECRET),
+      },
+      body: patNoticeBody,
+    });
+    expect(patAccepted.status).toBe(202);
+    expect(await patAccepted.json()).toEqual({ queued: true });
+
+    // Remove 'projects' entitlement and use a fresh worker Runtime so appOn(..., { fresh: true }) returns false while SQL org_app_on stays true.
+    patEntitledOrgs.delete(patOffOrg.orgId);
+    const offWorkerRuntime = new Runtime(workerDb, {
+      manifests: TEST_MANIFESTS,
+      entitlements: async (orgId) => (patEntitledOrgs.has(orgId) ? ['full'] : ['notes']),
+    }).register(patRegistry);
+
+    let openCalls = 0;
+    const spyBroker: CredentialBroker = {
+      id: vault.id,
+      seal: vault.seal.bind(vault),
+      open: (sealed, binding) => {
+        openCalls += 1;
+        return vault.open(sealed, binding);
+      },
+    };
+
+    const offPatBatch = await processGithubWebhookBatch({
+      workerDb,
+      runtime: offWorkerRuntime,
+      broker: spyBroker,
+    });
+    expect(offPatBatch.patDropped).toBe(1);
+    expect(offPatBatch.patOk).toBe(0);
+    expect(offPatBatch.patRefused).toBe(0);
+    expect(openCalls).toBe(0);
+
+    const offDeliveries = await rows<{ n: string }>(
+      'SELECT count(*)::text AS n FROM ludy_projects.github_sync_delivery WHERE org_id = $1',
+      [patOffOrg.orgId],
+    );
+    expect(offDeliveries[0]?.n).toBe('0');
   });
 });

@@ -5888,7 +5888,7 @@ export function createRpcHandler(
             if (!channels || channels.broker.id === 'none') {
               throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
             }
-            if (!channels.github || !channels.github.hasAppCredentials || !channels.github.hasAppOAuth) {
+            if (!channels.github || !channels.github.hasAppCredentials || !channels.github.hasAppOAuth || !channels.publicUrl) {
               throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
             }
             // Consume single-use state bound to projectId BEFORE making any GitHub OAuth/API calls.
