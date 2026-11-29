@@ -1624,7 +1624,7 @@ suite('social publishing on PostgreSQL (S4)', () => {
       const url = await input.mediaUrl(input.content.media[0]?.fileId as string).catch(() => null);
       return url ? publish(input) : { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     };
-    const runWith = (id: string, presign: (ref: unknown, file: unknown, signal?: AbortSignal) => Promise<string>) => {
+    const runWith = (id: string, presign: (ref: unknown, file: unknown, options?: { orgId: string; signal?: AbortSignal }) => Promise<string>) => {
       const store = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign } } as unknown as BlobStore;
       return runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store, callTimeoutMs: 2_000 }, o.orgId, id, 'sandbox');
     };
@@ -1639,7 +1639,7 @@ suite('social publishing on PostgreSQL (S4)', () => {
     // Half the call's time (1 s of 2 s here) is all the checking of files may take: a read that is still going then is cut
     // short with the signal it was given, and the post is a new attempt instead of a timeout of the whole call.
     const slow = await due();
-    const hang = (_ref: unknown, _file: unknown, signal?: AbortSignal) => new Promise<string>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error)));
+    const hang = (_ref: unknown, _file: unknown, options?: { orgId: string; signal?: AbortSignal }) => new Promise<string>((_, reject) => options?.signal?.addEventListener('abort', () => reject(options.signal?.reason as Error)));
     const started = Date.now();
     expect(await runWith(slow.id, hang)).toEqual({ action: 'call', status: 'scheduled' });
     expect(Date.now() - started).toBeLessThan(1_900);
@@ -1683,7 +1683,7 @@ suite('social publishing on PostgreSQL (S4)', () => {
     // The publisher names the org it signs for, and a key of another org (a bug upstream, the same on a retry) is a failure, not a transient outage.
     const asked: unknown[] = [];
     const capturing = await due();
-    const captureStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async (_ref: unknown, _file: unknown, _signal: unknown, orgArg: unknown) => (asked.push(orgArg), 'https://files.example.test/x') } } as unknown as BlobStore;
+    const captureStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async (_ref: unknown, _file: unknown, options?: { orgId: string }) => (asked.push(options?.orgId), 'https://files.example.test/x') } } as unknown as BlobStore;
     await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: captureStore, callTimeoutMs: 2_000 }, o.orgId, capturing.id, 'sandbox');
     expect(asked.length).toBeGreaterThan(0);
     expect(asked.every((x) => x === o.orgId)).toBe(true);

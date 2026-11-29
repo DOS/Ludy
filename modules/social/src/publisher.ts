@@ -148,7 +148,7 @@ function mediaUrlOf(deps: PublishDeps, orgId: string, mediaFile: ReturnType<type
     const started = Date.now();
     // Reading the file back to check it can fail (a store outage, the 100 MB cap, bytes that are not the approved ones):
     // the adapter takes any throw as "no URL" and says so on the post, so the cause is named here, in the log only.
-    const signed = allowed !== undefined && allowed <= 0 ? Promise.reject(new DOMException('the time for media URLs of this call is used up', 'TimeoutError')) : urls.presign({ key: file.storageKey, generation: file.generation, sha256: file.sha256 }, { filename: file.filename, contentType: file.contentType }, allowed === undefined ? undefined : AbortSignal.timeout(allowed), orgId);
+    const signed = allowed !== undefined && allowed <= 0 ? Promise.reject(new DOMException('the time for media URLs of this call is used up', 'TimeoutError')) : urls.presign({ key: file.storageKey, generation: file.generation, sha256: file.sha256 }, { filename: file.filename, contentType: file.contentType }, { orgId, ...(allowed === undefined ? {} : { signal: AbortSignal.timeout(allowed) }) });
     return signed.finally(() => {
       if (left !== undefined) left -= Date.now() - started;
     }).catch((error: unknown) => {

@@ -349,7 +349,7 @@ export class S3BlobStore implements BlobStore {
         }
       : undefined;
     const fetchSigner = options.fetchSigner;
-    this.fetchUrls = fetchSigner ? { presign: (ref, file, signal, orgId) => this.presignFetch(fetchSigner, ref, file, signal, orgId) } : undefined;
+    this.fetchUrls = fetchSigner ? { presign: (ref, file, options) => this.presignFetch(fetchSigner, ref, file, options) } : undefined;
     this.holds = { available: () => this.holdsAvailable(), hold: (ref, retainUntil) => this.hold(ref, retainUntil) };
   }
 
@@ -1008,11 +1008,12 @@ export class S3BlobStore implements BlobStore {
   // change under it. An unpinned one (versioning off, a content: generation, a row from before ADR-0013) is streamed
   // through sha256 first and signed only when the bytes are the recorded ones; on a versioned bucket the version just
   // read is then pinned, and with versioning off (R2 refuses a version on reads) the 60 second URL is the whole window.
-  private async presignFetch(signer: S3Client, ref: BlobRef, file: { filename: string; contentType: string }, callerSignal?: AbortSignal, orgId?: string): Promise<string> {
+  private async presignFetch(signer: S3Client, ref: BlobRef, file: { filename: string; contentType: string }, options: { orgId: string; signal?: AbortSignal }): Promise<string> {
+    const { orgId, signal: callerSignal } = options;
     assertStorageKey(ref.key);
     if (!ref.key.startsWith('org/')) throw new Error('only org files are signed for a platform');
     // Defense in depth (#2208): the caller names the org it signs for, and a key of another org is refused before any request.
-    if (orgId !== undefined && !ref.key.startsWith(`org/${orgId}/`)) throw new BlobWrongOrgError();
+    if (!ref.key.startsWith(`org/${orgId}/`)) throw new BlobWrongOrgError();
     let versionId = this.pinned(ref.generation);
     if (!versionId) {
       const read = await this.digestCurrent(ref.key, FETCH_VERIFY_MAX_BYTES, callerSignal);

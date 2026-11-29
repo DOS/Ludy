@@ -207,8 +207,8 @@ export interface FetchUrls {
   // content: generation, a row from before ADR-0013) is first read through sha256 and signed only when the bytes are
   // the recorded ones (BlobIntegrityError otherwise), so an object swapped after approval is never handed out; what
   // remains is the signing window itself. `signal` ends the check early (the caller's own deadline); the store has one
-  // of its own as well. `orgId`, when given, is the org the caller signs for: a key outside `org/<orgId>/` is refused before any request.
-  presign(ref: BlobRef, file: { filename: string; contentType: string }, signal?: AbortSignal, orgId?: string): Promise<string>;
+  // of its own as well. `orgId` is the org the caller signs for (required, #2208): a key outside `org/<orgId>/` is refused before any request.
+  presign(ref: BlobRef, file: { filename: string; contentType: string }, options: { orgId: string; signal?: AbortSignal }): Promise<string>;
 }
 
 // Presigned uploads live 5 minutes (plan §7.6); presigned downloads 60 seconds.
@@ -244,9 +244,6 @@ export class BlobIntegrityError extends Error {
   }
 }
 
-// A staged upload is larger than its grant allows. S3 enforces the presigned POST's content-length-range; the
-// server checks again while it streams, so a store that ignores the condition cannot pass a larger file.
-// Also a stored object larger than a capped read allows (readVerified with maxBytes, #1126).
 // A signed address was asked for a file of another org than the caller's (#2208): a bug upstream, never a store outage, and the same on a retry.
 export class BlobWrongOrgError extends Error {
   constructor() {
@@ -255,6 +252,9 @@ export class BlobWrongOrgError extends Error {
   }
 }
 
+// A staged upload is larger than its grant allows. S3 enforces the presigned POST's content-length-range; the
+// server checks again while it streams, so a store that ignores the condition cannot pass a larger file.
+// Also a stored object larger than a capped read allows (readVerified with maxBytes, #1126).
 export class BlobTooLargeError extends Error {
   readonly key: string;
   constructor(key: string, maxBytes: number) {
