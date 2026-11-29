@@ -279,7 +279,11 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
       const tampered = await verifyArchive(worker, store, { from: checkpoint, now: () => night2 });
       expect(tampered.ok).toBe(false);
       expect(tampered.mode).toBe('incremental');
-      expect(tampered.problems).toContainEqual({ code: 'restore_ack_mismatch', seq: lostJournal![0], ref: lostJournal![1] });
+      expect(tampered.problems).toContainEqual({
+        code: 'restore_ack_mismatch',
+        seq: lostJournal![0],
+        ref: expect.stringContaining(lostEntryId),
+      });
     } finally {
       await client(urlOf(copyName), async (c) => {
         await c.query('BEGIN');

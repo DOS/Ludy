@@ -1294,6 +1294,7 @@ describe('series highs and the restore report (#2007)', () => {
       const acks = ackChain(batches3, [{ refs: lost }]);
       const preRestoreTime = new Date('2026-11-10T03:15:00Z');
       const ackTime = new Date('2026-11-10T12:00:00Z');
+      const postAckBatchTime = new Date('2026-11-10T13:00:00Z');
       const night1 = new Date('2026-11-11T03:10:00Z');
       const night2 = new Date('2026-11-12T03:10:00Z');
 
@@ -1316,6 +1317,7 @@ describe('series highs and the restore report (#2007)', () => {
           writtenTimes: {
             [preKey]: preRestoreTime,
             [restoreAckKey(1)]: ackTime,
+            [archiveKey(3)]: postAckBatchTime,
           },
         },
       );
@@ -1348,7 +1350,7 @@ describe('series highs and the restore report (#2007)', () => {
           ...acks,
           [preKey]: { format: 'crove-verify-marker', version: 1, verifiedAt: ackTime.toISOString(), batches: 2, chainSha256: batches3[1]!.chainSha256 },
         },
-        { writtenTimes: { [preKey]: ackTime, [restoreAckKey(1)]: ackTime } },
+        { writtenTimes: { [preKey]: ackTime, [restoreAckKey(1)]: ackTime, [archiveKey(3)]: postAckBatchTime } },
       );
       expect(await planVerification(sameSecondStore, night1)).toMatchObject({
         mode: 'full',
@@ -1439,7 +1441,7 @@ describe('series highs and the restore report (#2007)', () => {
             restoreAck: 1,
           },
         },
-        { writtenTimes: { [verifyMarkerKey(night1)]: night1, [restoreAckKey(1)]: ackTime } },
+        { writtenTimes: { [verifyMarkerKey(night1)]: night1, [restoreAckKey(1)]: ackTime, [archiveKey(3)]: postAckBatchTime, [archiveKey(4)]: postAckBatchTime } },
       );
       const restampedDb = dbOf({
         batches: restampedBatch,
@@ -1467,7 +1469,7 @@ describe('series highs and the restore report (#2007)', () => {
           ...acks,
           [verifyMarkerKey(night1)]: fullMarkerBody,
         },
-        { writtenTimes: { [verifyMarkerKey(night1)]: night1, [restoreAckKey(1)]: ackTime } },
+        { writtenTimes: { [verifyMarkerKey(night1)]: night1, [restoreAckKey(1)]: ackTime, [archiveKey(3)]: postAckBatchTime, [archiveKey(4)]: postAckBatchTime } },
       );
       const zeroNewBack = await verifyArchive(unarchivedTailDb, tailStore, { from: checkpointOf(batches3, 3), now: () => night2 });
       expect(zeroNewBack.ok).toBe(false);
@@ -1527,6 +1529,8 @@ describe('series highs and the restore report (#2007)', () => {
             [verifyMarkerKey(night2)]: night2,
             [restoreAckKey(1)]: ackTime,
             [restoreAckKey(2)]: ack2Time,
+            [archiveKey(3)]: postAckBatchTime,
+            [archiveKey(4)]: postAckBatchTime,
           },
         },
       );
