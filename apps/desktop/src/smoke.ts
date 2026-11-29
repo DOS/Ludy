@@ -19,7 +19,7 @@ export type SmokeCommand = (typeof SMOKE_COMMANDS)[number];
 // The folder to use, or null (the normal case). Only a local non-UNC absolute folder, and only with a literal loopback Ludy address.
 export function smokeDirFor(env: Readonly<Record<string, string | undefined>>, ludyUrl: string | null): string | null {
   const dir = env[SMOKE_DIR_ENV]?.trim();
-  if (!dir || !isAbsolute(dir) || dir.startsWith('\\\\') || dir.startsWith('//') || ludyUrl === null) return null;
+  if (!dir || !isAbsolute(dir) || /^[\\/]{2}/.test(dir) || ludyUrl === null) return null;
   try {
     const parsed = new URL(ludyUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;

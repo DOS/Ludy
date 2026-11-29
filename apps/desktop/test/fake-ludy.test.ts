@@ -20,7 +20,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function build(ludyUrl: string) {
+function build(ludyUrl: string, onOpen?: (status: number) => void) {
   const files = new Map<string, Uint8Array>();
   const io: FileIO = { read: async (p) => files.get(p) ?? null, write: async (p, d) => void files.set(p, d), remove: async (p) => void files.delete(p) };
   const box: SecretBox = { isAvailable: () => true, encrypt: (plain) => Buffer.from(plain).reverse(), decrypt: (blob) => Buffer.from(blob).reverse().toString('utf8') };
@@ -35,6 +35,7 @@ function build(ludyUrl: string) {
       openExternal: async (url) => {
         const res = await globalThis.fetch(url);
         await res.text();
+        onOpen?.(res.status);
       },
       deviceName: 'Ludy Desktop, Windows, TEST',
       setInterval: () => 0,
@@ -100,26 +101,26 @@ describe('fake Ludy with the real desktop sign-in code', () => {
 
   it('keeps the shell signed out with zero exchanges on a wrong-state callback and a reused-code callback', async () => {
     fake = await startFakeLudy();
-    const { make, files } = build(fake.url);
+    let onOpen: ((status: number) => void) | undefined;
+    const { make, files } = build(fake.url, (status) => onOpen?.(status));
     const shell = make();
     await shell.start();
 
     fake.setNextConnectBehavior({ wrongState: true });
-    const wrongStateSignIn = shell.signIn();
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        if (fake && fake.connects.length === 1) resolve();
-        else setTimeout(check, 5);
-      };
-      check();
+    const wrongStateOpened = new Promise<number>((resolve) => {
+      onOpen = resolve;
     });
-    // The browser redirect returned 400 to the wrong state, so the shell stayed in signing-in with zero exchanges.
+    const wrongStateSignIn = shell.signIn();
+    // Wait until openExternal finishes following the 302 redirect before cancelling so the loopback listener does not close early.
+    expect(await wrongStateOpened).toBe(400);
+    onOpen = undefined;
     expect(shell.model().auth.kind).toBe('signing-in');
     expect(fake.exchanges).toBe(0);
     expect(fake.refusedExchanges).toBe(0);
     shell.cancelSignIn();
     await wrongStateSignIn;
     expect(shell.model().auth.kind).toBe('signed-out');
+    expect(shell.model().notice).toBeNull();
     expect(fake.exchanges).toBe(0);
 
     // Issue a code and consume it once with a bad verifier so it becomes a reused code (0 successful exchanges).

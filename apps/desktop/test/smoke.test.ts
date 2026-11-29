@@ -18,6 +18,7 @@ describe('smokeDirFor', () => {
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://localhost.localdomain:8080')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://ludy.localhost:8080')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://127.0.0.2:8080')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://0.0.0.0:8080')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'ftp://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://user:pass@127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'not-a-url')).toBeNull();
@@ -28,8 +29,13 @@ describe('smokeDirFor', () => {
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: '' }, 'http://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: '  ' }, 'http://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: 'relative/dir' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: 'C:foo' }, 'http://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: '\\\\server\\share' }, 'http://127.0.0.1:5000')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: '//server/share' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '\\/server\\share' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '/\\server\\share' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '\\\\?\\C:\\smoke' }, 'http://127.0.0.1:5000')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: '/\\?\\C:\\smoke' }, 'http://127.0.0.1:5000')).toBeNull();
   });
 });
 
