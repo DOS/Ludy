@@ -9220,6 +9220,8 @@ export const en = {
     shopeeKeyNote: 'Type the Partner Key again for this step only. It signs the address of the Shopee page in this browser: it is not sent to the server, not saved, and cleared right after.',
     shopeeContinue: 'Continue to Shopee',
     shopeeCancel: 'Cancel',
+    shopeeConsentFailed: 'The Shopee address could not be signed. Press Cancel, then Authorize, and try again; if it fails again, tell the system administrator.',
+    shopeeNoCrypto: 'This browser cannot sign the address here, because the page is not opened over a secure (https) connection. Open Ludy at its https address and try again.',
     pollStates: {
       ok: 'Orders pulled',
       unreachable: 'Could not reach the marketplace',

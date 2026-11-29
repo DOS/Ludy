@@ -37,6 +37,9 @@ describe('signShopeeConsentUrl', () => {
     ['another path', ADDRESS.replace('/api/v2/shop/auth_partner', '/api/v2/shop/other')],
     ['a non-numeric partner id', ADDRESS.replace('partner_id=1000012', 'partner_id=abc')],
     ['no redirect', 'https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012'],
+    ['a redirect to another page of Ludy', ADDRESS.replace(encodeURIComponent('/marketplace/oauth/shopee/callback'), encodeURIComponent('/somewhere/else'))],
+    ['a redirect to a plain http page', ADDRESS.replace(encodeURIComponent('https://app'), encodeURIComponent('http://app'))],
+    ['a redirect that is not an address', `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012&redirect=nonsense`],
     ['already signed', `${ADDRESS}&sign=abc`],
     ['already timestamped', `${ADDRESS}&timestamp=1`],
     ['not an address', 'not a url'],
@@ -44,8 +47,14 @@ describe('signShopeeConsentUrl', () => {
     await expect(signShopeeConsentUrl({ address, partnerKey: KEY, nowSeconds: 1795000000 })).rejects.toThrow();
   });
 
+  it('signs the key without the space or line break a paste may carry', async () => {
+    const plain = await signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: 1795000000 });
+    expect(await signShopeeConsentUrl({ address: ADDRESS, partnerKey: ` ${KEY}\n`, nowSeconds: 1795000000 })).toBe(plain);
+  });
+
   it('refuses an empty key and a bad time', async () => {
     await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: '', nowSeconds: 1795000000 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
+    await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: '  \n', nowSeconds: 1795000000 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
     await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: 0 })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
     await expect(signShopeeConsentUrl({ address: ADDRESS, partnerKey: KEY, nowSeconds: Number.NaN })).rejects.toThrow('SHOPEE_CONSENT_INPUT');
   });
@@ -58,6 +67,6 @@ describe('shopeeConsentState', () => {
   it('is null for an address that is not a consent address or has no state', () => {
     expect(shopeeConsentState('https://evil.example.test/x')).toBeNull();
     expect(shopeeConsentState('nonsense')).toBeNull();
-    expect(shopeeConsentState('https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1&redirect=https%3A%2F%2Fapp.example.test%2Fcb')).toBeNull();
+    expect(shopeeConsentState('https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1&redirect=https%3A%2F%2Fapp.example.test%2Fmarketplace%2Foauth%2Fshopee%2Fcallback')).toBeNull();
   });
 });

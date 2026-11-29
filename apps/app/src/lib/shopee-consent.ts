@@ -8,13 +8,22 @@
 // browser) are a separate slice that signs on the server with a deployment secret.
 const CONSENT_HOST = 'partner.shopeemobile.com';
 const CONSENT_PATH = '/api/v2/shop/auth_partner';
+// Where the API sends the seller back to: the page signs a consent that returns to Ludy's own callback and nothing else.
+const RETURN_PATH = '/marketplace/oauth/shopee/callback';
 
 // The address is the API's: a Shopee consent address with a partner id and a redirect, and no signature yet. Anything else is refused, so a page can never be made to sign another address.
 function checkedAddress(address: string): URL {
   const url = new URL(address);
   const partnerId = url.searchParams.get('partner_id') ?? '';
   if (url.protocol !== 'https:' || url.host !== CONSENT_HOST || url.pathname !== CONSENT_PATH || !/^[1-9]\d{0,11}$/.test(partnerId)) throw new Error('SHOPEE_CONSENT_ADDRESS');
-  if (!url.searchParams.get('redirect') || url.searchParams.has('sign') || url.searchParams.has('timestamp')) throw new Error('SHOPEE_CONSENT_ADDRESS');
+  if (url.searchParams.has('sign') || url.searchParams.has('timestamp')) throw new Error('SHOPEE_CONSENT_ADDRESS');
+  let redirect: URL;
+  try {
+    redirect = new URL(url.searchParams.get('redirect') ?? '');
+  } catch {
+    throw new Error('SHOPEE_CONSENT_ADDRESS');
+  }
+  if (redirect.protocol !== 'https:' || redirect.pathname !== RETURN_PATH) throw new Error('SHOPEE_CONSENT_ADDRESS');
   return url;
 }
 
@@ -31,9 +40,13 @@ export async function shopeeConsentSignature(partnerKey: string, partnerId: stri
 export async function signShopeeConsentUrl(input: { address: string; partnerKey: string; nowSeconds: number }): Promise<string> {
   const url = checkedAddress(input.address);
   const timestamp = Math.floor(input.nowSeconds);
-  if (input.partnerKey === '' || !Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('SHOPEE_CONSENT_INPUT');
+  // WebCrypto exists only in a secure context (https or localhost): say so instead of failing with a TypeError.
+  if (!globalThis.crypto?.subtle) throw new Error('SHOPEE_CONSENT_CRYPTO');
+  // A key pasted with a space or a line break at its end is the key without it (the one typed at connect is kept trimmed the same way).
+  const partnerKey = input.partnerKey.trim();
+  if (partnerKey === '' || !Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('SHOPEE_CONSENT_INPUT');
   url.searchParams.set('timestamp', String(timestamp));
-  url.searchParams.set('sign', await shopeeConsentSignature(input.partnerKey, url.searchParams.get('partner_id') ?? '', timestamp));
+  url.searchParams.set('sign', await shopeeConsentSignature(partnerKey, url.searchParams.get('partner_id') ?? '', timestamp));
   return url.toString();
 }
 

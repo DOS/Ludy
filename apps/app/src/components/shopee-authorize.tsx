@@ -3,7 +3,7 @@
 // partner key again here and THIS BROWSER signs the address the API answered (apps/app lib/shopee-consent.ts). The key lives only in this component's state for the length of one click: it is never put in a
 // request (the API call carries the connection's id and nothing else), a cache, a storage, a log or an address, and the field is cleared as soon as the address is signed, or has failed to be.
 import { useMutation } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -22,6 +22,13 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
   const [partnerKey, setPartnerKey] = useState('');
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Keyboard focus follows the form: the key field gets it when the form opens, and the Authorize button gets it back when the form closes.
+  const openButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !open) openButton.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
   // The mutation's variables stay in its cache: they hold the connection's id only.
   const start = useMutation(orpc.marketplace.connections.authorizeStart.mutationOptions());
 
@@ -39,7 +46,8 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
       rememberOAuthAttempt(state, orgSlug);
       window.location.assign(signed);
     } catch (error) {
-      setFailure(errorMessage(error));
+      const own = error instanceof Error ? error.message : '';
+      setFailure(own === 'SHOPEE_CONSENT_CRYPTO' ? t('shopeeNoCrypto') : own.startsWith('SHOPEE_CONSENT_') ? t('shopeeConsentFailed') : errorMessage(error));
     } finally {
       setPartnerKey('');
       setBusy(false);
@@ -48,7 +56,7 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
 
   if (!open) {
     return (
-      <Button size="sm" variant={highlight ? 'default' : 'outline'} onClick={() => setOpen(true)}>
+      <Button ref={openButton} size="sm" variant={highlight ? 'default' : 'outline'} onClick={() => setOpen(true)}>
         {t(again ? 'authorizeAgain' : 'authorize')}
       </Button>
     );
@@ -63,7 +71,8 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
           id={keyId}
           className="min-w-48"
           maxLength={500}
-          autoComplete="off"
+          autoComplete="new-password"
+          autoFocus
           type="password"
           required
           aria-describedby={noteId}

@@ -9218,6 +9218,8 @@ export const vi = {
     shopeeKeyNote: 'Hãy nhập lại Partner Key, chỉ cho bước này. Khóa dùng để ký địa chỉ trang Shopee ngay trong trình duyệt này: không gửi lên máy chủ, không lưu lại và được xóa ngay sau đó.',
     shopeeContinue: 'Tiếp tục sang Shopee',
     shopeeCancel: 'Hủy',
+    shopeeConsentFailed: 'Không ký được địa chỉ của Shopee. Hãy bấm Hủy, rồi bấm Cấp quyền và thử lại; nếu vẫn lỗi, hãy báo quản trị hệ thống.',
+    shopeeNoCrypto: 'Trình duyệt này không ký được địa chỉ vì trang không mở bằng kết nối an toàn (https). Hãy mở Ludy bằng địa chỉ https rồi thử lại.',
     pollStates: {
       ok: 'Lấy đơn thành công',
       unreachable: 'Không kết nối được tới sàn',

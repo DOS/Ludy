@@ -140,7 +140,7 @@ describe('Authorize of a Shopee connection: the partner key signs the address in
     const container = await mount();
     expect(container.querySelector('input')).toBeNull();
     const { input } = await open(container);
-    expect(input.getAttribute('autocomplete')).toBe('off');
+    expect(input.getAttribute('autocomplete')).toBe('new-password');
     expect(container.textContent).toContain(catalog('en').marketplaceConnections.shopeeKeyNote);
     expect(container.textContent).toContain(catalog('en').marketplaceConnections.shopeeKeyLabel);
   });
