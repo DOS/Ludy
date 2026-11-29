@@ -3678,6 +3678,14 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       await expect(
         workerSqlClient.query(`SELECT ludy_projects.github_outbound_enqueue_for_task($1::uuid, 'todo', 'done', now())`, [tRace]),
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/AGENT_FORBIDDEN/) });
+      await workerSqlClient.query('ROLLBACK');
+
+      await workerSqlClient.query('BEGIN');
+      await workerSqlClient.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [
+        raceOrg.orgId,
+        raceOwner.userId,
+        briefingMailId,
+      ]);
       await expect(
         workerSqlClient.query(`SELECT ludy_projects.github_outbound_delivery_can_record($1::uuid, $2::uuid)`, [raceOrg.orgId, closedDeliveryId]),
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/AGENT_FORBIDDEN/) });
