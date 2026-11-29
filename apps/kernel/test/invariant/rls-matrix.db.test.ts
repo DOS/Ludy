@@ -2454,7 +2454,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
               start_on: day,
               end_on: day,
               estimated_allowance: '1500000',
-              status: 'approved',
+              status: 'pending_final',
             },
           },
         ],
