@@ -77,7 +77,7 @@ function wal(args) {
   return `${result.stdout}${result.stderr}`;
 }
 const psqlAs = (user, sql, extraArgs = []) =>
-  compose(['exec', '-T', 'db', 'psql', '-X', '-At', ...extraArgs, '-v', 'ON_ERROR_STOP=1', '-U', user, '-c', sql]).trim();
+  compose(['exec', '-T', 'db', 'psql', '-X', '-At', ...extraArgs, '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', 'postgres', '-c', sql]).trim();
 const psql = (sql) => psqlAs('postgres', sql);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
