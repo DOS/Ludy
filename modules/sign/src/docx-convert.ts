@@ -427,9 +427,14 @@ export const signDocxMergePending = defineQuery({
         t.source_docx_generation AS source_docx_generation,
         t.source_docx_sha256 AS source_docx_sha256
       FROM ludy_sign.envelope e
+      JOIN ludy_sign.signing_event ev
+        ON ev.org_id = e.org_id
+       AND ev.envelope_id = e.id
+       AND ev.event_type = 'envelope_created'
+       AND ev.payload_json ->> 'pendingDocxMerge' = 'true'
       JOIN ludy_sign.template t
         ON t.org_id = e.org_id
-       AND t.id = e.source_template_id
+       AND t.id::text = ev.payload_json ->> 'templateId'
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.status = 'draft'
         AND e.inspect_status = 'pending'
@@ -438,14 +443,6 @@ export const signDocxMergePending = defineQuery({
         AND t.source_docx_storage_key IS NOT NULL
         AND t.source_docx_generation IS NOT NULL
         AND t.source_docx_sha256 IS NOT NULL
-        AND EXISTS (
-          SELECT 1
-          FROM ludy_sign.signing_event ev
-          WHERE ev.org_id = e.org_id
-            AND ev.envelope_id = e.id
-            AND ev.event_type = 'envelope_created'
-            AND ev.payload_json ->> 'pendingDocxMerge' = 'true'
-        )
       ORDER BY e.updated_at ASC, e.id ASC
       LIMIT 50
     `.execute(ctx.trx);
