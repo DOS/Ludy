@@ -9766,6 +9766,7 @@ export const en = {
         placementsAutomatic: 'Automatic: the platform chooses.',
         destination: 'Where the ad leads',
         messenger: 'A conversation with your Facebook Page',
+        messengerPage: 'A conversation with your Facebook Page “{name}”',
         adsTitle: 'The ads',
         ad: 'Ad {number}',
         headline: 'Headline',

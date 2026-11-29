@@ -9762,6 +9762,7 @@ export const vi = {
         placementsAutomatic: 'Tự động: nền tảng chọn.',
         destination: 'Quảng cáo dẫn tới',
         messenger: 'Cuộc trò chuyện với Trang Facebook của bạn',
+        messengerPage: 'Cuộc trò chuyện với Trang Facebook “{name}” của bạn',
         adsTitle: 'Các quảng cáo',
         ad: 'Quảng cáo {number}',
         headline: 'Tiêu đề',

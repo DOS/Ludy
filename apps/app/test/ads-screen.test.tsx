@@ -1093,6 +1093,41 @@ describe('the Inbox card of a campaign launch (#3296)', () => {
     expect(html).toContain(viMessages.ads.change.plan.placementsAutomatic);
   });
 
+  // #3344: a Messenger plan names the Page the chat opens with, from the name the server read; without one the card keeps its general words.
+  describe('the Page of a Messenger plan (#3344)', () => {
+    const base = (change() as Extract<AdsChange, { change: 'campaign_launch' }>).plan;
+    const messenger = (over: Record<string, unknown> = {}) => change({ plan: { ...base, objective: 'messenger', linkUrl: null, pageConnectionId: 'c1', variants: [{ headline: 'Nhắn cho quán', primaryText: 'Hỏi gì cũng được.', callToAction: 'send_message' }] }, ...over });
+
+    it('names the Page, in English and in Vietnamese', () => {
+      const html = card(messenger({ pageName: 'Cà phê Mộc Quận 1' }));
+      expect(html).toContain('A conversation with your Facebook Page “Cà phê Mộc Quận 1”');
+      const vi = card(messenger({ pageName: 'Cà phê Mộc Quận 1' }), 'vi');
+      expect(vi).toContain('Cuộc trò chuyện với Trang Facebook “Cà phê Mộc Quận 1” của bạn');
+    });
+
+    it('keeps the general words without a name: an older answer, or a Page no longer connected', () => {
+      for (const over of [{}, { pageName: null }, { pageName: '' }]) {
+        const html = card(messenger(over));
+        expect(html, JSON.stringify(over)).toContain(`>${en.ads.change.plan.messenger}<`);
+        expect(html).not.toContain('Facebook Page “');
+      }
+      expect(card(messenger({ pageName: null }), 'vi')).toContain(`>${viMessages.ads.change.plan.messenger}<`);
+    });
+
+    it('shows a hostile Page name as text: escaped, its direction controls visible', () => {
+      const html = card(messenger({ pageName: '<img src=x onerror=alert(1)>Quán\u202eA' }));
+      expect(html).not.toContain('<img');
+      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;Quán⟨U+202E⟩A');
+      expect(html).not.toContain('\u202e');
+    });
+
+    it('never names a Page for a plan with a link, which leads to the link', () => {
+      const html = card(change({ pageName: 'Cà phê Mộc' }));
+      expect(html).toContain('https://example.com/khai-truong');
+      expect(html).not.toContain('Facebook Page “');
+    });
+  });
+
   // #3675: a deployment with no launch writer (ADS_LIVE_LAUNCH off) holds the amount and creates nothing, so the card must not promise a launch.
   describe('on a server that cannot launch (#3675)', () => {
     const asked = (canLaunch: boolean | null, locale: 'en' | 'vi' = 'en') => {

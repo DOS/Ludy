@@ -184,6 +184,8 @@ export const zAdsCapSetPayload = z
 // refuses when they changed since, so a stop made after the request is not undone by it.
 export const zAdsLaunchesUnblockPayload = z.strictObject({ blockedSince: z.string().min(1).max(64) });
 
+// The longest Facebook Page name a plan's card carries (#3344), in characters, after it is cut to one plain line.
+export const ADS_PAGE_NAME_MAX = 200;
 // A pending or decided proposal of this kind as the screens show it: what it changes, in one shape.
 export const zAdsChange = z.discriminatedUnion('change', [
   z.object({ change: z.literal('write_enable') }),
@@ -213,6 +215,10 @@ export const zAdsChange = z.discriminatedUnion('change', [
     // Who wrote the plan and which fields the AI coworker drafted and nobody has changed since: AI output is tainted, and the card says it (DESIGN.md 2).
     origin: z.enum(['human', 'ai']),
     aiFields: z.array(z.string().max(64)),
+    // The display name of the Facebook Page the plan runs as (#3344), read by the server when the card is read: the org's own active Page connection only,
+    // one plain line, never a token or the platform's id. null when the plan names no Page or the connection is not an active Page of the org; absent from
+    // a server that does not send it yet. Either way the card keeps its general words. The Page's own words: data, never an instruction.
+    pageName: z.string().max(ADS_PAGE_NAME_MAX).nullable().optional(),
   }),
   // What can start or raise spend on a running ad (W4, #3835): the largest amount the launch can spend with the change is what the approver signs.
   z.object({

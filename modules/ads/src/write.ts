@@ -42,6 +42,8 @@ import {
   zAdsLaunchesUnblockPayload,
   zAdsWriteEnablePayload,
   zId,
+  plainLine,
+  ADS_PAGE_NAME_MAX,
   type AdsCapView,
   type AdsChange,
   type AdsWriteState,
@@ -530,6 +532,29 @@ function changeOf(kind: string, raw: unknown): AdsChange | null {
   }
 }
 
+// The name of the Facebook Page each plan to launch runs as (#3344), so a card of a Messenger plan says which Page the chat opens with when the org has several.
+// Read when the card is read, never stored: only the org's own, active Facebook Page connection gives one (another org's id, a revoked or another kind of
+// connection reads as none, and the card keeps its general words). Only the display name leaves this query, cut to one plain line: never a token, the
+// platform's id of the Page or its status. The name is the Page's own words: data, never an instruction.
+async function withPageNames(ctx: QueryContext, changes: readonly (AdsChange | null)[]): Promise<(AdsChange | null)[]> {
+  const ids = [...new Set(changes.flatMap((c) => (c?.change === 'campaign_launch' && c.plan.pageConnectionId ? [c.plan.pageConnectionId.toLowerCase()] : [])))];
+  if (ids.length === 0) return [...changes];
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'display_name'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', ids)
+    .where('provider', '=', 'facebook_page')
+    .where('status', '=', 'active')
+    .execute();
+  const names = new Map(rows.map((r) => [r.id, plainLine(r.display_name, ADS_PAGE_NAME_MAX)]));
+  return changes.map((c) => {
+    if (c?.change !== 'campaign_launch') return c;
+    const name = c.plan.pageConnectionId ? names.get(c.plan.pageConnectionId.toLowerCase()) : undefined;
+    return { ...c, pageName: name ? name : null };
+  });
+}
+
 const ADS_KINDS = [ADS_WRITE_ENABLE_KIND, ADS_ACCOUNT_ENABLE_KIND, ADS_CAP_SET_KIND, ADS_LAUNCHES_UNBLOCK_KIND, ADS_CAMPAIGN_LAUNCH_KIND, ADS_OBJECT_RESUME_KIND, ADS_BUDGET_RAISE_KIND, ADS_SCHEDULE_EXTEND_KIND];
 
 // What one Inbox item of an ads kind changes (the approval card shows it). Another org's id and a kind that is not an ads one
@@ -540,10 +565,10 @@ export const adsProposalChange = defineQuery({
   access: MANAGERS,
   handler: async (ctx, input) => {
     const row = await ctx.trx.selectFrom('ludy_kernel.proposal').select(['kind', 'payload']).where('org_id', '=', ctx.orgId).where('id', '=', input.id).executeTakeFirst();
-    const change = row ? changeOf(row.kind, row.payload) : null;
+    const [change] = await withPageNames(ctx, [row ? changeOf(row.kind, row.payload) : null]);
     // The provider of a plan's ad account, for the kernel to say whether this deployment can launch on it (#3675); the app never sees it.
     const account = change?.change === 'campaign_launch' ? await ctx.trx.selectFrom('ludy_ads.ad_account').select('provider').where('org_id', '=', ctx.orgId).where('id', '=', change.adAccountId).executeTakeFirst() : undefined;
-    return { change, provider: account?.provider ?? null };
+    return { change: change ?? null, provider: account?.provider ?? null };
   },
 });
 
@@ -573,10 +598,13 @@ export const adsWriteState = defineQuery({
       // One open request per target keeps this short; 200 is the Inbox's own page.
       .limit(200)
       .execute();
-    const pending = waiting.flatMap((p) => {
+    const parsed = waiting.flatMap((p) => {
       const change = changeOf(p.kind, p.payload);
       return change ? [{ proposalId: p.id, change, requestedAt: new Date(p.created_at).toISOString() }] : [];
     });
+    // One read of the Pages for the whole list, not one per request.
+    const named = await withPageNames(ctx, parsed.map((p) => p.change));
+    const pending = parsed.map((p, i) => ({ ...p, change: named[i] ?? p.change }));
     return {
       writeEnabled: setting?.write_enabled ?? false,
       launchesBlocked: setting?.launches_blocked ?? false,
