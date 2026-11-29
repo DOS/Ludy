@@ -6,9 +6,7 @@
 // The list is strict: the 11 commands that RECORD the outcome of an irreversible call a job already made (#3310; a switch-off between the call
 // and its record would lose the outcome and a later retry could do the call twice), the 2 eSign keeping commands (#3406 / #3323), and the 3
 // Social takedown commands (#3310, C3c) that are not records: a takedown stops the exposure of a post, so it still goes out while Social is off
-// (the record of an outcome is kept; the notice of a failed one runs through social.notification.dispatch_removal, #3456). `PENDING_MEETINGS_OWNER_LIST`
-// (#3507, step 0 of 2) stages the two-step runsWhenOff allowance for `meetings.meeting.owner_list` (the owner's PDPL compliance deletion list,
-// paired with `meetings.meeting.owner_delete`) before Step 1 declares it on the command and Step 2 tightens this list strictly.
+// (the record of an outcome is kept; the notice of a failed one runs through social.notification.dispatch_removal, #3456).
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.ts';
@@ -45,10 +43,6 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   // so the owners and admins are told by mail instead of waiting for the app.
   const TAKEDOWN_NOTICE = ['social.notification.dispatch_removal'];
 
-  // Step 0 of 2 (#3507): pending runsWhenOff allowance for meetings.meeting.owner_list (owner-only metadata-only PDPL compliance deletion list,
-  // paired with meetings.meeting.owner_delete which already declares runsWhenOff) while Meetings is off; Step 1 adds runsWhenOff and Step 2 tightens.
-  const PENDING_MEETINGS_OWNER_LIST = ['meetings.meeting.owner_list'];
-
   it('are exactly these commands', () => {
     const current = [
       'ads.account.delete_history',
@@ -76,6 +70,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.media_key.reseal',
       'meetings.meeting.delete',
       'meetings.meeting.owner_delete',
+      'meetings.meeting.owner_list',
       'meetings.retention.shred',
       'meetings.shred.replay',
       'notes.member_items.purge',
@@ -86,8 +81,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    const base = [...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort();
-    expect([base, [...base, ...PENDING_MEETINGS_OWNER_LIST].sort()]).toContainEqual(named(commands));
+    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {
