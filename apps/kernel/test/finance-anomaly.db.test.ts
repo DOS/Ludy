@@ -360,6 +360,9 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
       };
       const actor = { type: 'system' as const, component: 'finance.extract' };
 
+      // Warm up Runtime's one-time schema check (hasAppsOffColumn) before counting SQL statements.
+      await countingWorker.query<LookupResult>('finance.extraction.lookup', { ...lookupInput, withHistory: false }, { actor, orgId });
+
       sqls.length = 0;
       const withHist = await countingWorker.query<LookupResult>('finance.extraction.lookup', lookupInput, { actor, orgId });
       const withHistSqls = [...sqls];
