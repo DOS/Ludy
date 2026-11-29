@@ -1371,7 +1371,7 @@ describe('series highs and the restore report (#2007)', () => {
         now: () => night1,
       });
       expect(night1Logs[0]).toBe('[archive] full verification: restore acknowledgement #1 has not been verified by a full pass yet');
-      expect(night1Logs[1]).toMatch(/^\[archive\] verified \(full\) 3 of 3 batch\(es\), \d+ row\(s\), excused 3 row\(s\) under restore acknowledgement #1/);
+      expect(night1Logs[1]).toMatch(new RegExp(`^\\[archive\\] verified \\(full\\) 3 of 3 batch\\(es\\), \\d+ row\\(s\\), excused ${lost.length} row\\(s\\) under restore acknowledgement #1`));
       const fullMarkerBody = JSON.parse(new TextDecoder().decode(base.objects.get(verifyMarkerKey(night1))!)) as Record<string, unknown>;
       expect(fullMarkerBody).toMatchObject({ batches: 3, restoreAck: 1 });
       expect(fullMarkerBody).not.toHaveProperty('incremental');
@@ -1557,7 +1557,7 @@ describe('series highs and the restore report (#2007)', () => {
       expect(day30Logs).toEqual([
         expect.stringMatching(/^\[archive\] full verification: the last full pass was on 2026-11-11$/),
         expect.stringMatching(/^\[archive\] verified \(incremental\) 0 of 4 batch\(es\)/),
-        expect.stringMatching(/^\[archive\] verified \(full\) 4 of 4 batch\(es\), \d+ row\(s\), excused 3 row\(s\) under restore acknowledgement #1/),
+        expect.stringMatching(new RegExp(`^\\[archive\\] verified \\(full\\) 4 of 4 batch\\(es\\), \\d+ row\\(s\\), excused ${lost.length} row\\(s\\) under restore acknowledgement #1`)),
       ]);
     });
 
