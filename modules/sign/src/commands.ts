@@ -359,7 +359,7 @@ export const envelopeInspectComplete = defineCommand({
       }
     }
     const checkPendingDocxMerge = async (): Promise<boolean> => {
-      if (row.source_kind !== 'template' || row.inspect_status !== 'pending') return false;
+      if (row.inspect_status !== 'pending') return false;
       const createdEvt = await ctx.trx
         .selectFrom('ludy_sign.signing_event')
         .select(['payload_json'])
@@ -383,7 +383,7 @@ export const envelopeInspectComplete = defineCommand({
       if (!doc) {
         throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
       }
-      if (doc.doc_index === 0 && (await checkPendingDocxMerge())) {
+      if (doc.doc_index === 1 && (await checkPendingDocxMerge())) {
         ctx.audit({
           envelopeId: row.id,
           documentId: doc.id,

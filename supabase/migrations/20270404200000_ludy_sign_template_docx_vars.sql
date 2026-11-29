@@ -1809,16 +1809,13 @@ BEGIN
           AND ludy_kernel.org_app_on(e.org_id, 'sign')
           AND e.status = 'draft'
           AND e.inspect_status = 'pending'
-          AND NOT (
-            e.source_kind = 'template'
-            AND EXISTS (
-              SELECT 1
-              FROM ludy_sign.signing_event se
-              WHERE se.org_id = e.org_id
-                AND se.envelope_id = e.id
-                AND se.event_type = 'envelope_created'
-                AND se.payload_json->>'pendingDocxMerge' = 'true'
-            )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_sign.signing_event se
+            WHERE se.org_id = e.org_id
+              AND se.envelope_id = e.id
+              AND se.event_type = 'envelope_created'
+              AND se.payload_json->>'pendingDocxMerge' = 'true'
           )
           AND e.updated_at <= p_older_than
           AND (NOT v_has_cursor OR (e.updated_at, e.org_id, e.id) > (p_after_updated_at, p_after_org_id, p_after_envelope_id))
@@ -1834,9 +1831,8 @@ BEGIN
           AND (p_org_id IS NULL OR e.org_id = p_org_id)
           AND ludy_kernel.org_app_on(e.org_id, 'sign')
           AND NOT (
-            e.source_kind = 'template'
-            AND e.inspect_status = 'pending'
-            AND ed.doc_index = 0
+            e.inspect_status = 'pending'
+            AND ed.doc_index = 1
             AND EXISTS (
               SELECT 1
               FROM ludy_sign.signing_event se

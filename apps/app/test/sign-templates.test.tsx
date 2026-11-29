@@ -719,8 +719,8 @@ describe('eSign templates UI components (#3526)', () => {
       expect(instMerge).toContain('data-testid="sign-tpl-crm-order-select"');
       expect(instMerge).toContain('data-testid="sign-tpl-prefill-btn"');
       expect(instMerge).toContain('data-testid="sign-tpl-prefill-ai-badge"');
-      expect(instMerge).toContain('data-testid="sign-tpl-merge-input-company_name"');
-      expect(instMerge).toContain('data-testid="sign-tpl-merge-input-tax_code"');
+      expect(instMerge).toContain('data-testid="sign-tpl-merge-var-input-company_name"');
+      expect(instMerge).toContain('data-testid="sign-tpl-merge-var-input-tax_code"');
     }
   });
 });

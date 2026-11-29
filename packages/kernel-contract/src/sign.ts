@@ -47,19 +47,24 @@ export const SIGN_DOCX_MAX_VAR_VALUE_CHARS = 500;
 export const SIGN_DOCX_MAX_VAR_TOTAL_CHARS = 500_000;
 export const SIGN_DOCX_RESERVED_TAG_PREFIXES = [
   'signature',
+  'sig',
   'initial',
+  'initials',
+  'stamp',
   'date',
   'text',
   'checkbox',
-  'stamp',
+  'check',
   'dropdown',
+  'select',
   'radio',
   'attachment',
+  'file',
 ] as const;
 
 const SIGN_DOCX_RESERVED_TAG_SET: ReadonlySet<string> = new Set(SIGN_DOCX_RESERVED_TAG_PREFIXES);
 const SIGN_DOCX_RESERVED_ROLE_TAG_PATTERN =
-  /^(?:signature|initial|date|text|checkbox|stamp|dropdown|radio|attachment)_r\d+$/;
+  /^(?:signature|sig|initial|initials|stamp|date|text|checkbox|check|dropdown|select|radio|attachment|file)_r\d+$/;
 
 export function isReservedSignDocxTagKey(key: string): boolean {
   return SIGN_DOCX_RESERVED_TAG_SET.has(key) || SIGN_DOCX_RESERVED_ROLE_TAG_PATTERN.test(key);
