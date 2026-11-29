@@ -40,6 +40,9 @@ export const zMarketplaceConnection = z.object({
   provider: z.string(),
   platform: zMarketplacePlatform,
   displayName: z.string(),
+  // Whose app this connection runs on (#5491): `partner` is Ludy's own app (the seller typed no key; pushes arrive at the app's one address, nothing to paste), `own` the seller's own app (their key, their own push
+  // address). Absent on an answer that does not say.
+  appMode: z.enum(['partner', 'own']).optional(),
   status: z.enum(['active', 'expired', 'revoked', 'error']),
   lastTestState: zMarketplaceConnectionState.nullable(),
   lastTestedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -167,6 +170,13 @@ export const marketplaceHookAddress = (publicUrl: string, adapter: string, key: 
   let end = publicUrl.length;
   while (end > 0 && publicUrl.charCodeAt(end - 1) === 0x2f) end -= 1;
   return `${publicUrl.slice(0, end)}/api/marketplace/${adapter}/webhook/${key}`;
+};
+
+// The ONE callback address of Ludy's own partner app for an adapter (#5491, slice 4): the same base without a key. Registered once on the platform's app; Shopee signs this exact string.
+export const marketplaceAppHookAddress = (publicUrl: string, adapter: string): string => {
+  let end = publicUrl.length;
+  while (end > 0 && publicUrl.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return `${publicUrl.slice(0, end)}/api/marketplace/${adapter}/webhook`;
 };
 
 // Whether the API's configured public URL can carry a push address (#4348): an https URL with a host a platform can reach (not the localhost default, not a loopback address) and no query or fragment, which the address

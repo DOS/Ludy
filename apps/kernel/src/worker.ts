@@ -159,6 +159,7 @@ import { runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOK_CLAIM, claimBankFeedHookBatch, rejectBankFeedHook, sweepBankFeedHookNotices, verifyBankFeedHookNotices } from './bank-feed-hook.ts';
+import type { PartnerApp } from './marketplace-partner-app.ts';
 import { MARKETPLACE_HOOK_CLAIM, MARKETPLACE_PUSH_SLOT_SECONDS, claimMarketplaceHookNotices, rejectMarketplaceHook, sweepMarketplaceHookNotices, verifyMarketplaceHookNotices } from './marketplace-push-relay.ts';
 import { runAdsDeletions } from './ads-deletion.ts';
 import { runMisaAmisCallbacks } from './misa-amis-callback-relay.ts';
@@ -804,6 +805,8 @@ export interface WorkerDeps {
     einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
     // The marketplace providers this deployment offers (ADR-0045 point 7, #2519), by adapter id; the worker alone uses them, with the credentials it opens.
     marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+    // The adapters that run on Ludy's own partner app, with the app (#5491): the push relay resolves a partner connection's secret with it. Never logged, stored or returned.
+    marketplacePartnerApps?: Readonly<Record<string, PartnerApp>>;
     // The MISA AMIS Kế toán client (#3854, S2b): built only where the deployment holds the integrator's ClientID, over a transport bound to developer.misa.vn by the egress guard. The test job alone
     // uses it, with the access code it opens.
     misaAmis?: AmisClient;
@@ -4363,7 +4366,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             const refusedHooks: Array<{ hookId: string; generation: number }> = [];
             const claimed = await relayBatch(deps.workerDb, boss, async (trx) => {
               const rows = await claimMarketplaceHookNotices(trx);
-              const verdicts = await verifyMarketplaceHookNotices({ runtime: deps.runtime, broker, adapters, reject: async (hookId, generation) => void refusedHooks.push({ hookId, generation }) }, rows);
+              const verdicts = await verifyMarketplaceHookNotices({ runtime: deps.runtime, broker, adapters, partnerApps: deps.channels?.marketplacePartnerApps, reject: async (hookId, generation) => void refusedHooks.push({ hookId, generation }) }, rows);
               const seen = new Set<string>();
               return rows.map((row, i) => {
                 const verdict = verdicts[i] ?? 'dropped';

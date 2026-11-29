@@ -311,6 +311,7 @@ suite('marketplace connections (#2519)', () => {
         refreshError: null,
         refreshFailures: 0,
         refreshNextAt: null,
+        appMode: 'own',
       },
     ]);
     expect((await rpc('marketplace/connections/list', await tokenFor(outsider), undefined, otherSlug)).body).toEqual([]);

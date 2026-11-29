@@ -348,26 +348,47 @@ describe('MarketplaceConnectionsCard', () => {
     expect(controlByLabel(form, catalog('vi').marketplaceConnections.fieldLabels.partnerKey)).toContain('type="password"');
   });
 
-  it('on Ludy\'s own partner app (#5491): the form asks for no key and says there is nothing to type, a connection says its orders are read every 15 minutes, and no push address is drawn (and an own-app adapter shows none of it)', () => {
-    const partner: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
+  it('on Ludy\'s own partner app (#5491): the form asks for no key and says there is nothing to type, and a partner connection says how its orders arrive (an own-app connection and an own-app adapter show none of it)', () => {
+    const partnerOf = (push: boolean): MarketplaceProviders => ({ adapters: [{ id: 'lazada', offline: false, push, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] });
     const ownApp: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: ['appKey', 'appSecret'], platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
-    const mine = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_lazada', platform: 'lazada', displayName: 'lazada (lazada)', ...over });
-    const form = card('owner', { providers: partner, connections: [] });
+    const mine = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_lazada', platform: 'lazada', displayName: 'lazada (lazada)', appMode: 'partner', ...over });
+    const pollNote = esc(en.marketplaceConnections.partnerPollNote);
+    const pushNote = esc(catalog('en').marketplaceConnections.partnerPushNote);
+    const pushTitle = esc(en.marketplaceConnections.pushHook.title);
+    const form = card('owner', { providers: partnerOf(false), connections: [] });
     // No key field at all, and the words that say so.
     expect(form).not.toContain('type="password"');
     expect(form).toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
     expect(form).not.toContain(esc(en.marketplaceConnections.fieldsNote));
-    const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
-    expect(listed).toContain(esc(en.marketplaceConnections.partnerPollNote));
-    expect(listed).toContain(`>${en.marketplaceConnections.authorize}<`);
-    // The viewer reads the same line of the connection; a deployment where the seller brings their own app shows neither note, and still asks for the fields.
-    expect(card('viewer', { providers: partner, connections: [mine()] })).toContain(esc(en.marketplaceConnections.partnerPollNote));
-    const own = card('owner', { providers: ownApp, connections: [mine()] });
-    expect(own).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
+    // Where the deployment cannot receive pushes (no public URL or broker): the orders are read every 15 minutes, said in plain words, and no address is drawn.
+    const polled = card('owner', { providers: partnerOf(false), connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
+    expect(polled).toContain(pollNote);
+    expect(polled).not.toContain(pushNote);
+    expect(polled).not.toContain(pushTitle);
+    expect(polled).toContain(`>${en.marketplaceConnections.authorize}<`);
+    // Where it can (slice 4): Ludy receives the notifications for the seller, with nothing to paste; an owner sees the last one, a viewer only the line.
+    const pushed = card('owner', { providers: partnerOf(true), connections: [mine()] });
+    expect(pushed).toContain(pushNote);
+    expect(pushed).toContain(esc(en.marketplaceConnections.partnerPushNoNotice));
+    expect(pushed).not.toContain(pushTitle);
+    expect(pushed).not.toContain(pollNote);
+    const viewer = card('viewer', { providers: partnerOf(true), connections: [mine()] });
+    expect(viewer).toContain(pushNote);
+    expect(viewer).not.toContain(esc(en.marketplaceConnections.partnerPushNoNotice));
+    // An own-app connection made before the deployment got its app keeps its own address card (and none of the partner lines); a connection that is not live shows neither.
+    const older = card('owner', { providers: partnerOf(true), connections: [mine({ appMode: 'own' })] });
+    expect(older).toContain(pushTitle);
+    expect(older).not.toContain(pushNote);
+    expect(older).not.toContain(pollNote);
+    expect(card('owner', { providers: partnerOf(true), connections: [mine({ status: 'revoked' })] })).not.toContain(pushNote);
+    // A deployment where the seller brings their own app shows none of it, and still asks for the fields.
+    const own = card('owner', { providers: ownApp, connections: [mine({ appMode: 'own' })] });
+    expect(own).not.toContain(pollNote);
     expect(own).not.toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
     expect(own).toContain('type="password"');
     // Vietnamese words exist, in plain words.
-    expect(card('owner', { providers: partner, connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
+    expect(card('owner', { providers: partnerOf(false), connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
+    expect(card('owner', { providers: partnerOf(true), connections: [mine()], locale: 'vi' })).toContain('tự nhận thông báo của sàn cho bạn');
   });
 
   it('is in Vietnamese with the same keys', () => {

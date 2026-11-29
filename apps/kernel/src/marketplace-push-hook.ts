@@ -10,8 +10,10 @@
 // Shopee (the definer stores NULL for any other adapter).
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { MARKETPLACE_HOOK_KEY_LENGTH, marketplaceHookAddress } from '@ludy/kernel-contract';
+import { MARKETPLACE_HOOK_KEY_LENGTH, marketplaceAppHookAddress, marketplaceHookAddress } from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
+import type { PartnerApp } from './marketplace-partner-app.ts';
+import { verifyAppPush } from './marketplace-push.ts';
 
 // The most a push's body may be: a push is a few hundred bytes, so a larger one is not a platform's.
 export const MAX_MARKETPLACE_PUSH_BYTES = 16 * 1024;
@@ -83,4 +85,41 @@ export async function acceptMarketplacePush(
   });
   // 'accepted', 'duplicate' and 'busy' (twenty waiting for the hook, or the machine's backlog full) are all an empty success; 'gone' (stopped, its key rotated since the lookup, its connection closed) is a retired key. A hook stopped in the moment between the lookup and the put is answered 404 as well (the put cannot tell a stop from a rotation): the window is a few statements wide and a push is only a hint.
   return put === 'gone' ? { status: 404 } : { status: 200 };
+}
+
+// Pushes the whole of Ludy's own app takes a minute for one adapter (all its sellers): more are answered with an empty 2xx and dropped, never a 429. It is checked BEFORE the signature, so a flood costs only this counter.
+export const MARKETPLACE_APP_PUSHES_PER_MINUTE = 6000;
+
+// The API's half of a push to Ludy's OWN partner app (#5491, slice 4): the one callback address of the app, no hook key. The platform signs with the DEPLOYMENT's app secret, which is not a tenant credential and is
+// in this process's environment, so the signature is checked HERE, before any database work: a forged, stale or unreadable push is answered with an EMPTY 2xx and nothing is stored or counted, so a stranger who
+// knows a seller's id can neither fill the notice table nor stop anyone's hook. A good push names a seller (from the verified body): the database maps it to every active partner connection of that seller and
+// stores the raw push for each in the same notice table the worker relay reads (ludy_finance.marketplace_app_push_put). Every answer is an EMPTY 2xx (never a 429: Shopee disables a subscription below 30% success);
+// a push is only a hint to poll. Nothing of the header, the body, the seller or the secret is logged or answered. The checks that precede this call (the per-address limit, the 16 KB cap and the per-provider budget)
+// are the route's.
+export async function acceptMarketplaceAppPush(
+  runtime: Runtime,
+  adapter: string,
+  app: PartnerApp,
+  request: { authorization: string | undefined; body: Uint8Array },
+  sellerBudget: MarketplacePushBudget,
+  publicUrl: string,
+  now: number = Date.now(),
+): Promise<MarketplacePushOutcome> {
+  if (!ADAPTER.test(adapter)) return { status: 404 };
+  const authorization = request.authorization;
+  if (typeof authorization !== 'string' || authorization.length < 1 || authorization.length > 256 || hasControlCharacter(authorization) || request.body.length < 1 || request.body.length > MAX_MARKETPLACE_PUSH_BYTES) {
+    return { status: 200 };
+  }
+  // Shopee signs the address the push arrived at: built from the CONFIGURED public URL, never from Host or X-Forwarded-*. The other adapters do not sign it.
+  const requestUrl = adapter === 'shopee' ? marketplaceAppHookAddress(publicUrl, adapter) : null;
+  const verified = verifyAppPush(adapter, app, { authorization, body: request.body, requestUrl }, now);
+  if (verified.verdict !== 'ok') return { status: 200 };
+  // The push names a seller: one seller's burst is dropped past its budget (a burst of orders is coalesced into one poll anyway).
+  if (!sellerBudget.take(`${adapter}:${verified.sellerRef}`).allowed) return { status: 200 };
+  const dedupe = marketplacePushDedupeKey(authorization, request.body);
+  const body = Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength);
+  await runtime.orgless(async (db) => {
+    await sql`SELECT ludy_finance.marketplace_app_push_put(${adapter}, ${app.publicId}, ${verified.sellerRef}, ${dedupe}, ${authorization}, ${body}, ${requestUrl}::text) AS stored`.execute(db);
+  });
+  return { status: 200 };
 }

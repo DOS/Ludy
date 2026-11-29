@@ -15,6 +15,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { MarketplacePartnerPush } from '../components/marketplace-partner-push.tsx';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
 import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
@@ -162,10 +163,13 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
           )}
         </div>
       )}
-      {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). */}
-      {canManage && live && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
-      {/* Ludy's own partner app (#5491) has no push address for a connection yet (one app has one callback address): the orders are read on the schedule, said in plain words. */}
-      {live && adapters.find((a) => a.id === adapterIdOf(connection))?.partnerApp === true && <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>}
+      {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
+          connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
+      {canManage && live && connection.appMode !== 'partner' && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {/* Ludy's own partner app (#5491): Ludy receives the marketplace's notifications at the app's one address when this deployment can (the providers list says it pushes), else the orders are read on the schedule, said in plain words. */}
+      {live &&
+        connection.appMode === 'partner' &&
+        (adapters.find((a) => a.id === adapterIdOf(connection))?.push === true ? <MarketplacePartnerPush connection={connection} canManage={canManage} /> : <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>)}
       {watching && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {t('testQueued')}

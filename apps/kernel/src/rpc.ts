@@ -893,14 +893,12 @@ export function createRpcHandler(
   // The e-invoice provider this deployment offers under an adapter id (EINVOICE_SANDBOX and, later, one switch per real adapter), or nothing.
   // Whether this deployment can give a seller a push address for an adapter (#4348): the adapter takes pushes (its id is on the contract's list), the API's public URL is an https URL a platform can reach and a credential
   // broker runs, which the push route needs too. The providers list tells the card with it, so the card is not drawn where the command would refuse.
-  // Not for an adapter that runs on Ludy's own partner app (#5491): one app has ONE callback address on the platform, but the push route has one key per connection in its address, so those connections are
-  // polled every 15 minutes until an app-level route exists (a later slice).
+  // On an adapter that runs on Ludy's own partner app (#5491) this is true too: a PARTNER connection gets pushes at the app's one callback address (no address to paste), an own-app connection its own key address.
   const pushOffered = (adapter: string): boolean =>
-    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
-    marketplaceProviderOf(adapter)?.partnerApp === undefined &&
-    marketplaceHookBaseUsable(channels?.apiUrl) &&
-    channels?.broker !== undefined &&
-    channels.broker.id !== 'none';
+    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) && marketplaceHookBaseUsable(channels?.apiUrl) && channels?.broker !== undefined && channels.broker.id !== 'none';
+  // Whose app a connection runs on (#5491): Ludy's own partner app when the deployment runs the adapter on one AND the connection holds the app's public key, else the seller's own app. Compared with the public app
+  // key kept beside the sealed secret; the secret is never opened here.
+  const appModeOf = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): 'partner' | 'own' => (provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId ? 'partner' : 'own');
   const marketplaceProviderOf = (id: string): MarketplaceProvider | undefined => (Object.hasOwn(channels?.marketplaceProviders ?? {}, id) ? channels?.marketplaceProviders?.[id] : undefined);
   const einvoiceProviderOf = (id: string): EInvoiceProvider | undefined => (Object.hasOwn(channels?.einvoiceProviders ?? {}, id) ? channels?.einvoiceProviders?.[id] : undefined);
   // The commands check the role again; this answers first, in words, before anything is sealed or called.
@@ -4608,7 +4606,13 @@ export function createRpcHandler(
       ),
       // The org's own seller account at a marketplace (ADR-0045 point 7). The fields it types are sealed here, once; the command gets the envelope, never the secret, and only the worker opens it.
       connections: {
-        list: os.marketplace.connections.list.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_connection.list', {}, { actor, orgId }))),
+        // The public app key is only compared here, never answered: the card learns whose app a connection runs on (#5491), not the key.
+        list: os.marketplace.connections.list.handler(({ context }) =>
+          inFinance(context, async (orgId, actor) => {
+            const rows = await runtime.query<Array<MarketplaceConnection & { appKey?: string | null }>>('finance.marketplace_connection.list', {}, { actor, orgId });
+            return rows.map(({ appKey, ...rest }) => ({ ...rest, appMode: appModeOf({ appKey }, marketplaceProviderOf(rest.provider.slice('marketplace_'.length))) }));
+          }),
+        ),
         connect: os.marketplace.connections.connect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được sàn thương mại điện tử');
@@ -4748,6 +4752,10 @@ export function createRpcHandler(
             const provider = marketplaceProviderOf(adapter);
             if (!pushAdapter || !provider || !channels?.apiUrl || !pushOffered(pushAdapter)) {
               throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Sàn này chưa nhận thông báo đẩy ở hệ thống này');
+            }
+            // A connection on Ludy's own partner app has no address to make: its pushes arrive at the app's one callback address (#5491). An own-app connection of the same deployment still makes and rotates its own.
+            if (appModeOf(row as MarketplaceConnection & { appKey?: string | null }, provider) === 'partner') {
+              throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
             }
             const made = await runtime.execute<{ adapter: (typeof MARKETPLACE_PUSH_ADAPTERS)[number]; key: string; created: boolean }>('finance.marketplace_connection.push_hook_set', { id: row.id }, { actor, orgId });
             return { adapter: made.adapter, address: marketplaceHookAddress(channels.apiUrl, made.adapter, made.key), created: made.created };

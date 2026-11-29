@@ -728,6 +728,7 @@ export const marketplaceConnectionList = defineQuery({
         'c.authorize_state',
         'c.authorize_pending_at',
         'c.reauthorize_by',
+        'c.app_key',
         'ch.display_name',
         'ch.status',
         'ch.refresh_last_error',
@@ -772,6 +773,8 @@ export const marketplaceConnectionList = defineQuery({
       // A code that waited for the worker past the window is shown as failed: nothing else would ever clear it.
       authorizeState: r.authorize_state === 'pending' && pendingExpired(r.authorize_pending_at, Date.now()) ? ('failed' as const) : r.authorize_state,
       reauthorizeBy: iso(r.reauthorize_by),
+      // The public app key kept beside the sealed secret (#5491): the API compares it with the deployment's own app to tell whose app a connection runs on; it is not in any answer.
+      appKey: r.app_key,
       refreshError: r.refresh_last_error,
       refreshFailures: r.refresh_failures,
       refreshNextAt: iso(r.refresh_next_at),
