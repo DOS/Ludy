@@ -4290,7 +4290,7 @@ export function createRpcHandler(
           const { lang, ...ask } = input;
           if (!financeHouseholdQttAi.reader) return { ai: 'off' as const, text: null };
           const sheet = await runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId });
-          return explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, sheet, lang ?? 'vi');
+          return explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi');
         }),
       ),
       s2a: os.household.s2a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2a', input, { actor, orgId }))),

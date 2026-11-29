@@ -47,7 +47,7 @@ export function householdQttFacts(sheet: HouseholdQtt, language: 'vi' | 'en'): H
       other: num('10e'),
     },
     taxableIncome: byCode.get('11') ?? null,
-    rate: sheet.rate ? { percent: sheet.rate.percent, revenueOver: sheet.rate.revenueOver } : null,
+    rate: sheet.rate && (byCode.get('12') ?? null) !== null ? { percent: sheet.rate.percent, revenueOver: sheet.rate.revenueOver } : null,
     tax: byCode.get('13') ?? null,
     withheld: sheet.entered.withheld,
     prepaid: sheet.entered.prepaid,
@@ -85,6 +85,7 @@ export async function explainHouseholdQtt(
   ai: HouseholdQttAi,
   orgId: string,
   userId: string,
+  legalEntityId: string,
   sheet: HouseholdQtt,
   language: 'vi' | 'en',
   now: () => number = Date.now,
@@ -92,7 +93,7 @@ export async function explainHouseholdQtt(
   const answer = (state: HouseholdQttExplanation['ai'], text: string | null = null): HouseholdQttExplanation => ({ ai: state, text });
   if (!ai.reader) return answer('off');
   const facts = householdQttFacts(sheet, language);
-  const key = `${orgId}\n${language}\n${householdQttFactsText(facts)}`;
+  const key = `${orgId}\n${legalEntityId}\n${language}\n${householdQttFactsText(facts)}`;
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < HOUSEHOLD_QTT_KEEP_MS) return answer('used', hit.text);
   const ticket = ai.budget.take(orgId, userId);

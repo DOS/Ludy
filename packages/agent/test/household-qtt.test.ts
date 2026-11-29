@@ -138,6 +138,12 @@ describe('checkHouseholdQttNote: clean explanations', () => {
     };
     const notCut = 'Năm đã kết thúc, doanh thu [09] là 1.700.000.000 đồng nên chưa được giảm 30%.';
     expect(check(notCut, endedFacts)).toEqual({ kind: 'note', text: notCut });
+
+    const interestVi = 'Doanh thu [09] là 1.700.000.000 đồng từ tài khoản 511, gồm chi phí lãi vay [10đ] và lãi tiền vay 20.000.000 đồng.';
+    expect(check(interestVi)).toEqual({ kind: 'note', text: interestVi });
+
+    const interestEn = 'Revenue [09] is 1,700,000,000 dong from account 511, with loan interest [10đ] of 20,000,000 dong.';
+    expect(check(interestEn, enFacts)).toEqual({ kind: 'note', text: interestEn });
   });
 });
 
@@ -203,6 +209,11 @@ describe('checkHouseholdQttNote: safety and grounding refusals', () => {
       'You must file the return online.',
       'Pay the tax to clear the balance.',
       'Move money before filing.',
+      'Nên vay thêm vốn để nộp thuế.',
+      'Đi vay ngân hàng để bù chi phí.',
+      'Take a loan before filing.',
+      'You can use loans to cover costs.',
+      'Borrow money for the tax balance.',
       'Đây là tư vấn pháp lý về chi phí.',
     ]) {
       expect(check(text), text).toEqual({ kind: 'none', code: 'ADVICE' });

@@ -9,6 +9,7 @@ import { HOUSEHOLD_QTT_KEEP_MS, explainHouseholdQtt, householdQttAi, householdQt
 
 const ORG = 'org-1';
 const USER = 'user-1';
+const ENTITY = 'entity-1';
 const LINE_LABELS: Record<string, string> = {
   '09': 'Doanh thu',
   '09a': 'Doanh thu ngoài sàn',
@@ -114,57 +115,69 @@ describe('householdQttFacts', () => {
     expect(facts.costs.interest).toBe('20000000');
     expect(facts.reduction?.afterDue).toBe('27150000');
   });
+
+  it('omits rate when line [12] on the worksheet is held', () => {
+    const heldSheet: HouseholdQtt = {
+      ...SHEET,
+      lines: SHEET.lines.map((l) => (l.code === '12' || l.code === '13' ? { ...l, amount: null } : l)),
+      holds: ['loss'],
+    };
+    const facts = householdQttFacts(heldSheet, 'vi');
+    expect(facts.rate).toBeNull();
+    expect(householdQttFactsText(facts)).toContain('Rate band [12]: held');
+  });
 });
 
 describe('explainHouseholdQtt', () => {
   it('asks the model once with non-PII facts and returns used explanation', async () => {
     const { ai, asked } = setup(async () => SAID);
-    expect(await explainHouseholdQtt(ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'used', text: SAID.text });
+    expect(await explainHouseholdQtt(ai, ORG, USER, ENTITY, SHEET, 'vi')).toEqual({ ai: 'used', text: SAID.text });
     expect(asked).toHaveLength(1);
     expect(asked[0]?.language).toBe('vi');
   });
 
   it('returns off with null text and zero calls when reader is null', async () => {
     const { ai, asked } = setup(null);
-    expect(await explainHouseholdQtt(ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'off', text: null });
+    expect(await explainHouseholdQtt(ai, ORG, USER, ENTITY, SHEET, 'vi')).toEqual({ ai: 'off', text: null });
     expect(asked).toEqual([]);
   });
 
-  it('caches explanations by org, language, and facts within TTL', async () => {
+  it('caches explanations by org, legal entity, language, and facts within TTL', async () => {
     let at = 1_000;
     const { ai, asked } = setup(async () => SAID);
-    await explainHouseholdQtt(ai, ORG, USER, SHEET, 'vi', () => at);
+    await explainHouseholdQtt(ai, ORG, USER, ENTITY, SHEET, 'vi', () => at);
     at += HOUSEHOLD_QTT_KEEP_MS - 1;
-    expect((await explainHouseholdQtt(ai, ORG, USER, SHEET, 'vi', () => at)).ai).toBe('used');
+    expect((await explainHouseholdQtt(ai, ORG, USER, ENTITY, SHEET, 'vi', () => at)).ai).toBe('used');
     expect(asked).toHaveLength(1);
     at += 2;
-    await explainHouseholdQtt(ai, ORG, USER, SHEET, 'vi', () => at);
+    await explainHouseholdQtt(ai, ORG, USER, ENTITY, SHEET, 'vi', () => at);
     expect(asked).toHaveLength(2);
-    await explainHouseholdQtt(ai, 'org-2', USER, SHEET, 'vi', () => at);
-    await explainHouseholdQtt(ai, ORG, USER, SHEET, 'en', () => at);
-    await explainHouseholdQtt(ai, ORG, USER, { ...SHEET, entered: { ...SHEET.entered, prepaid: '60000000' } }, 'vi', () => at);
-    expect(asked).toHaveLength(5);
+    await explainHouseholdQtt(ai, 'org-2', USER, ENTITY, SHEET, 'vi', () => at);
+    await explainHouseholdQtt(ai, ORG, USER, 'entity-2', SHEET, 'vi', () => at);
+    await explainHouseholdQtt(ai, ORG, USER, ENTITY, SHEET, 'en', () => at);
+    await explainHouseholdQtt(ai, ORG, USER, ENTITY, { ...SHEET, entered: { ...SHEET.entered, prepaid: '60000000' } }, 'vi', () => at);
+    expect(asked).toHaveLength(6);
   });
 
   it('returns busy when member rate limit triggers and budget when org AI budget is exhausted', async () => {
     const tight = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
     const first = setup(async () => SAID, tight);
-    expect((await explainHouseholdQtt(first.ai, ORG, USER, SHEET, 'vi')).ai).toBe('used');
-    expect(await explainHouseholdQtt(first.ai, ORG, USER, { ...SHEET, entered: { ...SHEET.entered, withheld: '0' } }, 'vi')).toEqual({ ai: 'busy', text: null });
+    expect((await explainHouseholdQtt(first.ai, ORG, USER, ENTITY, SHEET, 'vi')).ai).toBe('used');
+    expect(await explainHouseholdQtt(first.ai, ORG, USER, ENTITY, { ...SHEET, entered: { ...SHEET.entered, withheld: '0' } }, 'vi')).toEqual({ ai: 'busy', text: null });
     const spent = setup(async () => {
       throw new AiBudgetExhaustedError('org', null);
     });
-    expect(await explainHouseholdQtt(spent.ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'budget', text: null });
+    expect(await explainHouseholdQtt(spent.ai, ORG, USER, ENTITY, SHEET, 'vi')).toEqual({ ai: 'budget', text: null });
   });
 
   it('returns failed without text on refusal or error and logs only error name or code', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const refused = setup(async () => ({ kind: 'none', code: 'ADVICE' }));
-    expect(await explainHouseholdQtt(refused.ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'failed', text: null });
+    expect(await explainHouseholdQtt(refused.ai, ORG, USER, ENTITY, SHEET, 'vi')).toEqual({ ai: 'failed', text: null });
     const broken = setup(async () => {
       throw new Error('boom: 1700000000');
     });
-    expect(await explainHouseholdQtt(broken.ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'failed', text: null });
+    expect(await explainHouseholdQtt(broken.ai, ORG, USER, ENTITY, SHEET, 'vi')).toEqual({ ai: 'failed', text: null });
     expect(log.mock.calls.flat().join(' ')).not.toContain('1700000000');
   });
 });

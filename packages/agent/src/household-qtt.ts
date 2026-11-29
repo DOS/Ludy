@@ -176,16 +176,17 @@ const hasRoman = (text: string): boolean => [...text.matchAll(ROMAN_NUMERAL)].so
 const FORMATTED_FORBIDDEN = /[*_#`>|{}[\]<\u2013\u2014]|(?:^|\s)[-\u2022\u00b7]\s|\p{Extended_Pictographic}/u;
 
 const ADVICE_CHECKS: readonly RegExp[] = [
-  // Money movement, transfer, borrowing, deferral, or offset commands.
-  /(?<![\p{L}])(?:chuyển\s+tiền|chuyển\s+khoản|thanh\s+toán\s+ngay|hãy\s+thanh\s+toán|nên\s+thanh\s+toán|trả\s+tiền|trả\s+nợ|đóng\s+tiền|đóng\s+thuế|hoàn\s+tiền|vay|huy\s+động|hoãn|trì\s+hoãn|dời|lùi|đòi\s+nợ|thu\s+hồi|thu\s+nợ|xóa\s+nợ|xoá\s+nợ|xóa\s+sổ|xoá\s+sổ|bù\s+trừ|cấn\s+trừ|điều\s+chỉnh\s+số\s+dư|xoay\s+vòng|xoay\s+tiền|bổ\s+sung\s+vốn)(?![\p{L}])/iu,
+  // Money movement, transfer, deferral, or offset commands ("lãi vay" / "lãi tiền vay" for cost group [10đ] stay allowed below).
+  /(?<![\p{L}])(?:chuyển\s+tiền|chuyển\s+khoản|thanh\s+toán\s+ngay|hãy\s+thanh\s+toán|nên\s+thanh\s+toán|trả\s+tiền|trả\s+nợ|đóng\s+tiền|đóng\s+thuế|hoàn\s+tiền|huy\s+động|hoãn|trì\s+hoãn|dời|lùi|đòi\s+nợ|thu\s+hồi|thu\s+nợ|xóa\s+nợ|xoá\s+nợ|xóa\s+sổ|xoá\s+sổ|bù\s+trừ|cấn\s+trừ|điều\s+chỉnh\s+số\s+dư|xoay\s+vòng|xoay\s+tiền|bổ\s+sung\s+vốn)(?![\p{L}])/iu,
+  /(?<!lãi\s)(?<!tiền\s)(?<![\p{L}])vay(?![\p{L}])/iu,
   // Direct tax-payment / filing directives (preserving "không phải nộp thuế", "không cần nộp", "còn phải nộp", "tạm nộp", "nộp thừa").
   /(?<!không\s)(?<!không\s+phải\s)(?<!không\s+cần\s)(?<!phải\s)(?<!còn\s+phải\s)(?<!tạm\s)(?<![\p{L}])nộp\s+(?:tiền|thuế)(?![\p{L}])/iu,
   /(?<!không\s)(?<!chưa\s)(?<![\p{L}])(?:hãy|nên|cần|vui\s+lòng|đề\s+nghị|khuyên|khuyến\s+nghị|đề\s+xuất)\s+(?:đi\s+)?(?:nộp|gửi|kê\s+khai|khai|chọn|sửa|xóa|xoá|bỏ\s+qua|chuyển|trả|đóng|làm\s+theo|tin\s+vào)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:bạn|anh\s*\/?\s*chị|hộ)\s+phải\s+(?:đi\s+)?(?:nộp|gửi|kê\s+khai|chuyển|trả|đóng)(?![\p{L}])/iu,
   /(?<!không\s)(?<!chưa\s)(?<!không\s+tự\s+động\s)(?<![\p{L}])(?:nộp|gửi)\s+tờ\s+khai\s+(?:ngay|sớm|trực\s+tiếp|cho\s+cơ\s+quan\s+thuế|lên\s+cổng\s+thuế)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:tư\s+vấn\s+(?:pháp\s+lý|thuế)|đúng\s+pháp\s+luật|hợp\s+lệ\s+hoàn\s+toàn|chắc\s+chắn\s+được\s+trừ)(?![\p{L}])/iu,
-  // English money, payment, legal, or filing commands (preserving "tax to pay", "left to pay", "tax prepaid", "does not file").
-  /(?<![\p{L}])(?:move\s+money|transfer|transferring|wire|wiring|borrow|borrowing|loans?|delay|delaying|postpone|postponing|defer|deferring|chase|chasing|collect|collecting|write\s+off|write-off|offset|offsetting|net\s+off|reclassify|top\s+up|remit|remits|remitting|remittance|legally\s+binding|legal\s+advice|tax\s+advice|guaranteed\s+deductible|safe\s+to\s+file)(?![\p{L}])/iu,
+  // English money, payment, legal, or filing commands (preserving "loan interest" for [10đ], "tax to pay", "left to pay", "tax prepaid", "does not file").
+  /(?<![\p{L}])(?:move\s+money|transfer|transferring|wire|wiring|borrow|borrowing|loan(?!\s+interest)|loans|delay|delaying|postpone|postponing|defer|deferring|chase|chasing|collect|collecting|write\s+off|write-off|offset|offsetting|net\s+off|reclassify|top\s+up|remit|remits|remitting|remittance|legally\s+binding|legal\s+advice|tax\s+advice|guaranteed\s+deductible|safe\s+to\s+file)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:you\s+should|you\s+must|you\s+need\s+to|should|must|need\s+to|please|recommend(?:ed|s)?|advise[ds]?)\s+(?:to\s+)?(?:file|submit|pay|remit|transfer|wire|send|choose|pick)(?![\p{L}])/iu,
   /(?<!to\s)(?<!not\s)(?<!never\s)(?<!does\s+not\s)(?<!doesn't\s)(?<![\p{L}])(?:file|submit|pay)\s+(?:the\s+)?(?:return|tax|payment|filing)(?:\s+(?:now|today|online|to\s+the\s+tax))?(?![\p{L}])/iu,
 ];
