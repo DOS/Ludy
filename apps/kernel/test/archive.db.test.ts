@@ -12,7 +12,7 @@ import { MAX_BATCH_ENTRIES, MAX_EMAIL_ARCHIVE_DOCUMENTS, MAX_EMAIL_ARCHIVES, typ
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { MAX_ARCHIVE_ENTRIES, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, contentGeneration, fileKey, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, readStatementFile } from '@ludy/mod-finance';
 import { buildZip, type ZipEntrySpec } from '../../extract/test/zip-fixture.ts';
 import { archiveSource, expandArchive } from '../src/archive.ts';
 import { processInboundEmail } from '../src/inbound.ts';
@@ -378,15 +378,19 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
     // The first MAX_EMAIL_ARCHIVES ZIPs and the XML are filed; the third ZIP is skipped.
     expect(received.fileIds).toHaveLength(MAX_EMAIL_ARCHIVES + 1);
     const filed = await admin(async (c) =>
-      (await c.query<{ id: string; filename: string; content_type: string; source: string; created_by: string | null }>(
-        'SELECT id, filename, content_type, source, created_by FROM ludy_kernel.file WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY filename',
+      (await c.query<{ id: string; filename: string; content_type: string; source: string; created_by: string | null; inbound_message_id: string | null }>(
+        'SELECT id, filename, content_type, source, created_by, inbound_message_id FROM ludy_kernel.file WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY filename',
         [orgB, received.fileIds],
       )).rows,
     );
-    expect(filed.map((f) => [f.filename, f.content_type, f.source, f.created_by])).toEqual([
-      ['hd-3000.xml', 'application/xml', 'email', null],
-      ['hoa-don-1.zip', 'application/zip', 'email', null],
-      ['hoa-don-2.zip', 'application/zip', 'email', null],
+    const mailId = await admin(async (c) =>
+      (await c.query<{ id: string }>("SELECT id FROM ludy_kernel.inbound_message WHERE org_id = $1 AND message_id = '<zip-432@vendor.example>'", [orgB])).rows[0]?.id as string,
+    );
+    expect(mailId).toEqual(expect.any(String));
+    expect(filed.map((f) => [f.filename, f.content_type, f.source, f.created_by, f.inbound_message_id])).toEqual([
+      ['hd-3000.xml', 'application/xml', 'email', null, mailId],
+      ['hoa-don-1.zip', 'application/zip', 'email', null, mailId],
+      ['hoa-don-2.zip', 'application/zip', 'email', null, mailId],
     ]);
 
     // The big ZIP files its first MAX_EMAIL_ARCHIVE_DOCUMENTS documents, as email documents with no creator; the rest
@@ -401,9 +405,12 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
       big.map((entry, i) => [entry.name, i < MAX_EMAIL_ARCHIVE_DOCUMENTS ? 'stored' : 'rejected', i < MAX_EMAIL_ARCHIVE_DOCUMENTS ? null : 'email_limit']),
     );
     const documents = await admin(async (c) =>
-      (await c.query<{ source: string; created_by: string | null }>('SELECT source, created_by FROM ludy_kernel.file WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgB, opened.fileIds])).rows,
+      (await c.query<{ source: string; created_by: string | null; inbound_message_id: string | null }>(
+        'SELECT source, created_by, inbound_message_id FROM ludy_kernel.file WHERE org_id = $1 AND id = ANY($2::uuid[])',
+        [orgB, opened.fileIds],
+      )).rows,
     );
-    expect(documents).toEqual(opened.fileIds.map(() => ({ source: 'email', created_by: null })));
+    expect(documents).toEqual(opened.fileIds.map(() => ({ source: 'email', created_by: null, inbound_message_id: mailId })));
     for (const entry of big.slice(MAX_EMAIL_ARCHIVE_DOCUMENTS)) {
       expect(store.blobs.has(fileKey(orgB, sha256Hex(new TextEncoder().encode(entry.data))))).toBe(false);
     }
@@ -425,8 +432,120 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
       { actor: { type: 'system', component: 'test' }, orgId: orgB },
     );
     expect(recorded.fileIds).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS);
+    const craftedDocs = await admin(async (c) =>
+      (await c.query<{ source: string; inbound_message_id: string | null }>(
+        'SELECT source, inbound_message_id FROM ludy_kernel.file WHERE org_id = $1 AND id = ANY($2::uuid[])',
+        [orgB, recorded.fileIds],
+      )).rows,
+    );
+    expect(craftedDocs).toEqual(recorded.fileIds.map(() => ({ source: 'email', inbound_message_id: mailId })));
     const [small] = await batch([smallId], outsider, orgB);
     expect(small?.entries?.filter((e) => e.reason === 'email_limit').map((e) => e.name)).toEqual([`crafted-${MAX_EMAIL_ARCHIVE_DOCUMENTS}.xml`, `crafted-${MAX_EMAIL_ARCHIVE_DOCUMENTS + 1}.xml`]);
+  });
+
+  it('carries inbound_message_id onto extracted emailed ZIP entries so a statement inside keeps its sender (#2209)', async () => {
+    const token = await admin(async (c) => (await c.query<{ t: string }>('SELECT inbound_token AS t FROM ludy_kernel.tenant WHERE org_id = $1', [orgB])).rows[0]?.t);
+    const dupXml = invoiceXml(22090);
+    const dupBytes = new TextEncoder().encode(dupXml);
+    const dupSha = sha256Hex(dupBytes);
+    const dupKey = fileKey(orgB, dupSha);
+    const dupGen = await store.put(dupKey, dupBytes);
+    const { fileId: uploadedDupId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'uploaded-first.xml', contentType: 'application/xml', sizeBytes: dupBytes.byteLength, sha256: dupSha, storageKey: dupKey, generation: dupGen, source: 'upload' },
+      { actor: asUser(outsider), orgId: orgB },
+    );
+
+    const accountNo = '19880092209';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
+         VALUES ($1, (SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default), '1121', $2)`,
+        [orgB, accountNo],
+      ),
+    );
+    try {
+      const statementBytes = new TextEncoder().encode(
+        [
+          '\ufeffSAO KÊ TÀI KHOẢN',
+          'Tên tài khoản: CÔNG TY TNHH MẪU',
+          `Số tài khoản: ${accountNo}`,
+          'Từ ngày 01/09/2026 đến ngày 30/09/2026',
+          '',
+          'Ngày giao dịch,Diễn giải,Ghi nợ,Ghi có,Số dư,Số tham chiếu',
+          '01/09/2026,Thu tien hang HD 0001,,2000000,12000000,FT26244000001',
+          '02/09/2026,Phi quan ly tai khoan,11000,,11989000,FT26245000002',
+          '03/09/2026,Tra tien dien,850000,,11139000,FT26246000003',
+          'Tổng cộng,,861000,2000000',
+          '',
+        ].join('\r\n'),
+      );
+      const zipBytes = buildZip([
+        { name: 'sao-ke.csv', data: statementBytes },
+        { name: 'hd-2209.xml', data: invoiceXml(22091) },
+        { name: 'trung-lap.xml', data: dupXml },
+      ]);
+      const mime = [
+        'From: Ngan hang sao ke <saoke@bank.example>',
+        `To: ${token}@in.test`,
+        'Subject: Sao ke va hoa don ZIP',
+        'Message-ID: <zip-stmt-2209@bank.example>',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="b2209"',
+        '',
+        '--b2209',
+        'Content-Type: application/zip; name="chung-tu.zip"',
+        'Content-Disposition: attachment; filename="chung-tu.zip"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        Buffer.from(zipBytes).toString('base64').replace(/.{76}/g, '$&\r\n'),
+        '--b2209--',
+        '',
+      ].join('\r\n');
+      const raw = new TextEncoder().encode(mime);
+      const blobId = newInboundBlobId();
+      await store.put(inboundKey(blobId), raw);
+      const received = await processInboundEmail(
+        { runtime: workerRuntime, store, domain: 'in.test', extract },
+        { blobId, sha256: sha256Hex(raw), sizeBytes: raw.byteLength, recipient: `${token}@in.test` },
+      );
+      if (!('fileIds' in received)) throw new Error('the message was not filed');
+      expect(received.fileIds).toHaveLength(1);
+      const zipId = received.fileIds[0] as string;
+      const mailId = await admin(async (c) =>
+        (await c.query<{ id: string }>("SELECT id FROM ludy_kernel.inbound_message WHERE org_id = $1 AND message_id = '<zip-stmt-2209@bank.example>'", [orgB])).rows[0]?.id as string,
+      );
+      expect(mailId).toEqual(expect.any(String));
+
+      const source = await archiveSource(workerRuntime, orgB, zipId);
+      expect(source).toMatchObject({ source: 'email', expanded: false });
+      const opened = await expandArchive({ runtime: workerRuntime, store, extract }, orgB, source!);
+      expect(opened.fileIds).toHaveLength(3);
+
+      const rows = await admin(async (c) =>
+        (await c.query<{ id: string; filename: string; source: string; created_by: string | null; inbound_message_id: string | null }>(
+          'SELECT id, filename, source, created_by, inbound_message_id FROM ludy_kernel.file WHERE org_id = $1 AND id = ANY($2::uuid[])',
+          [orgB, opened.fileIds],
+        )).rows,
+      );
+      const byName = new Map(rows.map((r) => [r.filename, r]));
+      const csvRow = byName.get('sao-ke.csv');
+      const xmlRow = byName.get('hd-2209.xml');
+      const dupRow = byName.get('uploaded-first.xml');
+      expect(csvRow).toMatchObject({ source: 'email', created_by: null, inbound_message_id: mailId });
+      expect(xmlRow).toMatchObject({ source: 'email', created_by: null, inbound_message_id: mailId });
+      // Duplicate bytes already uploaded keep their first arrival's upload provenance and null mail link.
+      expect(dupRow).toEqual({ id: uploadedDupId, filename: 'uploaded-first.xml', source: 'upload', created_by: outsider, inbound_message_id: null });
+
+      expect(await readStatementFile({ runtime: workerRuntime, store, extract }, orgB, csvRow!.id)).toEqual({ handled: true });
+      const recent = await runtime.query<BatchFile[]>('kernel.files.recent', {}, { actor: asUser(outsider), orgId: orgB });
+      expect(recent.find((f) => f.id === csvRow!.id)).toMatchObject({
+        status: 'staged',
+        statement: { origin: { channel: 'email', by: null, from: 'saoke@bank.example' } },
+      });
+    } finally {
+      await admin((c) => c.query('DELETE FROM ludy_finance.bank_account_number WHERE org_id = $1 AND account_number = $2', [orgB, accountNo]));
+    }
   });
 
   it(`opens a ZIP of ${INVOICES} e-invoices through the worker into ${INVOICES} proposals, each entry its own document`, { timeout: 400_000 }, async () => {

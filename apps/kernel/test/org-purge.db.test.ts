@@ -901,4 +901,119 @@ suite('org purge on PostgreSQL (#1024)', () => {
     expect(store.blobs.has(loose.storageKey)).toBe(false);
     expect((await purgeAudits(org.orgId))[0]?.detail).toMatchObject({ blobs: { deleted: 2, held: 0 }, counts: { keptFiles: 2 } });
   });
+
+  it('deletes unkept emailed files before inbound_message without per-file stream updates, while kept emailed files drop their mail link (#2209)', async () => {
+    const tag = randomUUID().slice(0, 8);
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: `owner-mail-${tag}`, email: `owner-mail-${tag}@purge.test`, name: null });
+    const member = await upsertIdentity(db, { issuer: 'test', subject: `member-mail-${tag}`, email: `member-mail-${tag}@purge.test`, name: null });
+    const org = await createOrg(rt, asUser(owner), `Công ty Xóa mail ${tag}`);
+    const { acceptPath } = await rt.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: `member-mail-${tag}@purge.test`, role: 'admin' },
+      { actor: asMfa(owner), orgId: org.orgId },
+    );
+    await rt.executeOrgless('kernel.member.invite.accept', { token: acceptPath.split('#')[1] }, { actor: asUser(member) });
+
+    const storeEmailFile = async (bytes: Uint8Array, filename: string, contentType: string) => {
+      const sha256 = sha256Hex(bytes);
+      const storageKey = fileKey(org.orgId, sha256);
+      const generation = await store.put(storageKey, bytes);
+      return { filename, contentType, sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'email' as const };
+    };
+
+    const keptXml = await storeEmailFile(
+      new TextEncoder().encode(FIXTURE.toString('utf8').replace('<SHDon>1234</SHDon>', '<SHDon>9209</SHDon>')),
+      'kept-9209.xml',
+      'application/xml',
+    );
+    const unkeptOne = await storeEmailFile(new TextEncoder().encode(`<unkept-1>${tag}</unkept-1>`), 'unkept-1.xml', 'application/xml');
+    const unkeptTwo = await storeEmailFile(new TextEncoder().encode(`unkept-2-${tag}`), 'unkept-2.csv', 'text/csv');
+
+    const receivedKept = await worker.execute<{ duplicate: boolean; fileIds: string[] }>(
+      'kernel.inbound.receive',
+      {
+        messageId: `<kept-${tag}@mail.test>`,
+        from: 'vendor-kept@example.com',
+        subject: 'Hoa don 9209',
+        files: [keptXml, unkeptOne],
+      },
+      { actor: { type: 'system', component: 'kernel.inbound' }, orgId: org.orgId },
+    );
+    const keptFileId = receivedKept.fileIds[0];
+    expect(keptFileId).toEqual(expect.any(String));
+
+    await worker.execute<{ duplicate: boolean; fileIds: string[] }>(
+      'kernel.inbound.receive',
+      {
+        messageId: `<unkept-${tag}@mail.test>`,
+        from: 'vendor-unkept@example.com',
+        subject: 'Sao ke khong luu',
+        files: [unkeptTwo],
+      },
+      { actor: { type: 'system', component: 'kernel.inbound' }, orgId: org.orgId },
+    );
+
+    const proposed = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, org.orgId, keptFileId as string);
+    const proposalId = String(proposed.proposalId);
+    const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId: org.orgId });
+    await rt.execute(
+      'kernel.proposal.approve',
+      { acceptUnverifiedSignature: true, id: proposalId, revision: detail.revision, lineAccounts: [{ lineNo: 1, debitAccount: '6422' }] },
+      { actor: asMfa(member), orgId: org.orgId },
+    );
+
+    await offboard(org.orgId);
+
+    const DONE = `done:${org.orgId}:${randomUUID()}`;
+    const listener = new pg.Client({ connectionString: adminUrl });
+    await listener.connect();
+    const payloads: string[] = [];
+    let resolveBarrier: () => void = () => undefined;
+    const barrierSeen = new Promise<void>((resolve) => {
+      resolveBarrier = resolve;
+    });
+    listener.on('notification', (msg) => {
+      if (msg.channel !== 'ludy_stream' || !msg.payload) return;
+      if (msg.payload === DONE) resolveBarrier();
+      else if (msg.payload.startsWith(`${org.orgId} `)) payloads.push(msg.payload);
+    });
+    await listener.query('LISTEN ludy_stream');
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const { code } = await run(org.slug);
+      expect(code).toBe(0);
+      expect(await status(org.orgId)).toBe('closed');
+      await admin((c) => c.query(`SELECT pg_catalog.pg_notify('ludy_stream', $1)`, [DONE]));
+      await Promise.race([
+        barrierSeen,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`timed out waiting for stream barrier; ${payloads.length} payloads`)), 10_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      await listener.end();
+    }
+
+    expect(await count('ludy_kernel.inbound_message', org.orgId)).toBe(0);
+    const remainingFiles = await admin(
+      async (c) => (await c.query<{ id: string; inbound_message_id: string | null }>('SELECT id, inbound_message_id FROM ludy_kernel.file WHERE org_id = $1', [org.orgId])).rows,
+    );
+    expect(remainingFiles).toEqual([{ id: keptFileId, inbound_message_id: null }]);
+    expect(store.blobs.has(keptXml.storageKey)).toBe(true);
+    expect(store.blobs.has(unkeptOne.storageKey)).toBe(false);
+    expect(store.blobs.has(unkeptTwo.storageKey)).toBe(false);
+    expect((await purgeAudits(org.orgId))[0]?.detail).toMatchObject({
+      blobs: { deleted: 2, held: 0 },
+      counts: {
+        keptFiles: 1,
+        deleted: expect.objectContaining({
+          'ludy_kernel.inbound_message': 2,
+          'ludy_kernel.file': 2,
+        }),
+      },
+    });
+    // Deleting ludy_kernel.file before ludy_kernel.inbound_message means only kept files take ON DELETE SET NULL and emit a file stream hint.
+    expect(payloads.filter((p) => p.startsWith(`${org.orgId} file `))).toEqual([`${org.orgId} file ${keptFileId}`]);
+  });
 });

@@ -77,7 +77,7 @@ export const recordArchive = defineCommand({
   handler: async (ctx, input) => {
     const archive = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'created_by', 'source', 'upload_entity_id'])
+      .select(['id', 'filename', 'content_type', 'created_by', 'source', 'upload_entity_id', 'inbound_message_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.fileId)
       .forUpdate()
@@ -110,11 +110,17 @@ export const recordArchive = defineCommand({
       // The worker sniffed the type from the bytes; only documents are filed, whatever it sends.
       if (!fileable(entry) || overLimit.has(index)) continue;
       // The archive's uploader is the creator of every entry, so approval counts them as an author of each invoice
-      // read from it (P10), exactly as if they had uploaded the files one by one. An emailed archive has none.
+      // read from it (P10), exactly as if they had uploaded the files one by one. An emailed archive has none and carries
+      // its inbound_message_id onto each newly filed email entry (#2209) so statements inside keep their sender link.
       // Each entry is booked in the entity the archive was uploaded in (#1764).
       const filed = await ingestFileRow(
         ctx,
-        { ...entry.file, source: email ? 'email' : 'upload', ...(archive.upload_entity_id ? { legalEntityId: archive.upload_entity_id } : {}) },
+        {
+          ...entry.file,
+          source: email ? 'email' : 'upload',
+          ...(email && archive.inbound_message_id ? { inboundMessageId: archive.inbound_message_id } : {}),
+          ...(archive.upload_entity_id ? { legalEntityId: archive.upload_entity_id } : {}),
+        },
         archive.created_by,
       );
       entries[index] = { name: entry.name, outcome: filed.duplicate ? 'duplicate' : 'stored', reason: null, fileId: filed.fileId };
