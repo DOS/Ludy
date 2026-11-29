@@ -14,7 +14,6 @@ export const socialPublishedCount = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SocialPublishedCount> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
-    if (input.from > input.to) throw new DomainError('INVALID_RANGE', 422, 'Ngày bắt đầu không được sau ngày kết thúc');
     const scope = await channelScope(ctx);
     const { rows } = await sql<{ count: string }>`
       SELECT pg_catalog.count(DISTINCT v.post_id)::text AS count

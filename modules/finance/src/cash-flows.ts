@@ -14,7 +14,6 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export async function financeCashFlows(ctx: QueryContext, input: { from: string; to: string; legalEntityId?: string | undefined }): Promise<FinanceCashFlows> {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
-  if (input.from > input.to) throw new DomainError('INVALID_RANGE', 422, 'Ngày bắt đầu không được sau ngày kết thúc');
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const any = await ctx.trx
     .selectFrom('ludy_finance.journal_entry')

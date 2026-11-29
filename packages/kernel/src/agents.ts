@@ -1990,7 +1990,6 @@ export const taskDoneCount = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<TaskDoneCount> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
-    if (input.from > input.to) throw new DomainError('INVALID_RANGE', 422, 'Ngày bắt đầu không được sau ngày kết thúc');
     const userId = ctx.actor.userId;
     const isOwner = ctx.role === 'owner';
     const row = await ctx.trx

@@ -88,7 +88,7 @@ async function moneyFigures(ctx: QueryContext, from: string, to: string, before:
     cash: { amount: now.cash.amount, previous: then.cash.amount },
     receivables: { amount: now.receivables.amount, previous: then.receivables.amount },
     payables: { amount: now.payables.amount, previous: then.payables.amount },
-    flows: flows !== null && !flows.empty && flows.legalEntityId === now.legalEntityId ? { in: flows.cashIn, out: flows.cashOut } : null,
+    flows: flows !== null && !flows.empty ? { in: flows.cashIn, out: flows.cashOut } : null,
   };
 }
 

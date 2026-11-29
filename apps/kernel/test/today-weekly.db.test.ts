@@ -69,15 +69,14 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
       amount: string,
       legalEntity: string = entity,
       partyId: string | null = null,
-      opts: { sourceType?: string; reversesEntryId?: string } = {},
     ): Promise<string> {
       const id = randomUUID();
       await admin(async (c) => {
         await c.query('BEGIN');
         await c.query(
-          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
-           VALUES ($1, $2, $3, 'weekly test', $4, $5, $6, $7)`,
-          [orgId, id, date, opts.sourceType ?? 'finance.journal_voucher', randomUUID(), legalEntity, opts.reversesEntryId ?? null],
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, 'weekly test', 'finance.journal_voucher', $4, $5)`,
+          [orgId, id, date, randomUUID(), legalEntity],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, CASE WHEN $3 = '131' THEN $6::uuid END, $7), ($1, $2, 2, $4, 0, $5, CASE WHEN $4 = '131' THEN $6::uuid END, $7)`,
@@ -87,7 +86,28 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
       });
       return id;
     }
-    async function channel(name: string, provider = 'facebook') {
+    // Mirror reversal preserving line_no and swapping debit/credit (require_entry_mirrors).
+    async function reverseEntry(date: string, originalId: string, legalEntity: string = entity): Promise<string> {
+      const id = randomUUID();
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
+           VALUES ($1, $2, $3, 'reverse weekly test', 'finance.journal_voucher', $4, $5, $6)`,
+          [orgId, id, date, randomUUID(), legalEntity, originalId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           SELECT org_id, $2, line_no, account_code, credit, debit, party_id, legal_entity_id
+           FROM ludy_finance.journal_line
+           WHERE org_id = $1 AND entry_id = $3`,
+          [orgId, id, originalId],
+        );
+        await c.query('COMMIT');
+      });
+      return id;
+    }
+    async function channel(name: string, provider = 'facebook_page') {
       const id = randomUUID();
       await rows(
         'INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)',
@@ -109,7 +129,7 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
       return postId;
     }
     const task = (title: string, due: string | undefined) => exec<{ taskId: string }>(owner, 'kernel.task.create', { title, assigneePositionId: null, ...(due ? { due } : {}) });
-    return { orgId, owner, member, branchMember, entity, branch, exec, weekly, party, newDeal, wonDeal, entry, channel, publishedPost, task };
+    return { orgId, owner, member, branchMember, entity, branch, exec, weekly, party, newDeal, wonDeal, entry, reverseEntry, channel, publishedPost, task };
   }
 
   beforeAll(async () => {
@@ -159,7 +179,7 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     await o.entry(addDays(TODAY, -1), '642', '112', '500000', o.entity, null);
     await o.entry(addDays(TODAY, -1), '111', '112', '200000', o.entity, null);
     const revTarget = await o.entry(addDays(TODAY, -2), '112', '131', '900000', o.entity, a);
-    await o.entry(addDays(TODAY, -1), '131', '112', '900000', o.entity, a, { reversesEntryId: revTarget });
+    await o.reverseEntry(addDays(TODAY, -1), revTarget, o.entity);
     // Tasks on the owner's seat: one past due, one in the future, one with no due time,
     // one completed inside the window via kernel.task.set_status, one completed and reopened (done_at cleared), one completed 9 days ago (outside window).
     const past = new Date(Date.now() - 2 * 86_400_000).toISOString();
@@ -177,8 +197,8 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     await rows("UPDATE ludy_kernel.task SET done_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - interval '9 days' WHERE org_id = $1 AND id = $2", [o.orgId, oldDone.taskId]);
 
     // Social: two posts published inside the window (one across two channels counts as 1 post), one 8 days ago (outside), one draft (unpublished).
-    const ch1 = await o.channel('Page 1', 'facebook');
-    const ch2 = await o.channel('Page 2', 'instagram');
+    const ch1 = await o.channel('Page 1', 'facebook_page');
+    const ch2 = await o.channel('Page 2', 'zalo_oa');
     await o.publishedPost([ch1, ch2], 1, 'published');
     await o.publishedPost([ch1], 6, 'removed');
     await o.publishedPost([ch2], 8, 'published');
@@ -225,8 +245,8 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     const ownerDone = await o.task('Xong trên ghế chủ sở hữu', undefined);
     await o.exec(o.owner, 'kernel.task.set_status', { id: ownerDone.taskId, status: 'done' });
 
-    const chA = await o.channel('Kênh A', 'facebook');
-    const chB = await o.channel('Kênh B', 'instagram');
+    const chA = await o.channel('Kênh A', 'facebook_page');
+    const chB = await o.channel('Kênh B', 'zalo_oa');
     await o.publishedPost([chA], 1, 'published');
     await o.publishedPost([chB], 1, 'published');
     await o.exec(o.owner, 'social.channel_access.set', { userId: o.branchMember, channelConnectionIds: [chA] });

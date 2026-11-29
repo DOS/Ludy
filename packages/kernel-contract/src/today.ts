@@ -201,13 +201,15 @@ export function weeklyShownByDefault(day: string): boolean {
 // Narrow R0 member-context reads composed by `kernel.today_weekly.figures` (#3262, Vy plan C5 follow-up): each runs in the member's
 // own transaction and role and returns ids, dates, counts or amounts only, never free text.
 export const TASK_DONE_COUNT_READ = 'kernel.task.done_count';
-export const zTaskDoneCountInput = z.strictObject({ from: zLocalDate, to: zLocalDate });
+export const zTaskDoneCountInput = z.strictObject({ from: zLocalDate, to: zLocalDate }).refine((v) => v.from <= v.to, 'from must be on or before to');
 export type TaskDoneCountInput = z.infer<typeof zTaskDoneCountInput>;
 export const zTaskDoneCount = z.strictObject({ count: z.number().int().nonnegative() });
 export type TaskDoneCount = z.infer<typeof zTaskDoneCount>;
 
 export const FINANCE_CASH_FLOWS_READ = 'finance.cash_flows';
-export const zFinanceCashFlowsInput = z.strictObject({ from: zLocalDate, to: zLocalDate, legalEntityId: zId.optional() });
+export const zFinanceCashFlowsInput = z
+  .strictObject({ from: zLocalDate, to: zLocalDate, legalEntityId: zId.optional() })
+  .refine((v) => v.from <= v.to, 'from must be on or before to');
 export type FinanceCashFlowsInput = z.infer<typeof zFinanceCashFlowsInput>;
 export const zFinanceCashFlows = z.strictObject({
   legalEntityId: zId,
@@ -220,7 +222,7 @@ export const zFinanceCashFlows = z.strictObject({
 export type FinanceCashFlows = z.infer<typeof zFinanceCashFlows>;
 
 export const SOCIAL_PUBLISHED_COUNT_READ = 'social.post.published_count';
-export const zSocialPublishedCountInput = z.strictObject({ from: zLocalDate, to: zLocalDate });
+export const zSocialPublishedCountInput = z.strictObject({ from: zLocalDate, to: zLocalDate }).refine((v) => v.from <= v.to, 'from must be on or before to');
 export type SocialPublishedCountInput = z.infer<typeof zSocialPublishedCountInput>;
 export const zSocialPublishedCount = z.strictObject({ count: z.number().int().nonnegative() });
 export type SocialPublishedCount = z.infer<typeof zSocialPublishedCount>;
