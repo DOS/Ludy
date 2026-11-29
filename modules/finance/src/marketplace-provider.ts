@@ -328,9 +328,9 @@ const EN_STATUS: Record<MarketplaceOrderStage, string> = { placed: 'Awaiting shi
 
 const LAYOUTS: Readonly<Record<MarketplacePlatformKey, Layout>> = {
   shopee: {
-    head: ['Mã đơn hàng', 'Ngày đặt hàng', 'Ngày gửi hàng', 'Trạng Thái Đơn Hàng', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)', 'Thời gian hoàn thành đơn hàng'],
+    head: ['Mã đơn hàng', 'Mã dòng đơn hàng', 'Ngày đặt hàng', 'Ngày gửi hàng', 'Trạng Thái Đơn Hàng', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)', 'Thời gian hoàn thành đơn hàng'],
     rowPerUnit: false,
-    row: (o, l, _unit, text) => [o.orderNo, o.orderedAt, o.shippedAt ?? '', VN_STATUS[o.stage], l.sku ?? '', text(l.itemName), decimal(l.unitPrice), decimal(l.quantity), decimal(l.amount), o.deliveredAt ?? ''],
+    row: (o, l, _unit, text) => [o.orderNo, l.lineKey, o.orderedAt, o.shippedAt ?? '', VN_STATUS[o.stage], l.sku ?? '', text(l.itemName), decimal(l.unitPrice), decimal(l.quantity), decimal(l.amount), o.deliveredAt ?? ''],
   },
   tiktok_shop: {
     head: ['Order ID', 'Order Status', 'Order Substatus', 'Seller SKU', 'Product Name', 'Quantity', 'SKU Unit Original Price', 'SKU Subtotal After Discount', 'Created Time', 'Shipped Time', 'Delivered Time'],

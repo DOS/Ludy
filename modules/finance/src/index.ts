@@ -200,7 +200,9 @@ export {
   PORTAL_RECONCILE_LIMIT,
   reconcilePeriod,
   type PortalListDeps,
+  type PortalListOwner,
 } from './portal-list.ts';
+export type { OwnTaxCodes } from './own-tax-code.ts';
 export { vatPeriod } from './domain/vat-return.ts';
 export { defaultLegalEntityId, legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 export {

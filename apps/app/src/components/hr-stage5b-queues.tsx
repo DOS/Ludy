@@ -25,6 +25,9 @@ import { useListPeekNav } from '../lib/list-peek-nav.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
+
+// Terminal rows keep their totals but show no cap warning badge: the caps describe active requests (#4877).
+const isTerminalOvertime = (status: string): boolean => status === 'cancelled' || status === 'rejected';
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 const refreshHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -433,12 +436,12 @@ export function HrOvertimeReviewQueue() {
                     <Badge variant="warning" data-testid="hr-overtime-commentary-badge">
                       {t('commentaryBadge', { percent: String(r.multiplierPercent) })}
                     </Badge>
-                    {r.exceedsMonthlyCap && (
+                    {!isTerminalOvertime(r.status) && r.exceedsMonthlyCap && (
                       <Badge variant="warning" data-testid="hr-overtime-monthly-cap-badge">
                         {t('monthlyCapBadge', { month: r.month, total: r.monthHoursTotal })}
                       </Badge>
                     )}
-                    {r.exceedsDailyCap && (
+                    {!isTerminalOvertime(r.status) && r.exceedsDailyCap && (
                       <Badge variant="destructive" data-testid="hr-overtime-daily-cap-badge">
                         {t('dailyCapBadge', { total: r.dayHoursTotal })}
                       </Badge>
@@ -494,7 +497,7 @@ export function HrOvertimeReviewQueue() {
                         approveL1.isPending ||
                         approveFinal.isPending ||
                         reject.isPending ||
-                        (requireL1 && r.status === 'pending_l1')
+                        ((requireL1 || settingsQ.isPending) && r.status === 'pending_l1')
                       }
                       onClick={() => approveFinal.mutate({ requestId: r.id, ...(note ? { note } : {}) })}
                       data-testid="hr-overtime-queue-approve-final"
@@ -533,12 +536,12 @@ export function HrOvertimeReviewQueue() {
               <>
                 <Badge variant="outline">{tm(`dayTypes.${activeRow.dayType}`)}</Badge>
                 <Badge variant="warning">{t('commentaryBadge', { percent: String(activeRow.multiplierPercent) })}</Badge>
-                {activeRow.exceedsMonthlyCap && (
+                {!isTerminalOvertime(activeRow.status) && activeRow.exceedsMonthlyCap && (
                   <Badge variant="warning" data-testid="hr-overtime-peek-monthly-cap-badge">
                     {t('monthlyCapBadge', { month: activeRow.month, total: activeRow.monthHoursTotal })}
                   </Badge>
                 )}
-                {activeRow.exceedsDailyCap && (
+                {!isTerminalOvertime(activeRow.status) && activeRow.exceedsDailyCap && (
                   <Badge variant="destructive" data-testid="hr-overtime-peek-daily-cap-badge">
                     {t('dailyCapBadge', { total: activeRow.dayHoursTotal })}
                   </Badge>
@@ -606,7 +609,7 @@ export function HrOvertimeReviewQueue() {
                         approveL1.isPending ||
                         approveFinal.isPending ||
                         reject.isPending ||
-                        (requireL1 && activeRow.status === 'pending_l1'),
+                        ((requireL1 || settingsQ.isPending) && activeRow.status === 'pending_l1'),
                       loading: approveFinal.isPending && approveFinal.variables?.requestId === activeRow.id,
                       onClick: () => approveFinal.mutate({ requestId: activeRow.id, ...(note ? { note } : {}) }),
                       testId: 'hr-overtime-peek-approve-final',

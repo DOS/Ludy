@@ -25,6 +25,9 @@ import { useListPeekNav } from '../lib/list-peek-nav.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
+
+// Terminal rows keep their totals but show no cap warning badge: the caps describe active requests (#4877).
+const isTerminalOvertime = (status: string): boolean => status === 'cancelled' || status === 'rejected';
 const STATUS_BADGE = {
   pending: 'warning',
   pending_l1: 'warning',
@@ -632,12 +635,12 @@ export function HrSelfOvertimeCard({
                       <td className="py-2 pr-3">
                         <div className="flex flex-wrap items-center gap-1">
                           <Badge variant={STATUS_BADGE[r.status]}>{t(`statuses.${r.status}`)}</Badge>
-                          {r.exceedsMonthlyCap && (
+                          {!isTerminalOvertime(r.status) && r.exceedsMonthlyCap && (
                             <Badge variant="warning" data-testid="hr-my-ot-monthly-badge">
                               {t('monthlyCapBadge', { total: r.monthHoursTotal })}
                             </Badge>
                           )}
-                          {r.exceedsDailyCap && (
+                          {!isTerminalOvertime(r.status) && r.exceedsDailyCap && (
                             <Badge variant="destructive" data-testid="hr-my-ot-daily-badge">
                               {t('dailyCapBadge', { total: r.dayHoursTotal })}
                             </Badge>
@@ -696,12 +699,12 @@ export function HrSelfOvertimeCard({
                       {r.employeeName} · {f.date(r.workDate)} · {t('hoursUnit', { hours: r.hours })}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
-                      {r.exceedsMonthlyCap && (
+                      {!isTerminalOvertime(r.status) && r.exceedsMonthlyCap && (
                         <Badge variant="warning" data-testid="hr-my-ot-team-monthly-badge">
                           {t('monthlyCapBadge', { total: r.monthHoursTotal })}
                         </Badge>
                       )}
-                      {r.exceedsDailyCap && (
+                      {!isTerminalOvertime(r.status) && r.exceedsDailyCap && (
                         <Badge variant="destructive" data-testid="hr-my-ot-team-daily-badge">
                           {t('dailyCapBadge', { total: r.dayHoursTotal })}
                         </Badge>
@@ -771,10 +774,10 @@ export function HrSelfOvertimeCard({
                 badges={
                   <>
                     <Badge variant="outline">{t(`dayTypes.${activeTeamOt.dayType}`)}</Badge>
-                    {activeTeamOt.exceedsMonthlyCap && (
+                    {!isTerminalOvertime(activeTeamOt.status) && activeTeamOt.exceedsMonthlyCap && (
                       <Badge variant="warning">{t('monthlyCapBadge', { total: activeTeamOt.monthHoursTotal })}</Badge>
                     )}
-                    {activeTeamOt.exceedsDailyCap && (
+                    {!isTerminalOvertime(activeTeamOt.status) && activeTeamOt.exceedsDailyCap && (
                       <Badge variant="destructive">{t('dailyCapBadge', { total: activeTeamOt.dayHoursTotal })}</Badge>
                     )}
                     <Badge variant="warning">{t(`statuses.${activeTeamOt.status}`)}</Badge>
