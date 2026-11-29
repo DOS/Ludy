@@ -5199,6 +5199,11 @@ export interface SignTemplateTable {
   share_summary_with_signers: Generated<boolean>;
   shared_summary_json: ColumnType<unknown, string | null | undefined, string | null>;
   allow_delegation: Generated<boolean>;
+  source_docx_file_id: string | null;
+  source_docx_storage_key: string | null;
+  source_docx_generation: string | null;
+  source_docx_sha256: string | null;
+  merge_variables_json: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_social.account_snapshot */

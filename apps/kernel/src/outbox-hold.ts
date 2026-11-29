@@ -60,8 +60,9 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'notes.attachment.': 'notes',
   // Projects GitHub link hydration (#5158): parks while Projects is off and hydrates once Projects switches back on.
   'projects.github.': 'projects',
-  // Signer KYC attachment PDF inspection (#4443); Sign's other events recover via sweepSignPendingWork and sign.docx_convert.pending in SELF_RECOVERING_EVENTS.
+  // Signer KYC attachment PDF inspection (#4443) and docx variable merge rendering (#5436).
   'sign.kyc.': 'sign',
+  'sign.docx_merge.': 'sign',
 };
 
 /** The app whose events wait while it is off, for this event type, or null when the event is never parked. */

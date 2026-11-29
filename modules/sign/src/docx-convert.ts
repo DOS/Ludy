@@ -11,7 +11,12 @@ import {
   zDocxToPdfWarning,
   type DocxToPdfWarning,
 } from '@ludy/extract-contract';
-import { SIGN_SHA256_HEX_PATTERN, zId } from '@ludy/kernel-contract';
+import {
+  SIGN_DOCX_MAX_MERGE_VARS,
+  SIGN_DOCX_VAR_KEY_PATTERN,
+  SIGN_SHA256_HEX_PATTERN,
+  zId,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, tmpKey, type CommandContext } from '@ludy/kernel-runtime';
 import { SIGN_WRITERS, assertSystemCommand, assertSystemQuery, assertUserQuery, userIdOf } from './shared.ts';
 
@@ -44,6 +49,7 @@ export const zSignDocxConvertCompleteInput = z.strictObject({
   pdfSizeBytes: z.number().int().min(1).max(EXTRACT_LIMITS.maxFileBytes).nullable().optional(),
   pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages).nullable().optional(),
   warnings: z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length).optional(),
+  detectedVariables: z.array(z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN)).max(SIGN_DOCX_MAX_MERGE_VARS).optional(),
   errorCode: z.string().trim().min(1).max(120).optional(),
 });
 
@@ -63,6 +69,7 @@ export interface SignDocxConvertStatus {
   pdfSizeBytes: number | null;
   pageCount: number | null;
   warnings: DocxToPdfWarning[];
+  detectedVariables: string[];
   errorCode: string | null;
 }
 
@@ -75,6 +82,14 @@ export interface SignDocxConvertPendingJob {
 
 function parseWarningsJson(raw: unknown): DocxToPdfWarning[] {
   const parsed = z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length).safeParse(raw);
+  return parsed.success ? [...new Set(parsed.data)] : [];
+}
+
+function parseDetectedVariablesJson(raw: unknown): string[] {
+  const parsed = z
+    .array(z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN))
+    .max(SIGN_DOCX_MAX_MERGE_VARS)
+    .safeParse(raw);
   return parsed.success ? [...new Set(parsed.data)] : [];
 }
 
@@ -150,6 +165,9 @@ export const signDocxConvertComplete = defineCommand({
     }
 
     const warnings = input.warnings ? [...new Set(input.warnings)] : [];
+    const detectedVariables = input.detectedVariables
+      ? [...new Set(input.detectedVariables)].slice(0, SIGN_DOCX_MAX_MERGE_VARS)
+      : [];
     ctx.audit({
       jobId: input.jobId,
       ok: input.ok,
@@ -157,6 +175,7 @@ export const signDocxConvertComplete = defineCommand({
       pdfSizeBytes: input.pdfSizeBytes ?? null,
       pageCount: input.pageCount ?? null,
       warnings,
+      detectedVariables,
       ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     });
     return { ok: true };
@@ -190,6 +209,7 @@ export const signDocxConvertStatus = defineQuery({
       pdf_size_bytes: string | null;
       page_count: string | null;
       warnings_json: unknown;
+      detected_variables_json: unknown;
       error_code: string | null;
     }>`
       SELECT
@@ -201,6 +221,7 @@ export const signDocxConvertStatus = defineQuery({
         detail ->> 'pdfSizeBytes' AS pdf_size_bytes,
         detail ->> 'pageCount' AS page_count,
         detail -> 'warnings' AS warnings_json,
+        detail -> 'detectedVariables' AS detected_variables_json,
         detail ->> 'errorCode' AS error_code
       FROM ludy_kernel.audit_event
       WHERE org_id = ${ctx.orgId}::uuid
@@ -236,6 +257,7 @@ export const signDocxConvertStatus = defineQuery({
         pdfSizeBytes: null,
         pageCount: null,
         warnings: [],
+        detectedVariables: [],
         errorCode: null,
       };
     }
@@ -247,6 +269,7 @@ export const signDocxConvertStatus = defineQuery({
     const pageCount = parsePositiveInt(completeRow.page_count, EXTRACT_LIMITS.maxPdfSignPages);
     const pdfSizeBytes = parsePositiveInt(completeRow.pdf_size_bytes, EXTRACT_LIMITS.maxFileBytes);
     const warnings = parseWarningsJson(completeRow.warnings_json);
+    const detectedVariables = parseDetectedVariablesJson(completeRow.detected_variables_json);
 
     if (completeRow.complete_ok === 'true' && validPdfSha && pageCount !== null && pdfSizeBytes !== null) {
       return {
@@ -259,6 +282,7 @@ export const signDocxConvertStatus = defineQuery({
         pdfSizeBytes,
         pageCount,
         warnings,
+        detectedVariables,
         errorCode: null,
       };
     }
@@ -273,6 +297,7 @@ export const signDocxConvertStatus = defineQuery({
       pdfSizeBytes: null,
       pageCount: null,
       warnings: [],
+      detectedVariables: [],
       errorCode: completeRow.error_code ?? 'SIGN_DOCX_CONVERT_FAILED',
     };
   },
@@ -330,27 +355,29 @@ export async function verifySourceDocxProvenance(
   ctx: CommandContext,
   sourceDocxSha256: string,
   pdfSha256: string,
-): Promise<void> {
+): Promise<{ detectedVariables: string[] }> {
   const actorUserId = userIdOf(ctx);
-  const { rows } = await sql<{ ok: boolean }>`
-    SELECT EXISTS (
-      SELECT 1
-      FROM ludy_kernel.audit_event c
-      JOIN ludy_kernel.audit_event r
-        ON r.org_id = c.org_id
-       AND r.command = 'sign.docx_convert.request'
-       AND r.outcome = 'ok'
-       AND r.detail ->> 'jobId' = c.detail ->> 'jobId'
-      WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.command = 'sign.docx_convert.complete'
-        AND c.outcome = 'ok'
-        AND c.occurred_at >= pg_catalog.now() - interval '24 hours'
-        AND r.occurred_at >= pg_catalog.now() - interval '24 hours'
-        AND c.detail ->> 'ok' = 'true'
-        AND c.detail ->> 'pdfSha256' = ${pdfSha256}
-        AND lower(r.detail ->> 'requestedBy') = lower(${actorUserId})
-        AND r.detail ->> 'inputSha256' = ${sourceDocxSha256}
-    ) AS ok
+  const { rows } = await sql<{ ok: boolean; detected_variables_json: unknown }>`
+    SELECT
+      c.detail -> 'detectedVariables' AS detected_variables_json,
+      true AS ok
+    FROM ludy_kernel.audit_event c
+    JOIN ludy_kernel.audit_event r
+      ON r.org_id = c.org_id
+     AND r.command = 'sign.docx_convert.request'
+     AND r.outcome = 'ok'
+     AND r.detail ->> 'jobId' = c.detail ->> 'jobId'
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.command = 'sign.docx_convert.complete'
+      AND c.outcome = 'ok'
+      AND c.occurred_at >= pg_catalog.now() - interval '24 hours'
+      AND r.occurred_at >= pg_catalog.now() - interval '24 hours'
+      AND c.detail ->> 'ok' = 'true'
+      AND c.detail ->> 'pdfSha256' = ${pdfSha256}
+      AND lower(r.detail ->> 'requestedBy') = lower(${actorUserId})
+      AND r.detail ->> 'inputSha256' = ${sourceDocxSha256}
+    ORDER BY c.id DESC
+    LIMIT 1
   `.execute(ctx.trx);
   if (!rows[0]?.ok) {
     throw new DomainError(
@@ -359,6 +386,9 @@ export async function verifySourceDocxProvenance(
       'Source DOCX hash does not match a verified conversion for this file',
     );
   }
+  return {
+    detectedVariables: parseDetectedVariablesJson(rows[0].detected_variables_json),
+  };
 }
 
 export const signDocxConvertCommands = [signDocxConvertRequest, signDocxConvertComplete];

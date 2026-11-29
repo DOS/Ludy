@@ -3,13 +3,20 @@
 // Runs crove-extract('docx_to_pdf') outside the API process, checks ADR-0053 org_app_on('sign'), verifies input/output
 // hashes and %PDF- magic bytes, writes converted PDF to tmp/<orgId>/<pdfSha256>, and records sign.docx_convert.complete
 // using a closed non-PII errorCode enum (never writing raw document text or errorMessage into audit_event).
-import { EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
+import {
+  EXTRACT_LIMITS,
+  ExtractServiceError,
+  encodeDocxMergeToPdfInput,
+  type ExtractClient,
+} from '@ludy/extract-contract';
 import {
   BlobIntegrityError,
   BlobNotFoundError,
   BlobTooLargeError,
   DomainError,
   contentGeneration,
+  fileKey,
+  putFile,
   readVerified,
   sha256Hex,
   type BlobStore,
@@ -18,6 +25,7 @@ import {
 import { SIGN_DOCX_MAX_BYTES, signDocxBlobKey } from '@ludy/mod-sign';
 
 const SYSTEM = { type: 'system' as const, component: 'sign.docx_convert' };
+const MERGE_SYSTEM = { type: 'system' as const, component: 'sign.docx_merge' };
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d] as const;
 
 export const SIGN_DOCX_RETRY_LIMIT = 1;
@@ -31,8 +39,24 @@ export interface SignDocxConvertJob {
   sizeBytes: number;
 }
 
+export interface SignDocxMergeJob {
+  orgId: string;
+  targetKind: 'docx_merge';
+  envelopeId: string;
+  templateId: string;
+  sourceDocxFileId: string;
+  sourceDocxStorageKey: string;
+  sourceDocxGeneration: string;
+  sourceDocxSha256: string;
+  mergeValues: Record<string, string>;
+}
+
 export function isSignDocxConvertJob(job: unknown): job is SignDocxConvertJob {
   return job !== null && typeof job === 'object' && 'targetKind' in job && (job as { targetKind?: unknown }).targetKind === 'docx_convert';
+}
+
+export function isSignDocxMergeJob(job: unknown): job is SignDocxMergeJob {
+  return job !== null && typeof job === 'object' && 'targetKind' in job && (job as { targetKind?: unknown }).targetKind === 'docx_merge';
 }
 
 function isPermanentError(error: unknown): boolean {
@@ -138,6 +162,7 @@ export async function runSignDocxConvertJob(
         pdfSizeBytes: pdfBytes.byteLength,
         pageCount: extracted.pageCount,
         warnings: extracted.warnings,
+        detectedVariables: extracted.detectedVariables,
       },
       { actor: SYSTEM, orgId: job.orgId, idempotencyKey: `sign-docx-complete:${job.jobId}` },
     );
@@ -160,6 +185,159 @@ export async function runSignDocxConvertJob(
             : 'SIGN_DOCX_CONVERT_FAILED';
 
     await recordFailureBestEffort(deps.runtime, job.orgId, job.jobId, errorCode);
+    return { status: 'failed', errorCode };
+  }
+}
+
+async function recordMergeFailureBestEffort(
+  runtime: Pick<Runtime, 'execute'>,
+  orgId: string,
+  envelopeId: string,
+  sourceDocxSha256: string,
+  error: string,
+): Promise<void> {
+  try {
+    await runtime.execute(
+      'sign.docx_merge.complete',
+      {
+        envelopeId,
+        sourceDocxSha256,
+        outcome: 'failed',
+        error: error.slice(0, 500),
+      },
+      { actor: MERGE_SYSTEM, orgId, idempotencyKey: `sign-docx-merge-fail:${envelopeId}` },
+    );
+  } catch (err: unknown) {
+    if (err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN' || err.status === 404)) {
+      return;
+    }
+    throw err;
+  }
+}
+
+function describeMergeFailureCode(code: string): string {
+  switch (code) {
+    case 'SIGN_DOCX_TOO_LARGE':
+    case 'TOO_LARGE':
+      return 'Tệp Word hoặc PDF sau khi trộn biến vượt quá giới hạn dung lượng cho phép';
+    case 'SIGN_DOCX_TRACK_CHANGES':
+      return 'Tệp Word có chứa theo dõi thay đổi (Track Changes) chưa chấp nhận';
+    case 'SIGN_DOCX_HIDDEN_TEXT':
+      return 'Tệp Word có chứa văn bản ẩn (hidden text)';
+    case 'SIGN_DOCX_ENCRYPTED':
+      return 'Tệp Word được đặt mật khẩu hoặc mã hóa';
+    case 'SIGN_DOCX_UNSAFE_XML':
+      return 'Tệp Word chứa khai báo XML không an toàn';
+    case 'SIGN_DOCX_TOO_MANY_PAGES':
+      return 'Tệp PDF sau khi trộn biến vượt quá 200 trang';
+    case 'SIGN_DOCX_SOURCE_MISSING':
+      return 'Không tìm thấy tệp Word nguồn của mẫu để trộn biến';
+    default:
+      return 'Không thể trộn biến tệp Word (.docx) sang PDF';
+  }
+}
+
+export async function runSignDocxMergeJob(
+  deps: { runtime: Pick<Runtime, 'execute' | 'appOn'>; store: BlobStore; extract: ExtractClient },
+  job: SignDocxMergeJob,
+  retryCount = 0,
+): Promise<{ status: 'skipped_app_off' | 'completed' | 'failed'; pdfSha256?: string; errorCode?: string }> {
+  if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
+    return { status: 'skipped_app_off' };
+  }
+
+  try {
+    const expectedKey = fileKey(job.orgId, job.sourceDocxSha256);
+    if (job.sourceDocxStorageKey !== expectedKey) {
+      throw new DomainError('INVALID_STORAGE_KEY', 400, 'Khóa lưu trữ tệp Word nguồn không hợp lệ');
+    }
+
+    const docxBytes = await readVerified(
+      deps.store,
+      {
+        key: job.sourceDocxStorageKey,
+        generation: job.sourceDocxGeneration,
+        sha256: job.sourceDocxSha256,
+      },
+      SIGN_DOCX_MAX_BYTES,
+    );
+
+    const payloadBytes = encodeDocxMergeToPdfInput({
+      docxBase64: Buffer.from(docxBytes.buffer, docxBytes.byteOffset, docxBytes.byteLength).toString('base64'),
+      variables: job.mergeValues,
+    });
+
+    const extracted = await deps.extract.extract('docx_merge_to_pdf', payloadBytes);
+    if (!extracted.ok) {
+      if ((extracted.code === 'timeout' || extracted.code === 'memory') && retryCount < SIGN_DOCX_RETRY_LIMIT) {
+        throw new ExtractServiceError('unavailable', `crove-extract ${extracted.code}`);
+      }
+      const mappedCode = classifyExtractFailureCode(extracted.code, extracted.message || '');
+      throw new DomainError(mappedCode, 422, describeMergeFailureCode(mappedCode));
+    }
+
+    const pdfBytes = Buffer.from(extracted.pdfBase64, 'base64');
+    if (pdfBytes.byteLength === 0 || pdfBytes.byteLength > EXTRACT_LIMITS.maxFileBytes || !hasPdfMagic(pdfBytes)) {
+      throw new DomainError('SIGN_DOCX_INVALID_OUTPUT', 422, 'Tệp PDF tạo ra sau trộn biến không hợp lệ');
+    }
+
+    const pdfSha256 = sha256Hex(pdfBytes);
+    const permanentKey = fileKey(job.orgId, pdfSha256);
+    const generation = await putFile(deps.store, permanentKey, pdfBytes, 'application/pdf', pdfSha256);
+
+    const ingested = await deps.runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: `hop-dong-${job.envelopeId.slice(0, 8)}.pdf`,
+        contentType: 'application/pdf',
+        sizeBytes: pdfBytes.byteLength,
+        sha256: pdfSha256,
+        storageKey: permanentKey,
+        generation,
+        source: 'sign_document',
+      },
+      { actor: MERGE_SYSTEM, orgId: job.orgId },
+    );
+
+    await deps.runtime.execute(
+      'sign.docx_merge.complete',
+      {
+        envelopeId: job.envelopeId,
+        sourceDocxSha256: job.sourceDocxSha256,
+        outcome: 'passed',
+        fileId: ingested.fileId,
+        storageKey: permanentKey,
+        generation,
+        sha256: pdfSha256,
+        pageCount: extracted.pageCount,
+        pageDimensions: extracted.pageDimensions,
+        detectedTags: extracted.detectedTags ?? [],
+      },
+      { actor: MERGE_SYSTEM, orgId: job.orgId, idempotencyKey: `sign-docx-merge-ok:${job.envelopeId}` },
+    );
+
+    return { status: 'completed', pdfSha256 };
+  } catch (error: unknown) {
+    if (!isPermanentError(error) && retryCount < SIGN_DOCX_RETRY_LIMIT) {
+      throw error;
+    }
+
+    const errorCode =
+      error instanceof BlobNotFoundError
+        ? 'SIGN_DOCX_SOURCE_MISSING'
+        : error instanceof BlobTooLargeError
+          ? 'TOO_LARGE'
+          : error instanceof DomainError
+            ? error.code
+            : 'SIGN_DOCX_MERGE_FAILED';
+
+    await recordMergeFailureBestEffort(
+      deps.runtime,
+      job.orgId,
+      job.envelopeId,
+      job.sourceDocxSha256,
+      describeMergeFailureCode(errorCode),
+    );
     return { status: 'failed', errorCode };
   }
 }
