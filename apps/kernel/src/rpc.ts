@@ -90,7 +90,7 @@ import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
-import { explainPayrollDiff, explainPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollReads } from './payroll-coworker-ai.ts';
+import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
 import {
@@ -682,6 +682,10 @@ export function createRpcHandler(
     explainBudget: suggestionBudget(),
     diffBudget: suggestionBudget(),
   };
+  const selfPayrollExplainAi: PayrollExplainAi = {
+    reader: conversationReader?.payrollExplain ? { payrollExplain: conversationReader.payrollExplain.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const laborCheckAi: LaborCheckAi = {
     reader: conversationReader?.laborCheck ? { laborCheck: conversationReader.laborCheck.bind(conversationReader) } : null,
     budget: suggestionBudget(),
@@ -985,6 +989,11 @@ export function createRpcHandler(
     runs: (legalEntityId) => runtime.query<HrRunSummary[]>('hr.payroll.run.list', { limit: 120, legalEntityId }, { actor, orgId }),
     payslip: (lineId) => runtime.query<HrPayslip>('hr.payroll.line.payslip', { lineId }, { actor, orgId }),
     previewDiff: (input) => runtime.query('hr.payroll.preview_diff', input, { actor, orgId }),
+  });
+  const selfPayrollExplainReads = (orgId: string, actor: UserActor): SelfPayrollExplainReads => ({
+    authorize: () => runtime.query('hr.self.request_draft.context', {}, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.self.ai_status', {}, { actor, orgId })).aiStopped,
+    payslip: (lineId) => runtime.query<HrPayslip>('hr.self.payslip.get', { lineId }, { actor, orgId }),
   });
   const laborCheckPorts = (orgId: string, actor: UserActor): LaborCheckPorts => ({
     read: (input) => runtime.query<HrLaborCheckSnapshot>('hr.payroll.labor_check.read', input, { actor, orgId }),
@@ -1461,6 +1470,19 @@ export function createRpcHandler(
         payslips: {
           list: os.hr.self.payslips.list.handler(hrQuery('hr.self.payslips.list')),
           get: os.hr.self.payslips.get.handler(hrQuery('hr.self.payslip.get')),
+          receipts: os.hr.self.payslips.receipts.handler(hrQuery('hr.self.payslip_receipt.list')),
+          markViewed: os.hr.self.payslips.markViewed.handler(hrCommand('hr.self.payslip.view')),
+          confirm: os.hr.self.payslips.confirm.handler(hrCommand('hr.self.payslip.confirm')),
+          dispute: os.hr.self.payslips.dispute.handler(hrCommand('hr.self.payslip.dispute')),
+          explain: os.hr.self.payslips.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainSelfPayslip(selfPayrollExplainAi, selfPayrollExplainReads(orgId, actor), orgId, actor.userId, input.lineId, input.lang ?? 'vi'),
+            ),
+          ),
+        },
+        policies: {
+          list: os.hr.self.policies.list.handler(hrQuery('hr.self.policy.acknowledgement.list')),
+          acknowledge: os.hr.self.policies.acknowledge.handler(hrCommand('hr.self.policy.acknowledge')),
         },
         attendance: {
           checkIn: os.hr.self.attendance.checkIn.handler(hrCommand('hr.self.attendance.check_in')),
@@ -1787,6 +1809,16 @@ export function createRpcHandler(
           explain: os.hr.payroll.coworker.explain.handler(({ context, input }) => inHr(context, (orgId, actor) => explainPayslip(payrollAi, payrollReads(orgId, actor), orgId, actor.userId, input.lineId, input.lang ?? 'vi'))),
           explainDiff: os.hr.payroll.coworker.explainDiff.handler(({ context, input }) => inHr(context, (orgId, actor) => explainPayrollDiff(payrollAi, payrollReads(orgId, actor), orgId, actor.userId, input))),
         },
+        payslips: {
+          publish: os.hr.payroll.payslips.publish.handler(hrCommand('hr.payslip.publish')),
+          receipts: os.hr.payroll.payslips.receipts.handler(hrQuery('hr.payslip.receipt.list')),
+          resolveDispute: os.hr.payroll.payslips.resolveDispute.handler(hrCommand('hr.payslip.dispute.resolve')),
+        },
+      },
+      policies: {
+        notes: os.hr.policies.notes.handler(hrQuery('hr.policy.notes.list')),
+        publish: os.hr.policies.publish.handler(hrCommand('hr.policy.publish')),
+        acknowledgements: os.hr.policies.acknowledgements.handler(hrQuery('hr.policy.acknowledgement.list')),
       },
       recruiting: {
         openings: {

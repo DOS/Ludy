@@ -143,6 +143,8 @@ export interface LudyHrSchema {
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
   'ludy_hr.payroll_line': HrPayrollLineTable;
   'ludy_hr.payroll_run': HrPayrollRunTable;
+  'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2530,6 +2532,44 @@ export interface HrPayrollRunTable {
   approved_by: string | null;
   approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   approval: ColumnType<unknown, string | null | undefined, string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.payslip_receipt */
+export interface HrPayslipReceiptTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  run_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  viewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  disputed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dispute_reason: string | null;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  resolution_note: string | null;
+  published_by: ColumnType<string | null, string | null, NotGranted>;
+  published_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.policy_acknowledgement */
+export interface HrPolicyAcknowledgementTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  note_id: ColumnType<string | null, string | null, NotGranted>;
+  policy_title: ColumnType<string, string, NotGranted>;
+  policy_version: ColumnType<string, string | undefined, NotGranted>;
+  status: Generated<string>;
+  acknowledged_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

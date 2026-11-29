@@ -670,6 +670,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_swap_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text reason on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_swap_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payslip_receipt.dispute_reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text payslip dispute note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payslip_receipt.resolution_note': { kind: 'other', handling: 'erase', reason: "An HR or admin resolution note on a payslip dispute; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.candidate.display_name': { kind: 'name', handling: 'erase', reason: 'A job applicant name; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.email': { kind: 'email', handling: 'erase', reason: 'A job applicant email; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },

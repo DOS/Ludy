@@ -127,9 +127,6 @@ const PENDING_TABLES = new Set<string>([
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
   'crove_hr.interview_scorecard',
   'crove_hr.job_offer',
-  // #5382 (Stage 7E): internal payslip publishing receipts and handbook/policy read acknowledgements (org_id, le_scope, apply_tenant_rls).
-  'crove_hr.payslip_receipt',
-  'crove_hr.policy_acknowledgement',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
   // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.
