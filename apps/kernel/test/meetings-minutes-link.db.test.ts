@@ -27,6 +27,7 @@ suite('the minutes link for people outside the org (#4822)', () => {
   const pools: pg.Pool[] = [];
   let orgId = '';
   let db: ReturnType<typeof createDb>;
+  let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let runtime: Runtime;
   const users: Record<string, string> = {};
@@ -86,7 +87,7 @@ suite('the minutes link for people outside the org (#4822)', () => {
     const url = new URL(adminUrl);
     url.username = 'ludy_app';
     url.password = 'test-app-pw';
-    const appPool = createPool({ connectionString: url.toString(), max: 4 });
+    appPool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(appPool);
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
@@ -421,8 +422,10 @@ suite('the minutes link for people outside the org (#4822)', () => {
     const lookup = (kind: string | null, key: string | null) =>
       runtime.orgless(async (conn) => (await sql<{ id: string | null }>`SELECT ludy_meetings.public_page_org(${kind}, ${key}) AS id`.execute(conn)).rows[0]?.id ?? null);
 
-    expect(await refuses(lookup('unknown', link.token))).toBe('22023');
-    expect(await refuses(lookup(null, link.token))).toBe('22023');
+    await expect(appPool.query('SELECT ludy_meetings.public_page_org($1, $2)', ['unknown', link.token])).rejects.toMatchObject({ code: '22023' });
+    await expect(appPool.query('SELECT ludy_meetings.public_page_org($1, $2)', [null, link.token])).rejects.toMatchObject({ code: '22023' });
+    expect(await refuses(lookup('unknown', link.token))).toBe('INTERNAL');
+    expect(await refuses(lookup(null, link.token))).toBe('INTERNAL');
     await expect(workerPool.query("SELECT ludy_meetings.public_page_org('minutes_link', $1)", [link.token])).rejects.toMatchObject({ code: '42501' });
     expect(await lookup('minutes_link', 'short')).toBeNull();
     expect(await lookup('minutes_link', null)).toBeNull();
