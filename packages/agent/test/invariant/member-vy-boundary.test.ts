@@ -7583,6 +7583,49 @@ function extractAstFacts(
       }
     }
     if (fnBindAliases.size > 0) {
+      const getCallPosArgs = (rawArgs: readonly tsType.Expression[]): { list: Array<tsType.Expression | null>; spreadAt: number } => {
+        const list: Array<tsType.Expression | null> = [];
+        let spreadAt = -1;
+        for (let ai = 0; ai < rawArgs.length; ai += 1) {
+          const el = rawArgs[ai]!;
+          if (ts.isSpreadElement(el)) {
+            spreadAt = ai;
+            break;
+          }
+          list.push(el);
+        }
+        return { list, spreadAt };
+      };
+      const buildBindInfoFromCall = (
+        rawArgs: readonly tsType.Expression[],
+        targetIdx: number,
+      ): AstBoundMetaCallInfo | null => {
+        const { list, spreadAt } = getCallPosArgs(rawArgs);
+        const targetFn = list[targetIdx];
+        if (!targetFn) return null;
+        const thisIdx = targetIdx + 1;
+        const thisSpread = spreadAt >= 0 && spreadAt <= thisIdx;
+        const boundTail = !thisSpread && rawArgs.length > thisIdx + 1 ? rawArgs.slice(thisIdx + 1) : [];
+        return { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: thisSpread };
+      };
+      const buildBindInfoFromApply = (
+        rawArgs: readonly tsType.Expression[],
+        targetIdx: number,
+      ): AstBoundMetaCallInfo | null => {
+        const { list } = getCallPosArgs(rawArgs);
+        const targetFn = list[targetIdx];
+        if (!targetFn) return null;
+        const arrArgIdx = targetIdx + 1;
+        const arrRaw = arrArgIdx < list.length ? list[arrArgIdx] : undefined;
+        const arrExpr = arrRaw ? unwrapAstExpr(arrRaw, true) : null;
+        const boundTail =
+          arrExpr && ts.isArrayLiteralExpression(arrExpr)
+            ? arrExpr.elements.slice(1).filter((el): el is tsType.Expression => el.kind !== ts.SyntaxKind.OmittedExpression)
+            : [];
+        const badArr =
+          !arrExpr || !ts.isArrayLiteralExpression(arrExpr) || arrExpr.elements[0]?.kind === ts.SyntaxKind.SpreadElement;
+        return { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: badArr };
+      };
       for (const site of callSites) {
         const extraTargets = callExprTargets.get(site.call);
         const allTargets =
@@ -7590,72 +7633,38 @@ function extractAstFacts(
             ? [...new Set([...site.boundTargets, ...extraTargets])]
             : site.boundTargets;
         if (allTargets.length === 0) continue;
-        const ce = unwrapAstExpr(site.calleeExpr, true);
+        // Inspect the original call expression/arguments before pre-unwrap stripped .call/.apply/Reflect.apply.
+        const ce = unwrapAstExpr(site.call.expression, true);
+        const rawArgs = site.call.arguments;
         let bindInfo: AstBoundMetaCallInfo | null = null;
         if (ts.isPropertyAccessExpression(ce) || ts.isElementAccessExpression(ce)) {
           const cMem = extractAstMemberName(ce, site.scope);
           if (cMem.memberName === 'call' && isAliasFnBindCallee(cMem.host, site.scope)) {
-            const targetFn = site.posArgs[0];
-            if (targetFn) {
-              const thisSpread = Boolean(site.call.arguments[1] && ts.isSpreadElement(site.call.arguments[1]));
-              const boundTail = site.call.arguments.length >= 2 ? site.call.arguments.slice(2) : [];
-              bindInfo = { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: thisSpread };
-            }
+            bindInfo = buildBindInfoFromCall(rawArgs, 0);
           } else if (
             cMem.memberName === 'apply' &&
             !isAliasReflectApplyCallee(ce, site.scope) &&
             isAliasFnBindCallee(cMem.host, site.scope)
           ) {
-            const targetFn = site.posArgs[0];
-            const arrExpr = site.posArgs[1] ? unwrapAstExpr(site.posArgs[1], true) : null;
-            if (targetFn) {
-              const boundTail =
-                arrExpr && ts.isArrayLiteralExpression(arrExpr)
-                  ? arrExpr.elements.slice(1).filter((el): el is tsType.Expression => el.kind !== ts.SyntaxKind.OmittedExpression)
-                  : [];
-              const badArr = !arrExpr || !ts.isArrayLiteralExpression(arrExpr) || (arrExpr.elements[0]?.kind === ts.SyntaxKind.SpreadElement);
-              bindInfo = { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: badArr };
-            }
+            bindInfo = buildBindInfoFromApply(rawArgs, 0);
           } else if (cMem.memberName === 'call' && matchesBindMethodSet(cMem.host, site.scope, bindCallAliases)) {
-            const targetFn = site.posArgs[1];
-            if (targetFn) {
-              const thisSpread = Boolean(site.call.arguments[2] && ts.isSpreadElement(site.call.arguments[2]));
-              const boundTail = site.call.arguments.length >= 3 ? site.call.arguments.slice(3) : [];
-              bindInfo = { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: thisSpread };
-            }
+            bindInfo = buildBindInfoFromCall(rawArgs, 1);
           } else if (cMem.memberName === 'call' && matchesBindMethodSet(cMem.host, site.scope, bindApplyAliases)) {
-            const targetFn = site.posArgs[1];
-            const arrExpr = site.posArgs[2] ? unwrapAstExpr(site.posArgs[2], true) : null;
-            if (targetFn) {
-              const boundTail =
-                arrExpr && ts.isArrayLiteralExpression(arrExpr)
-                  ? arrExpr.elements.slice(1).filter((el): el is tsType.Expression => el.kind !== ts.SyntaxKind.OmittedExpression)
-                  : [];
-              const badArr = !arrExpr || !ts.isArrayLiteralExpression(arrExpr) || (arrExpr.elements[0]?.kind === ts.SyntaxKind.SpreadElement);
-              bindInfo = { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: badArr };
-            }
-          } else if (isAliasReflectApplyCallee(ce, site.scope) && site.posArgs[0] && isAliasFnBindCallee(site.posArgs[0], site.scope)) {
-            const targetFn = site.posArgs[1];
-            const arrExpr = site.posArgs[2] ? unwrapAstExpr(site.posArgs[2], true) : null;
-            if (targetFn) {
-              const boundTail =
-                arrExpr && ts.isArrayLiteralExpression(arrExpr)
-                  ? arrExpr.elements.slice(1).filter((el): el is tsType.Expression => el.kind !== ts.SyntaxKind.OmittedExpression)
-                  : [];
-              const badArr = !arrExpr || !ts.isArrayLiteralExpression(arrExpr) || (arrExpr.elements[0]?.kind === ts.SyntaxKind.SpreadElement);
-              bindInfo = { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: badArr };
-            }
+            bindInfo = buildBindInfoFromApply(rawArgs, 1);
           }
-        } else if (isAliasReflectApplyCallee(ce, site.scope) && site.posArgs[0] && isAliasFnBindCallee(site.posArgs[0], site.scope)) {
-          const targetFn = site.posArgs[1];
-          const arrExpr = site.posArgs[2] ? unwrapAstExpr(site.posArgs[2], true) : null;
-          if (targetFn) {
-            const boundTail =
-              arrExpr && ts.isArrayLiteralExpression(arrExpr)
-                ? arrExpr.elements.slice(1).filter((el): el is tsType.Expression => el.kind !== ts.SyntaxKind.OmittedExpression)
-                : [];
-            const badArr = !arrExpr || !ts.isArrayLiteralExpression(arrExpr) || (arrExpr.elements[0]?.kind === ts.SyntaxKind.SpreadElement);
-            bindInfo = { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: badArr };
+        }
+        if (bindInfo === null) {
+          if (
+            isAliasReflectApplyCallee(ce, site.scope) &&
+            rawArgs[0] &&
+            !ts.isSpreadElement(rawArgs[0]) &&
+            isAliasFnBindCallee(rawArgs[0], site.scope)
+          ) {
+            bindInfo = buildBindInfoFromApply(rawArgs, 1);
+          } else if (matchesBindMethodSet(ce, site.scope, bindCallAliases)) {
+            bindInfo = buildBindInfoFromCall(rawArgs, 0);
+          } else if (matchesBindMethodSet(ce, site.scope, bindApplyAliases)) {
+            bindInfo = buildBindInfoFromApply(rawArgs, 0);
           }
         }
         if (bindInfo !== null) {
@@ -11707,7 +11716,7 @@ function hasUnhandledMeteredInScan(
             (prev.kind === 'punct' && (prev.value === ')' || prev.value === ']')) ||
             prev.kind === 'template' ||
             prev.kind === 'template_tail' ||
-            prev.kind === 'num' ||
+            prev.kind === 'number' ||
             prev.kind === 'string' ||
             prev.kind === 'regex'),
       );
@@ -19139,6 +19148,9 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(
       memberVyViolations("const b = (() => {}).bind; const r = b.call(require, null, 'pg'); r();"),
     ).toContain('imports pg');
+    expect(
+      memberVyViolations("const b = (() => {}).bind; const bc = b.call; const fn = bc(execute, null); fn('x');"),
+    ).toContain('calls execute()');
     expect(
       disallowedMeteredNotes('other.ts', "const b = (() => {}).bind; const m = b.call(metered, null); m('notes.secret', fn);"),
     ).toContain('notes.secret');
