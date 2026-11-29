@@ -1350,10 +1350,26 @@ detect_api_service() {
   if pilot_layout; then printf 'api'; else printf 'ludy'; fi
 }
 
+is_loopback_url() {
+  local url="$1" host_port host
+  host_port="${url#*://}"
+  host_port="${host_port%%/*}"
+  host_port="${host_port%%[?#]*}"
+  case "$host_port" in
+    \[::1\] | \[::1\]:*) return 0 ;;
+  esac
+  host="${host_port%%:*}"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$host" in
+    127.0.0.1 | localhost) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 wait_local_ready() {
-  local proj="$1" api_svc mapped port url deadline=$((SECONDS + READY_TIMEOUT)) num_re='^[0-9]+$'
+  local proj="$1" force_loopback="${2:-0}" api_svc mapped port url deadline=$((SECONDS + READY_TIMEOUT)) num_re='^[0-9]+$'
   READY_URL=''
-  if [ -n "$SMOKE_URL" ]; then
+  if [ "$force_loopback" != 1 ] && [ -n "$SMOKE_URL" ]; then
     url="${SMOKE_URL%/}"
   else
     api_svc="$(detect_api_service "$proj")"
@@ -1388,7 +1404,7 @@ wait_db_ready() {
 }
 
 bring_up_stack() {
-  local proj="$1" start_caddy="${2:-1}" expected_cluster_id="${3:-}" expected_prev_proj="${4:-}" services svc has_auth=0 has_grants=0 has_worker=0 has_api=0 has_crove=0 has_prober=0 has_caddy=0
+  local proj="$1" start_caddy="${2:-1}" expected_cluster_id="${3:-}" expected_prev_proj="${4:-}" services svc has_auth=0 has_grants=0 has_worker=0 has_api=0 has_ludy=0 has_crove=0 has_prober=0 has_caddy=0
   local infra=()
   services="$(dc_proj "$proj" config --services)" || return 1
   while IFS= read -r svc; do
@@ -1397,6 +1413,7 @@ bring_up_stack() {
       auth-grants) has_grants=1 ;;
       worker) has_worker=1 ;;
       api) has_api=1 ;;
+      ludy) has_ludy=1 ;;
       crove) has_crove=1 ;;
       prober) has_prober=1 ;;
       caddy)
@@ -1456,6 +1473,9 @@ bring_up_stack() {
     }
     log "starting api on project $proj"
     dc_proj "$proj" up -d --no-build --no-deps --wait --wait-timeout "$WAIT_TIMEOUT" api || return 1
+  elif ((has_ludy)); then
+    log "starting all-in-one ludy service on project $proj"
+    dc_proj "$proj" up -d --no-build --no-deps --wait --wait-timeout "$WAIT_TIMEOUT" ludy || return 1
   elif ((has_crove)); then
     log "starting all-in-one crove service on project $proj"
     dc_proj "$proj" up -d --no-build --no-deps --wait --wait-timeout "$WAIT_TIMEOUT" crove || return 1
@@ -2696,7 +2716,19 @@ do_cutover_stack() {
   LUDY_VOLUMES_COMMITTED=1
   bring_up_stack ludy 0 "$pre_cluster_id" "$proj"
 
-  wait_local_ready ludy
+  local has_caddy=0 defer_smoke_url=0
+  if dc_proj ludy config --services | grep -x caddy >/dev/null; then
+    has_caddy=1
+  fi
+  if ((has_caddy)) && [ -n "$SMOKE_URL" ] && ! is_loopback_url "$SMOKE_URL"; then
+    defer_smoke_url=1
+  fi
+
+  if ((defer_smoke_url)); then
+    wait_local_ready ludy 1
+  else
+    wait_local_ready ludy
+  fi
   log 'running loopback smoke check on local API'
   LUDY_DEPLOY_DIR="$DEPLOY_DIR" LUDY_ENV_FILE="$ENV_FILE" \
     bash "$STAGE_DIR/deploy.sh" smoke "$READY_URL" ${RELEASE_BUILD:+"$RELEASE_BUILD"}
@@ -2716,10 +2748,17 @@ do_cutover_stack() {
     return 1
   fi
 
-  if dc_proj ludy config --services | grep -x caddy >/dev/null; then
+  if ((has_caddy)); then
     log 'starting caddy on project ludy after checks passed'
     dc_proj ludy up -d --no-build --no-deps --wait --wait-timeout "$WAIT_TIMEOUT" caddy
     dc_proj ludy restart caddy
+  fi
+
+  if ((defer_smoke_url)); then
+    wait_local_ready ludy
+    log "running smoke check against --smoke-url ($READY_URL) after caddy start"
+    LUDY_DEPLOY_DIR="$DEPLOY_DIR" LUDY_ENV_FILE="$ENV_FILE" \
+      bash "$STAGE_DIR/deploy.sh" smoke "$READY_URL" ${RELEASE_BUILD:+"$RELEASE_BUILD"}
   fi
 
   local mounts_content='' db_mount_seen=0 svc cid m_lines m_dst m_type m_name m_src spec seen_mount_lines=''

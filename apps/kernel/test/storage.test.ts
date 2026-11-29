@@ -1,5 +1,5 @@
 // The blob store the API and the worker build from configuration (External-tenant gate T7). Every case runs on
-// local disk, and on an S3-compatible server when CROVE_TEST_S3_URL is set
+// local disk, and on an S3-compatible server when LUDY_TEST_S3_URL (or CROVE_TEST_S3_URL) is set
 // (http://<access key>:<secret>@<host>:<port>/<bucket>, as for packages/kernel-runtime). A "restart" is a new
 // store instance built from the same configuration, used by a new HTTP app or worker call.
 import { randomUUID } from 'node:crypto';

@@ -30,7 +30,7 @@ Per [ADR-0054](../adr/0054-rebrand-internal-crove-identifiers-to-ludy.md) sectio
 
 - Subject sealing legacy decoders and AAD constants (`crove:s1:`, `CROVE_SIGN_SIGNER_PLACE`, and sibling `*_PLACE` AAD constants; new writes may transition to `ludy:s1:` while `crove:s1:` remains decoded), input/export/archive/backup format tags (`crove.input.v1`, `crove.org-export.v2`, `crove-archive`, `CRB1`, `crove.backup.v1|...`), `crove_sign.playbook_rule:` hash domain, and WORM S3 object keys under `org/<org_id>/<sha256>`.
 - Historical SQL migrations on `main` (`*_crove_*.sql`) and their ledger checksums in `ludy_meta.schema_migrations`.
-- Existing Docker named volumes (`crove_db-data`, `crove_files`, `crove_caddy-data`, `crove_caddy-config`, `crove_keys`, `crove_archive`, `crove_status`) are migrated cleanly via offline verified volume copies into `ludy_*` (`COMPOSE_PROJECT_NAME=ludy`) by [the pilot cutover workflow](../../.github/workflows/pilot-ludy-cutover.yml) (`tools/deploy/cutover-ludy.sh`), never simply dropped or replaced with blank volumes.
+- Existing Docker named volumes (`crove_db-data`, `crove_files`, `crove_caddy-data`, `crove_caddy-config`, `crove_keys`, `crove_archive`, `crove_status`) are migrated cleanly via offline verified volume copies into `ludy_*` (`COMPOSE_PROJECT_NAME=ludy`) by [`tools/deploy/cutover-ludy.sh`](../../tools/deploy/cutover-ludy.sh) (dispatched on the pilot via the one-shot `pilot-ludy-cutover.yml` workflow, now retired), never simply dropped or replaced with blank volumes.
 
 ---
 
@@ -166,7 +166,7 @@ Run this stage **before** removing `CROVE_DOMAIN` from `.env` in Stage 3. Live p
 
 ### Part A: Automated stack cutover via `pilot-ludy-cutover.yml` (`crove_*` -> `ludy_*`)
 
-Owner decision ([`2026-11-24`](https://github.com/DOS/Ludy/issues/3972#issuecomment-7120326837)): eliminate all legacy `crove` names on the pilot host, migrating Docker named volumes to `ludy_*` and setting `COMPOSE_PROJECT_NAME=ludy` via the audited one-shot workflow [`.github/workflows/pilot-ludy-cutover.yml`](../../.github/workflows/pilot-ludy-cutover.yml) (running [`tools/deploy/cutover-ludy.sh`](../../tools/deploy/cutover-ludy.sh) over the existing `DEPLOY_SSH_KEY`).
+Owner decision ([`2026-11-24`](https://github.com/DOS/Ludy/issues/3972#issuecomment-7120326837)): eliminate all legacy `crove` names on the pilot host, migrating Docker named volumes to `ludy_*` and setting `COMPOSE_PROJECT_NAME=ludy` via the audited one-shot workflow `.github/workflows/pilot-ludy-cutover.yml` (running [`tools/deploy/cutover-ludy.sh`](../../tools/deploy/cutover-ludy.sh) over the existing `DEPLOY_SSH_KEY`; `.github/workflows/pilot-ludy-cutover.yml` was retired after pilot cutover run `45330220560` and prune run `45462215488` completed cleanly, while `tools/deploy/cutover-ludy.sh` remains for self-hosters).
 
 1. **[OWNER / OPERATOR]** Run `Pilot Ludy cutover` (`workflow_dispatch` from `main`, `action: inspect`, blank confirmation) and review the output:
    - Confirms which legacy `CROVE_*` key names exist in `.env` (no secrets or raw paths printed), current `COMPOSE_PROJECT_NAME`, active `crove_*` volumes, and that all 12 `ludy_*` schemas plus migration `20270316140000` are present with 0 `crove_*` schemas.
@@ -396,10 +396,10 @@ Never overwrite, delete, or change `WAL_ENCRYPTION_KEY` for the existing `crove/
 
 Do **not** open or merge the final contraction PR (removing `CROVE_*` fallbacks, `x-crove-*` headers, `crove-auth` issuer fallback, `crove` / `crove-extract` / `crove-media` service names, `/etc/crove-*-image`, `crove_*` role aliases, and dual-prefix `PENDING_TABLES` entries) until **all** boxes below are checked and confirmed:
 
-- [ ] Stage 1 deployed (`v0.3.10` / `#3971` live on pilot; 12 `ludy_*` schemas active, 0 `crove_*` schemas).
-- [ ] Stage 2 overlays synced (`Caddyfile`, `compose.host.yml`, and `compose.wal.yml`).
-- [ ] Stage 3 complete (`COMPOSE_PROJECT_NAME=ludy`, `ludy_*` Docker volumes, and `LUDY_*` variables active via `cutover-stack`; 0 active `crove_*` PostgreSQL sessions; `DEPLOY_LUDY_MODULES` active; `pnpm pilot:check` passing; old `crove_*` volumes pruned via `prune-old-volumes` after verification; `/opt/ludy`, `ludy-backup.timer`, and `SMOKE_ORG=ludy-smoke-test` updated).
-- [ ] Stage 4 complete (Cloudflare Email Worker sends `x-ludy-recipient` and inbound mail test passed).
-- [ ] Stage 5 complete (S3 bucket lifecycle rules updated to `ludy-*` with `ludy-retention=expired` and Object Lock preserved).
+- [x] Stage 1 deployed (`v0.3.10` / `#3971` live on pilot; 12 `ludy_*` schemas active, 0 `crove_*` schemas).
+- [x] Stage 2 overlays synced (`Caddyfile`, `compose.host.yml`, and `compose.wal.yml`).
+- [ ] Stage 3 complete (`cutover-stack` `45330220560`, `prune-old-volumes` `45462215488`, `DEPLOY_LUDY_MODULES`, `/opt/ludy`, `ludy-backup.timer`, and `SMOKE_ORG=ludy-smoke-test` `45972299949` verified; `pnpm pilot:check` pending maintenance window).
+- [x] Stage 4 complete (Cloudflare Email Worker sends `x-ludy-recipient` and inbound mail test passed).
+- [x] Stage 5 complete (S3 bucket lifecycle rules updated to `ludy-*` with `ludy-retention=expired` and Object Lock preserved).
 - [ ] Stage 6 complete (`WAL_STANZA=ludy` + `BACKUP_S3_PREFIX=ludy` + `WAL_DB_IMAGE=ludy-db:local` live, `wal.sh check` and `wal.sh info` green, `backup.sh` green, old `crove/` keys retained safely during overlap).
 - [ ] Owner (JOY) UI sanity check completed on `<PUBLIC_URL>` (sign-in, creating/viewing a record, AI coworker action, inbound mail).
