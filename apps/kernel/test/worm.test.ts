@@ -1275,6 +1275,287 @@ describe('series highs and the restore report (#2007)', () => {
       expect(result).toMatchObject({ ok: true, mode: 'full', batchesRead: 2, excused: lost.length });
     });
 
+    it('returns to incremental mode once a passing full pass covers the restore acknowledgement, while keeping strict post-ack invariants (#2169)', async () => {
+      const DAY = 86_400_000;
+      const postRestoreRow: [string, string] = [`journal:${ORG}:e3`, hash('a')];
+      const fourthRow: [string, string] = [`journal:${ORG}:e4`, hash('b')];
+      const batches3 = chainOf([
+        { version: 7, rows: keptRows, highs: [high('5')] },
+        { version: 7, rows: lostRows, highs: [high('6')] },
+        { version: 7, rows: [postRestoreRow] },
+      ]);
+      const batches4 = chainOf([
+        { version: 7, rows: keptRows, highs: [high('5')] },
+        { version: 7, rows: lostRows, highs: [high('6')] },
+        { version: 7, rows: [postRestoreRow] },
+        { version: 7, rows: [fourthRow] },
+      ]);
+      const lost = batches3[1]!.rows.map(([ref]): [number, string] => [2, ref]);
+      const acks = ackChain(batches3, [{ refs: lost }]);
+      const preRestoreTime = new Date('2026-11-10T03:15:00Z');
+      const ackTime = new Date('2026-11-10T12:00:00Z');
+      const night1 = new Date('2026-11-11T03:10:00Z');
+      const night2 = new Date('2026-11-12T03:10:00Z');
+
+      // Seed a pre-restore full marker (from before the restore ack, covering batches 1..2).
+      const preKey = verifyMarkerKey(preRestoreTime);
+      const base = markerStore(
+        batches3,
+        {
+          ...acks,
+          [preKey]: {
+            format: 'crove-verify-marker',
+            version: 1,
+            verifiedAt: preRestoreTime.toISOString(),
+            batches: 2,
+            chainSha256: batches3[1]!.chainSha256,
+          },
+        },
+        {
+          clock: () => currentNow,
+          writtenTimes: {
+            [preKey]: preRestoreTime,
+            [restoreAckKey(1)]: ackTime,
+          },
+        },
+      );
+      let currentNow = night1;
+      const counted = counting(base);
+      const db3 = dbOf({
+        batches: batches3,
+        recorded: 3,
+        present: { [EPOCH]: keptRows, [at(2)]: [postRestoreRow] },
+        highs: { [EPOCH]: [high('5')] },
+        series: [{ series_id: SERIES, next_number: '7' }],
+      });
+
+      // Before a post-ack full pass completes: planner forces full with no checkpoint, and verifyArchive ignores a
+      // pre-ack checkpoint.
+      expect(await planVerification(counted.store, night1)).toMatchObject({
+        mode: 'full',
+        checkpoint: null,
+        lastFullAt: preRestoreTime.toISOString(),
+        reason: 'restore acknowledgement #1 has not been verified by a full pass yet',
+      });
+      const preCheckpointResult = await verifyArchive(db3, counted.store, { from: checkpointOf(batches3, 2), now: () => night1 });
+      expect(preCheckpointResult).toMatchObject({ ok: true, mode: 'full', batches: 3, batchesRead: 3, excused: lost.length, restoreAck: 1 });
+      expect(counted.read).toEqual([1, 2, 3]);
+
+      // Even a pre-restore marker stamped in the same second as the ack (without restoreAck: 1) does not bound it.
+      const sameSecondStore = markerStore(
+        batches3,
+        {
+          ...acks,
+          [preKey]: { format: 'crove-verify-marker', version: 1, verifiedAt: ackTime.toISOString(), batches: 2, chainSha256: batches3[1]!.chainSha256 },
+        },
+        { writtenTimes: { [preKey]: ackTime, [restoreAckKey(1)]: ackTime } },
+      );
+      expect(await planVerification(sameSecondStore, night1)).toMatchObject({
+        mode: 'full',
+        checkpoint: null,
+        reason: 'restore acknowledgement #1 has not been verified by a full pass yet',
+      });
+
+      // Night 1 via runNightlyVerification runs the post-restore full pass and records a full marker carrying restoreAck: 1.
+      const night1Logs: string[] = [];
+      const night1Alerts: string[] = [];
+      await runNightlyVerification({
+        db: db3,
+        store: counted.store,
+        opsAlert: (line) => night1Alerts.push(line),
+        log: (line) => night1Logs.push(line),
+        logFailure: () => {},
+        now: () => night1,
+      });
+      expect(night1Logs[0]).toBe('[archive] full verification: restore acknowledgement #1 has not been verified by a full pass yet');
+      expect(night1Logs[1]).toMatch(/^\[archive\] verified \(full\) 3 of 3 batch\(es\), \d+ row\(s\), excused 3 row\(s\) under restore acknowledgement #1/);
+      const fullMarkerBody = JSON.parse(new TextDecoder().decode(base.objects.get(verifyMarkerKey(night1))!)) as Record<string, unknown>;
+      expect(fullMarkerBody).toMatchObject({ batches: 3, restoreAck: 1 });
+      expect(fullMarkerBody).not.toHaveProperty('incremental');
+
+      // Night 2: now that the post-ack full pass passed, the planner returns to incremental mode!
+      const plan2 = await planVerification(counted.store, night2);
+      expect(plan2).toMatchObject({
+        mode: 'incremental',
+        checkpoint: checkpointOf(batches3, 3),
+        lastFullAt: base.times.get(verifyMarkerKey(night1))!.toISOString(),
+        reason: '',
+      });
+
+      // Add batch 4 and run Night 2: only checkpoint batch 3 and new batch 4 are verified (batch 1 is never read; batch 2
+      // window is read only to check restoreHolds).
+      await base.put(archiveKey(4), new TextEncoder().encode(JSON.stringify(batches4[3]!)));
+      const db4 = dbOf({
+        batches: batches4,
+        recorded: 4,
+        present: { [EPOCH]: keptRows, [at(2)]: [postRestoreRow], [at(3)]: [fourthRow] },
+        highs: { [EPOCH]: [high('5')] },
+        series: [{ series_id: SERIES, next_number: '7' }],
+      });
+      currentNow = night2;
+      counted.read.length = 0;
+      const night2Logs: string[] = [];
+      await runNightlyVerification({
+        db: db4,
+        store: counted.store,
+        opsAlert: () => {},
+        log: (line) => night2Logs.push(line),
+        logFailure: () => {},
+        now: () => night2,
+      });
+      expect(night2Logs).toEqual([expect.stringMatching(/^\[archive\] verified \(incremental\) 1 of 4 batch\(es\), 1 row\(s\), excused 0 row\(s\) under restore acknowledgement #1/)]);
+      expect(counted.read).not.toContain(1);
+      expect(JSON.parse(new TextDecoder().decode(base.objects.get(verifyMarkerKey(night2))!))).toMatchObject({
+        incremental: true,
+        batches: 4,
+        lastFullAt: base.times.get(verifyMarkerKey(night1))!.toISOString(),
+      });
+
+      // Passing a checkpoint earlier than ack.batchesAtRestore still refuses incremental mode.
+      expect(await verifyArchive(db4, counted.store, { from: checkpointOf(batches4, 1), now: () => night2 })).toMatchObject({
+        mode: 'full',
+        batchesRead: 4,
+        excused: lost.length,
+      });
+
+      // Post-ack / outside-scope mismatches still FAIL loudly in incremental mode:
+      // 1) A lost row from the restore comes back in a newer batch (batch 4).
+      const restampedBatch = chainOf([
+        { version: 7, rows: keptRows, highs: [high('5')] },
+        { version: 7, rows: lostRows, highs: [high('6')] },
+        { version: 7, rows: [postRestoreRow] },
+        { version: 7, rows: [[`journal:${ORG}:e2`, hash('9')]] },
+      ]);
+      const restampedStore = markerStore(
+        restampedBatch,
+        {
+          ...acks,
+          [verifyMarkerKey(night1)]: {
+            format: 'crove-verify-marker',
+            version: 1,
+            verifiedAt: night1.toISOString(),
+            batches: 3,
+            chainSha256: restampedBatch[2]!.chainSha256,
+            restoreAck: 1,
+          },
+        },
+        { writtenTimes: { [verifyMarkerKey(night1)]: night1, [restoreAckKey(1)]: ackTime } },
+      );
+      const restampedDb = dbOf({
+        batches: restampedBatch,
+        recorded: 4,
+        present: { [EPOCH]: keptRows, [at(2)]: [postRestoreRow], [at(3)]: [[`journal:${ORG}:e2`, hash('9')]] },
+        highs: { [EPOCH]: [high('5')] },
+        series: [{ series_id: SERIES, next_number: '7' }],
+      });
+      const backInBatch = await verifyArchive(restampedDb, restampedStore, { from: checkpointOf(restampedBatch, 3), now: () => night2 });
+      expect(backInBatch.ok).toBe(false);
+      expect(backInBatch.mode).toBe('incremental');
+      expect(backInBatch.problems).toContainEqual({ code: 'restore_ack_mismatch', seq: 2, ref: `journal:${ORG}:e2` });
+
+      // 2) A lost row comes back in the unarchived tail even when 0 new batches were written (batchesRead === 0).
+      const unarchivedTailDb = dbOf({
+        batches: batches3,
+        recorded: 3,
+        present: { [EPOCH]: keptRows, [at(2)]: [postRestoreRow], '2099-01-01T00:00:00.000Z': [[`journal:${ORG}:e2`, hash('9')]] },
+        highs: { [EPOCH]: [high('5')] },
+        series: [{ series_id: SERIES, next_number: '7' }],
+      });
+      const tailStore = markerStore(
+        batches3,
+        {
+          ...acks,
+          [verifyMarkerKey(night1)]: fullMarkerBody,
+        },
+        { writtenTimes: { [verifyMarkerKey(night1)]: night1, [restoreAckKey(1)]: ackTime } },
+      );
+      const zeroNewBack = await verifyArchive(unarchivedTailDb, tailStore, { from: checkpointOf(batches3, 3), now: () => night2 });
+      expect(zeroNewBack.ok).toBe(false);
+      expect(zeroNewBack.batchesRead).toBe(0);
+      expect(zeroNewBack.problems).toContainEqual({ code: 'restore_ack_mismatch', seq: 2, ref: `journal:${ORG}:e2` });
+
+      // 3) A row inserted inside the restore's [backup point, window_to(last)] window breaks restoreHolds in incremental mode.
+      const windowViolationDb = dbOf({
+        batches: batches4,
+        recorded: 4,
+        present: { [EPOCH]: keptRows, [at(1.5)]: [[`journal:${ORG}:intruder`, hash('c')]], [at(2)]: [postRestoreRow], [at(3)]: [fourthRow] },
+        highs: { [EPOCH]: [high('5')] },
+        series: [{ series_id: SERIES, next_number: '7' }],
+      });
+      const holdFailed = await verifyArchive(windowViolationDb, counted.store, { from: checkpointOf(batches4, 3), now: () => night2 });
+      expect(holdFailed.ok).toBe(false);
+      expect(holdFailed.mode).toBe('incremental');
+      expect(holdFailed.problems).toContainEqual({ code: 'restore_ack_mismatch', seq: 2, ref: restoreAckKey(1) });
+
+      // 4) A mismatch in a new batch after the checkpoint still fails incremental verification.
+      const badNewDb = dbOf({
+        batches: batches4,
+        recorded: 4,
+        present: { [EPOCH]: keptRows, [at(2)]: [postRestoreRow] },
+        highs: { [EPOCH]: [high('5')] },
+        series: [{ series_id: SERIES, next_number: '7' }],
+      });
+      const newMismatch = await verifyArchive(badNewDb, counted.store, { from: checkpointOf(batches4, 3), now: () => night2 });
+      expect(newMismatch.ok).toBe(false);
+      expect(newMismatch.problems).toContainEqual({ code: 'row_missing', seq: 4, ref: fourthRow[0] });
+
+      // 5) A second restore acknowledgement (#2) drops the old bound and forces full verification again until a full
+      // pass passes with ack #2.
+      const ack2Time = new Date(night2.getTime() + 3_600_000);
+      const acks2 = ackChain(batches4, [
+        { refs: lost, batchesAtRestore: 2, intervals: [[2, 2, at(1)]] },
+        { refs: lost, batchesAtRestore: 4, intervals: [[2, 2, at(1)], [4, 4, at(3)]] },
+      ]);
+      const storeWithAck2 = markerStore(
+        batches4,
+        {
+          ...acks2,
+          [verifyMarkerKey(night1)]: fullMarkerBody,
+          [verifyMarkerKey(night2)]: {
+            format: 'crove-verify-marker',
+            version: 1,
+            verifiedAt: night2.toISOString(),
+            batches: 4,
+            chainSha256: batches4[3]!.chainSha256,
+            incremental: true,
+            lastFullAt: night1.toISOString(),
+          },
+        },
+        {
+          writtenTimes: {
+            [verifyMarkerKey(night1)]: night1,
+            [verifyMarkerKey(night2)]: night2,
+            [restoreAckKey(1)]: ackTime,
+            [restoreAckKey(2)]: ack2Time,
+          },
+        },
+      );
+      const day3 = new Date(night2.getTime() + DAY);
+      expect(await planVerification(storeWithAck2, day3)).toMatchObject({
+        mode: 'full',
+        checkpoint: null,
+        reason: 'restore acknowledgement #2 has not been verified by a full pass yet',
+      });
+
+      // 6) Monthly full pass (day 30 after Night 1) still runs quick incremental + full pass and excuses `lost` rows.
+      const day30 = new Date(night1.getTime() + 30 * DAY);
+      const day30Logs: string[] = [];
+      currentNow = day30;
+      await runNightlyVerification({
+        db: db4,
+        store: counted.store,
+        opsAlert: () => {},
+        log: (line) => day30Logs.push(line),
+        logFailure: () => {},
+        now: () => day30,
+      });
+      expect(day30Logs).toEqual([
+        expect.stringMatching(/^\[archive\] full verification: the last full pass was on 2026-11-11$/),
+        expect.stringMatching(/^\[archive\] verified \(incremental\) 0 of 4 batch\(es\)/),
+        expect.stringMatching(/^\[archive\] verified \(full\) 4 of 4 batch\(es\), \d+ row\(s\), excused 3 row\(s\) under restore acknowledgement #1/),
+      ]);
+    });
+
     // A store whose seeded markers carry their key's time (unless overridden) and whose puts stamp from `clock`.
     function markerStore(
       batches: ArchiveBatch[],
