@@ -20,9 +20,26 @@ BEGIN
      AND t.status = 'active'
      AND t.meeting_minutes_link
      AND ludy_kernel.org_app_on(t.org_id, 'meetings')
+    JOIN ludy_meetings.meeting m
+      ON m.org_id = l.org_id
+     AND m.id = l.meeting_id
+     AND (m.text_retention_date IS NULL OR m.text_retention_date > (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
     WHERE l.token_sha256 = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_key, 'UTF8')), 'hex')
       AND l.revoked_at IS NULL
-      AND l.expires_at > pg_catalog.now();
+      AND l.expires_at > pg_catalog.now()
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_meetings.meeting_result r
+        WHERE r.org_id = l.org_id
+          AND r.meeting_id = l.meeting_id
+          AND r.stage = 'published'
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member tm
+        WHERE tm.org_id = l.org_id
+          AND tm.user_id = l.created_by
+      );
     RETURN v_org;
   ELSE
     RAISE EXCEPTION 'unknown meetings public page kind' USING ERRCODE = '22023';
