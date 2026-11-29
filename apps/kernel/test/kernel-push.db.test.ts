@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { PUSH_EVENTS, PUSH_KINDS, PUSH_MAX_AGE_HOURS, createOrg, kernelCommands, kernelQueries, upsertIdentity, type PushTargets } from '@ludy/kernel';
-import { MORNING_KIND, SUMMARY_READY_EVENT, SUMMARY_READY_KIND, TRACKER_ALERT_EVENT, WEEKLY_KIND } from '@ludy/kernel-contract';
+import { MORNING_KIND, SUMMARY_READY_EVENT, SUMMARY_READY_KIND, TRACKER_ALERT_EVENT, TRACKER_ALERT_KIND, WEEKLY_KIND } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { createPushSender, generateVapidKeys, loadVapidKeys, runPushJob, type PushSender } from '../src/web-push.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -31,6 +31,7 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
   const dbName = `ludy_test_kernel_push_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
+  let workerUrl = '';
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
@@ -64,6 +65,24 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
   }
   const exec = <O>(o: Org, user: string, name: string, input: unknown) => rt.execute<O>(name, input, { actor: asUser(user), orgId: o.orgId });
   const subscribe = (o: Org, user: string) => exec<{ id: string }>(o, user, 'kernel.push.subscribe', { endpoint: endpoint(), ...browserKeys(), label: 'Chrome trên Windows' });
+  async function seedMeeting(
+    o: Org,
+    recorder: string,
+    opts: { visibility?: 'attendees' | 'org'; readers?: string[]; textRetentionDays?: number } = {},
+  ): Promise<string> {
+    const meetingId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES ($1, $2, 'Họp tuần', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + $5::int)`,
+        [o.orgId, meetingId, recorder, opts.visibility ?? 'attendees', opts.textRetentionDays ?? 365],
+      ),
+    );
+    for (const reader of opts.readers ?? []) {
+      await admin((c) => c.query('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [o.orgId, randomUUID(), meetingId, reader]));
+    }
+    return meetingId;
+  }
   // A notice as notifyMembers writes it, with or without an outbox event.
   async function notice(
     o: Org,
@@ -71,14 +90,20 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     opts: { kind?: string; eventId?: string | null; subjectType?: string | null; subjectId?: string | null; detail?: Record<string, string>; hoursAgo?: number } = {},
   ) {
     const id = randomUUID();
+    const kind = opts.kind ?? SUMMARY_READY_KIND;
     const subjectType = opts.subjectType === undefined ? 'meetings.meeting' : opts.subjectType;
-    const subjectId = opts.subjectId === undefined ? randomUUID() : opts.subjectId;
+    const subjectId =
+      opts.subjectId !== undefined
+        ? opts.subjectId
+        : subjectType === 'meetings.meeting' && (kind === SUMMARY_READY_KIND || kind === TRACKER_ALERT_KIND)
+          ? await seedMeeting(o, user)
+          : randomUUID();
     const eventId = opts.eventId === undefined ? randomUUID() : opts.eventId;
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.notification (org_id, id, user_id, kind, dedupe_key, event_id, subject_type, subject_id, detail, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, now() - make_interval(hours => $10::int))`,
-        [o.orgId, id, user, opts.kind ?? SUMMARY_READY_KIND, `test:${id}`, eventId, subjectType, subjectId, JSON.stringify(opts.detail ?? {}), opts.hoursAgo ?? 0],
+        [o.orgId, id, user, kind, `test:${id}`, eventId, subjectType, subjectId, JSON.stringify(opts.detail ?? {}), opts.hoursAgo ?? 0],
       ),
     );
     return { id, subjectId };
@@ -123,7 +148,8 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     const asWorker = new URL(adminUrl);
     asWorker.username = 'ludy_worker';
     asWorker.password = 'test-worker-pw';
-    workerPool = createPool({ connectionString: asWorker.toString(), max: 2 });
+    workerUrl = asWorker.toString();
+    workerPool = createPool({ connectionString: workerUrl, max: 2 });
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
   });
 
@@ -326,5 +352,109 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     await expect(rt.query('kernel.push.targets', { notificationId: n.id }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
     await expect(rt.query('kernel.push.pending', { eventId: randomUUID() }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
     await expect(worker.execute('kernel.push.subscribe', { endpoint: endpoint(), ...browserKeys() }, { actor: system, orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('re-checks meeting read access for meetings.summary_ready and meetings.tracker_alert before returning push targets (#4589)', async () => {
+    const o = await org();
+    const other = await org();
+    await subscribe(o, o.owner);
+    await subscribe(o, o.member);
+
+    // 1. Active recorder receives push targets for meetings.summary_ready; deleting the meeting, expiring text_retention_date,
+    //    turning off meetings app, demoting to viewer, or lacking a valid meeting subject drops the push targets.
+    const summaryMeetingId = await seedMeeting(o, o.owner);
+    const summaryNotice = await notice(o, o.owner, { kind: SUMMARY_READY_KIND, subjectId: summaryMeetingId });
+    expect((await targets(o, summaryNotice.id))?.path).toBe(`/o/${o.slug}/meetings/${summaryMeetingId}`);
+
+    // Missing/non-meeting subject fails closed.
+    const missingSubject = await notice(o, o.owner, { kind: SUMMARY_READY_KIND, subjectType: null, subjectId: null });
+    expect(await targets(o, missingSubject.id)).toBeNull();
+    const wrongSubject = await notice(o, o.owner, { kind: SUMMARY_READY_KIND, subjectType: 'kernel.proposal', subjectId: summaryMeetingId });
+    expect(await targets(o, wrongSubject.id)).toBeNull();
+
+    // Cross-org meeting id is never readable.
+    const foreignMeetingId = await seedMeeting(other, other.owner, { visibility: 'org' });
+    const crossOrgNotice = await notice(o, o.owner, { kind: SUMMARY_READY_KIND, subjectId: foreignMeetingId });
+    expect(await targets(o, crossOrgNotice.id)).toBeNull();
+
+    // Expired text retention date hides the meeting.
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date WHERE org_id = $1 AND id = $2', [o.orgId, summaryMeetingId]));
+    expect(await targets(o, summaryNotice.id)).toBeNull();
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 365 WHERE org_id = $1 AND id = $2', [o.orgId, summaryMeetingId]));
+    expect(await targets(o, summaryNotice.id)).not.toBeNull();
+
+    // Turning meetings off in tenant.apps_off blocks meeting-scoped push targets.
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['meetings'] WHERE org_id = $1", [o.orgId]));
+    expect(await targets(o, summaryNotice.id)).toBeNull();
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = '{}' WHERE org_id = $1", [o.orgId]));
+    expect(await targets(o, summaryNotice.id)).not.toBeNull();
+
+    // Deleted meeting drops push targets and sends nothing.
+    await admin((c) => c.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [o.orgId, summaryMeetingId]));
+    expect(await targets(o, summaryNotice.id)).toBeNull();
+    expect(await push(fakeService().sender, o, summaryNotice.id)).toEqual({ sent: 0, gone: 0, failed: 0 });
+
+    // 2. Explicit meeting_reader on an attendees-only meeting: receives push when active, loses push if removed or demoted to viewer.
+    const attendeesMeetingId = await seedMeeting(o, o.owner, { visibility: 'attendees', readers: [o.member] });
+    const readerNotice = await notice(o, o.member, { kind: TRACKER_ALERT_KIND, subjectId: attendeesMeetingId });
+    expect((await targets(o, readerNotice.id))?.path).toBe(`/o/${o.slug}/meetings/${attendeesMeetingId}`);
+    expect((await targets(o, readerNotice.id))?.line).toBe(PUSH_KINDS.get(TRACKER_ALERT_KIND)?.line);
+
+    // Demoted to viewer: excluded even while meeting_reader row still exists.
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [o.orgId, o.member]));
+    expect(await targets(o, readerNotice.id)).toBeNull();
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [o.orgId, o.member]));
+    expect(await targets(o, readerNotice.id)).not.toBeNull();
+
+    // Removed from meeting_reader: excluded immediately before send.
+    await admin((c) => c.query('DELETE FROM ludy_meetings.meeting_reader WHERE org_id = $1 AND meeting_id = $2 AND user_id = $3', [o.orgId, attendeesMeetingId, o.member]));
+    expect(await targets(o, readerNotice.id)).toBeNull();
+    expect(await push(fakeService().sender, o, readerNotice.id)).toEqual({ sent: 0, gone: 0, failed: 0 });
+
+    // 3. Org-visible meeting: whole-org member receives push; once scoped to a single legal entity, push is excluded.
+    const orgMeetingId = await seedMeeting(o, o.owner, { visibility: 'org' });
+    const orgNotice = await notice(o, o.member, { kind: TRACKER_ALERT_KIND, subjectId: orgMeetingId });
+    expect(await targets(o, orgNotice.id)).not.toBeNull();
+    const branchId = randomUUID();
+    await admin((c) => c.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhánh', 'branch', $3)", [o.orgId, branchId, o.owner]));
+    await admin((c) =>
+      c.query("INSERT INTO ludy_kernel.role_assignment (org_id, id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, 'external_accountant', $4, $5)", [
+        o.orgId,
+        randomUUID(),
+        o.member,
+        branchId,
+        o.owner,
+      ]),
+    );
+    expect(await targets(o, orgNotice.id)).toBeNull();
+
+    // 4. SQL definer hardening for ludy_meetings.can_read_meeting_for_push: worker-only, pinned search_path, requires matching system context.
+    const proc = (
+      await one<{ secdef: boolean; config: string[] | null; pub: boolean; app: boolean; tenant: boolean; workerExec: boolean }>(
+        `SELECT p.prosecdef AS secdef,
+                p.proconfig AS config,
+                has_function_privilege('public', p.oid, 'EXECUTE') AS pub,
+                has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app,
+                has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant,
+                has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS "workerExec"
+         FROM pg_catalog.pg_proc p
+         WHERE p.oid = 'ludy_meetings.can_read_meeting_for_push(uuid, uuid, uuid, timestamptz)'::regprocedure`,
+        [],
+      )
+    )[0];
+    expect(proc).toMatchObject({ secdef: true, pub: false, app: false, tenant: false, workerExec: true });
+    expect(proc?.config).toContain('search_path=pg_catalog, pg_temp');
+
+    const wClient = new pg.Client({ connectionString: workerUrl });
+    await wClient.connect();
+    try {
+      await expect(wClient.query('SELECT ludy_meetings.can_read_meeting_for_push($1::uuid, $2::uuid, $3::uuid, now())', [o.orgId, orgMeetingId, o.owner])).rejects.toThrow(/NO_CONTEXT/);
+      await wClient.query('BEGIN');
+      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [other.orgId]);
+      await expect(wClient.query('SELECT ludy_meetings.can_read_meeting_for_push($1::uuid, $2::uuid, $3::uuid, now())', [o.orgId, orgMeetingId, o.owner])).rejects.toThrow(/NO_CONTEXT/);
+      await wClient.query('ROLLBACK');
+    } finally {
+      await wClient.end();
+    }
   });
 });
