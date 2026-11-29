@@ -313,6 +313,139 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     expect((await anomalies(next)).map((c) => c.id)).toContain('anomaly_bank');
   });
 
+  it('skips vendor history queries when withHistory is false and inside duplicate guard while preserving first-pass anomalies (#2427)', async () => {
+    interface LookupResult {
+      duplicateDocumentId: string | null;
+      duplicateProposalId: string | null;
+      history?: {
+        totals: readonly string[];
+        prices: ReadonlyArray<{ description: string; unitPrice: string | null }>;
+        bankAccounts: readonly string[];
+      } | null | undefined;
+    }
+
+    const sqls: string[] = [];
+    const asWorker = new URL(adminUrl);
+    asWorker.username = 'ludy_worker';
+    asWorker.password = 'test-worker-pw';
+    const countingPool = createPool({ connectionString: asWorker.toString(), max: 1 });
+    countingPool.on('connect', (client) => {
+      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+      client.query = ((...args: unknown[]) => {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first && typeof (first as { text?: unknown }).text === 'string'
+              ? (first as { text: string }).text
+              : undefined;
+        if (text && !text.startsWith('CLOSE ALL;')) sqls.push(text);
+        return query(...args);
+      }) as typeof client.query;
+    });
+    const countingWorker = new Runtime(createDb(countingPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+
+    try {
+      const lookupInput = {
+        fileId: randomUUID(),
+        sellerTaxCode: PARSED.seller.taxCode,
+        sellerName: PARSED.seller.name,
+        series: PARSED.series,
+        number: '8710',
+        buyerTaxCode: PARSED.buyer.taxCode,
+        buyerName: PARSED.buyer.name,
+      };
+      const actor = { type: 'system' as const, component: 'finance.extract' };
+
+      sqls.length = 0;
+      const withHist = await countingWorker.query<LookupResult>('finance.extraction.lookup', lookupInput, { actor, orgId });
+      const withHistSqls = [...sqls];
+
+      sqls.length = 0;
+      const withoutHist = await countingWorker.query<LookupResult>('finance.extraction.lookup', { ...lookupInput, withHistory: false }, { actor, orgId });
+      const withoutHistSqls = [...sqls];
+
+      expect(withHist.history).not.toBeNull();
+      expect(withHist.history?.totals.length).toBeGreaterThanOrEqual(5);
+      expect(withHist.history?.prices.length).toBeGreaterThan(0);
+      expect(withHist.history?.bankAccounts).toContain(BANK);
+
+      expect(withoutHist.history).toBeNull();
+      expect(withoutHist.duplicateDocumentId).toBe(withHist.duplicateDocumentId);
+      expect(withoutHist.duplicateDocumentId).not.toBeNull();
+      expect(withoutHist.duplicateProposalId).toBe(withHist.duplicateProposalId);
+      expect(withoutHist.duplicateProposalId).not.toBeNull();
+
+      expect(withHistSqls.some((s) => s.includes('purchase_line'))).toBe(true);
+      expect(withHistSqls.some((s) => s.includes('invoice_date'))).toBe(true);
+      expect(withHistSqls.some((s) => s.includes('bankAccount'))).toBe(true);
+
+      expect(withoutHistSqls.some((s) => s.includes('purchase_line'))).toBe(false);
+      expect(withoutHistSqls.some((s) => s.includes('invoice_date'))).toBe(false);
+      expect(withoutHistSqls.some((s) => s.includes('bankAccount'))).toBe(false);
+      expect(withoutHistSqls.length).toBe(withHistSqls.length - 3);
+
+      // End-to-end extraction: first-pass lookup reads history once before the lock, while withDuplicateGuard skips it after the lock.
+      const { fileId } = await ingest(users.owner, pdfOf('8745'), 'hd-8745.pdf', 'application/pdf');
+      sqls.length = 0;
+      const { proposalId } = await extractAndPropose(
+        {
+          runtime: countingWorker,
+          store,
+          extractor: reading('8745', (invoice) => {
+            times(4)(invoice);
+            withBank('999900001111')(invoice);
+          }) as never,
+          extract,
+          today: () => '2026-10-13',
+        },
+        orgId,
+        fileId,
+      );
+      const lockIdx = sqls.findIndex((s) => s.includes('pg_advisory_xact_lock'));
+      expect(lockIdx).toBeGreaterThan(-1);
+      const beforeLock = sqls.slice(0, lockIdx);
+      const afterLock = sqls.slice(lockIdx);
+      expect(beforeLock.filter((s) => s.includes('purchase_line'))).toHaveLength(1);
+      expect(afterLock.some((s) => s.includes('purchase_line'))).toBe(false);
+      expect(afterLock.some((s) => s.includes('invoice_date'))).toBe(false);
+      expect(afterLock.some((s) => s.includes('bankAccount'))).toBe(false);
+      expect((await anomalies(proposalId as string)).map((c) => c.id)).toEqual(['anomaly_bank', 'anomaly_amount', 'anomaly_price']);
+
+      // A copy of the same invoice still triggers the duplicate guard without re-reading vendor history after the lock.
+      const copy = await ingest(users.owner, pdfOf('8745-copy'), 'hd-8745-copy.pdf', 'application/pdf');
+      sqls.length = 0;
+      const dup = await extractAndPropose(
+        {
+          runtime: countingWorker,
+          store,
+          extractor: reading('8745', (invoice) => {
+            times(4)(invoice);
+            withBank('999900001111')(invoice);
+          }) as never,
+          extract,
+          today: () => '2026-10-13',
+        },
+        orgId,
+        copy.fileId,
+      );
+      const dupLockIdx = sqls.findIndex((s) => s.includes('pg_advisory_xact_lock'));
+      expect(dupLockIdx).toBeGreaterThan(-1);
+      const dupAfterLock = sqls.slice(dupLockIdx);
+      expect(dupAfterLock.some((s) => s.includes('purchase_line'))).toBe(false);
+      expect(dupAfterLock.some((s) => s.includes('invoice_date'))).toBe(false);
+      expect(dupAfterLock.some((s) => s.includes('bankAccount'))).toBe(false);
+      const copyRow = (await proposals('8745')).find((r) => r.id === dup.proposalId);
+      expect(copyRow?.duplicate_of).toBe(proposalId);
+      expect(copyRow?.payload.checks.some((c) => c.code === 'duplicate.found')).toBe(true);
+    } finally {
+      await countingPool.end();
+    }
+  });
+
   const xmlWith = (
     base: string,
     opts: { number: string; date: string; bank: string; relatedNumber?: string; relatedDate?: string; body?: string },

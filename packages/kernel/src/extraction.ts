@@ -46,7 +46,7 @@ export const zDuplicateGuard = z.object({
   // invoice already posted from a PDF or a photo (`duplicateProposalAttachable`, #2320) is attached to the posted proposal
   // as evidence instead, and creates no proposal of its own.
   upgrades: z.boolean().optional(),
-  // The input of the lookup query, without the file (the command adds it).
+  // The input of the lookup query, without the file or withHistory (the command adds fileId and sets withHistory: false).
   lookup: z.record(z.string(), z.unknown()),
   check: zCheck,
 });
@@ -376,7 +376,8 @@ interface DuplicateAnswer {
 const UPGRADABLE_METHODS: readonly unknown[] = ['pdf_text_ai', 'image_ai'];
 
 // The input of kernel.extraction.record with its duplicate guard applied (#2137, zDuplicateGuard): the lock on the
-// document's identity taken first, the lookup asked again, and a copy found now flagged. The lock is held until the
+// document's identity taken first, the lookup asked again with `withHistory: false` (#2427; the guard checks duplicates
+// only and ignores anomaly history), and a copy found now flagged. The lock is held until the
 // command commits, so a reader that recorded the same document a moment earlier has committed (or not started) by the
 // time this one looks. Without a guard, or without a proposal, the input is returned as it is.
 // `flagged` is the input with a copy found now flagged; `input` is the input as it came, and `upgrade` the id of a pending
@@ -391,7 +392,7 @@ async function withDuplicateGuard<T extends { fileId: string; checks: Array<z.in
   const guard = input.proposal?.duplicateGuard;
   if (!input.proposal || !guard) return { input, flagged: input, upgrade: null, attach: null };
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_kernel.extraction_duplicate:${ctx.orgId}:${guard.key}`}, 0))`.execute(ctx.trx);
-  const answer = await ctx.query<DuplicateAnswer>(DUPLICATE_LOOKUP_QUERY, { ...guard.lookup, fileId: input.fileId });
+  const answer = await ctx.query<DuplicateAnswer>(DUPLICATE_LOOKUP_QUERY, { ...guard.lookup, fileId: input.fileId, withHistory: false });
   if (answer.status !== 'ok' || (!answer.value.duplicateDocumentId && !answer.value.duplicateProposalId)) return { input, flagged: input, upgrade: null, attach: null };
   const upgrade =
     guard.upgrades === true && answer.value.duplicateProposalUpgradable === true && !answer.value.duplicateDocumentId ? (answer.value.duplicateProposalId ?? null) : null;
