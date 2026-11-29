@@ -223,6 +223,66 @@ function maskAllowedRefs(text: string, facts: HouseholdQttFacts): string {
   return out;
 }
 
+/** Strips exact grounded billion-scale dot-grouped fact amounts (`[1-9].0XX.XXX.XXX`) before running the VN `0...` phone regex, without affecting figure or scaling checks. */
+function stripGroundedBillionAmounts(text: string, facts: HouseholdQttFacts): string {
+  const amounts = [
+    facts.revenue,
+    facts.revenueOther,
+    facts.revenuePlatformWithheld,
+    facts.revenueNoPayment,
+    facts.costsTotal,
+    facts.costs.materialsGoods,
+    facts.costs.wagesInsurance,
+    facts.costs.depreciation,
+    facts.costs.outsideServices,
+    facts.costs.interest,
+    facts.costs.other,
+    facts.taxableIncome,
+    facts.rate?.revenueOver ?? null,
+    facts.tax,
+    facts.withheld,
+    facts.prepaid,
+    facts.payable,
+    facts.exempt,
+    facts.due,
+    facts.overpaid,
+    facts.threshold,
+    facts.unmappedCosts,
+    facts.reduction?.ceiling ?? null,
+    facts.reduction?.cut ?? null,
+    facts.reduction?.beforeTax ?? null,
+    facts.reduction?.beforePayable ?? null,
+    facts.reduction?.beforeExempt ?? null,
+    facts.reduction?.beforeDue ?? null,
+    facts.reduction?.beforeOverpaid ?? null,
+    facts.reduction?.afterTax ?? null,
+    facts.reduction?.afterPayable ?? null,
+    facts.reduction?.afterExempt ?? null,
+    facts.reduction?.afterDue ?? null,
+    facts.reduction?.afterOverpaid ?? null,
+  ];
+  const seen = new Set<string>();
+  let out = text;
+  for (const raw of amounts) {
+    if (!raw) continue;
+    const formatted = amountText(raw, 'vi').replace(/^âm\s+/u, '');
+    if (!/^[1-9]\d{0,2}(?:\.\d{3}){3,}$/u.test(formatted) || seen.has(formatted)) continue;
+    seen.add(formatted);
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}.,])${escaped(formatted)}(?![\\p{L}\\p{N}.,])`, 'gu'), ' ⟦AMT⟧ ');
+  }
+  return out;
+}
+
+function hasLinkOrContact(text: string, facts: HouseholdQttFacts): boolean {
+  const read = text.normalize('NFKC');
+  return (
+    draftLinksOutside(read, []).length > 0 ||
+    hasPromptMarkupLeak(text) ||
+    hasObfuscatedContactOrLink(stripGroundedBillionAmounts(read, facts)) ||
+    /@|\bwww\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|ai|gov)\b/i.test(read)
+  );
+}
+
 /** Validates the model's output against the worksheet facts and strict safety guards. Pure: caller performs model call. */
 export function checkHouseholdQttNote(facts: HouseholdQttFacts, output: { note?: string } | null): HouseholdQttNoteResult {
   const text = (output?.note ?? '').replace(/\s+/g, ' ').trim();
@@ -237,12 +297,7 @@ export function checkHouseholdQttNote(facts: HouseholdQttFacts, output: { note?:
   if (/(?![0-9])\p{Nd}|[\p{Nl}\p{No}]/u.test(read) || /(?![0-9])\p{Nd}|[\p{Nl}\p{No}]/u.test(text)) {
     return { kind: 'none', code: 'FIGURES' };
   }
-  if (
-    draftLinksOutside(read, []).length > 0 ||
-    hasPromptMarkupLeak(text) ||
-    hasObfuscatedContactOrLink(text) ||
-    /@|\bwww\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|ai|gov)\b/i.test(read)
-  ) {
+  if (hasLinkOrContact(text, facts)) {
     return { kind: 'none', code: 'LINK' };
   }
   if (hasAutonomousActionDirective(text)) return { kind: 'none', code: 'CLAIM' };
@@ -272,8 +327,12 @@ export function checkHouseholdQttNote(facts: HouseholdQttFacts, output: { note?:
   }
 
   const figureStrip = (s: string) => s.replace(PERCENT_RE, ' ⟦PCT⟧ ');
-  const problem = statedFiguresProblem(figureStrip(maskedText), [figureStrip(maskedFacts)]);
-  if (problem) return { kind: 'none', code: problem };
+  const strippedText = figureStrip(maskedText);
+  const problem = statedFiguresProblem(strippedText, [figureStrip(maskedFacts)]);
+  if (problem === 'FIGURES') return { kind: 'none', code: 'FIGURES' };
+  if (problem === 'LINK' && (hasLinkOrContact(strippedText, facts) || hasAutonomousActionDirective(strippedText))) {
+    return { kind: 'none', code: 'LINK' };
+  }
 
   // Strip allowed year phrases (including "năm <facts.year>") before date-word and bare-"năm" checks.
   const words = read

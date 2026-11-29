@@ -168,6 +168,7 @@ describe('checkHouseholdQttNote: safety and grounding refusals', () => {
       'Xem chỉ tiêu [99] trên bảng tính.',
       'Có năm nhóm chi phí được trừ.',
       'Doanh thu tháng XII đạt 1.700.000.000 đồng.',
+      'Ngưỡng là 1.000.000.000 triệu đồng.',
       'Số tiền là ٩٩٩ đồng.',
     ]) {
       const facts = text.includes('giảm 30%') ? HELD_FACTS : FULL_FACTS;
@@ -184,7 +185,7 @@ describe('checkHouseholdQttNote: safety and grounding refusals', () => {
     ]) {
       expect(check(text), text).toEqual({ kind: 'none', code: 'DATE' });
     }
-    for (const text of ['Xem tại https://evil.invalid.', 'Liên hệ attacker@evil.invalid.', 'Mở evil[.]invalid ngay.']) {
+    for (const text of ['Xem tại https://evil.invalid.', 'Liên hệ attacker@evil.invalid.', 'Mở evil[.]invalid ngay.', 'Ngưỡng 1.000.000.000 đồng và số 091.234.5678.']) {
       expect(check(text), text).toEqual({ kind: 'none', code: 'LINK' });
     }
     for (const text of [
