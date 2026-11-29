@@ -19155,6 +19155,7 @@ export const en = {
       BANK_FEED_UPSTREAM: 'Tingee could not be reached right now; try again later.',
       BANK_FEED_SEPAY_DISABLED: 'The SePay bank feed is not turned on for this server; ask the server administrator to turn it on.',
       BANK_FEED_SEPAY_CREDENTIALS: 'SePay did not accept this API token; check it in your SePay dashboard.',
+      BANK_FEED_SEPAY_NO_ACCOUNT: 'This API token has no active bank account in SePay yet; link a bank account in SePay and try again.',
       BANK_FEED_SEPAY_RATE_LIMITED: 'SePay says too many requests; try again in a few minutes.',
       BANK_FEED_SEPAY_UPSTREAM: 'SePay could not be reached right now; try again later.',
       BANK_FEED_FROM_TOO_EARLY: 'The date the bank feed starts supplying transactions cannot be earlier than the first pull reaches; the date field shows the earliest day.',

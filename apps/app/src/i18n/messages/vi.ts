@@ -19155,6 +19155,7 @@ export const vi = {
       BANK_FEED_UPSTREAM: 'Không gọi được Tingee lúc này; hãy thử lại sau',
       BANK_FEED_SEPAY_DISABLED: 'Nguồn giao dịch SePay chưa được bật trên máy chủ này; hãy nhờ quản trị viên máy chủ bật lên',
       BANK_FEED_SEPAY_CREDENTIALS: 'SePay không chấp nhận mã API này; hãy kiểm tra lại trong trang quản trị SePay',
+      BANK_FEED_SEPAY_NO_ACCOUNT: 'Mã API này chưa có tài khoản ngân hàng nào đang hoạt động trong SePay; hãy liên kết tài khoản ngân hàng ở SePay rồi thử lại',
       BANK_FEED_SEPAY_RATE_LIMITED: 'SePay báo gọi quá nhanh; hãy thử lại sau ít phút',
       BANK_FEED_SEPAY_UPSTREAM: 'Không gọi được SePay lúc này; hãy thử lại sau',
       BANK_FEED_FROM_TOO_EARLY: 'Ngày nguồn tự động bắt đầu lấy giao dịch không được sớm hơn mức lần kéo đầu tiên lùi tới; ô chọn ngày cho thấy ngày sớm nhất',

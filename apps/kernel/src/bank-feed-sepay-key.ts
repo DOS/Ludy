@@ -1,17 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The key of a SePay connection (S2 of #5492). SePay gives a token no id of its own, so the connection is keyed by a fingerprint of the token: the same token in the same org connects the same
-// login. The fingerprint is an HMAC-SHA256 of the token under a key the credential broker derives for this purpose and this org (ctx.keyedHash's primitive, `keyedHash`), never a bare hash:
-// the key is stored in a plain column and shown in lists, and with the server key out of reach nobody who reads that row can test a guessed token against it. The same token in two orgs gives
-// two unrelated keys. The newest broker key is used, so after a CREDENTIAL_KEY rotation the same token connects as a new login (as a rotated SePay token does); the old connection is closed by hand.
-import { keyedHash, type CredentialBroker } from '@ludy/kernel-runtime';
+// The key of a SePay connection (S2 of #5492). SePay gives a token no id of its own, so the connection is keyed by what the token can read: the lowest id among the active bank accounts it lists.
+// Nothing of the secret goes into the key: it is stored in a plain column and shown in lists, and an id SePay itself gave each account is not a credential. A new token for the same accounts
+// (a rotated one) is the same connection and replaces the sealed credential; a token that lists no active account has nothing to read and is refused before anything is sealed.
+// "Lowest" is by number when both ids are digits only (shorter first, then by digits), digits before anything else, otherwise by plain character order, so the choice never depends on the order
+// SePay lists them in. If that account is deleted at SePay or switched off, the lowest id changes and the next connect is a new connection (to confirm with SePay's sandbox: that account ids are stable).
 
-/** The broker's root for keyed hashes, the same label ctx.keyedHash reads (kernel.ts). */
-const KEYED_HASH_ROOT_LABEL = 'crove.keyed-hash.root.v1';
-const PURPOSE = 'bank_sepay.connection_key';
+/** `sepay-` plus the id must fit the 200 characters a connection's account key may hold. */
+export const SEPAY_KEY_MAX_ID_LENGTH = 194;
 
-/** `sepay-` and 32 lowercase hex characters, or null when the broker holds no key to derive from. */
-export function sepayConnectionKey(broker: CredentialBroker, orgId: string, apiToken: string): string | null {
-  const root = broker.deriveKeys?.(KEYED_HASH_ROOT_LABEL)[0]?.key;
-  if (!root) return null;
-  return `sepay-${keyedHash(root, orgId, PURPOSE, apiToken).slice(0, 32)}`;
+const DIGITS = /^\d+$/;
+
+function compareIds(a: string, b: string): number {
+  const aDigits = DIGITS.test(a);
+  const bDigits = DIGITS.test(b);
+  if (aDigits && bDigits) return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+  if (aDigits !== bDigits) return aDigits ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** `sepay-<lowest account id>`, or null when no listed account has a usable id. */
+export function sepayConnectionKey(accounts: readonly { externalAccountId: string }[]): string | null {
+  let lowest: string | null = null;
+  for (const { externalAccountId: id } of accounts) {
+    if (id.length < 1 || id.length > SEPAY_KEY_MAX_ID_LENGTH) continue;
+    if (lowest === null || compareIds(id, lowest) < 0) lowest = id;
+  }
+  return lowest === null ? null : `sepay-${lowest}`;
 }

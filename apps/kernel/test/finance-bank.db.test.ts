@@ -62,6 +62,9 @@ const TINGEE_SECRET = 'tingee-secret-token-for-the-test-0123456789';
 const TINGEE_VA = '8888000001';
 const SEPAY_TOKEN = 'sepay-api-token-for-the-test-0123456789abcdef0123456789abcdef';
 const SEPAY_ACCOUNT = '5d3c8a1e-0000-4000-8000-0000000000aa';
+// A token SePay issued after the first was revoked (same accounts), and one of a SePay account with no active bank account.
+const SEPAY_TOKEN_ROTATED = 'sepay-rotated-token-for-the-test-0123456789abcdef0123456789abcdef';
+const SEPAY_TOKEN_EMPTY = 'sepay-empty-token-for-the-test-0123456789abcdef0123456789abcdef';
 
 suite('bank statement import (#326)', () => {
   const dbName = `ludy_test_bank_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -230,17 +233,15 @@ suite('bank statement import (#326)', () => {
       { date: `${day(2).slice(0, 4)}-${day(2).slice(4, 6)}-${day(2).slice(6, 8)}`, description: 'Phi dich vu', amount: '-30000', balance: null, reference: 'SP26000002' },
     ];
     const sepayKnown = (secret: string, call: string) => {
-      if (parseSepaySecret(secret).apiToken !== SEPAY_TOKEN) throw new SepayError('credentials', 'sepay refused the credential (HTTP 401)');
+      if (![SEPAY_TOKEN, SEPAY_TOKEN_ROTATED, SEPAY_TOKEN_EMPTY].includes(parseSepaySecret(secret).apiToken)) throw new SepayError('credentials', 'sepay refused the credential (HTTP 401)');
       sepayCalls.push(call);
     };
     sepayAdapter = {
       id: 'bank_sepay',
       hosts: SEPAY_HOSTS,
-      async check(secret) {
-        sepayKnown(secret, 'check');
-      },
       async accounts(secret) {
         sepayKnown(secret, 'accounts');
+        if (parseSepaySecret(secret).apiToken === SEPAY_TOKEN_EMPTY) return [];
         return [{ externalAccountId: SEPAY_ACCOUNT, displayName: 'BIDV 0011223344 - CONG TY ABC' }];
       },
       // The same lines every time (an overlapping pull), at a cursor that does not move.
@@ -2382,6 +2383,10 @@ suite('bank statement import (#326)', () => {
       expect((await connect(owner, { apiToken: 'bad\u0000token' })).status).toBe(400);
       expect((await connect(owner, { apiToken: 'token-có-dấu' })).status).toBe(400);
       expect(JSON.stringify(wrong.body)).not.toContain('another-sepay-token');
+      // A token SePay accepts that lists no active bank account has nothing to read: refused with its own code, nothing sealed (the connection is named by an account).
+      const empty = await connect(owner, { apiToken: SEPAY_TOKEN_EMPTY });
+      expect(empty).toMatchObject({ status: 422, body: { code: 'BANK_FEED_SEPAY_NO_ACCOUNT' } });
+      expect(JSON.stringify(empty.body)).not.toContain(SEPAY_TOKEN_EMPTY);
       expect(await credentialRows()).toBe(before);
       expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'bank_sepay'`, [orgId])).rows)).toEqual([]);
     });
@@ -2392,8 +2397,8 @@ suite('bank statement import (#326)', () => {
       const connectionId = String(connected.body.connectionId);
       expect(JSON.stringify(connected.body)).not.toContain(SEPAY_TOKEN);
       expect((await feed('connections', owner)).body).toContainEqual(expect.objectContaining({ id: connectionId, provider: 'bank_sepay', displayName: 'SePay BIDV', status: 'active' }));
-      // The API made the one test call, and nothing else.
-      expect(sepayCalls).toEqual(['check']);
+      // The API made the one test call (the account list, which also names the connection), and nothing else.
+      expect(sepayCalls).toEqual(['accounts']);
 
       expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1, pages: 0 });
       expect((await feed('listed', owner, { connectionId })).body.map((a: { externalAccountId: string }) => a.externalAccountId)).toEqual([SEPAY_ACCOUNT]);
@@ -2408,13 +2413,21 @@ suite('bank statement import (#326)', () => {
       expect(lines.map((l) => [l.reference, Number(l.amount)])).toEqual([['SP26000001', 2_500_000], ['SP26000002', -30_000]]);
       // Pulled again (the last days are read again), nothing is stored twice.
       expect((await sepaySync(connectionId)).stored).toBe(0);
-      expect([...new Set(sepayCalls)].sort()).toEqual(['accounts', 'check', 'pull']);
+      expect([...new Set(sepayCalls)].sort()).toEqual(['accounts', 'pull']);
 
       // The credential is sealed: no row of the org holds the token or the webhook secret in the clear, and no audit row mentions them.
       for (const secret of [SEPAY_TOKEN, 'whsec-for-the-test']) {
         expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.credential cr WHERE cr.org_id = $1 AND row_to_json(cr)::text LIKE $2`, [orgId, `%${secret}%`])).rows)).toEqual([]);
         expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE $2`, [orgId, `%${secret}%`])).rows)).toEqual([]);
       }
+
+      // A new token for the same accounts (a rotated one) is the same connection, keyed by the lowest active account id and by nothing of either token.
+      const rotated = await connect(owner, { apiToken: SEPAY_TOKEN_ROTATED, webhookSecret: 'whsec-for-the-test' });
+      expect(rotated.status).toBe(200);
+      expect(rotated.body.connectionId).toBe(connectionId);
+      const live = await admin(async (c) => (await c.query<{ id: string; external_account_id: string }>(`SELECT id, external_account_id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'bank_sepay' AND status <> 'revoked'`, [orgId])).rows);
+      expect(live).toEqual([{ id: connectionId, external_account_id: `sepay-${SEPAY_ACCOUNT}` }]);
+      for (const token of [SEPAY_TOKEN, SEPAY_TOKEN_ROTATED]) expect(live[0]?.external_account_id).not.toContain(token.slice(6, 22));
     });
   });
 
