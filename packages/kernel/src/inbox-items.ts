@@ -15,7 +15,8 @@
 // INBOX_ITEM_DISMISSED_KEEP_DAYS ago, and any raised INBOX_ITEM_KEEP_DAYS ago (kernel.inbox.prune).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { ORIGINAL_NEEDED_KIND, tableWrite, vietnamToday, zId, zLookupHint, type OriginalNeededItem, type RaisedInboxItem } from '@ludy/kernel-contract';
+import { ORIGINAL_NEEDED_KIND, tableWrite, vietnamToday, zId, zLookupHint, type LookupHint, type OriginalNeededItem, type RaisedInboxItem } from '@ludy/kernel-contract';
+import { safeLookupUrl, type LookupProvider } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { kernelManifest } from './manifest.ts';
@@ -183,33 +184,102 @@ const MAX_ORIGINAL_HINTS = 3;
 // The most original-needed items the Inbox lists; the total counts them all.
 export const ORIGINAL_ITEMS_MAX = 50;
 
+// Tables written by kernel.inbound.receive (#2319), including ludy_kernel.file through its undeclared nested
+// kernel.file.ingest run (ctx.activity, ctx.emit and audit rows are set aside by the runtime). Declared here because
+// inbox-items.ts is on the manifest importers list while commands.ts stays off it.
+export const INBOUND_RECEIVE_WRITES = Object.freeze([
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'inbound_message', ['org_id', 'message_id', 'from_address', 'subject', 'body_text', 'attachment_count']),
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'org_usage', ['org_id', 'metric', 'amount']),
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'file', [
+    'org_id',
+    'sha256',
+    'storage_key',
+    'generation',
+    'filename',
+    'content_type',
+    'size_bytes',
+    'source',
+    'duration_ms',
+    'image_width',
+    'image_height',
+    'created_by',
+    'inbound_message_id',
+    'upload_entity_id',
+    'original_deleted_at',
+  ]),
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'inbox_item', ['org_id', 'kind', 'dedupe_key', 'detail', 'raised_at']),
+]);
+
 // The dedupe seed of a mail: a hash of its Message-ID (the caller's), never the Message-ID itself.
 const zMailKey = z.string().regex(/^[0-9a-f]{64}$/);
+
+// Re-checks the URL host server-side against the provider table (#2319), matching the worker reader and UI check: an
+// untrusted host, or a host owned by a different provider than the hint names, is dropped so detail.url never stores or
+// surfaces an untrusted link. Returns null when neither a valid link nor a code remains.
+function normalizeOriginalHint(hint: LookupHint): LookupHint | null {
+  let provider: LookupProvider | null = hint.provider;
+  let url: string | null = null;
+  if (hint.url !== null) {
+    const safe = safeLookupUrl(hint.url);
+    if (safe !== null && (provider === null || provider === safe.provider)) {
+      url = safe.url;
+      provider = provider ?? safe.provider;
+    }
+  }
+  if (url === null && hint.code === null) return null;
+  return { provider, url, code: hint.code };
+}
+
+function isCheckViolation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const e = error as { code?: unknown; cause?: unknown };
+  return e.code === '23514' || (typeof e.cause === 'object' && e.cause !== null && (e.cause as { code?: unknown }).code === '23514');
+}
 
 // One open item per hint of a mail, raised by kernel.inbound.receive in its own (system) context and transaction: not a
 // command of its own, so the receive command's nested runs stay the file ingests the job egress invariant lists. A mail the
 // org already received never gets here (the receive command stops at a Message-ID it has), and an open item with the same
-// key is left as it is. Returns how many were raised.
+// key is left as it is. Each insert runs in its own savepoint so a hint failing a database CHECK (23514) is skipped
+// cleanly without dead-lettering the mail or logging the raw failing-row detail. Returns how many were raised.
 export async function raiseOriginalNeeded(ctx: CommandContext, mailKey: string, hints: readonly z.infer<typeof zOriginalHint>[]): Promise<number> {
   if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới tạo được mục này');
   const key = zMailKey.parse(mailKey);
   const checked = z.array(zOriginalHint).min(1).max(MAX_ORIGINAL_HINTS).parse(hints);
   let raised = 0;
-  for (const [index, hint] of checked.entries()) {
-    const row = await ctx.trx
-      .insertInto('ludy_kernel.inbox_item')
-      .values({
-        org_id: ctx.orgId,
-        kind: ORIGINAL_NEEDED_KIND,
-        dedupe_key: `mail:${key}:${index}`,
-        // Exactly the hint: the database refuses any other key (inbox_item_original_detail).
-        detail: JSON.stringify({ provider: hint.provider, url: hint.url, code: hint.code }),
-        raised_at: ctx.now,
-      })
-      .onConflict((oc) => oc.columns(['org_id', 'kind', 'dedupe_key']).where('dismissed_at', 'is', null).doNothing())
-      .returning('id')
-      .executeTakeFirst();
-    if (row) raised += 1;
+  for (const [index, rawHint] of checked.entries()) {
+    const hint = normalizeOriginalHint(rawHint);
+    if (!hint) continue;
+    await sql`SAVEPOINT inbox_original_hint`.execute(ctx.trx);
+    try {
+      const row = await ctx.trx
+        .insertInto('ludy_kernel.inbox_item')
+        .values({
+          org_id: ctx.orgId,
+          kind: ORIGINAL_NEEDED_KIND,
+          dedupe_key: `mail:${key}:${index}`,
+          // Exactly the hint: the database refuses any other key (inbox_item_original_detail).
+          detail: JSON.stringify(hint),
+          raised_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'kind', 'dedupe_key']).where('dismissed_at', 'is', null).doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      await sql`RELEASE SAVEPOINT inbox_original_hint`.execute(ctx.trx);
+      if (row) raised += 1;
+    } catch (error: unknown) {
+      if (isCheckViolation(error)) {
+        await sql`ROLLBACK TO SAVEPOINT inbox_original_hint`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT inbox_original_hint`.execute(ctx.trx);
+        continue;
+      }
+      try {
+        await sql`ROLLBACK TO SAVEPOINT inbox_original_hint`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT inbox_original_hint`.execute(ctx.trx);
+      } catch {
+        // Keep the original failure if the connection or transaction can no longer roll back.
+      }
+      throw error;
+    }
   }
   return raised;
 }
@@ -263,10 +333,13 @@ export const originalsList = defineQuery({
     const { total } = await open.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
     const items: OriginalNeededItem[] = [];
     for (const row of rows) {
-      const hint = zOriginalHint.safeParse(row.detail);
-      // Written by kernel.inbox.original_needed alone, from checked input and a database CHECK; one that does not parse is left out.
-      if (!hint.success) continue;
-      items.push({ id: row.id, ...hint.data, raisedAt: row.raised_at.toISOString() });
+      const parsed = zOriginalHint.safeParse(row.detail);
+      // Written by raiseOriginalNeeded, from checked input and a database CHECK; one that does not parse or carries an
+      // untrusted URL host is left out or stripped of its link.
+      if (!parsed.success) continue;
+      const hint = normalizeOriginalHint(parsed.data);
+      if (!hint) continue;
+      items.push({ id: row.id, ...hint, raisedAt: row.raised_at.toISOString() });
     }
     return { items, total: Number(total) };
   },

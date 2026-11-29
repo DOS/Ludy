@@ -1107,6 +1107,9 @@ importers:
       '@ludy/kernel-runtime':
         specifier: workspace:*
         version: link:../kernel-runtime
+      '@ludy/l10n-vn':
+        specifier: workspace:*
+        version: link:../l10n-vn
       kysely:
         specifier: 'catalog:'
         version: 0.29.6
