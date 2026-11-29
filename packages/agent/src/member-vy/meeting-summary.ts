@@ -458,7 +458,7 @@ export interface MeetingSummaryResult {
 }
 
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
-export async function summarizeMeeting(input: MeetingSummaryInput, ports: BoundPorts): Promise<MeetingSummaryResult> {
+export async function summarizeMeeting(input: MeetingSummaryInput, ports: BoundPorts, options?: { signal?: AbortSignal | undefined }): Promise<MeetingSummaryResult> {
   const text = transcriptLines(input.segments);
   const template: SummaryTemplate = input.template ?? { code: 'general', sections: [] };
   // Refused before any call, never cut: a summary of half a meeting would read as the whole.
@@ -475,6 +475,7 @@ export async function summarizeMeeting(input: MeetingSummaryInput, ports: BoundP
   const out = await runFeature(
     { instruction: INSTRUCTION(input.language, template, attendees, glossary), subject: privateText(labels + roster + header + text), maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length + roster.length + header.length },
     ports,
+    options,
   );
   const parsed = checkSummary(revealPrivateText(out.text), input.segments, template, attendees, glossary);
   return { body: privateText(JSON.stringify(parsed)), parsed, usage: out.usage };
@@ -630,7 +631,7 @@ export interface EnhanceResult {
 }
 
 /** One run of the recorder's Vy over their rough notes and the transcript: the model is asked once, the checks above decide what is kept. */
-export async function enhanceNotes(input: EnhanceInput, ports: BoundPorts): Promise<EnhanceResult> {
+export async function enhanceNotes(input: EnhanceInput, ports: BoundPorts, options?: { signal?: AbortSignal | undefined }): Promise<EnhanceResult> {
   const template: SummaryTemplate = input.template ?? { code: 'general', sections: [] };
   const notes = noteLines(input.notes);
   if (input.segments.length === 0) throw new SummaryError('SUMMARY_NO_TRANSCRIPT');
@@ -640,7 +641,7 @@ export async function enhanceNotes(input: EnhanceInput, ports: BoundPorts): Prom
   const text = `NOTES:\n${notes.map((line, i) => `${i + 1}: ${oneLine(line, 6000)}`).join('\n')}\n\nTRANSCRIPT:\n${transcriptLines(input.segments)}`;
   if (new TextEncoder().encode(text).length > SUMMARY_LIMITS.transcriptBytes) throw new SummaryError('SUMMARY_TOO_LONG');
   const labels = sectionData(template);
-  const out = await runFeature({ instruction: ENHANCE_INSTRUCTION(input.language, template), subject: privateText(labels + text), maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length }, ports);
+  const out = await runFeature({ instruction: ENHANCE_INSTRUCTION(input.language, template), subject: privateText(labels + text), maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length }, ports, options);
   const parsed = checkEnhanced(revealPrivateText(out.text), input.segments, notes, template);
   return { body: privateText(JSON.stringify(parsed)), parsed, usage: out.usage };
 }

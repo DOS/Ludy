@@ -22,16 +22,38 @@ export const SUMMARY_TIMEOUT_MS = 60_000;
 /** The most the model may write: the checks cap what is stored, this caps what is paid for (a longer answer is cut and then refused as unusable). */
 export const SUMMARY_MAX_OUTPUT_TOKENS = 6000;
 
-export async function generateMeetingSummaryText(config: AiConfig, prompt: { system: string; user: string }, timeoutMs: number = SUMMARY_TIMEOUT_MS): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
+export async function generateMeetingSummaryText(
+  config: AiConfig,
+  prompt: { system: string; user: string },
+  timeoutMs: number = SUMMARY_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
+  const controller = signal ? new AbortController() : null;
+  const onAbort = () => controller?.abort(signal?.reason);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (controller && signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else {
+      signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
+    }
+  }
+  const abortSignal = controller ? controller.signal : AbortSignal.timeout(timeoutMs);
   try {
     const { text, usage } = await metered('meetings.summary', () =>
-      generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal: AbortSignal.timeout(timeoutMs), maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS }),
+      generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS }),
     );
     return { text, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
   } catch (error: unknown) {
     // The meter's own refusals (a spent budget, no scope) and nothing else keep their type; every provider failure is a fixed word, never the provider's message.
     if (error instanceof AiBudgetExhaustedError || error instanceof AiMeterMissingError) throw error;
-    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    const timedOut =
+      (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) ||
+      (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')) ||
+      Boolean(signal?.aborted);
     throw new SummaryModelError(timedOut ? 'timeout' : 'failed');
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
