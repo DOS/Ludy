@@ -302,7 +302,7 @@ export const teamDirectoryList = defineQuery({
     const managerUserIds = new Set(
       deptRows.map((d) => d.manager_user_id).filter((id): id is string => id !== null),
     );
-    const todayVn = vietnamToday(ctx.now ?? new Date());
+    const todayVn = vietnamToday(new Date());
     const allMembers = hydrateDirectoryMembers(dirRows, profiles, managerUserIds, todayVn);
 
     const searchNorm = input.search?.trim().toLocaleLowerCase() ?? '';
@@ -346,7 +346,7 @@ export const teamOrgChartGet = defineQuery({
     const managerUserIds = new Set(
       deptRows.map((d) => d.manager_user_id).filter((id): id is string => id !== null),
     );
-    const todayVn = vietnamToday(ctx.now ?? new Date());
+    const todayVn = vietnamToday(new Date());
     const members = hydrateDirectoryMembers(dirRows, profiles, managerUserIds, todayVn);
 
     const membersByDept = new Map<string, HrTeamDirectoryMember[]>();
@@ -485,7 +485,7 @@ export const teamAbsenceCoverageRead = defineQuery({
     const parsed = zHrAbsenceCoverageAsk.parse(input);
     const { isAdmin, managedDeptIds } = await resolveCoverageScope(ctx, parsed.legalEntityId, parsed.departmentId);
 
-    const todayVn = vietnamToday(ctx.now ?? new Date());
+    const todayVn = vietnamToday(new Date());
     const startOn = parsed.startOn ?? todayVn;
     const endOn = parsed.endOn ?? addDaysLocalDate(startOn, 14);
     const startCal = parseIsoCalendarDate(startOn);
