@@ -594,7 +594,7 @@ suite('projects.member_completed_tasks completed_by and done_at (#4821)', () => 
     // 7b (#5128): Context-less task_before_update() transitions into 'done' clear completed_by to NULL when not
     // explicitly supplied (even after prior user completion and context-less reopen trying to pass a stale actor),
     // while preserving an explicit context-less completed_by backfill and keeping already-done completed_by immutable.
-    // Run before Section 8's 20270328000000 replay so the test exercises 20270329060000's trigger definition.
+    // Run before Section 8's 20270328000000 replay so this section exercises the current task_before_update() definition before Section 8 resets it to the initial backfill baseline.
     const { taskId: tReopenNoCtx } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId,
       title: 'Mo lai va hoan thanh khong ngu canh',
@@ -653,6 +653,8 @@ suite('projects.member_completed_tasks completed_by and done_at (#4821)', () => 
       expect(stillDone.rows[0]?.completed_by).toBe(staffB.userId);
     });
 
+    // 8. Legacy pre-completed_by backfill migration (20270328000000 + 20270328020000) replay and validation:
+    // keep after Section 7b because replaying 20270328000000 temporarily replaces task_before_update() with its baseline revision.
     const ddlMigrationSql = readFileSync(
       fileURLToPath(new URL('../../../supabase/migrations/20270328000000_ludy_kernel_task_completed_by.sql', import.meta.url)),
       'utf8',

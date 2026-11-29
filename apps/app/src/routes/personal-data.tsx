@@ -10,6 +10,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { PersonalDataResult } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -28,9 +29,15 @@ export function personalDataExportBody(value: string, result: PersonalDataResult
   return {
     value,
     kind: result.kind,
-    matches: result.matches,
-    meetingTextSkipped: result.meetingTextSkipped,
-    truncated: result.truncated,
+    matches: (result.matches ?? []).map((m) => ({
+      column: m.column,
+      handling: m.handling,
+      reason: m.reason,
+      rowId: m.rowId ?? null,
+      row: m.row,
+    })),
+    meetingTextSkipped: Boolean(result.meetingTextSkipped),
+    truncated: Boolean(result.truncated),
   };
 }
 
@@ -51,9 +58,9 @@ export function PendingNoteAttachmentsWarning({
           : null;
   if (!message) return null;
   return (
-    <p className="mb-2 max-w-3xl text-sm text-warning" data-testid="personal-data-pending-note-attachments">
-      {message}
-    </p>
+    <Alert role="status" className="mb-2 max-w-3xl border-warning/30 bg-warning/10 text-warning" data-testid="personal-data-pending-note-attachments">
+      <AlertDescription className="text-warning">{message}</AlertDescription>
+    </Alert>
   );
 }
 
@@ -67,11 +74,15 @@ export function PersonalDataSearchWarnings({
     <>
       {result.pendingNoteAttachments && <PendingNoteAttachmentsWarning pending={result.pendingNoteAttachments} />}
       {result.meetingTextSkipped && (
-        <p className="mb-2 max-w-3xl text-sm text-warning" data-testid="personal-data-meeting-text-skipped">
-          {t('meetingTextSkipped')}
-        </p>
+        <Alert role="status" className="mb-2 max-w-3xl border-warning/30 bg-warning/10 text-warning" data-testid="personal-data-meeting-text-skipped">
+          <AlertDescription className="text-warning">{t('meetingTextSkipped')}</AlertDescription>
+        </Alert>
       )}
-      {result.truncated && <p className="mb-2 max-w-3xl text-sm text-warning">{t('truncated')}</p>}
+      {result.truncated && (
+        <Alert role="status" className="mb-2 max-w-3xl border-warning/30 bg-warning/10 text-warning" data-testid="personal-data-truncated">
+          <AlertDescription className="text-warning">{t('truncated')}</AlertDescription>
+        </Alert>
+      )}
     </>
   );
 }
@@ -206,7 +217,7 @@ export function PersonalDataPage() {
         <Button type="submit" disabled={draft.trim().length < 3}>
           {t('search')}
         </Button>
-        {found.data && found.data.matches.length > 0 && (
+        {!found.isFetching && found.data && found.data.matches.length > 0 && (
           <Button type="button" variant="outline" onClick={() => download(value, found.data)}>
             {t('download')}
           </Button>
