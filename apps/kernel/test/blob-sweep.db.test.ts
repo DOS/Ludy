@@ -1,6 +1,7 @@
 // The inbound blob sweep (issue #212) on a real PostgreSQL 17 with the pg-boss schema and local disk: an old raw
 // message is deleted only when no inbound_pending row and no live job of the inbound queue references it. Set
 // LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +11,12 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { BlobNotFoundError, LocalDiskStore, fileKey, inboundKey, newInboundBlobId, sha256Hex } from '@ludy/kernel-runtime';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { BlobNotFoundError, LocalDiskStore, Runtime, contentGeneration, fileKey, inboundKey, newInboundBlobId, sha256Hex } from '@ludy/kernel-runtime';
 import { INBOUND_BLOB_MAX_AGE_DAYS, ORG_ORPHAN_MAX_AGE_HOURS, sweepInboundBlobs, sweepOrgOrphanBlobs } from '../src/retention.ts';
 import { QUEUES } from '../src/jobs-schema.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -160,8 +164,23 @@ suite('inbound blob sweep on PostgreSQL (#212)', () => {
     await expect(sql`SELECT ludy_kernel.org_referenced_blobs(ARRAY['x'])`.execute(appDb)).rejects.toThrow(/permission denied/);
     await expect(sql`SELECT ludy_kernel.org_referenced_blobs(array_fill('x'::text, ARRAY[10001]))`.execute(workerDb)).rejects.toThrow(/TOO_MANY_BLOB_KEYS/);
 
-    const orgId = '00000000-0000-4000-8000-0000000000aa';
-    const userId = '00000000-0000-4000-8000-0000000000bb';
+    const runtime = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: null }),
+    });
+    const userId = await upsertIdentity(appDb, {
+      issuer: 'blob-sweep',
+      subject: 'owner',
+      email: 'sweep@example.com',
+      name: 'Sweep Owner',
+    });
+    const actor = { type: 'user' as const, userId, sessionId: randomUUID(), aal: 'aal1' as const };
+    const { orgId } = await createOrg(runtime, actor, 'Org Sweep Test');
+
     const liveBytes = new TextEncoder().encode('live-referenced-org-blob');
     const orphanBytes = new TextEncoder().encode('old-unreferenced-org-orphan');
     const youngBytes = new TextEncoder().encode('young-inflight-org-blob');
@@ -176,27 +195,25 @@ suite('inbound blob sweep on PostgreSQL (#212)', () => {
     await store.put(orphanKey, orphanBytes);
     await store.put(youngKey, youngBytes);
 
+    await runtime.execute(
+      'kernel.file.ingest',
+      {
+        filename: 'live.txt',
+        contentType: 'text/plain',
+        sizeBytes: liveBytes.byteLength,
+        sha256: liveSha,
+        storageKey: liveKey,
+        generation: contentGeneration(liveSha),
+        source: 'upload',
+      },
+      { actor, orgId },
+    );
+
     const oldWhen = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS + 2) * 3_600_000);
     await utimes(join(root, liveKey), oldWhen, oldWhen);
     await utimes(join(root, orphanKey), oldWhen, oldWhen);
     const youngWhen = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS - 1) * 3_600_000);
     await utimes(join(root, youngKey), youngWhen, youngWhen);
-
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.user_account (id, issuer, subject, email) VALUES ($1, 'test', 'sweep-user', 'sweep@example.com')`,
-        [userId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by) VALUES ($1, 'org-sweep-test', 'Org Sweep Test', $2)`,
-        [orgId, userId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
-         VALUES ($1, $2, $3, $4, 'live.txt', 'text/plain', $5, 'upload')`,
-        [orgId, liveSha, liveKey, `content:${liveSha}`, liveBytes.byteLength],
-      );
-    });
 
     const first = await sweepOrgOrphanBlobs(store, workerDb, new Date(), silent, { pageSize: 2 });
     expect(first).toEqual({ deleted: 1, kept: 1, more: false });
