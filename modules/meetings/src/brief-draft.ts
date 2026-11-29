@@ -30,6 +30,68 @@ function sliceCodePoints(text: string, maxChars: number): string {
   return chars.length <= maxChars ? text : chars.slice(0, maxChars).join('');
 }
 
+const NOTES_PARAGRAPH_SPLIT = /\n\s*\n/;
+
+function splitNoteBlocks(text: string): string[] {
+  return text
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .split(NOTES_PARAGRAPH_SPLIT)
+    .map((block) => block.trim())
+    .filter((block) => block !== '');
+}
+
+/**
+ * Checks whether a draft's trimmed paragraph sequence already exists as a contiguous block sequence
+ * in the existing meeting notes, so short drafts that are substrings of an existing paragraph still append.
+ */
+export function draftAlreadyInNotes(existing: string, draftBody: string): boolean {
+  const draftBlocks = splitNoteBlocks(draftBody);
+  if (draftBlocks.length === 0) return false;
+  const existingBlocks = splitNoteBlocks(existing);
+  if (existingBlocks.length < draftBlocks.length) return false;
+  for (let i = 0; i <= existingBlocks.length - draftBlocks.length; i += 1) {
+    if (draftBlocks.every((block, j) => existingBlocks[i + j] === block)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type AppendDraftPlan =
+  | { kind: 'ok'; nextBody: string; truncated: boolean; alreadyPresent: boolean }
+  | { kind: 'full' };
+
+/**
+ * Computes the next meeting note body when appending a private brief draft under `maxChars`.
+ * Returns `{ kind: 'full' }` when existing notes leave zero capacity for any draft characters.
+ */
+export function planAppendDraftToNotes(
+  existingRaw: string,
+  draftRaw: string,
+  maxChars: number = NOTES_BODY_MAX,
+): AppendDraftPlan {
+  const existing = existingRaw.trim();
+  const draftBody = draftRaw.trim();
+  if (existing === '') {
+    const nextBody = sliceCodePoints(draftBody, maxChars);
+    const truncated = Array.from(draftBody).length > maxChars;
+    return { kind: 'ok', nextBody, truncated, alreadyPresent: false };
+  }
+  if (draftAlreadyInNotes(existing, draftBody)) {
+    return { kind: 'ok', nextBody: existing, truncated: false, alreadyPresent: true };
+  }
+  const existingLen = Array.from(existing).length;
+  // Two code points are reserved for the "\n\n" paragraph separator before the appended draft.
+  if (existingLen + 2 >= maxChars) {
+    return { kind: 'full' };
+  }
+  const combined = `${existing}\n\n${draftBody}`;
+  const nextBody = sliceCodePoints(combined, maxChars);
+  const truncated = Array.from(combined).length > maxChars;
+  return { kind: 'ok', nextBody, truncated, alreadyPresent: false };
+}
+
 async function assertTargetReadable(ctx: CommandContext, userId: string, targetKind: MeetingBriefTargetKind, targetId: string): Promise<void> {
   if (targetKind === 'agenda') {
     const agenda = await ctx.trx
@@ -273,15 +335,15 @@ export const briefDraftPutToNotes = defineCommand({
       .where('meeting_id', '=', input.meetingId)
       .executeTakeFirst();
 
-    const existing = existingRow?.body.trim() ?? '';
-    const combined =
-      existing === ''
-        ? draft.body
-        : existing.includes(draft.body)
-          ? existing
-          : `${existing}\n\n${draft.body}`;
-    const nextBody = sliceCodePoints(combined, NOTES_BODY_MAX);
-    const truncated = Array.from(combined).length > NOTES_BODY_MAX;
+    const plan = planAppendDraftToNotes(existingRow?.body ?? '', draft.body, NOTES_BODY_MAX);
+    if (plan.kind === 'full') {
+      throw new DomainError(
+        'BRIEF_DRAFT_NOTES_FULL',
+        422,
+        'Ghi chú cuộc họp đã đầy nên chưa thêm được bản nháp. Hãy rút gọn ghi chú trước.',
+      );
+    }
+    const { nextBody, truncated } = plan;
 
     await ctx.trx
       .insertInto('ludy_meetings.meeting_note')
@@ -294,7 +356,7 @@ export const briefDraftPutToNotes = defineCommand({
       )
       .execute();
 
-    ctx.audit({ meetingId: input.meetingId, partyId: input.partyId, length: nextBody.length });
+    ctx.audit({ meetingId: input.meetingId, partyId: input.partyId, length: nextBody.length, truncated });
     return zMeetingBriefDraftPutToNotesOutput.parse({
       meetingId: input.meetingId,
       partyId: input.partyId,

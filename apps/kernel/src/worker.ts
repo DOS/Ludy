@@ -2084,7 +2084,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         send: (job: MeetingsImportJob) =>
           boss.send(QUEUES.meetingsImport, job, { singletonKey: jobKey(job.orgId, QUEUES.meetingsImport, job.id), retryLimit: MEETINGS_IMPORT_RETRY_LIMIT, retryDelay: 60, retryBackoff: true, expireInSeconds: MEETINGS_IMPORT_EXPIRE_SECONDS }),
       });
-      if (done.handedOver + done.expired + done.listed + done.failures > 0) console.log(`[meetings-import-sweep] handed over ${done.handedOver}, expired ${done.expired}, listed ${done.listed}, failures ${done.failures}`);
+      if (done.handedOver + done.expired + done.listed + done.failures + done.skippedRows > 0) {
+        console.log(
+          `[meetings-import-sweep] handed over ${done.handedOver}, expired ${done.expired}, listed ${done.listed}, failures ${done.failures}, skippedRows ${done.skippedRows}`,
+          ...(done.skippedRows > 0 ? [done.skippedCodes] : []),
+        );
+      }
     });
     await boss.schedule(QUEUES.meetingsImportSweep, MEETINGS_IMPORT_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS });
   } else {
