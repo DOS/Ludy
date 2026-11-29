@@ -8508,6 +8508,10 @@ export const vi = {
     qttCutNotApplies: 'Doanh thu năm vượt {ceiling} nên không được giảm.',
     qttCutColumns: { item: 'Khoản', before: 'Trước khi giảm', after: 'Sau khi giảm' },
     qttCutRows: { tax: 'Thuế phát sinh [13]', cut: 'Số được giảm', payable: 'Còn phải nộp [17]', exempt: 'Miễn từ 50.000 đồng trở xuống [18]', due: 'Còn phải nộp sau miễn [19]', overpaid: 'Nộp thừa [20]' },
+    qttExplain: {
+      title: 'Đồng nghiệp AI {finance} giải thích bảng tính này',
+      hint: 'Phần giải thích chỉ đọc các số và lý do tạm giữ trên bảng tính. Bạn kiểm tra lại từng chỉ tiêu; {brand} không tự nộp tờ khai hay nộp thuế.',
+    },
     ytdTitle: 'Doanh thu lũy kế năm {year}',
     ytdRevenue: 'Doanh thu từ đầu năm đến cuối kỳ',
     ytdThreshold: 'Ngưỡng doanh thu năm',
@@ -13150,6 +13154,7 @@ export const vi = {
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
+      finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
       finance_expense_variance_note: 'Gợi ý lý do có thể của khoản chi phí biến động',
       finance_unusual_entries_note: 'Gợi ý điều có thể đáng xem lại ở bút toán trông bất thường',
