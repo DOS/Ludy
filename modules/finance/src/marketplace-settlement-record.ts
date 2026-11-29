@@ -8,7 +8,7 @@
 // - finance.marketplace_settlement.record (R3): runs only through kernel.proposal.approve. It builds the entry again from the stored lines, in the approver's context, and refuses a stored proposal that
 //   differs from it (a proposal row written some other way cannot post lines the settlement does not hold). Then, in the same transaction, it finds the platform's party (ludy_finance.marketplace_party;
 //   created with its link on the platform's first posting, one per entity and platform) and records the voucher with the settlement on it (one live voucher per settlement and month: a slot trigger holds it,
-//   20270405010000), and ALL the months of the settlement in this one transaction: a settlement is either posted in full or not at all, and the payout's check is that its vouchers stand and posts its entry. The database checks at commit that the proposal has such a voucher (ludy_finance.ledger_effect_recorded).
+//   20270405030000), and ALL the months of the settlement in this one transaction: a settlement is either posted in full or not at all, and the payout's check is that its vouchers stand and posts its entry. The database checks at commit that the proposal has such a voucher (ludy_finance.ledger_effect_recorded).
 // The commands are made by createMarketplaceSettlementCommands so a test registers a set with a confirmed map; the shipped set uses MARKETPLACE_POSTING_MAPS, whose sales path is confirmed (#4303 S3b) and whose household tax path is not, so it posts a settlement and refuses one that carries a household's withheld tax.
 // No model call is made: everything here is deterministic over stored facts.
 import { sql } from 'kysely';
