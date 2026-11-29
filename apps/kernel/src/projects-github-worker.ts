@@ -551,6 +551,7 @@ export async function processGithubWebhookBatch(
       if (claimResult.length === 0) break;
 
       const secretCache = new Map<string, string | null>();
+      const appOnByOrg = new Map<string, boolean>();
       const patSecretOf = async (orgId: string, connectionId: string): Promise<string | null> => {
         const cacheKey = `${orgId}:${connectionId}`;
         if (secretCache.has(cacheKey)) return secretCache.get(cacheKey) ?? null;
@@ -591,7 +592,12 @@ export async function processGithubWebhookBatch(
             patDropped += 1;
             continue;
           }
-          if (!(await deps.runtime.appOn(row.org_id, 'projects', { fresh: true }))) {
+          let projectsOn = appOnByOrg.get(row.org_id);
+          if (projectsOn === undefined) {
+            projectsOn = await deps.runtime.appOn(row.org_id, 'projects', { fresh: true });
+            appOnByOrg.set(row.org_id, projectsOn);
+          }
+          if (!projectsOn) {
             patDropped += 1;
             continue;
           }

@@ -744,7 +744,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     // Staging claimed 5 pending rows (including duplicate delivery1), while delivery ledger dedups delivery1 to 1 row.
     expect(batch.appProcessed).toBe(5);
     expect(hydrateQueue).toHaveLength(1);
-    expect(hydrateQueue[0]).toMatchObject({ mode: 'branch_pr', repoFullName: 'octo-org/core-api', branchName: 'feat/acme-4-sso', taskNumbers: [4] });
+    expect(hydrateQueue[0]).toMatchObject({ mode: 'branch_pr', githubRepoId: '1001', repoFullName: 'octo-org/core-api', branchName: 'feat/acme-4-sso', taskNumbers: [4] });
 
     // Hydrate ACME-4 branch PR via mock GithubClient.
     branchPrs.set('octo-org:feat/acme-4-sso', {
