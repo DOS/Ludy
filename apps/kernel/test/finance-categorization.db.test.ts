@@ -557,6 +557,29 @@ suite('learned account rules with provenance (#1399)', () => {
     });
   });
 
+  it('never picks a party that was merged into another as the same-name party (#5238)', async () => {
+    const sellerName = 'CÔNG TY ĐÃ GỘP TRÙNG';
+    const mergedId = randomUUID();
+    const keptId = randomUUID();
+    // The merged duplicate is the OLDER party, so without the filter it would win the oldest-first pick.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust, created_at)
+         VALUES ($1, $2, $3, NULL, 'external', '2026-10-01T00:00:00Z'::timestamptz),
+                ($1, $4, $3, NULL, 'external', '2026-10-02T00:00:00Z'::timestamptz)`,
+        [org.orgId, mergedId, sellerName, keptId],
+      );
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [org.orgId, mergedId, keptId]);
+    });
+    const proposalId = await propose('9205', { sellerName, taxCode: null });
+    const recorded = await editAndApprove(proposalId, { 'Cước dịch vụ internet': '242' });
+    const docParty = await admin(async (c) =>
+      (await c.query<{ party_id: string }>(`SELECT party_id FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2`, [org.orgId, recorded.documentId])).rows[0]
+        ?.party_id,
+    );
+    expect(docParty).toBe(keptId);
+  });
+
   describe('learned sales account rules (#1452)', () => {
     let salesOrg = { slug: '', orgId: '' };
     let customerPartyId = '';

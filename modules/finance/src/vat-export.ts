@@ -105,6 +105,12 @@ function rateTotalsTable(summary: ExcelJS.Worksheet, title: string, side: Pick<V
   total.font = { bold: true };
 }
 
+// The number of invoices a VAT export lists, for its audit row: the purchases, the sales and the supplementary sales (#3541) that the working and
+// the HTKK XML both carry, so the audit never counts fewer documents than the file holds (#5238).
+export function vatReportDocumentCount(report: Pick<VatReport, 'input' | 'output' | 'supplementary'>): number {
+  return report.input.documents.length + report.output.documents.length + report.supplementary.documents.length;
+}
+
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator and in its notes.
 export async function buildVatWorkbook(report: VatReport, orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
   const workbook = new ExcelJS.Workbook();

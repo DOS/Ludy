@@ -4046,6 +4046,7 @@ export const vi = {
       title: 'Hàng sắp hết',
       subtitle: 'Các mặt hàng mà số còn lại không đủ bán cho thời gian nhà cung cấp giao hàng ({days, plural, other {# ngày}}), tính theo tốc độ bán 8 tuần gần nhất. Số lượng gợi ý đủ bán thêm hai chu kỳ giao hàng, bạn sửa được. Tin đặt hàng chỉ là bản nháp: bạn đọc, sửa rồi tự gửi.',
       capped: 'Đang hiện {count, number} mặt hàng sắp hết nhất; xử lý bớt để các mặt hàng còn lại hiện ra.',
+      leadDaysFailed: 'Chưa đọc được thời gian giao hàng của nhà cung cấp trong cài đặt, nên danh sách này tạm tính theo {days, plural, other {# ngày}}. Tải lại trang để thử lại.',
       code: 'Mã',
       name: 'Tên',
       onHand: 'Còn',

@@ -333,6 +333,8 @@ export function LowStock({ legalEntityId, ready, canWrite }: { legalEntityId: st
     <section className="mb-8" aria-label={t('title')} data-testid="stock-low">
       <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
       <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-low-subtitle">{t('subtitle', { days: leadDays })}</p>
+      {/* The delivery time could not be read: the list still shows, but it says it assumes the default instead of passing it off as the org's own (#5238). */}
+      {setting.isError && <ErrorText>{t('leadDaysFailed', { days: leadDays })}</ErrorText>}
       {items.length >= STOCK_LOW_MAX && (
         <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-low-capped">
           {t('capped', { count: STOCK_LOW_MAX })}
