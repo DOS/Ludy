@@ -14849,12 +14849,15 @@ export function workspaceAdapterLeakViolations(
 // A scan that never ends is a bug, so the pathological-input tests keep one absolute ceiling, as a hang guard only. How long a shared CI runner takes is not what they measure (#5210): they compare the time on an input with
 // the time on one SIZE_SPREAD times as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
 const HANG_GUARD_MS = 60_000;
-// The larger input is this many times the smaller. A linear scan then takes about 8 times as long and a quadratic one about 64 times (cost grows as size to the power 1 or 2). With only a factor of 2 between the sizes the two
-// answers were 2 and 4 and a limit of 3 sat 1.5 times above linear: a loaded CI runner measured 3.07, 3.36 and 3.42 on linear scans (#5210, #5233, the member-vy-boundary failures of #5512). A factor of 8 puts the limit
-// 2.8 times above linear and 2.8 times below quadratic, so a noisy run has room on both sides.
-const SIZE_SPREAD = 8;
-// The cost may grow with the size to the power of at most this much: halfway between linear (1) and quadratic (2). The limit is the size spread to that power, 22.6 for a spread of 8.
-const SCALING_EXPONENT_LIMIT = 1.5;
+// The larger input is this many times the smaller. A linear scan then takes about 4 times as long and a quadratic one about 16 times (cost grows as size to the power 1 or 2). With only a factor of 2 between the sizes the two
+// answers were 2 and 4 and a limit of 3 sat 1.5 times above linear: a loaded CI runner measured 3.07, 3.36 and 3.42 on linear scans (#5210, #5233, the member-vy-boundary failures of #5512).
+// The spread is 4, not wider, on purpose: the scanners take different code paths on small and large inputs (the 30_000 character gate of the workspace AST check, and the RangeError of ts.createSourceFile on deep nesting, which
+// skips extractAstFacts), and a time ratio across such a cliff is not a scaling measurement: the cheaper path on the larger input would hide a quadratic one. The sizes used here (1/4 and 1 of the half-MB unit, which the
+// first test above already runs at full size) are both on the same side of those gates for every case below, and the workspace cases pass an explicit path so the character gate cannot flip.
+const SIZE_SPREAD = 4;
+// The cost may grow with the size to the power of at most this much: between linear (1) and quadratic (2), a little closer to quadratic because noise inflates a measurement far more often than it deflates one (the best-of
+// runs below removes pauses, and what is left leans slow). The limit is the size spread to that power: 9.2 for a spread of 4, which is 2.3 times above linear (4) and 1.74 times below quadratic (16).
+const SCALING_EXPONENT_LIMIT = 1.6;
 const SCALING_LIMIT = SIZE_SPREAD ** SCALING_EXPONENT_LIMIT;
 // Timed runs per size: the best of them is kept, because a pause of the runner (a collection, another job) only ever makes a run slower, never faster.
 const RUNS_PER_SIZE = 3;
@@ -16734,6 +16737,9 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       }, base);
     };
 
+    // A path outside packages/agent and packages/: the workspace check then decides from the tokens, never from "no path and under 30_000 characters, so parse it" (which a small input meets and a large one does not).
+    const WORKSPACE_SCALING_PATH = 'apps/web/src/scaling-check.ts';
+
     const FAMILIES: ReadonlyArray<{
       readonly family: string;
       readonly cases: ReadonlyArray<readonly [string, (inputs: PathologicalInputs) => unknown]>;
@@ -16806,11 +16812,11 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       {
         family: 'workspaceAdapterLeakViolations',
         cases: [
-          ['halfMbDiv', (i) => workspaceAdapterLeakViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS)],
-          ['nestedBareParens', (i) => workspaceAdapterLeakViolations(i.nestedBareParens, DEFAULT_ADAPTER_EXPORTS)],
-          ['nestedArrowTemplateDefaults', (i) => workspaceAdapterLeakViolations(i.nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS)],
-          ['halfMbFanoutAlias', (i) => workspaceAdapterLeakViolations(i.halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS)],
-          ['nestedDestructDefault', (i) => workspaceAdapterLeakViolations(i.nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS)],
+          ['halfMbDiv', (i) => workspaceAdapterLeakViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedBareParens', (i) => workspaceAdapterLeakViolations(i.nestedBareParens, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedArrowTemplateDefaults', (i) => workspaceAdapterLeakViolations(i.nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['halfMbFanoutAlias', (i) => workspaceAdapterLeakViolations(i.halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedDestructDefault', (i) => workspaceAdapterLeakViolations(i.nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
         ],
       },
       {
@@ -16825,7 +16831,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
         () => {
           const tFamily = performance.now();
           for (const [label, runCase] of cases) {
-            const ratio = measurePairScalingRatio(runCase, 1 / 32);
+            const ratio = measurePairScalingRatio(runCase, 1 / 4);
             expect(
               ratio,
               `${family}(${label}): an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
@@ -16855,9 +16861,9 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(scalingRatio(quadratic, 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
     expect(scalingRatio(linear, 1)).toBeLessThan(SCALING_LIMIT);
     expect(scalingRatio(quadratic, 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
-    // The limit sits between the two with a margin of 2.8 times on each side (limit = 8 to the 1.5).
-    expect(SCALING_LIMIT / SIZE_SPREAD).toBeGreaterThan(2.8);
-    expect(SIZE_SPREAD ** 2 / SCALING_LIMIT).toBeGreaterThan(2.8);
+    // The limit sits between the two with a margin on each side (limit = 4 to the 1.6: 2.3 times above linear, 1.74 times below quadratic).
+    expect(SCALING_LIMIT / SIZE_SPREAD).toBeGreaterThan(2.2);
+    expect(SIZE_SPREAD ** 2 / SCALING_LIMIT).toBeGreaterThan(1.7);
     // A scan that is a little worse than linear (n log n, n to the 1.3) still passes, and one that is clearly worse (n to the 1.7, n to the 1.8) does not.
     const nLogN = counted((n) => Math.round(n * Math.log2(Math.max(n, 2)) * 100));
     expect(scalingRatio(nLogN, 8)).toBeLessThan(SCALING_LIMIT);
@@ -16873,16 +16879,16 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     };
     const linear = (n: number) => n;
     const quadratic = (n: number) => n * n;
-    // The larger input measures 1.7 times slower than its size says, on every run (worse than the 1.5 to 1.7 times that loaded runners showed): a linear scan is about 13.6, under the limit; it was 3.4 against a limit of 3 with sizes
-    // a factor of 2 apart.
+    // The larger input measures 1.7 times slower than its size says, on every run (as slow as the 1.5 to 1.7 times that loaded runners showed): a linear scan is about 6.8, under the limit of 9.2; it was 3.4 against a limit of 3
+    // with sizes a factor of 2 apart.
     const slowLarge = (_call: number, scale: number) => (scale > 1 ? 1.7 : 1);
     expect(scalingRatio(counted(linear, slowLarge), 1)).toBeLessThan(SCALING_LIMIT);
     // Pauses: every third run of any size is 5 times slower. The best of three runs per size ignores them.
     const pauses = (call: number) => (call % 3 === 1 ? 5 : 1);
     expect(scalingRatio(counted(linear, pauses), 1)).toBeCloseTo(SIZE_SPREAD, 5);
     expect(scalingRatio(counted(quadratic, pauses), 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
-    // A quadratic scan stays over the limit when the larger input happens to measure twice as fast as its size says (a lucky large run, an unlucky small one).
-    const fastLarge = (_call: number, scale: number) => (scale > 1 ? 0.5 : 1);
+    // A quadratic scan stays over the limit when the larger input happens to measure 30 percent faster than its size says (a lucky large run, an unlucky small one): 16 times 0.7 is 11.2.
+    const fastLarge = (_call: number, scale: number) => (scale > 1 ? 0.7 : 1);
     expect(scalingRatio(counted(quadratic, fastLarge), 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
   });
 
