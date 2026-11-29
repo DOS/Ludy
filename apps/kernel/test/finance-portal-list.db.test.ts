@@ -13,6 +13,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
+import type { ParsedInvoice } from '@ludy/l10n-vn';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
@@ -29,6 +30,7 @@ import { contextToken } from './context-token.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const FIXTURE = readFileSync(new URL('../../extract/test/fixtures/einvoice-basic.xml', import.meta.url), 'utf8');
+const PARSED = JSON.parse(readFileSync(new URL('../../../packages/l10n-vn/test/fixtures/einvoice-basic.parsed.json', import.meta.url), 'utf8')) as ParsedInvoice;
 const SECRET = 'test-only-jwt-secret-for-portal-list-0123456789';
 const ISSUER = 'ludy-auth';
 // The fixture's seller and buyer.
@@ -1152,4 +1154,50 @@ suite('tax portal purchase list (#465)', () => {
     expect(scopedReconcile.status).toBe(200);
     expect(scopedReconcile.body.lists).toEqual([expect.objectContaining({ status: 'done', rowCount: 1, ownSalesCount: 0, otherBuyerCount: 1 })]);
   }, 60_000);
+
+  it('returns the revised XML as sourceFileId for a pending proposal upgraded from a PDF (#2326)', async () => {
+    const pdfBytes = new TextEncoder().encode(`%PDF-1.4 hoa don 9830 ${randomUUID()}`);
+    const pdfSha = sha256Hex(pdfBytes);
+    const pdfKey = fileKey(org.orgId, pdfSha);
+    const pdfGen = await store.put(pdfKey, pdfBytes);
+    const { fileId: pdfFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'hd-9830.pdf', contentType: 'application/pdf', sizeBytes: pdfBytes.byteLength, sha256: pdfSha, storageKey: pdfKey, generation: pdfGen, source: 'upload' },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    const pdfExtract: ExtractClient = {
+      extract: async (kind, bytes) => (kind === 'pdf_text' ? ({ ok: true, kind: 'pdf_text', text: 'x'.repeat(100), pages: 1 } as never) : extract.extract(kind, bytes)),
+    };
+    const pdfReader = {
+      fromText: async () => ({ ...structuredClone(PARSED), source: 'ai' as const, number: '9830', issueDate: '2024-08-05' }),
+      fromImage: async () => null,
+    };
+    const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: pdfReader as never, extract: pdfExtract, today: () => '2026-10-17' }, org.orgId, pdfFileId);
+    expect(proposalId).toBeTruthy();
+
+    const xmlBytes = invoice('9830', '2024-08-05');
+    const xmlSha = sha256Hex(xmlBytes);
+    const xmlKey = fileKey(org.orgId, xmlSha);
+    const xmlGen = await store.put(xmlKey, xmlBytes);
+    const { fileId: xmlFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'hd-9830.xml', contentType: 'application/xml', sizeBytes: xmlBytes.byteLength, sha256: xmlSha, storageKey: xmlKey, generation: xmlGen, source: 'upload' },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    const upgraded = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-17' }, org.orgId, xmlFileId);
+    expect(upgraded.proposalId).toBe(proposalId);
+
+    const stored = await admin(async (c) => (await c.query<{ source_file_id: string }>('SELECT source_file_id FROM ludy_kernel.proposal WHERE id = $1', [proposalId])).rows[0]);
+    expect(stored?.source_file_id).toBe(pdfFileId);
+
+    await importList([spec('9830', '05/08/2024')], '2024-08');
+    const result = await rpc('portalList/reconcile', await tokenFor(viewer), { period: '2024-08' });
+    expect(result.status).toBe(200);
+    const row = result.body.items.find((i: any) => i.portal?.number === '9830');
+    expect(row).toMatchObject({
+      outcome: 'in_inbox',
+      ludy: { kind: 'proposal', id: proposalId, sourceFileId: xmlFileId },
+    });
+    expect(row.ludy.sourceFileId).not.toBe(pdfFileId);
+  });
 });
