@@ -122,7 +122,7 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
   // A prompt names its own meter key when it is not the summary's: a translation counts under meetings.translate (#3184) and so never cuts off a summary, a transcription or live notes.
   // A question about meetings counts under meetings.ask (#3161) for the same reason.
   return {
-    generate: async (_who, prompt) => {
+    generate: async (_who, prompt, options) => {
       if (prompt === null || typeof prompt !== 'object' || Array.isArray(prompt)) {
         throw new NoteAiModelError('failed');
       }
@@ -183,7 +183,7 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
         case 'notes.organize':
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateNoteOrganizeText(config, safePrompt, signal), timeoutMs);
         default:
-          return generateMeetingSummaryText(config, prompt, timeoutMs);
+          return generateMeetingSummaryText(config, prompt, timeoutMs, options?.signal);
       }
     },
   };
@@ -330,12 +330,23 @@ function tasksFromNoteCodeOf(error: unknown): string {
 }
 
 // A hard wall clock over the whole work, whatever the model port does: the member never waits longer.
-function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+function withDeadline<T>(work: Promise<T> | ((signal: AbortSignal) => Promise<T>), ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  if (typeof work !== 'function') {
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new SummaryModelError('timeout')), ms);
+    });
+    return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+  }
+  const controller = new AbortController();
   const deadline = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new SummaryModelError('timeout')), ms);
+    timer = setTimeout(() => {
+      reject(new SummaryModelError('timeout'));
+      controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    }, ms);
   });
-  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+  const pending = Promise.resolve().then(() => work(controller.signal));
+  return Promise.race([pending, deadline]).finally(() => clearTimeout(timer));
 }
 
 export function runMeetingSummary(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<Summarized> {
@@ -409,9 +420,14 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, ports);
       const result = await withDeadline(
         // Both kinds answer one checked body (as private text); the rest of each result is not used here.
-        withAiScope({ orgId, memberRunId: runId, meter }, async () => ({
-          body: (kind === 'notes' ? await enhanceNotes({ segments, language: meeting.language, template, notes }, bound) : await summarizeMeeting({ segments, language: meeting.language, template, attendees, glossary }, bound)).body,
-        })),
+        (signal) =>
+          withAiScope({ orgId, memberRunId: runId, meter }, async () => ({
+            body: (
+              kind === 'notes'
+                ? await enhanceNotes({ segments, language: meeting.language, template, notes }, bound, { signal })
+                : await summarizeMeeting({ segments, language: meeting.language, template, attendees, glossary }, bound, { signal })
+            ).body,
+          })),
         timeoutMs,
       );
       body = revealPrivateText(result.body);
@@ -1463,7 +1479,7 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
       ];
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => summarizeMeeting({ segments, language: input.language }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        (signal) => withAiScope({ orgId, memberRunId: runId, meter }, () => summarizeMeeting({ segments, language: input.language }, bindPorts({ orgId, memberUserId: actor.userId }, ports), { signal })),
         timeoutMs,
       );
       body = revealPrivateText(result.body);
