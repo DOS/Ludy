@@ -623,10 +623,13 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
         });
       const clear = () => rows('UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
       // A member, a viewer and an agent cannot write the tombstone; nothing changed.
-      for (const ctx of [person(o.lan, 'member'), person(o.viewer, 'viewer'), agent]) {
+      for (const ctx of [person(o.lan, 'member'), person(o.viewer, 'viewer')]) {
         await expect(write(ctx)).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
         expect(await tombstone()).toBe(false);
       }
+      // An agent is refused too (by the agent write guard, which fires first on this table, or by this one).
+      await expect(write(agent)).rejects.toThrow(/AGENT_FORBIDDEN|CONVERSATION_ERASE_FORBIDDEN/);
+      expect(await tombstone()).toBe(false);
       // An owner or admin of the org can (the erase command), and so can the system (the retention purge); a user who is not a member of the org cannot.
       await write(person(o.admin, 'admin'));
       expect(await tombstone()).toBe(true);
