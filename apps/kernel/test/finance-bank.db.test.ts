@@ -264,6 +264,8 @@ suite('bank statement import (#326)', () => {
       // The same lines every time (an overlapping pull), at a cursor that does not move.
       async pull(secret, externalAccountId) {
         sepayKnown(secret, 'pull');
+        // The accounts of the opaque-id tests are mapped and synced again by later tests: they have no lines, so nothing of the number tests lands in the books.
+        if (externalAccountId === SEPAY_OPAQUE_ACCOUNT || externalAccountId === SEPAY_NONUM_ACCOUNT) return { transactions: [], cursor: `${day(2)}000000`, more: false };
         if (externalAccountId !== SEPAY_ACCOUNT) throw new SepayError('config', 'sepay: unknown account');
         return { transactions: sepayLines(), cursor: `${day(2)}000000`, more: false };
       },
