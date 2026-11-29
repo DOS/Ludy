@@ -261,6 +261,43 @@ suite('hr.employee.contract_pdf sensitive query (#3548)', () => {
     };
     expect(decodePdfUnicode(ownerPdf.pdfBase64)).toContain('biểu thuế lũy tiến từng phần');
     expect(decodePdfUnicode(shortPdf.pdfBase64)).toContain('khấu trừ thuế TNCN theo tỷ lệ toàn phần (10%');
+
+    // #4760: normalize scheduledHoursPerDay to null on non-hourly terms and print it on hourly contract PDFs.
+    const monthlyWithSchedule = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nguyễn Lương Tháng',
+      employment: {
+        effectiveFrom: '2026-07-01',
+        contractType: 'indefinite',
+        payBasis: 'monthly',
+        scheduledHoursPerDay: '8',
+        region: 'I',
+        baseWage: '15000000',
+      },
+    });
+    const monthlyDetail = await o.query<{ current: { scheduledHoursPerDay: string | null } | null }>(
+      o.owner,
+      'hr.payroll.employee.get',
+      { employeeId: monthlyWithSchedule.employeeId },
+    );
+    expect(monthlyDetail.current?.scheduledHoursPerDay).toBeNull();
+
+    const hourlyEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Trần Theo Giờ',
+      employment: {
+        effectiveFrom: '2026-07-01',
+        contractType: 'indefinite',
+        payBasis: 'hourly',
+        hourlyRate: '60000',
+        scheduledHoursPerDay: '4.5',
+        region: 'I',
+        baseWage: '0',
+      },
+    });
+    const hourlyPdf = await o.query<HrEmployeeContractPdf>(o.owner, 'hr.employee.contract_pdf', {
+      employeeId: hourlyEmp.employeeId,
+      termsId: hourlyEmp.employmentId,
+    });
+    expect(decodePdfUnicode(hourlyPdf.pdfBase64)).toContain('4,5 giờ/ngày');
   });
 
   it('enforces 403 FORBIDDEN for Kế toán trưởng (member) and viewer, 404 on mismatched/cross-org IDs, and 409 on erased employees', async () => {

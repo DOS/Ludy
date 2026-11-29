@@ -292,7 +292,7 @@ function hasForbiddenActionClaim(text: string): boolean {
   const scrubbed = text
     .normalize('NFC')
     .replace(/\s+/g, ' ')
-    .replace(/(?:nghỉ\s+phép|công\s+tác)\s+đã\s+duyệt/giu, ' ');
+    .replace(/(?:(?:đơn\s+)?nghỉ(?:\s+phép)?|phép\s+năm|(?:đơn|lịch)\s+công\s+tác|công\s+tác)\s+đã\s+duyệt/giu, ' ');
   return FORBIDDEN_ACTION_RE.test(scrubbed);
 }
 
