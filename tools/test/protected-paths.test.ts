@@ -90,6 +90,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/review-link.ts',
       'apps/kernel/src/quote-link.ts',
       'apps/kernel/src/report-link.ts',
+      'apps/kernel/src/minutes-link.ts',
       'apps/kernel/src/booking-page.ts',
       'apps/kernel/src/media-ticket.ts',
       'apps/kernel/src/stream.ts',
@@ -109,6 +110,9 @@ describe('protected-path detection (G6)', () => {
       'docs/generated/agent-autonomy.md',
     ];
     expect(paths(classify(protectedFiles))).toEqual(protectedFiles);
+    expect(classify(['apps/kernel/src/minutes-link.ts'])).toEqual([
+      { path: 'apps/kernel/src/minutes-link.ts', reason: 'public-link capability resolver' },
+    ]);
   });
 
   it('leaves ordinary code, docs and tests alone', () => {
