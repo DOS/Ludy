@@ -16,8 +16,10 @@
 --     and ludy_finance in 20270315090000 / 20270316140000), and when NEW.resubmitted_from IS NOT NULL on non-staff
 --     INSERT requires NEW.status = 'pending', ctx_actor_type() = 'user', a source row r in the same org with
 --     r.id IS DISTINCT FROM NEW.id, r.command IS NOT DISTINCT FROM NEW.command, r.status = 'expired' (matching
---     kernel.proposal.resubmit in packages/kernel/src/proposal-resubmit.ts), and no other proposal in NEW.org_id
---     already referencing NEW.resubmitted_from. On non-staff UPDATE, resubmitted_from is frozen (immutable).
+--     kernel.proposal.resubmit in packages/kernel/src/proposal-resubmit.ts), r.requested_by_agent IS NULL,
+--     jsonb_typeof(r.authors) = 'array', caller authorized by mayResubmit (caller in user authors or zero user authors
+--     in r.authors), and no other proposal in NEW.org_id already referencing NEW.resubmitted_from. On non-staff UPDATE,
+--     resubmitted_from is frozen (immutable).
 SET LOCAL lock_timeout = '2s';
 
 CREATE UNIQUE INDEX IF NOT EXISTS proposal_resubmitted_from_uq
@@ -45,8 +47,9 @@ BEGIN
       RAISE EXCEPTION 'PROPOSAL_STATUS_TRANSITION' USING ERRCODE = '23514',
         DETAIL = pg_catalog.json_build_object('to', NEW.status)::text;
     END IF;
-    -- A resubmitted proposal (#2746) comes only from a user's pending insert referencing an expired source proposal of
-    -- the same org and command that has not already been resubmitted (matching kernel.proposal.resubmit).
+    -- A resubmitted proposal (#2746) comes only from a user's pending insert referencing an unresubmitted, expired,
+    -- non-agent source proposal of the same org and command whose authors array either names the caller as a user
+    -- author or has zero user entries (matching kernel.proposal.resubmit and mayResubmit).
     IF NEW.resubmitted_from IS NOT NULL THEN
       IF NEW.status IS DISTINCT FROM 'pending'
          OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
@@ -57,6 +60,18 @@ BEGIN
              AND r.id IS DISTINCT FROM NEW.id
              AND r.command IS NOT DISTINCT FROM NEW.command
              AND r.status = 'expired'
+             AND r.requested_by_agent IS NULL
+             AND pg_catalog.jsonb_typeof(r.authors) = 'array'
+             AND (
+               r.authors @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('type', 'user', 'id', ludy_kernel.ctx_user_id()))
+               OR NOT EXISTS (
+                 SELECT 1
+                 FROM pg_catalog.jsonb_array_elements(
+                   CASE WHEN pg_catalog.jsonb_typeof(r.authors) = 'array' THEN r.authors ELSE '[]'::jsonb END
+                 ) a
+                 WHERE a->>'type' = 'user'
+               )
+             )
          )
          OR EXISTS (
            SELECT 1 FROM ludy_kernel.proposal p2
@@ -84,6 +99,18 @@ BEGIN
                  AND r.id IS DISTINCT FROM NEW.id
                  AND r.command IS NOT DISTINCT FROM NEW.command
                  AND r.status = 'expired'
+                 AND r.requested_by_agent IS NULL
+                 AND pg_catalog.jsonb_typeof(r.authors) = 'array'
+                 AND (
+                   r.authors @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('type', 'user', 'id', ludy_kernel.ctx_user_id()))
+                   OR NOT EXISTS (
+                     SELECT 1
+                     FROM pg_catalog.jsonb_array_elements(
+                       CASE WHEN pg_catalog.jsonb_typeof(r.authors) = 'array' THEN r.authors ELSE '[]'::jsonb END
+                     ) a
+                     WHERE a->>'type' = 'user'
+                   )
+                 )
                  AND r.authors @> pg_catalog.jsonb_build_array(e))) THEN
         RAISE EXCEPTION 'PROPOSAL_STATUS_TRANSITION' USING ERRCODE = '23514',
           DETAIL = pg_catalog.json_build_object('to', NEW.status, 'frozen', 'policy')::text;
@@ -170,4 +197,15 @@ BEGIN
   RETURN NEW;
 END $$;
 -- A trigger function only; nobody calls it directly.
-REVOKE ALL ON FUNCTION ludy_kernel.proposal_status_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+REVOKE ALL ON FUNCTION ludy_kernel.proposal_status_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.proposal_status_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
