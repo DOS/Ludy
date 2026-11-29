@@ -463,6 +463,7 @@ suite('the approval gate in the database (#1793)', () => {
       status: 'pending' | 'approved' | 'executed' | 'rejected' | 'failed' | 'expired',
       authors: unknown,
       org = orgId,
+      decidedAt: Date | null = status === 'pending' ? null : new Date(),
     ): Promise<string> =>
       admin(async (c) =>
         (
@@ -478,9 +479,9 @@ suite('the approval gate in the database (#1793)', () => {
               owner,
               second,
               chief,
-              JSON.stringify(authors),
+              authors === null ? null : JSON.stringify(authors),
               status === 'pending' || status === 'expired' ? null : owner,
-              status === 'pending' ? null : new Date(),
+              decidedAt,
               status === 'approved' || status === 'executed' ? randomUUID() : null,
               status === 'executed' ? JSON.stringify({ ok: true }) : null,
             ],
@@ -525,7 +526,9 @@ suite('the approval gate in the database (#1793)', () => {
       'isolated same-command self-referencing source',
     ).resolves.toMatchObject(GUARD_REFUSED);
 
-    // 2. Non-resubmittable source statuses (pending, approved, executed, rejected, failed) are refused.
+    // 2. Non-resubmittable source statuses (pending, approved, executed, rejected, failed) and expired sources without
+    // decided_at are refused; non-staff INSERT with status = 'expired' is also refused (blocks forging an expired row
+    // and resubmitting it to inherit forged authors).
     for (const status of ['pending', 'approved', 'executed', 'rejected', 'failed'] as const) {
       const src = await seed(LEDGER_COMMAND, status, [user(owner), user(second), user(chief)]);
       await expect(
@@ -537,6 +540,29 @@ suite('the approval gate in the database (#1793)', () => {
         `non-expired status ${status} self`,
       ).resolves.toMatchObject(GUARD_REFUSED);
     }
+
+    const nullDecidedExpired = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second)], orgId, null);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second)], nullDecidedExpired)),
+      'expired source without decided_at refused on inherit',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nullDecidedExpired)),
+      'expired source without decided_at refused on self',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], null, 'expired')),
+      'user insert with status = expired refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      inContext(
+        workerUrl,
+        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+        resubmitInsert(LEDGER_COMMAND, [{ type: 'system', component: 'test' }], null, 'expired'),
+      ),
+      'system insert with status = expired refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
 
     // 2b. Caller eligibility (mayResubmit) and requested_by_agent IS NULL in SQL:
     // an owner cannot point resubmitted_from at a same-command expired proposal authored solely by other users
@@ -565,10 +591,20 @@ suite('the approval gate in the database (#1793)', () => {
       code: '23514',
       constraint: 'proposal_authors_array',
     });
+    const nullAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', null);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nullAuthorsExpired)),
+      'NULL source authors refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
     const malformedUserAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', [{ type: 'user' }]);
     await expect(
       asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], malformedUserAuthorsExpired)),
-      'malformed user entry in source authors refused',
+      'malformed user entry without id in source authors refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    const nullUserIdAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', [{ type: 'user', id: null }]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nullUserIdAuthorsExpired)),
+      'malformed user entry with null id in source authors refused',
     ).resolves.toMatchObject(GUARD_REFUSED);
 
     const { agentId, positionId } = await app.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: TEMPLATE }, { actor: asMfa(owner), orgId });
@@ -617,12 +653,17 @@ suite('the approval gate in the database (#1793)', () => {
       'system insert with resubmitted_from',
     ).resolves.toMatchObject(GUARD_REFUSED);
 
-    // 4. Legitimate resubmit of an expired same-command proposal inherits authors cleanly (while refusing extra
-    // unauthored users), and a second resubmit of the same source is refused in both the trigger and unique index.
+    // 4. Legitimate resubmit of an expired same-command proposal inherits exact author elements cleanly (while refusing
+    // extra unauthored users or subset-matched objects such as {}), and a second resubmit of the same source is refused
+    // in both the trigger and unique index.
     const expiredTwo = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second)]);
     await expect(
       asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], expiredTwo)),
       'extra non-source author refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), {}], expiredTwo)),
+      'empty object author refused by exact JSONB equality',
     ).resolves.toMatchObject(GUARD_REFUSED);
 
     const sameTx = await asMember(owner, async (c) => {

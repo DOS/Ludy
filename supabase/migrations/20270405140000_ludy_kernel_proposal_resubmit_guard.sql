@@ -13,13 +13,14 @@
 --   - proposal_resubmitted_from_uq: partial unique index on (org_id, resubmitted_from) WHERE resubmitted_from IS NOT NULL
 --     (created in 20261028010000 and restated idempotently with IF NOT EXISTS).
 --   - ludy_kernel.proposal_status_guard(): keeps every existing rule from 20261105030000 (as rebranded to ludy_kernel
---     and ludy_finance in 20270315090000 / 20270316140000), and when NEW.resubmitted_from IS NOT NULL on non-staff
---     INSERT requires NEW.status = 'pending', ctx_actor_type() = 'user', a source row r in the same org with
---     r.id IS DISTINCT FROM NEW.id, r.command IS NOT DISTINCT FROM NEW.command, r.status = 'expired' (matching
---     kernel.proposal.resubmit in packages/kernel/src/proposal-resubmit.ts), r.requested_by_agent IS NULL,
---     jsonb_typeof(r.authors) = 'array', caller authorized by mayResubmit (caller in user authors or zero user authors
---     in r.authors), and no other proposal in NEW.org_id already referencing NEW.resubmitted_from. On non-staff UPDATE,
---     resubmitted_from is frozen (immutable).
+--     and ludy_finance in 20270315090000 / 20270316140000), refuses non-staff INSERT with status = 'expired', and when
+--     NEW.resubmitted_from IS NOT NULL on non-staff INSERT requires NEW.status = 'pending', ctx_actor_type() = 'user',
+--     a source row r in the same org with r.id IS DISTINCT FROM NEW.id, r.command IS NOT DISTINCT FROM NEW.command,
+--     r.status = 'expired', r.decided_at IS NOT NULL (matching kernel.proposal.resubmit / packages/kernel/src/queries.ts),
+--     r.requested_by_agent IS NULL, jsonb_typeof(r.authors) = 'array', caller authorized by mayResubmit (caller in user
+--     authors or zero user authors in r.authors), and no other proposal in NEW.org_id already referencing
+--     NEW.resubmitted_from. Inherited non-caller author entries must match elements of r.authors by exact JSONB equality.
+--     On non-staff UPDATE, resubmitted_from is frozen (immutable).
 SET LOCAL lock_timeout = '2s';
 
 CREATE UNIQUE INDEX IF NOT EXISTS proposal_resubmitted_from_uq
@@ -42,14 +43,14 @@ BEGIN
   END IF;
 
   IF TG_OP = 'INSERT' THEN
-    IF NEW.status IN ('approved', 'executed')
+    IF NEW.status IN ('approved', 'executed', 'expired')
        OR pg_catalog.num_nonnulls(NEW.executed_command_id, NEW.decided_by, NEW.decided_by_agent, NEW.decided_at, NEW.result) > 0 THEN
       RAISE EXCEPTION 'PROPOSAL_STATUS_TRANSITION' USING ERRCODE = '23514',
         DETAIL = pg_catalog.json_build_object('to', NEW.status)::text;
     END IF;
-    -- A resubmitted proposal (#2746) comes only from a user's pending insert referencing an unresubmitted, expired,
-    -- non-agent source proposal of the same org and command whose authors array either names the caller as a user
-    -- author or has zero user entries (matching kernel.proposal.resubmit and mayResubmit).
+    -- A resubmitted proposal (#2746) comes only from a user's pending insert referencing an unresubmitted, expired
+    -- (decided_at IS NOT NULL), non-agent source proposal of the same org and command whose authors array either names
+    -- the caller as a user author or has zero user entries (matching kernel.proposal.resubmit and mayResubmit).
     IF NEW.resubmitted_from IS NOT NULL THEN
       IF NEW.status IS DISTINCT FROM 'pending'
          OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
@@ -60,6 +61,7 @@ BEGIN
              AND r.id IS DISTINCT FROM NEW.id
              AND r.command IS NOT DISTINCT FROM NEW.command
              AND r.status = 'expired'
+             AND r.decided_at IS NOT NULL
              AND r.requested_by_agent IS NULL
              AND pg_catalog.jsonb_typeof(r.authors) = 'array'
              AND (
@@ -84,8 +86,8 @@ BEGIN
       END IF;
     END IF;
     -- A user's pending proposal (kernel.proposal.request, resubmit) names its writer among the authors, and no other
-    -- author but those of the proposal it asks for again; its snapshot is the database's own, taken here in the same
-    -- statement (#1793), so the gate's P10 and P12 stand on what the database itself records.
+    -- author but exact elements of the proposal it asks for again; its snapshot is the database's own, taken here in
+    -- the same statement (#1793), so the gate's P10 and P12 stand on what the database itself records.
     IF NEW.status = 'pending' AND ludy_kernel.ctx_actor_type() IS NOT DISTINCT FROM 'user' THEN
       IF NOT coalesce(NEW.authors @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('type', 'user', 'id', ludy_kernel.ctx_user_id())), false)
          OR EXISTS (
@@ -99,6 +101,7 @@ BEGIN
                  AND r.id IS DISTINCT FROM NEW.id
                  AND r.command IS NOT DISTINCT FROM NEW.command
                  AND r.status = 'expired'
+                 AND r.decided_at IS NOT NULL
                  AND r.requested_by_agent IS NULL
                  AND pg_catalog.jsonb_typeof(r.authors) = 'array'
                  AND (
@@ -111,7 +114,13 @@ BEGIN
                      WHERE a->>'type' = 'user'
                    )
                  )
-                 AND r.authors @> pg_catalog.jsonb_build_array(e))) THEN
+                 AND EXISTS (
+                   SELECT 1
+                   FROM pg_catalog.jsonb_array_elements(
+                     CASE WHEN pg_catalog.jsonb_typeof(r.authors) = 'array' THEN r.authors ELSE '[]'::jsonb END
+                   ) a
+                   WHERE a = e
+                 ))) THEN
         RAISE EXCEPTION 'PROPOSAL_STATUS_TRANSITION' USING ERRCODE = '23514',
           DETAIL = pg_catalog.json_build_object('to', NEW.status, 'frozen', 'policy')::text;
       END IF;
