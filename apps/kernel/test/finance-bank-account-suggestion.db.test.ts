@@ -168,6 +168,20 @@ suite('account suggestion for a bank line with no party (#5421)', () => {
     expect([await count('ludy_kernel.proposal'), await count('ludy_finance.journal_entry'), await count('ludy_finance.bank_line')]).toEqual(before);
   });
 
+  it('does not find the line of an entity a member is limited away from, and reads the line of the entity they may see', async () => {
+    const scoped = await person('scoped');
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [o.orgId, scoped]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [o.orgId, scoped, tt99Entity, o.owner]);
+    });
+    const hidden = await line('PHI NGAN HANG', '-10000', defaultEntity);
+    const visible = await line('PHI NGAN HANG', '-10000', tt99Entity);
+    await expect(suggest(hidden, scoped)).rejects.toMatchObject({ code: 'BANK_LINE_NOT_FOUND' });
+    expect((await suggest(visible, scoped)).eligible).toBe(true);
+    // The owner reads both.
+    expect((await suggest(hidden)).eligible).toBe(true);
+  });
+
   it('is open to an owner, an admin-side member and no viewer; another org does not find the line', async () => {
     const id = await line('PHI NGAN HANG', '-10000');
     expect((await suggest(id, o.member)).eligible).toBe(true);
