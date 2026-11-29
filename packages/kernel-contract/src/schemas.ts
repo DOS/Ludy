@@ -2554,6 +2554,15 @@ export const zSocialReviewPlanLink = z.object({
   answered: z.number().int().min(0),
   gone: z.number().int().min(0),
 });
+// Keeping read (ADR-0053, #3361): live review links (ids and state only, owner/admin) for revocation while Social is off.
+export const zSocialReviewLinkLive = z.object({
+  id: zId,
+  kind: z.enum(['post', 'plan']),
+  postId: zId.nullable(),
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
 
 // A suggested edit (#1236): the words [start, end) of the post's own text ('post') or of the comment's channel's own
 // text ('channel'), as the member selected them (offsets in UTF-16 code units, as the browser counts them), and the
@@ -2772,6 +2781,14 @@ export const zSocialReportLink = z.object({
   // The sections it shows (#1259), or null for every section; how many best posts, null for 10.
   sections: z.array(z.enum(SOCIAL_REPORT_SECTIONS)).nullable(),
   topCount: z.number().int().nullable(),
+});
+// Keeping read (ADR-0053, #3361): live report links (ids and state only, owner/admin) for revocation while Social is off.
+export const zSocialReportLinkLive = z.object({
+  id: zId,
+  scheduled: z.boolean(),
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
 });
 export const zSocialReportLinkCreate = z.strictObject({
   periodStart: z.iso.datetime({ offset: true }),

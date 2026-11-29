@@ -2475,6 +2475,7 @@ export function createRpcHandler(
         send: os.crm.quotes.send.handler(crmCommand('crm.quote.send')),
         createLink: os.crm.quotes.createLink.handler(crmCommand('crm.quote.create_link')),
         revokeLink: os.crm.quotes.revokeLink.handler(crmCommand('crm.quote.revoke_link')),
+        liveLinks: os.crm.quotes.liveLinks.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.live_links', {}, { actor, orgId }))),
         setting: os.crm.quotes.setting.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_setting.get', {}, { actor, orgId }))),
       },
       salesOrders: {
@@ -3040,6 +3041,7 @@ export function createRpcHandler(
       },
       reportLinks: {
         list: os.social.reportLinks.list.handler(socialQuery('social.report_link.list')),
+        live: os.social.reportLinks.live.handler(socialQuery('social.report_link.live')),
         create: os.social.reportLinks.create.handler(socialCommand('social.report_link.create')),
         revoke: os.social.reportLinks.revoke.handler(socialCommand('social.report_link.revoke')),
       },
@@ -3113,6 +3115,7 @@ export function createRpcHandler(
       attentionInbox: os.social.attentionInbox.handler(socialQuery('social.attention.inbox')),
       reviewLinks: {
         list: os.social.reviewLinks.list.handler(socialQuery('social.review_link.list')),
+        live: os.social.reviewLinks.live.handler(socialQuery('social.review_link.live')),
         create: os.social.reviewLinks.create.handler(socialCommand('social.review_link.create')),
         createPlan: os.social.reviewLinks.createPlan.handler(socialCommand('social.review_link.create_plan')),
         plans: os.social.reviewLinks.plans.handler(socialQuery('social.review_link.list_plans')),
@@ -5497,6 +5500,8 @@ export function createRpcHandler(
           return rows.map((row) => ({ ...row, resultKinds: [...(channels?.adsPlatforms?.[row.provider]?.capabilities.resultKinds ?? [])] }));
         }),
       ),
+      liveAccounts: os.ads.liveAccounts.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.account.live', {}, { actor, orgId }))),
+      liveLaunches: os.ads.liveLaunches.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.launch.live', {}, { actor, orgId }))),
       connectSandbox: os.ads.connectSandbox.handler(({ context, input }) =>
         inAds(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);

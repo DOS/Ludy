@@ -16,7 +16,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { zId } from '@ludy/kernel-contract';
+import { zId, type AdsLaunchLiveView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { draftPlanOf } from './campaign-draft.ts';
 import { lockedLaunch, STARTED_STATES, stopStartedLaunches } from './launch-ledger.ts';
@@ -479,5 +479,41 @@ export const adsPausePending = defineQuery({
   },
 });
 
+// Keeping read (ids and state only) of open or winding-down launches for owners and admins to stop spend while Ads is off (#3361).
+export const adsLaunchLive = defineQuery({
+  name: 'ads.launch.live',
+  runsWhenOff: 'lists open or winding-down ad launches (ids and state only) for owners and admins to stop spend while Ads is off',
+  input: z.object({}),
+  access: MANAGERS,
+  handler: async (ctx): Promise<AdsLaunchLiveView[]> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_ads.ad_launch')
+      .select(['id', 'ad_account_id', 'state', 'started_at', 'wound_down_at', 'wind_down_code', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where((eb) =>
+        eb.or([
+          eb('state', 'in', ['queued', 'launching', 'live', 'needs_attention']),
+          eb.and([
+            eb('state', '=', 'stopped'),
+            eb('started_at', 'is not', null),
+            eb('wound_down_at', 'is', null),
+            eb('wind_down_code', 'is', null),
+          ]),
+        ]),
+      )
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      adAccountId: r.ad_account_id,
+      state: r.state as AdsLaunchLiveView['state'],
+      windDownState: r.state === 'stopped' ? (r.wound_down_at ? 'done' : r.wind_down_code ? 'gave_up' : 'pending') : null,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  },
+});
+
 export const launchPauseCommands = [adsLaunchStop, adsPauseBegin, adsPauseRecord];
-export const launchPauseQueries = [adsPausePending];
+export const launchPauseQueries = [adsPausePending, adsLaunchLive];
