@@ -111,7 +111,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The hourly sweep queues the ad accounts that are due, each linked by an owner or admin through ads.account.link.
   [otherSendKey(`${QUEUES.adsSync} handler`, QUEUES.adsSync)]: { command: 'ads.account.link' },
   // The minute sweep that checks the sender domains that are due; the domains it reads were added by an owner or admin through email.sender_domain.add.
-  [otherSendKey('startWorker', QUEUES.emailDomainCheck)]: { command: 'email.sender_domain.add' },
+  [otherSendKey('startWorker', QUEUES.emailDomainCheck)]: { reason: 'it reads TXT records of domains an owner or admin added (email.sender_domain.add) and sends no mail and no tenant request' },
   // The sweep queues the e-invoices whose time to ask has come, each approved by an owner or admin through finance.einvoice.issue (#2502).
   [otherSendKey(`${QUEUES.einvoiceIssue} handler`, QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' },
   // The cron ticks of the sweeps (boss.schedule in startWorker), each keyed by site and queue (#4210):

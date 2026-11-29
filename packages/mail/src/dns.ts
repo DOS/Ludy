@@ -6,7 +6,7 @@ import { Resolver } from 'node:dns/promises';
 
 // A lookup answers its TXT values (the chunks of one record joined), an empty list when there is no such record, or `ok: false` when the resolver
 // itself did not answer (a timeout, SERVFAIL, a refusal).
-export type DnsTxtAnswer = { ok: true; values: string[] } | { ok: false };
+export type DnsTxtAnswer = { ok: true; values: readonly string[] } | { ok: false };
 
 export interface DnsTxtReader {
   readTxt(name: string): Promise<DnsTxtAnswer>;
