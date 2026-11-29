@@ -227,17 +227,13 @@ export const marketplaceColumns = defineQuery({
   },
 });
 
-// The org's unrecognised spreadsheets for the screen's card: the same test as `unrecognisedSheet`, newest first, with where each check stands. Names and states only: no sheet, no preview.
-export const marketplaceColumnsFiles = defineQuery({
-  name: 'finance.marketplace.columns_files',
-  input: z.strictObject({}),
-  access: IMPORTERS,
-  handler: async (ctx): Promise<MarketplaceColumnsFile[]> => {
-    const { rows } = await sql<{ id: string; filename: string; created_at: Date | string; state: string | null }>`
+/** Builds the exact SQL query used by `marketplaceColumnsFiles` so query-plan tests can EXPLAIN the compiled statement (#4216). */
+export function buildMarketplaceColumnsFilesQuery(orgId: string) {
+  return sql<{ id: string; filename: string; created_at: Date | string; state: string | null }>`
       SELECT f.id::text AS id, f.filename, f.created_at, c.state
         FROM ludy_kernel.file f
         LEFT JOIN ludy_finance.marketplace_column_check c ON c.org_id = f.org_id AND c.file_id = f.id
-       WHERE f.org_id = ${ctx.orgId}::uuid AND f.original_deleted_at IS NULL
+       WHERE f.org_id = ${orgId}::uuid AND f.original_deleted_at IS NULL
          AND f.content_type = ANY(${SHEET_TYPES}::text[])
          AND EXISTS (
            SELECT 1 FROM ludy_kernel.extraction x
@@ -245,7 +241,16 @@ export const marketplaceColumnsFiles = defineQuery({
               AND x.version = (SELECT max(v.version) FROM ludy_kernel.extraction v WHERE v.org_id = x.org_id AND v.file_id = x.file_id)
               AND coalesce(x.result ->> 'kind', '') <> ALL(${READ_KINDS}::text[]))
        ORDER BY f.created_at DESC, f.id DESC
-       LIMIT ${MARKETPLACE_COLUMN_FILES_LIMIT}`.execute(ctx.trx);
+       LIMIT ${MARKETPLACE_COLUMN_FILES_LIMIT}`;
+}
+
+// The org's unrecognised spreadsheets for the screen's card: the same test as `unrecognisedSheet`, newest first, with where each check stands. Names and states only: no sheet, no preview.
+export const marketplaceColumnsFiles = defineQuery({
+  name: 'finance.marketplace.columns_files',
+  input: z.strictObject({}),
+  access: IMPORTERS,
+  handler: async (ctx): Promise<MarketplaceColumnsFile[]> => {
+    const { rows } = await buildMarketplaceColumnsFilesQuery(ctx.orgId).execute(ctx.trx);
     return rows.map((r) => ({ fileId: r.id, filename: r.filename, createdAt: iso(r.created_at), state: (r.state ?? 'none') as MarketplaceColumnsFile['state'] }));
   },
 });
