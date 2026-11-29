@@ -487,12 +487,13 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     // Non-deduplicated 25 MiB cap check: attaching two 13 MiB copies of the same file fails.
     const mediumSha = sha256Hex(buildValidMultiPagePdf([['Medium']]));
     const mediumKey = fileKey(o.orgId, mediumSha);
+    const mediumGen = contentGeneration(mediumSha);
     const mediumFileId = randomUUID();
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, size_bytes, filename, content_type, source, created_by)
-         VALUES ($1, $2, $3, 'g1', $4, $5, 'medium-stub.pdf', 'application/pdf', 'sign_document', $6)`,
-        [o.orgId, mediumFileId, mediumKey, mediumSha, 13 * 1024 * 1024, o.member],
+         VALUES ($1, $2, $3, $4, $5, $6, 'medium-stub.pdf', 'application/pdf', 'sign_document', $7)`,
+        [o.orgId, mediumFileId, mediumKey, mediumGen, mediumSha, 13 * 1024 * 1024, o.member],
       ),
     );
     const capTpl = await rt.execute<{ templateId: string }>(
@@ -505,13 +506,15 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     ).rejects.toMatchObject({ code: 'SIGN_PACKET_SIZE_LIMIT', status: 422 });
 
     // Malicious direct SQL UPDATE at doc_index = 1 cannot swap in non-PDF/non-sign_template_docx or confidential files.
-    const nonPdfKey = fileKey(o.orgId, 'e'.repeat(64));
+    const nonPdfSha = 'e'.repeat(64);
+    const nonPdfKey = fileKey(o.orgId, nonPdfSha);
+    const nonPdfGen = contentGeneration(nonPdfSha);
     const badFileId = randomUUID();
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, size_bytes, filename, content_type, source, created_by)
-         VALUES ($1, $2, $3, 'g1', $4, 128, 'note.txt', 'text/plain', 'upload', $5)`,
-        [o.orgId, badFileId, nonPdfKey, 'e'.repeat(64), o.member],
+         VALUES ($1, $2, $3, $4, $5, 128, 'note.txt', 'text/plain', 'upload', $6)`,
+        [o.orgId, badFileId, nonPdfKey, nonPdfGen, nonPdfSha, o.member],
       ),
     );
     const tenantConn = await pool.connect();
@@ -524,9 +527,9 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       await expect(
         tenantConn.query(
           `UPDATE ludy_sign.template_document
-           SET file_id = $1, storage_key = $2, generation = 'g1', source_sha256 = $3
-           WHERE org_id = $4 AND template_id = $5 AND doc_index = 1`,
-          [badFileId, nonPdfKey, 'e'.repeat(64), o.orgId, capTpl.templateId],
+           SET file_id = $1, storage_key = $2, generation = $3, source_sha256 = $4
+           WHERE org_id = $5 AND template_id = $6 AND doc_index = 1`,
+          [badFileId, nonPdfKey, nonPdfGen, nonPdfSha, o.orgId, capTpl.templateId],
         ),
       ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_INVALID_FILE/);
       await tenantConn.query('ROLLBACK');
@@ -539,9 +542,9 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       await expect(
         tenantConn.query(
           `UPDATE ludy_sign.template_document
-           SET source_docx_file_id = $1, source_docx_storage_key = $2, source_docx_generation = 'g1', source_docx_sha256 = $3
-           WHERE org_id = $4 AND template_id = $5 AND doc_index = 1`,
-          [badFileId, nonPdfKey, 'e'.repeat(64), o.orgId, capTpl.templateId],
+           SET source_docx_file_id = $1, source_docx_storage_key = $2, source_docx_generation = $3, source_docx_sha256 = $4
+           WHERE org_id = $5 AND template_id = $6 AND doc_index = 1`,
+          [badFileId, nonPdfKey, nonPdfGen, nonPdfSha, o.orgId, capTpl.templateId],
         ),
       ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_INVALID_FILE/);
       await tenantConn.query('ROLLBACK');
