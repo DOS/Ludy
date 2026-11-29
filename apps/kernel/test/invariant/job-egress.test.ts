@@ -708,8 +708,12 @@ describe('job egress (#1653)', () => {
     expect(belowR2(result.commands, external, fed)).toEqual(
       Object.fromEntries(['planted.computed_run', 'planted.computed_tpl', 'planted.computed_try', 'planted.unknown_recv'].map((name) => [name, route])),
     );
-    // Both store.run (Step 1b) and store['run'] (current base) pass NOT_RUNS, while removing the call fails.
+    // Only store.run passes NOT_RUNS now; computed store['run'] and missing calls both fail.
     expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'store.run({}, () => {});' }), known, ['apps/kernel/src']).problems).toEqual([]);
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': "store['run']({}, () => {});" }), known, ['apps/kernel/src']).problems).toEqual([
+      "nested run of {}: apps/kernel/src/log.ts:1 is in no command and no named function",
+      'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
+    ]);
     expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'export {};' }), known, ['apps/kernel/src']).problems).toEqual([
       'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
     ]);
@@ -765,6 +769,8 @@ describe('job egress (#1653)', () => {
         "export const logicalAssign = defineCommand({ sideEffect: 'none', name: 'planted.logical_assign', risk: 'R1', handler: async (ctx) => { let alias: unknown; alias ??= ctx; const k = 'run'; return (alias as any)[k]('planted.emit', {}); } });",
         '// Typed destructuring of a non-context property must not false-positive.',
         "export const typedDestrSafe = defineCommand({ sideEffect: 'none', name: 'planted.typed_destr_safe', risk: 'R1', handler: async (ctx) => { const { trx }: CommandContext = ctx; const k = 'x'; return (trx as any)[k]; } });",
+        "export const logicalAssignLeft = defineCommand({ sideEffect: 'none', name: 'planted.logical_assign_left', risk: 'R1', handler: async (ctx, input: { o: Record<string, any> }) => { let alias: unknown = ctx; const k = 'run'; return ((alias ??= input.o) as any)[k]('planted.emit', {}); } });",
+        "export const reflectSeq = defineCommand({ sideEffect: 'none', name: 'planted.reflect_seq', risk: 'R1', handler: async (ctx) => { const k = 'run'; return (0, Reflect.get)(ctx, k)('planted.emit', {}); } });",
       ].join('\n'),
     });
     const result = emittersOf(['planted.fed'], planted, known, ['modules/planted']);
@@ -773,6 +779,8 @@ describe('job egress (#1653)', () => {
       `${at(3)}: computed member access (c as any)[m] on a command or runtime context`,
       `${at(5)}: computed member access (alias as any)[k] on a command or runtime context`,
       `${at(6)}: computed member access (alias as any)[k] on a command or runtime context`,
+      `${at(9)}: computed member access ((alias ??= input.o) as any)[k] on a command or runtime context`,
+      `${at(10)}: Reflect.get on a command or runtime context`,
     ]);
   }, 30_000);
 
