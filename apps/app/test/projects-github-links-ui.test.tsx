@@ -10,7 +10,6 @@ import { catalog } from '../src/i18n/runtime.ts';
 
 const testState = vi.hoisted(() => ({
   client: null as unknown as import('@tanstack/react-query').QueryClient,
-  mutationIdx: 0,
   linksData: {
     githubEnabled: true,
     taskKey: 'S2-1',
@@ -50,10 +49,10 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
       isPending: false,
       error: null,
     }),
-    useMutation: () => {
-      const idx = testState.mutationIdx++;
+    useMutation: (options?: { mutationFn?: () => unknown }) => {
+      const isIssueMatch = String(options?.mutationFn ?? '').includes('aiIssueMatch');
       return {
-        data: idx === 1 ? testState.issueMatchData : undefined,
+        data: isIssueMatch ? testState.issueMatchData : undefined,
         isPending: false,
         error: null,
         mutate: () => undefined,
@@ -69,7 +68,6 @@ const PROJECT_ID = '00000000-0000-4000-8000-000000000011';
 const TASK_ID = '00000000-0000-4000-8000-000000000022';
 
 function renderLinks(locale: 'vi' | 'en') {
-  testState.mutationIdx = 0;
   return renderToStaticMarkup(
     <QueryClientProvider client={testState.client}>
       <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
@@ -81,7 +79,6 @@ function renderLinks(locale: 'vi' | 'en') {
 
 describe('ProjectTaskGithubLinks PAT cached-only aiIssueMatch UI (#5223)', () => {
   beforeEach(() => {
-    testState.mutationIdx = 0;
     testState.linksData = { githubEnabled: true, taskKey: 'S2-1', links: [] };
     testState.issueMatchData = undefined;
   });

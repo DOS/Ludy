@@ -153,6 +153,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       if (code === 'code-other-user') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_999_token_test', token_type: 'bearer' }) };
       }
+      if (code === 'code-install-1000') {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_1000_token_test', token_type: 'bearer' }) };
+      }
       if (code === 'code-empty-user') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_empty_token_test', token_type: 'bearer' }) };
       }
@@ -172,6 +175,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       if (auth === 'Bearer ghu_user_999_token_test') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 1, installations: [{ id: 999, account: { login: 'other-org', type: 'Organization' } }] }) };
       }
+      if (auth === 'Bearer ghu_user_1000_token_test') {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 1, installations: [{ id: 1000, account: { login: 'octo-org-1000', type: 'Organization' } }] }) };
+      }
       if (auth === 'Bearer ghu_user_empty_token_test') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 0, installations: [] }) };
       }
@@ -189,7 +195,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
         };
       }
     }
-    if (req.method === 'POST' && /^\/app\/installations\/(777|888|999)\/access_tokens$/.test(parsedUrl.pathname)) {
+    if (req.method === 'POST' && /^\/app\/installations\/(777|888|999|1000)\/access_tokens$/.test(parsedUrl.pathname)) {
       const instId = parsedUrl.pathname.split('/')[3];
       return {
         status: 201,
@@ -200,7 +206,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
         }),
       };
     }
-    if (req.method === 'GET' && /^\/app\/installations\/(777|888|999)$/.test(parsedUrl.pathname)) {
+    if (req.method === 'GET' && /^\/app\/installations\/(777|888|999|1000)$/.test(parsedUrl.pathname)) {
       const instId = Number(parsedUrl.pathname.split('/')[3]);
       return {
         status: 200,
@@ -2414,11 +2420,12 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
             'github_outbound_defer',
             'github_outbound_delivery_claim',
             'github_outbound_delivery_is_active',
+            'github_outbound_delivery_can_record',
             'github_outbound_delivery_finalize'
           )
         ORDER BY p.proname`,
     );
-    expect(slice2FnRows).toHaveLength(7);
+    expect(slice2FnRows).toHaveLength(8);
     for (const fnRow of slice2FnRows) {
       expect(fnRow.prosecdef).toBe(true);
       expect(fnRow.proconfig).toContain('search_path=pg_catalog, pg_temp');
@@ -3143,8 +3150,8 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       {
         projectId: appProjId,
         state: String(oauthStart.body?.state ?? ''),
-        code: 'code-install-888',
-        installationId: '888',
+        code: 'code-install-1000',
+        installationId: '1000',
         taskKeyPrefix: 'RH',
         backfillTaskNumbers: true,
         idempotencyKey: randomUUID(),
@@ -3340,24 +3347,16 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     expect(linkAfterReopen[0]).toEqual({ external_state: 'open', last_outbound_state: 'open' });
     expect(await hasGithubOutboundWork(workerDb)).toBe(false);
 
-    // Stale record_outbound timestamp cannot regress external_state from open back to closed.
-    const staleRecord = await workerRuntime.execute<{ updated: boolean }>(
-      'projects.github.record_outbound',
-      {
-        projectId: appProjId,
-        taskId: tRace,
-        linkId: raceLinkId,
-        externalState: 'closed',
-        remoteUpdatedAt: '2027-02-02T08:30:00Z',
-      },
-      { actor: { type: 'system', component: 'projects.github' }, orgId: raceOrg.orgId },
+    // Superseded delivery whose compensating delivery already applied cannot record stale remote state.
+    const canRecordStale = await workerDb.executeQuery(
+      sql<{ allowed: boolean }>`SELECT ludy_projects.github_outbound_delivery_can_record(${raceOrg.orgId}::uuid, ${closedDeliveryId}::uuid) AS allowed`.compile(workerDb),
     );
-    expect(staleRecord.updated).toBe(false);
-    const linkAfterStaleRecord = await rows<{ external_state: string }>(
+    expect(canRecordStale.rows[0]?.allowed).toBe(false);
+    const linkAfterStaleCheck = await rows<{ external_state: string }>(
       `SELECT external_state FROM ludy_projects.github_task_link WHERE org_id = $1 AND id = $2`,
       [raceOrg.orgId, raceLinkId],
     );
-    expect(linkAfterStaleRecord[0]?.external_state).toBe('open');
+    expect(linkAfterStaleCheck[0]?.external_state).toBe('open');
 
     // Pre-PATCH supersede: if superseded after claim/context and before setIssueState, abort with 0 PATCH calls.
     await runtime.execute(
@@ -3514,6 +3513,11 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
 
     // 3) Item 3: OUTBOUND_SWEEP_MAX_PASSES = 10 bounded multi-tick deferral across >10 unentitled orgs.
     expect(OUTBOUND_SWEEP_MAX_PASSES).toBe(10);
+    await rows(
+      `UPDATE ludy_projects.github_sync_delivery
+          SET status = 'skipped', summary = 'Reset before >10 unentitled org deferral test', processed_at = now()
+        WHERE direction = 'outbound' AND status = 'queued'`,
+    );
     const sweepEntitledOrgs = new Set<string>([raceOrg.orgId]);
     const sweepTestRuntime = new Runtime(workerDb, {
       manifests: TEST_MANIFESTS,
@@ -3537,8 +3541,8 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
          )
          SELECT $1::uuid, $2::uuid, 'outbound', 'outbound:multi-' || $3 || '-' || g::text, 'issues.state',
                 'octo-org/core-api', 600 + g, 'closed', 'queued',
-                now() - interval '3 hours' + make_interval(secs => $4 * 10 + g),
-                now() - interval '3 hours' + make_interval(secs => $4 * 10 + g)
+                now() - interval '3 hours' + pg_catalog.make_interval(secs => ($4::int * 10) + g),
+                now() - interval '3 hours' + pg_catalog.make_interval(secs => ($4::int * 10) + g)
            FROM pg_catalog.generate_series(1, 2) AS g`,
         [uOrg.orgId, uProjId, randomUUID(), i],
       );
@@ -3622,6 +3626,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       appDb.executeQuery(sql`SELECT ludy_projects.github_outbound_delivery_is_active(${raceOrg.orgId}::uuid, ${closedDeliveryId}::uuid)`.compile(appDb)),
     ).rejects.toThrow(/permission denied/);
     await expect(
+      appDb.executeQuery(sql`SELECT ludy_projects.github_outbound_delivery_can_record(${raceOrg.orgId}::uuid, ${closedDeliveryId}::uuid)`.compile(appDb)),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
       appDb.executeQuery(
         sql`SELECT ludy_projects.github_outbound_delivery_finalize(${raceOrg.orgId}::uuid, ${closedDeliveryId}::uuid, 'skipped', NULL::uuid, NULL::text, 'x')`.compile(appDb),
       ),
@@ -3664,6 +3671,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       ]);
       await expect(
         workerSqlClient.query(`SELECT ludy_projects.github_outbound_enqueue_for_task($1::uuid, 'todo', 'done', now())`, [tRace]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/AGENT_FORBIDDEN/) });
+      await expect(
+        workerSqlClient.query(`SELECT ludy_projects.github_outbound_delivery_can_record($1::uuid, $2::uuid)`, [raceOrg.orgId, closedDeliveryId]),
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/AGENT_FORBIDDEN/) });
       await workerSqlClient.query('ROLLBACK');
 

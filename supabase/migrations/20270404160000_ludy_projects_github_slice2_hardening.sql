@@ -3,7 +3,8 @@
 --   1. Prevents in-flight outbound done <-> reopen toggle overwrite races by distinguishing IN_FLIGHT /
 --      SUPERSEDED_IN_FLIGHT deliveries, preserving compensating outbound enqueues past Layer 2 when an
 --      in-flight opposite delivery was superseded, holding sibling dispatch while an earlier attempt is
---      actively mid-flight, and preventing finish/finalize from overwriting 'skipped' to 'applied'.
+--      actively mid-flight (5m crash TTL), guarding stale record_outbound against newer applied deliveries,
+--      and preventing finish/finalize from overwriting 'skipped' to 'applied'.
 --   2. Restates ludy_projects.github_outbound_enqueue_for_task with inline member_briefing rejection
 --      (AGENT_FORBIDDEN 42501) and MEMBERS role-check symmetry matching projects.github.outbound_enqueue.
 --   3. Fixes ludy_projects.github_outbound_has_work() volatility from STABLE to VOLATILE for clock_timestamp().
@@ -219,7 +220,7 @@ BEGIN
     FROM ludy_projects.github_sync_delivery d
     WHERE d.direction = 'outbound'
       AND d.status = 'queued'
-      AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+      AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
       AND d.attempt_count < 5
       AND d.next_attempt_at <= v_now
       AND d.received_at > v_now - interval '8 hours'
@@ -244,7 +245,7 @@ BEGIN
     FROM ludy_projects.github_sync_delivery d
     WHERE d.direction = 'outbound'
       AND d.status = 'queued'
-      AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+      AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
       AND d.received_at <= v_now - interval '8 hours'
     LIMIT 1
   )
@@ -253,7 +254,7 @@ BEGIN
     FROM ludy_projects.github_sync_delivery d
     WHERE d.direction = 'outbound'
       AND d.status = 'queued'
-      AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+      AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
       AND d.attempt_count >= 5
     LIMIT 1
   );
@@ -293,7 +294,7 @@ BEGIN
          processed_at = v_now
    WHERE d.direction = 'outbound'
      AND d.status = 'queued'
-     AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+     AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
      AND d.received_at <= v_now - interval '8 hours';
 
   UPDATE ludy_projects.github_sync_delivery d
@@ -303,7 +304,7 @@ BEGIN
          processed_at = v_now
    WHERE d.direction = 'outbound'
      AND d.status = 'queued'
-     AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+     AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
      AND d.attempt_count >= 5;
 
   RETURN QUERY
@@ -312,7 +313,7 @@ BEGIN
   FROM ludy_projects.github_sync_delivery d
   WHERE d.direction = 'outbound'
     AND d.status = 'queued'
-    AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+    AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
     AND d.attempt_count < 5
     AND d.next_attempt_at <= v_now
     AND d.received_at > v_now - interval '8 hours'
@@ -345,13 +346,19 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
   v_now timestamptz := pg_catalog.clock_timestamp();
   v_delay integer := LEAST(GREATEST(COALESCE(p_delay_seconds, 900), 1), 3600);
   v_count integer := 0;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF p_org_id IS NULL THEN
     RETURN 0;
@@ -365,7 +372,7 @@ BEGIN
    WHERE d.org_id = p_org_id
      AND d.direction = 'outbound'
      AND d.status = 'queued'
-     AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+     AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
      AND d.attempt_count < 5
      AND d.received_at > v_now - interval '8 hours'
      AND d.next_attempt_at <= v_now
@@ -391,11 +398,17 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
   v_now timestamptz := pg_catalog.clock_timestamp();
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF v_ctx_org IS NOT NULL AND v_ctx_org IS DISTINCT FROM p_org_id THEN
     RAISE EXCEPTION 'GITHUB_SYNC_ORG_MISMATCH' USING ERRCODE = '42501';
@@ -410,7 +423,7 @@ BEGIN
      AND d.id = p_delivery_id
      AND d.direction = 'outbound'
      AND d.status = 'queued'
-     AND d.error_code IS DISTINCT FROM 'IN_FLIGHT'
+     AND (d.error_code IS DISTINCT FROM 'IN_FLIGHT' OR d.next_attempt_at <= v_now - interval '5 minutes')
      AND d.attempt_count < 5
      AND d.received_at > v_now - interval '8 hours'
      AND (
@@ -438,10 +451,16 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF v_ctx_org IS NOT NULL AND v_ctx_org IS DISTINCT FROM p_org_id THEN
     RAISE EXCEPTION 'GITHUB_SYNC_ORG_MISMATCH' USING ERRCODE = '42501';
@@ -454,6 +473,57 @@ BEGIN
       AND d.id = p_id
       AND d.direction = 'outbound'
       AND d.status = 'queued'
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_projects.github_outbound_delivery_can_record(p_org_id uuid, p_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
+  v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
+  v_link_id uuid;
+  v_received_at timestamptz;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF v_ctx_org IS NOT NULL AND v_ctx_org IS DISTINCT FROM p_org_id THEN
+    RAISE EXCEPTION 'GITHUB_SYNC_ORG_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT d.link_id, d.received_at
+    INTO v_link_id, v_received_at
+  FROM ludy_projects.github_sync_delivery d
+  WHERE d.org_id = p_org_id
+    AND d.id = p_id
+    AND d.direction = 'outbound';
+
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  IF v_link_id IS NULL THEN
+    RETURN true;
+  END IF;
+
+  RETURN NOT EXISTS (
+    SELECT 1
+    FROM ludy_projects.github_sync_delivery newer
+    WHERE newer.org_id = p_org_id
+      AND newer.link_id = v_link_id
+      AND newer.direction = 'outbound'
+      AND newer.status = 'applied'
+      AND (newer.received_at, newer.id) > (v_received_at, p_id)
   );
 END $$;
 
@@ -472,7 +542,9 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
   v_now timestamptz := pg_catalog.clock_timestamp();
   v_prev_status text;
   v_prev_error text;
@@ -480,6 +552,10 @@ DECLARE
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF v_ctx_org IS NOT NULL AND v_ctx_org IS DISTINCT FROM p_org_id THEN
     RAISE EXCEPTION 'GITHUB_SYNC_ORG_MISMATCH' USING ERRCODE = '42501';
@@ -552,12 +628,18 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
   v_prev_status text;
   v_prev_error text;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF v_ctx_org IS NOT NULL AND v_ctx_org IS DISTINCT FROM p_org_id THEN
     RAISE EXCEPTION 'GITHUB_SYNC_ORG_MISMATCH' USING ERRCODE = '42501';
@@ -596,6 +678,7 @@ REVOKE ALL ON FUNCTION
   ludy_projects.github_outbound_defer(uuid, uuid, integer),
   ludy_projects.github_outbound_delivery_claim(uuid, uuid),
   ludy_projects.github_outbound_delivery_is_active(uuid, uuid),
+  ludy_projects.github_outbound_delivery_can_record(uuid, uuid),
   ludy_projects.github_outbound_delivery_finalize(uuid, uuid, text, uuid, text, text),
   ludy_projects.github_sync_delivery_finish(uuid, uuid, text, uuid, text, text)
 FROM PUBLIC;
@@ -609,7 +692,7 @@ BEGIN
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_projects.github_outbound_enqueue_for_task(uuid, text, text, timestamptz), ludy_projects.github_outbound_has_work(), ludy_projects.github_outbound_sweep(integer), ludy_projects.github_outbound_defer(uuid, uuid, integer), ludy_projects.github_outbound_delivery_claim(uuid, uuid), ludy_projects.github_outbound_delivery_is_active(uuid, uuid), ludy_projects.github_outbound_delivery_finalize(uuid, uuid, text, uuid, text, text), ludy_projects.github_sync_delivery_finish(uuid, uuid, text, uuid, text, text) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_projects.github_outbound_enqueue_for_task(uuid, text, text, timestamptz), ludy_projects.github_outbound_has_work(), ludy_projects.github_outbound_sweep(integer), ludy_projects.github_outbound_defer(uuid, uuid, integer), ludy_projects.github_outbound_delivery_claim(uuid, uuid), ludy_projects.github_outbound_delivery_is_active(uuid, uuid), ludy_projects.github_outbound_delivery_can_record(uuid, uuid), ludy_projects.github_outbound_delivery_finalize(uuid, uuid, text, uuid, text, text), ludy_projects.github_sync_delivery_finish(uuid, uuid, text, uuid, text, text) FROM %I',
       r.rolname
     );
   END LOOP;
@@ -625,6 +708,7 @@ GRANT EXECUTE ON FUNCTION
   ludy_projects.github_outbound_defer(uuid, uuid, integer),
   ludy_projects.github_outbound_delivery_claim(uuid, uuid),
   ludy_projects.github_outbound_delivery_is_active(uuid, uuid),
+  ludy_projects.github_outbound_delivery_can_record(uuid, uuid),
   ludy_projects.github_outbound_delivery_finalize(uuid, uuid, text, uuid, text, text),
   ludy_projects.github_sync_delivery_finish(uuid, uuid, text, uuid, text, text)
 TO ludy_worker;

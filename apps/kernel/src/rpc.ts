@@ -6226,14 +6226,12 @@ export function createRpcHandler(
                 source.externalAccountId &&
                 channels?.github?.hasAppCredentials,
             );
-            let allLiveFailed = false;
             if (canFetchLiveAppIssues) {
               const installationId = source.externalAccountId!;
               const reposToFetch = source.repos.slice(0, 5);
               const repoBatches = await Promise.allSettled(
                 reposToFetch.map((repo) => channels!.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
               );
-              allLiveFailed = reposToFetch.length > 0 && repoBatches.every((s) => s.status === 'rejected');
               const repoLists = repoBatches.map((s) => (s.status === 'fulfilled' ? s.value : []));
               const maxLen = Math.max(0, ...repoLists.map((list) => list.length));
               for (let idx = 0; idx < maxLen; idx += 1) {
@@ -6275,7 +6273,7 @@ export function createRpcHandler(
                 githubEnabled: source.githubEnabled,
                 aiStopped: source.aiStopped,
                 aiBudgetSpent: source.aiBudgetSpent,
-                cachedOnly: source.githubEnabled && (!canFetchLiveAppIssues || allLiveFailed),
+                cachedOnly: source.githubEnabled && !canFetchLiveAppIssues,
               },
             );
           }),

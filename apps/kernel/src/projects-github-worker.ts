@@ -856,6 +856,16 @@ async function isOutboundDeliveryActive(
   return rows[0]?.active === true;
 }
 
+async function canRecordOutboundDelivery(
+  workerDb: Db,
+  orgId: string,
+  deliveryId: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ allowed: boolean }>`
+    SELECT ludy_projects.github_outbound_delivery_can_record(${orgId}::uuid, ${deliveryId}::uuid) AS allowed`.execute(workerDb);
+  return rows[0]?.allowed === true;
+}
+
 async function finishOutboundDelivery(
   workerDb: Db,
   orgId: string,
@@ -1020,27 +1030,34 @@ export async function runGithubOutboundJob(
       kind: 'issue',
     });
 
-    const recorded = await deps.runtime.execute<GithubRecordOutboundResult>(
-      'projects.github.record_outbound',
-      {
-        projectId: claimed.project_id,
-        taskId: claimed.task_id,
-        linkId: claimed.link_id,
-        externalState: updatedItem.externalState === 'closed' ? 'closed' : 'open',
-        externalTitle: updatedItem.externalTitle,
-        remoteUpdatedAt: updatedItem.updatedAt,
-      },
-      { actor: SYSTEM, orgId: job.orgId },
-    );
+    let recordedUpdated = false;
+    if (await canRecordOutboundDelivery(deps.workerDb, job.orgId, claimed.id)) {
+      const recorded = await deps.runtime.execute<GithubRecordOutboundResult>(
+        'projects.github.record_outbound',
+        {
+          projectId: claimed.project_id,
+          taskId: claimed.task_id,
+          linkId: claimed.link_id,
+          externalState: updatedItem.externalState === 'closed' ? 'closed' : 'open',
+          externalTitle: updatedItem.externalTitle,
+          remoteUpdatedAt: updatedItem.updatedAt,
+        },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      recordedUpdated = recorded.updated;
+    }
 
+    const summary = recordedUpdated
+      ? `Set ${outCtx.link.repoFullName}#${outCtx.link.externalNumber} state=${targetState}`
+      : `Skipped stale outbound update for ${outCtx.link.repoFullName}#${outCtx.link.externalNumber}`;
     const finalized = await finishOutboundDelivery(
       deps.workerDb,
       job.orgId,
       claimed.id,
-      recorded.updated ? 'applied' : 'skipped',
+      recordedUpdated ? 'applied' : 'skipped',
       claimed.task_id,
       null,
-      `Set ${outCtx.link.repoFullName}#${outCtx.link.externalNumber} state=${targetState}`,
+      summary,
     );
     return finalized === 'applied' ? 'applied' : 'skipped';
   } catch (error) {
