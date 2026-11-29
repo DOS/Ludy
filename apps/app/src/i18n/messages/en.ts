@@ -20611,6 +20611,14 @@ export const en = {
         test_target: 'Read a MISA AMIS connection to test it',
         unlink: 'Disconnect MISA AMIS',
       },
+      misa_amis_item_lookup: {
+        close: 'Close the list of items from the MISA catalogue',
+        expire: 'Erase the lists of MISA catalogue items that have expired',
+        get: 'View the list of items from the MISA catalogue',
+        record: 'Record the list of items read from the MISA catalogue',
+        request: 'Ask for the list of items from the MISA catalogue',
+        target: 'Get what is needed to read the items of the MISA catalogue',
+      },
       misa_amis_match: {
         check_target: 'Getting what a check of vouchers against the MISA catalogue needs',
         confirm_name: 'Confirming a name match proposed against the MISA catalogue',

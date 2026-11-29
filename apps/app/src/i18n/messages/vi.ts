@@ -20611,6 +20611,14 @@ export const vi = {
         test_target: 'Lấy thông tin kết nối MISA AMIS để kiểm tra',
         unlink: 'Ngắt kết nối MISA AMIS',
       },
+      misa_amis_item_lookup: {
+        close: 'Đóng danh sách mặt hàng của danh mục MISA',
+        expire: 'Xóa các danh sách mặt hàng của danh mục MISA đã hết hạn',
+        get: 'Xem danh sách mặt hàng của danh mục MISA',
+        record: 'Ghi danh sách mặt hàng đọc từ danh mục MISA',
+        request: 'Yêu cầu đọc danh sách mặt hàng từ danh mục MISA',
+        target: 'Lấy thông tin để đọc danh sách mặt hàng của danh mục MISA',
+      },
       misa_amis_match: {
         check_target: 'Lấy thông tin để kiểm tra chứng từ với danh mục MISA',
         confirm_name: 'Xác nhận đề xuất khớp theo tên với danh mục MISA',
