@@ -91,7 +91,7 @@ export const QUEUES = {
   meetingsWeekly: 'meetings-weekly',
   // Created by the daily morning brief migration (20270331050000): the sweep, every 5 minutes, of member-Vy daily prep lines for members opted into morning brief lines (#5073).
   meetingsBriefDaily: 'meetings-brief-daily',
-  // Created by the meetings summary sweep migration (20270404120000): the sweep, every 5 minutes, that closes expired meetings.summary runs (#2906).
+  // Created by the meetings summary sweep migration (20270404130000): the sweep, every 5 minutes, that closes expired meetings.summary runs (#2906).
   meetingsSummarySweep: 'meetings-summary-sweep',
   // Meeting platform recordings (meetings integrations C1, #3173): one download of a recording the member chose to import, and the sweep that hands them over, lists suggestions and expires.
   meetingsImport: 'kernel-meeting-import',
