@@ -1205,47 +1205,81 @@ suite('bank statement import (#326)', () => {
         await c.end();
       }
     };
-    const connection = async (org: string, provider: string, status = 'active') =>
+    const connection = async (org: string, provider: string, status = 'active', connectedBy = owner.userId) =>
       admin(
         async (c) =>
           (
             await c.query<{ id: string }>(
               `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, connected_by, status) VALUES ($1, $2, $3, 'Sweep', $4, $5) RETURNING id`,
-              [org, provider, `sweep-${randomUUID()}`, owner.userId, status],
+              [org, provider, `sweep-${randomUUID()}`, connectedBy, status],
             )
           ).rows[0]?.id as string,
       );
-    const otherOrg = await admin(async (c) => (await c.query<{ org_id: string }>('SELECT org_id FROM ludy_kernel.tenant WHERE slug = $1', [otherSlug])).rows[0]?.org_id as string);
-    const live = [await connection(orgId, 'bank_sandbox'), await connection(orgId, 'bank_sandbox')];
-    await connection(orgId, 'bank_sandbox', 'revoked');
-    await connection(orgId, 'bank_sandbox', 'expired');
-    await connection(orgId, 'sandbox');
-    await connection(otherOrg, 'bank_sandbox');
-    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [otherOrg]));
-    // A page of one at a time, by key, reaches every live bank feed of this org and nothing else.
-    const seen: string[] = [];
-    let after: [string | null, string | null] = [null, null];
-    for (let i = 0; i < 50; i++) {
-      const rows = await workerAdmin(async (c) => (await c.query<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM ludy_finance.bank_feeds_due($1::uuid, $2::uuid, 1)', after)).rows);
-      const row = rows[0];
-      if (!row) break;
-      expect(row.org_id).toBe(orgId);
-      seen.push(row.connection_id);
-      after = [row.org_id, row.connection_id];
+    const createIsolatedOrg = async (name: string) => {
+      const account: Account = { subject: randomUUID(), email: `owner-sweep-${randomUUID().slice(0, 8)}@bank.test`, session: randomUUID(), userId: '' };
+      const me = await rpc('me/get', await tokenFor(account), undefined, null);
+      expect(me.status).toBe(200);
+      account.userId = String(me.body?.userId);
+      const created = await rpc('org/create', await tokenFor(account), { name, idempotencyKey: randomUUID() }, null);
+      expect(created.status).toBe(200);
+      return { account, orgId: String(created.body?.orgId) };
+    };
+    const cleanupOrgs: string[] = [];
+    try {
+      const closedOrg = await createIsolatedOrg('Công ty đã đóng sweep');
+      cleanupOrgs.push(closedOrg.orgId);
+      const foreignOrg = await createIsolatedOrg('Công ty ngoài phạm vi sweep');
+      cleanupOrgs.push(foreignOrg.orgId);
+      const live = [await connection(orgId, 'bank_sandbox'), await connection(orgId, 'bank_sandbox')];
+      const revoked = await connection(orgId, 'bank_sandbox', 'revoked');
+      const expired = await connection(orgId, 'bank_sandbox', 'expired');
+      const nonBank = await connection(orgId, 'sandbox');
+      const closedConn = await connection(closedOrg.orgId, 'bank_sandbox', 'active', closedOrg.account.userId);
+      const foreignConn = await connection(foreignOrg.orgId, 'bank_sandbox', 'active', foreignOrg.account.userId);
+      await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [closedOrg.orgId]));
+      // Page one row at a time by key across the whole table, filtering on this test's orgs so active connections left by other suites on a reused dev db are skipped cleanly.
+      const suiteOrgs = new Set([orgId, closedOrg.orgId]);
+      const seen: string[] = [];
+      let after: [string | null, string | null] = [null, null];
+      await workerAdmin(async (c) => {
+        for (;;) {
+          const rows = (
+            await c.query<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM ludy_finance.bank_feeds_due($1::uuid, $2::uuid, 1)', after)
+          ).rows;
+          const row = rows[0];
+          if (!row) break;
+          expect(rows).toHaveLength(1);
+          if (after[0] !== null && after[1] !== null) {
+            expect(row.org_id > after[0] || (row.org_id === after[0] && row.connection_id > after[1])).toBe(true);
+          }
+          after = [row.org_id, row.connection_id];
+          if (!suiteOrgs.has(row.org_id)) continue;
+          expect(row.org_id).toBe(orgId);
+          seen.push(row.connection_id);
+        }
+      });
+      for (const id of live) expect(seen).toContain(id);
+      for (const id of [revoked, expired, nonBank, closedConn, foreignConn]) expect(seen).not.toContain(id);
+      expect(new Set(seen).size).toBe(seen.length);
+      const callers = await admin(
+        async (c) =>
+          (
+            await c.query<{ role: string }>(
+              `SELECT r.rolname AS role FROM pg_catalog.pg_roles r
+               WHERE r.rolname = ANY (ARRAY['ludy_tenant', 'ludy_app', 'ludy_worker', 'ludy_definer_tenant', 'ludy_prober'])
+                 AND pg_catalog.has_function_privilege(r.oid, 'ludy_finance.bank_feeds_due(uuid, uuid, integer)', 'EXECUTE')`,
+            )
+          ).rows,
+      );
+      expect(callers.map((r) => r.role)).toEqual(['ludy_worker']);
+    } finally {
+      if (cleanupOrgs.length > 0) {
+        await admin(async (c) => {
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = ANY($1::uuid[]) AND status = 'active'`, [cleanupOrgs]);
+          await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = ANY($1::uuid[])`, [cleanupOrgs]);
+        });
+      }
     }
-    for (const id of live) expect(seen).toContain(id);
-    expect(new Set(seen).size).toBe(seen.length);
-    const callers = await admin(
-      async (c) =>
-        (
-          await c.query<{ role: string }>(
-            `SELECT r.rolname AS role FROM pg_catalog.pg_roles r
-             WHERE r.rolname = ANY (ARRAY['ludy_tenant', 'ludy_app', 'ludy_worker', 'ludy_definer_tenant', 'ludy_prober'])
-               AND pg_catalog.has_function_privilege(r.oid, 'ludy_finance.bank_feeds_due(uuid, uuid, integer)', 'EXECUTE')`,
-          )
-        ).rows,
-    );
-    expect(callers.map((r) => r.role)).toEqual(['ludy_worker']);
   });
 
   // ADR-0039, #2044 part 2b-ii: a provider's signed notice only asks for a pull.
