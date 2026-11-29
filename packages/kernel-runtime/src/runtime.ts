@@ -2103,6 +2103,16 @@ export class Runtime {
     }
   }
 
+  // Whether this runtime registered `module` and the org holds a billing entitlement for it (ADR-0053 section 2).
+  // Unlike appOn(), this skips the ludy_kernel.org_app_on SQL query; use only after a SQL definer already enforced
+  // tenant status and org_app_on (for example public_page_org).
+  async appEntitled(orgId: string, module: string): Promise<boolean> {
+    if (module === 'kernel') return true;
+    if (!this.installed(module)) return false;
+    if (!this.#entitlementsPort) return true;
+    return entitledTo(await this.entitlementsOf(orgId, null), module);
+  }
+
   // The org's entitlement keys: cached for a minute, one port call at a time per org, and on a failure of the port (a throw, or no answer in 3
   // seconds) the last answer, `full` when there is none, kept for 10 seconds before the port is asked again, with one log line a minute and one
   // security event a minute (never for an actor that is the system or none: nothing is noted for them). The event is noted outside the call's

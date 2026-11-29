@@ -359,9 +359,51 @@ describe.skipIf(!ADMIN)('multi-replica DB rate limits for /oauth/* and /mcp (#39
       expect(serialized).not.toContain('198.51.100.');
 
       await admin((c) => c.query(`UPDATE ludy_kernel.mcp_rate_limit SET expires_at = now() - interval '1 second'`));
-      expect((await callAbout(replicaB.url, access, '198.51.100.56')).status).toBe(200);
+      // replicaB keeps its local 429 cooldown until retryAfterSeconds elapses, while a fresh replica sees DB expiry recovery immediately.
+      expect((await callAbout(replicaB.url, access, '198.51.100.56')).status).toBe(429);
+      const replicaC = await spawnReplica({ MCP_GRANT_PER_MINUTE: '3', OAUTH_REGISTER_PER_MINUTE: '20', OAUTH_REGISTER_GLOBAL_PER_MINUTE: '20' });
+      try {
+        expect((await callAbout(replicaC.url, access, '198.51.100.56')).status).toBe(200);
+      } finally {
+        await replicaC.close();
+      }
     } finally {
       await Promise.all([replicaA.close(), replicaB.close()]);
+    }
+  });
+
+  it('writes zero DB rate-limit rows for unauthenticated /oauth/* preflights/404s and unauthenticated POST /mcp, and domain-separates bucket hashes', async () => {
+    await admin((c) => c.query('DELETE FROM ludy_kernel.mcp_rate_limit'));
+    const replica = await spawnReplica();
+    try {
+      expect((await fetch(`${replica.url}/oauth/token`, { method: 'OPTIONS', headers: { origin: 'https://allowed.example.com' } })).status).toBe(204);
+      expect((await fetch(`${replica.url}/oauth/unknown-subpath`, { method: 'GET', headers: { 'x-forwarded-for': '198.51.100.77' } })).status).toBe(404);
+      expect((await fetch(`${replica.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.77' }, body: '{}' })).status).toBe(401);
+
+      const emptyRows = await admin((c) => c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_kernel.mcp_rate_limit`));
+      expect(Number(emptyRows.rows[0]?.n)).toBe(0);
+
+      // Same client key on /oauth/token and /mcp produces distinct bucket-domain-separated hashes in DB.
+      await fetch(`${replica.url}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': '198.51.100.88' },
+        body: 'grant_type=authorization_code&code=bad',
+      });
+      const { access } = await connectGrant(replica.url, setupToken);
+      await fetch(`${replica.url}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${access}`, 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.88' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
+      });
+
+      const hashes = await admin((c) => c.query<{ bucket: string; key_hash: string }>(`SELECT bucket, key_hash FROM ludy_kernel.mcp_rate_limit WHERE bucket IN ('oauth_addr', 'mcp_addr')`));
+      const oauthRow = hashes.rows.find((r) => r.bucket === 'oauth_addr');
+      const mcpRow = hashes.rows.find((r) => r.bucket === 'mcp_addr');
+      expect(oauthRow).toBeDefined();
+      expect(mcpRow).toBeDefined();
+      expect(oauthRow?.key_hash).not.toBe(mcpRow?.key_hash);
+    } finally {
+      await replica.close();
     }
   });
 });

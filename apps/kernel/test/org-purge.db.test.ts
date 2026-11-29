@@ -264,14 +264,6 @@ suite('org purge on PostgreSQL (#1024)', () => {
         `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status) VALUES ($1, 'finance.purchase', 'finance.purchase.record', 'Stray', '{}', 'rejected')`,
         [org.orgId],
       );
-      // The owner's browser push subscription (#1238): deleted with the org's other Social rows.
-      await c.query(`INSERT INTO ludy_social.push_subscription (org_id, user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4, $5)`, [
-        org.orgId,
-        owner,
-        `https://push.example.com/${tag}`,
-        Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]).toString('base64url'),
-        Buffer.alloc(16, 9).toString('base64url'),
-      ]);
       // The owner's browser push subscription in the kernel's table (#3736): deleted with the org's other kernel rows.
       await c.query(`INSERT INTO ludy_kernel.push_subscription (org_id, user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4, $5)`, [
         org.orgId,
@@ -611,7 +603,6 @@ suite('org purge on PostgreSQL (#1024)', () => {
     expect(after['ludy_kernel.legal_entity']).toBe(1);
     expect(before['ludy_kernel.tenant_member']).toBe(2);
     expect(before['ludy_kernel.proposal']).toBe(2);
-    expect(before['ludy_social.push_subscription']).toBe(1);
     expect(before['ludy_kernel.push_subscription']).toBe(1);
     expect(before['ludy_kernel.native_push_device']).toBe(1);
     expect(before['ludy_kernel.native_push_sent']).toBe(1);
@@ -656,7 +647,6 @@ suite('org purge on PostgreSQL (#1024)', () => {
             'ludy_finance.stock_alias': 1,
             'ludy_finance.stock_item': 0,
             'ludy_finance.bank_account_number': 1,
-            'ludy_social.push_subscription': 1,
             'ludy_kernel.push_subscription': 1,
             'ludy_kernel.native_push_device': 1,
             'ludy_kernel.native_push_sent': 1,
