@@ -74,4 +74,84 @@ describe('step-up gate', () => {
     const g = createStepUpGate({ localAuth: { level: async () => 'biometric', authenticate: async () => Promise.reject(new Error('hardware')) }, now: () => 1 });
     expect(await g.confirm('a')).toBe(false);
   });
+
+  it('completes server MFA step-up after biometric confirmation and retries the action once', async () => {
+    let now = 1000;
+    const local = fakeLocalAuth({ answers: [true, true] });
+    let stepUps = 0;
+    let attempts = 0;
+    const g = createStepUpGate({
+      localAuth: local,
+      now: () => now,
+      serverStepUp: async () => {
+        stepUps += 1;
+        now += 40_000;
+        return { ok: true };
+      },
+    });
+    const outcome = await g.run('Duyệt chi', async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('Need MFA'), { code: 'STEP_UP_REQUIRED', status: 403 });
+      return 'approved';
+    });
+    expect(outcome).toEqual({ ok: true, value: 'approved' });
+    expect(stepUps).toBe(1);
+    expect(attempts).toBe(2);
+    expect(local.prompts).toEqual(['Duyệt chi', 'Duyệt chi']);
+  });
+
+  it('maps server MFA cancellation, account mismatch, failure, and persistent step-up refusal without looping', async () => {
+    const cases: Array<[{ ok: false; reason: 'cancelled' | 'account-mismatch' | 'exchange' }, string]> = [
+      [{ ok: false, reason: 'cancelled' }, 'server-mfa-cancelled'],
+      [{ ok: false, reason: 'account-mismatch' }, 'server-mfa-account-mismatch'],
+      [{ ok: false, reason: 'exchange' }, 'server-mfa-failed'],
+    ];
+    for (const [mfaResult, expectedReason] of cases) {
+      let calls = 0;
+      const g = createStepUpGate({
+        localAuth: fakeLocalAuth(),
+        now: () => 1000,
+        serverStepUp: async () => mfaResult,
+      });
+      const out = await g.run('Duyệt', async () => {
+        calls += 1;
+        throw Object.assign(new Error('MFA'), { code: 'MFA_REQUIRED', status: 401 });
+      });
+      expect(out).toEqual({ ok: false, reason: expectedReason });
+      expect(calls).toBe(1);
+    }
+
+    let retryCalls = 0;
+    const gLoop = createStepUpGate({
+      localAuth: fakeLocalAuth(),
+      now: () => 1000,
+      serverStepUp: async () => ({ ok: true }),
+    });
+    const stillRefused = await gLoop.run('Duyệt', async () => {
+      retryCalls += 1;
+      throw Object.assign(new Error('Still stale'), { code: 'STEP_UP_REQUIRED', status: 403 });
+    });
+    expect(stillRefused).toEqual({ ok: false, reason: 'kernel-step-up' });
+    expect(retryCalls).toBe(2);
+  });
+
+  it('aborts server MFA retry cleanly if reset() fires while OAuth step-up browser is open', async () => {
+    let finishStepUp: (r: { ok: true }) => void = () => undefined;
+    let attempts = 0;
+    const g = createStepUpGate({
+      localAuth: fakeLocalAuth(),
+      now: () => 1000,
+      serverStepUp: () => new Promise((resolve) => (finishStepUp = resolve)),
+    });
+    const pending = g.run('Duyệt', async () => {
+      attempts += 1;
+      throw Object.assign(new Error('Need MFA'), { code: 'STEP_UP_REQUIRED', status: 403 });
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    g.reset();
+    finishStepUp({ ok: true });
+    expect(await pending).toEqual({ ok: false, reason: 'biometric' });
+    expect(attempts).toBe(1);
+  });
 });

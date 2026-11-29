@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { REDIRECT_URI } from '../src/config.ts';
-import { completeSignIn, endpointsFromConfig, jwtClaims, parseCallback, refreshTokens, SIGN_IN_MAX_AGE_MS, startSignIn, type PendingSignIn } from '../src/auth/oauth.ts';
+import {
+  completeSignIn,
+  endpointsFromConfig,
+  isSameAccountBinding,
+  jwtAccountBinding,
+  jwtClaims,
+  parseCallback,
+  refreshTokens,
+  SIGN_IN_MAX_AGE_MS,
+  startSignIn,
+  startStepUpSignIn,
+  type PendingSignIn,
+} from '../src/auth/oauth.ts';
 import { pkceChallenge } from '../src/auth/pkce.ts';
-import { accessToken, callbackFor, CLIENT_ID, counterCrypto, ENDPOINTS, jsonResponse, scriptedFetch, tokenResponse } from './helpers.ts';
+import { accessToken, callbackFor, CLIENT_ID, counterCrypto, ENDPOINTS, jsonResponse, jwt, scriptedFetch, tokenResponse } from './helpers.ts';
 
 const NOW = 1_800_000_000_000;
 const exp = (offsetSeconds: number) => Math.floor(NOW / 1000) + offsetSeconds;
@@ -23,10 +35,23 @@ describe('startSignIn', () => {
     expect(p.get('redirect_uri')).toBe(REDIRECT_URI);
     expect(p.get('code_challenge_method')).toBe('S256');
     expect(p.get('state')).toBe(pending.state);
+    expect(p.get('nonce')).toBe(pending.nonce);
     expect(p.get('code_challenge')).toBe(await pkceChallenge(counterCrypto(), pending.verifier));
     expect(p.get('client_secret')).toBeNull();
     expect(pending.state).not.toBe(pending.verifier);
+    expect(pending.nonce).not.toBe(pending.state);
+    expect(pending.nonce).not.toBe(pending.verifier);
     expect(url).not.toContain(pending.verifier);
+  });
+
+  it('builds a step-up authorization request with fresh PKCE/state/nonce and prompt=login/max_age=0', async () => {
+    const { url, pending } = await startStepUpSignIn(ENDPOINTS, { crypto: counterCrypto(), now: () => NOW });
+    const p = new URL(url).searchParams;
+    expect(p.get('prompt')).toBe('login');
+    expect(p.get('max_age')).toBe('0');
+    expect(p.get('state')).toBe(pending.state);
+    expect(p.get('nonce')).toBe(pending.nonce);
+    expect(p.get('code_challenge_method')).toBe('S256');
   });
 
   it('drops anything already in the authorize endpoint address', async () => {
@@ -208,5 +233,46 @@ describe('jwtClaims', () => {
     expect(jwtClaims('a.b')).toBeNull();
     expect(jwtClaims('a.!!!.c')).toBeNull();
     expect(jwtClaims(`a.${Buffer.from('[1]').toString('base64url')}.c`)).toBeNull();
+  });
+
+  it('validates id_token nonce and sub binding when id_token is returned, and checks same-account binding', async () => {
+    const { url, pending } = await started();
+    const validId = jwt({ sub: 'u1', nonce: pending.nonce });
+    const goodRes = new Response(
+      JSON.stringify({ access_token: accessToken({ expSeconds: exp(3600) }), refresh_token: 'r1', id_token: validId }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+    const { fn: goodFn } = scriptedFetch({ [ENDPOINTS.tokenUrl]: [goodRes] });
+    expect((await completeSignIn(callbackFor(url), pending, ENDPOINTS, { fetchFn: goodFn, now: () => NOW })).ok).toBe(true);
+
+    for (const badId of [
+      jwt({ sub: 'u1', nonce: 'wrong-nonce' }),
+      jwt({ sub: 'u1' }),
+      jwt({ sub: 'u2', nonce: pending.nonce }),
+      'not-a-jwt',
+    ]) {
+      const s = await started();
+      const badRes = new Response(
+        JSON.stringify({ access_token: accessToken({ expSeconds: exp(3600) }), refresh_token: 'r1', id_token: badId }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+      const { fn } = scriptedFetch({ [ENDPOINTS.tokenUrl]: [badRes] });
+      expect(await completeSignIn(callbackFor(s.url), s.pending, ENDPOINTS, { fetchFn: fn, now: () => NOW })).toEqual({
+        ok: false,
+        reason: 'response',
+      });
+    }
+
+    const b1 = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://id.example.test', email: 'A@Example.com' }));
+    const bSame = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://id.example.test', email: 'a@example.com' }));
+    const bOtherSub = jwtAccountBinding(jwt({ sub: 'user-2', iss: 'https://id.example.test', email: 'a@example.com' }));
+    const bOtherEmail = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://id.example.test', email: 'b@example.com' }));
+    const bOtherIss = jwtAccountBinding(jwt({ sub: 'user-1', iss: 'https://other.example', email: 'a@example.com' }));
+    expect(isSameAccountBinding(b1, bSame)).toBe(true);
+    expect(isSameAccountBinding(b1, bOtherSub)).toBe(false);
+    expect(isSameAccountBinding(b1, bOtherEmail)).toBe(false);
+    expect(isSameAccountBinding(b1, bOtherIss)).toBe(false);
+    expect(isSameAccountBinding(null, b1)).toBe(false);
+    expect(jwtAccountBinding(jwt({ client_id: CLIENT_ID }))).toBeNull();
   });
 });

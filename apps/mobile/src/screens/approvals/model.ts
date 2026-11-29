@@ -88,6 +88,7 @@ export function isSupportedMobileInboxKind(kind: string): boolean {
     kind === 'finance.journal_voucher' ||
     kind === 'finance.journal_reversal' ||
     kind === 'finance.einvoice_issue' ||
+    kind === 'finance.supplier_payment' ||
     isAdsProposalKind(kind) ||
     isEngageProposalKind(kind)
   );
@@ -204,7 +205,9 @@ function inboxAmountAndCurrency(item: InboxListItem): { amount: string | null; c
   }
   if (item.kind === 'finance.supplier_payment') {
     const hint = parseMoneyHintFromTitle(item.title);
-    if (hint) return { amount: hint.amount, currency: hint.currency };
+    if (item.total || hint) {
+      return { amount: item.total ?? hint?.amount ?? null, currency: hint?.currency ?? null };
+    }
   }
   // `inbox.list` omits currency on invoices/ads/crm proposals; detail fetch provides the exact ISO currency.
   return { amount: item.total, currency: null };

@@ -4,10 +4,12 @@ import {
   ANOMALY_CHECK_PREFIX,
   JOURNAL_VOUCHER_KIND,
   MARKETPLACE_SETTLEMENT_COMMAND,
+  SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
   zCashVoucherProposal,
   zJournalVoucherProposal,
   zMarketplaceSettlementProposal,
+  zSupplierPaymentPayload,
   zId,
   plainLine,
   LEARNED_RULE_IDS_MAX,
@@ -29,6 +31,7 @@ import {
   type PurchaseProposal,
   type SignatureStatus,
   type StagedStatementsPage,
+  type SupplierPaymentPayload,
   isEngageProposalKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -173,6 +176,12 @@ function parseVoucher(kind: string, raw: unknown): CashVoucherProposal | null {
   return result.success ? result.data : null;
 }
 
+function parseSupplierPayment(kind: string, raw: unknown): SupplierPaymentPayload | null {
+  if (kind !== SUPPLIER_PAYMENT_KIND) return null;
+  const result = zSupplierPaymentPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
 // The stored signature status of an invoice proposal (#674), or null when it has none or holds anything else.
 function signatureStatusOf(value: string | null): SignatureStatus | null {
   const parsed = zSignatureStatus.safeParse(value);
@@ -241,6 +250,7 @@ function toInboxItem(row: {
 }, agentName: string | null, parsedJournalVoucher?: JournalVoucherProposal | null) {
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
+  const supplierPayment = parseSupplierPayment(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
   const checks = payload?.checks ?? cashVoucher?.checks ?? [];
@@ -255,7 +265,7 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? null,
     issueDate: payload?.invoice.issueDate ?? voucher?.date ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
@@ -330,8 +340,8 @@ export const inboxList = defineQuery({
         // Cut at 64 characters, which no longer value can make a uuid of.
         sql<string | null>`left(payload ->> 'legalEntityId', 64)`.as('named_entity'),
         'legal_entity_id',
-        // A voucher (#327) and a general journal voucher (#888) keep their total and date at the top of their payload.
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'total' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
+        // A voucher (#327) and a general journal voucher (#888) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
         sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
@@ -508,6 +518,15 @@ export const inboxGet = defineQuery({
         : [];
     const engage = (ctx.role === 'owner' || ctx.role === 'admin') && isEngageProposalKind(row.kind) ? engageViewOf(row.kind, row.command, row.payload, await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload)) : null;
     const journalVoucher = parseJournalVoucher(row.kind, row.command, row.payload);
+    const parsedSupplierPayment = parseSupplierPayment(row.kind, row.payload);
+    const supplierParty = parsedSupplierPayment
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select('name')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
+          .executeTakeFirst()
+      : undefined;
     return {
       ...toInboxItem(row, agent?.display_name ?? null, journalVoucher),
       revision: row.revision,
@@ -515,6 +534,18 @@ export const inboxGet = defineQuery({
       reversal: parseReversal(row.kind, row.payload),
       voucher: parseVoucher(row.kind, row.payload),
       journalVoucher,
+      supplierPayment: parsedSupplierPayment
+        ? {
+            purchaseDocumentId: parsedSupplierPayment.purchaseDocumentId.toLowerCase(),
+            partyId: parsedSupplierPayment.partyId.toLowerCase(),
+            partyName: supplierParty?.name ?? null,
+            bankName: parsedSupplierPayment.bankName,
+            last4: parsedSupplierPayment.last4,
+            accountAddedOn: parsedSupplierPayment.accountAddedOn,
+            amount: parsedSupplierPayment.amount,
+            currency: parsedSupplierPayment.currency,
+          }
+        : null,
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,
       error: null,

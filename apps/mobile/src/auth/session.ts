@@ -16,7 +16,19 @@
 //   can never land after the clear that was meant to follow it.
 import { isOrgAccessRevoked, isUnauthenticated } from '@ludy/client';
 import { REDIRECT_URI, normalizeServerUrl } from '../config.ts';
-import { completeSignIn, endpointsFromConfig, refreshTokens, startSignIn, type OauthEndpoints, type SignInFailure, type Tokens } from './oauth.ts';
+import {
+  completeSignIn,
+  endpointsFromConfig,
+  isSameAccountBinding,
+  jwtAccountBinding,
+  refreshTokens,
+  startSignIn,
+  startStepUpSignIn,
+  type AccountBinding,
+  type OauthEndpoints,
+  type SignInFailure,
+  type Tokens,
+} from './oauth.ts';
 import type { CryptoPort } from './pkce.ts';
 import type { StoredSession, Vault } from './vault.ts';
 
@@ -38,10 +50,15 @@ export type SessionState =
   | { status: 'loading' }
   | { status: 'signed-out'; notice: SignOutNotice | null }
   | { status: 'locked'; serverUrl: string }
-  | { status: 'active'; serverUrl: string; orgSlug: string | null };
+  | { status: 'active'; serverUrl: string; orgSlug: string | null; readOnly?: true };
 
 export type SignInResult = { ok: true } | { ok: false; reason: SignInFailure | 'unsupported-server' | 'server-unreachable' | 'no-device-lock' | 'cancelled' | 'storage' | 'busy' };
 export type UnlockResult = { ok: true } | { ok: false; reason: 'cancelled' | 'offline' | 'signed-out' | 'busy' };
+export type OfflineUnlockResult = { ok: true } | { ok: false; reason: 'cancelled' | 'signed-out' | 'no-cache-scope' | 'busy' };
+export type ReconnectResult = { ok: true } | { ok: false; reason: 'offline' | 'signed-out' | 'inactive' };
+export type StepUpMfaResult =
+  | { ok: true }
+  | { ok: false; reason: SignInFailure | 'cancelled' | 'account-mismatch' | 'offline' | 'storage' | 'busy' | 'inactive' };
 
 export interface SessionDeps {
   vault: Vault;
@@ -66,10 +83,16 @@ export interface SessionManager {
   start(): Promise<void>;
   signIn(serverUrl: string): Promise<SignInResult>;
   unlock(): Promise<UnlockResult>;
+  unlockOfflineReadOnly(): Promise<OfflineUnlockResult>;
+  canUnlockOffline(): boolean;
+  boundUserId(): string | null;
+  reconnect(): Promise<ReconnectResult>;
+  stepUpMfa(): Promise<StepUpMfaResult>;
   lock(): void;
-  // The bearer token for the next request, refreshed first when it is about to end; null when there is no active session.
+  // The bearer token for the next request, refreshed first when it is about to end; null when there is no active session or in offline read-only mode.
   accessToken(): Promise<string | null>;
   setOrg(slug: string): Promise<void>;
+  bindUser(userId: string): Promise<void>;
   // Hands the manager an error a request ended with; true (and the phone signs out) when it says the session is over.
   reportKernelError(error: unknown): boolean;
   signOut(notice?: SignOutNotice): Promise<void>;
@@ -84,11 +107,13 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
   // The session being held: its storage record (with the current refresh token) and the access token made from it.
   let held: StoredSession | null = null;
   let access: Tokens | null = null;
+  let lastBinding: AccountBinding | null = null;
   // Bumped by every sign-out and sign-in: a refresh that started under an older value is of a session that is gone.
   let epoch = 0;
   let refreshing: Promise<'ok' | 'rejected' | 'unavailable' | 'stale'> | null = null;
   let signingIn = false;
-  let unlocking: Promise<UnlockResult> | null = null;
+  let steppingUp = false;
+  let unlocking: Promise<UnlockResult | OfflineUnlockResult> | null = null;
   // Storage writes, one after another.
   let writes: Promise<unknown> = Promise.resolve();
 
@@ -122,7 +147,10 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
       held = { ...session, refreshToken: result.tokens.refreshToken };
       const saved = held;
       const written = enqueue(() => deps.vault.save(saved)).catch(() => undefined);
-      if (state.status === 'active') access = result.tokens;
+      if (state.status === 'active') {
+        access = result.tokens;
+        lastBinding = jwtAccountBinding(result.tokens.accessToken) ?? lastBinding;
+      }
       await written;
       return 'ok' as const;
     })().finally(() => {
@@ -135,13 +163,14 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
 
   async function signOut(notice?: SignOutNotice): Promise<void> {
     // The person's own sign-out ends the session on the server first, while the token is still in hand.
-    if (!notice && deps.revokeOnServer && access && state.status === 'active') {
+    if (!notice && deps.revokeOnServer && access && state.status === 'active' && !state.readOnly) {
       const revoke = deps.revokeOnServer(access.accessToken).catch(() => undefined);
       await Promise.race([revoke, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
     }
     epoch += 1;
     held = null;
     access = null;
+    lastBinding = null;
     refreshing = null;
     set({ status: 'signed-out', notice: notice ?? null });
     await enqueue(() => deps.vault.clear()).catch(() => undefined);
@@ -165,6 +194,20 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
       set({ status: 'locked', serverUrl });
     }
     return { ok: false, reason: 'offline' };
+  }
+
+  async function runOfflineReadOnlyUnlock(): Promise<OfflineUnlockResult> {
+    if (state.status !== 'locked' || !held) return { ok: false, reason: 'signed-out' };
+    if (!held.orgSlug || !held.userId) return { ok: false, reason: 'no-cache-scope' };
+    const ok = await deps.localAuth.authenticate(deps.unlockPrompt).catch(() => false);
+    if (!ok) return { ok: false, reason: 'cancelled' };
+    const now = current();
+    if (now.status !== 'locked' || !held) return { ok: false, reason: 'signed-out' };
+    if (!held.orgSlug || !held.userId) return { ok: false, reason: 'no-cache-scope' };
+    // Strictly read-only: access token stays null so no mutation or unauthenticated network request can run until an online refreshNow() succeeds.
+    access = null;
+    set({ status: 'active', serverUrl: now.serverUrl, orgSlug: held.orgSlug, readOnly: true });
+    return { ok: true };
   }
 
   async function discover(serverUrl: string): Promise<OauthEndpoints | 'unreachable' | null> {
@@ -197,7 +240,7 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
     },
 
     async signIn(rawServerUrl) {
-      if (signingIn || state.status !== 'signed-out') return { ok: false, reason: 'busy' };
+      if (signingIn || steppingUp || state.status !== 'signed-out') return { ok: false, reason: 'busy' };
       signingIn = true;
       try {
         const serverUrl = normalizeServerUrl(rawServerUrl);
@@ -210,7 +253,7 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
         const started = await startSignIn(endpoints, { crypto: deps.crypto, now: deps.now });
         const outcome = await deps.browser.open(started.url, REDIRECT_URI).catch(() => ({ type: 'cancel' as const }));
         if (outcome.type !== 'success') return { ok: false, reason: 'cancelled' };
-        // The pending sign-in (state and verifier) is a local of this call: nothing else can reach it, and it is used once.
+        // The pending sign-in (state, verifier and nonce) is a local of this call: nothing else can reach it, and it is used once.
         const done = await completeSignIn(outcome.url, started.pending, endpoints, { fetchFn: deps.fetchFn, now: deps.now });
         if (!done.ok) return { ok: false, reason: done.reason };
         const session: StoredSession = { serverUrl, endpoints, refreshToken: done.tokens.refreshToken, orgSlug: null };
@@ -223,6 +266,7 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
         epoch += 1;
         held = session;
         access = done.tokens;
+        lastBinding = jwtAccountBinding(done.tokens.accessToken);
         set({ status: 'active', serverUrl, orgSlug: null });
         return { ok: true };
       } finally {
@@ -232,10 +276,91 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
 
     unlock() {
       if (unlocking) return Promise.resolve({ ok: false, reason: 'busy' } as const);
-      unlocking = runUnlock().finally(() => {
-        unlocking = null;
+      const pending = runUnlock().finally(() => {
+        if (unlocking === pending) unlocking = null;
       });
-      return unlocking;
+      unlocking = pending;
+      return pending;
+    },
+
+    unlockOfflineReadOnly() {
+      if (unlocking) return Promise.resolve({ ok: false, reason: 'busy' } as const);
+      const pending = runOfflineReadOnlyUnlock().finally(() => {
+        if (unlocking === pending) unlocking = null;
+      });
+      unlocking = pending;
+      return pending;
+    },
+
+    canUnlockOffline() {
+      return state.status === 'locked' && Boolean(held?.orgSlug) && Boolean(held?.userId);
+    },
+
+    boundUserId() {
+      return held?.userId ?? null;
+    },
+
+    async reconnect() {
+      const now = current();
+      if (now.status !== 'active' || !held) return { ok: false, reason: 'inactive' };
+      if (!now.readOnly) return { ok: true };
+      const result = await refreshNow();
+      if (result === 'ok') {
+        const after = current();
+        if (after.status === 'active' && held) {
+          set({ status: 'active', serverUrl: after.serverUrl, orgSlug: held.orgSlug });
+          return { ok: true };
+        }
+        return { ok: false, reason: 'inactive' };
+      }
+      if (result === 'rejected' || result === 'stale') return { ok: false, reason: 'signed-out' };
+      access = null;
+      return { ok: false, reason: 'offline' };
+    },
+
+    async stepUpMfa() {
+      if (signingIn || steppingUp) return { ok: false, reason: 'busy' };
+      const startedState = current();
+      if (startedState.status !== 'active' || !held) return { ok: false, reason: 'inactive' };
+      if (startedState.readOnly) return { ok: false, reason: 'offline' };
+      const expectedBinding = (access ? jwtAccountBinding(access.accessToken) : null) ?? lastBinding;
+      if (!expectedBinding) return { ok: false, reason: 'account-mismatch' };
+
+      steppingUp = true;
+      const startedIn = epoch;
+      const endpoints = held.endpoints;
+      try {
+        const started = await startStepUpSignIn(endpoints, { crypto: deps.crypto, now: deps.now });
+        const outcome = await deps.browser.open(started.url, REDIRECT_URI).catch(() => ({ type: 'cancel' as const }));
+        if (outcome.type !== 'success') return { ok: false, reason: 'cancelled' };
+        const done = await completeSignIn(outcome.url, started.pending, endpoints, { fetchFn: deps.fetchFn, now: deps.now });
+        if (!done.ok) return { ok: false, reason: done.reason };
+
+        const nowState = current();
+        if (epoch !== startedIn || nowState.status !== 'active' || nowState.readOnly || !held) {
+          return { ok: false, reason: 'inactive' };
+        }
+        const nextBinding = jwtAccountBinding(done.tokens.accessToken);
+        if (!isSameAccountBinding(expectedBinding, nextBinding)) {
+          return { ok: false, reason: 'account-mismatch' };
+        }
+        const nextSession: StoredSession = { ...held, refreshToken: done.tokens.refreshToken };
+        try {
+          await enqueue(() => deps.vault.save(nextSession));
+        } catch {
+          return { ok: false, reason: 'storage' };
+        }
+        const afterSave = current();
+        if (epoch !== startedIn || afterSave.status !== 'active' || afterSave.readOnly) {
+          return { ok: false, reason: 'inactive' };
+        }
+        held = nextSession;
+        access = done.tokens;
+        lastBinding = nextBinding;
+        return { ok: true };
+      } finally {
+        steppingUp = false;
+      }
     },
 
     // Forgets the access token and asks for the biometric again. The refresh token stays: it is useless without the unlock.
@@ -246,19 +371,27 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
     },
 
     async accessToken() {
-      if (state.status !== 'active') return null;
+      if (state.status !== 'active' || state.readOnly) return null;
       if (!access || access.expiresAt - deps.now() < REFRESH_MARGIN_MS) {
         const result = await refreshNow();
         if (result !== 'ok') return null;
       }
-      return state.status === 'active' ? (access?.accessToken ?? null) : null;
+      return state.status === 'active' && !state.readOnly ? (access?.accessToken ?? null) : null;
     },
 
     async setOrg(slug) {
-      if (!held || state.status !== 'active') return;
+      if (!held || state.status !== 'active' || state.readOnly) return;
       held = { ...held, orgSlug: slug };
       const saved = held;
       set({ status: 'active', serverUrl: state.serverUrl, orgSlug: slug });
+      await enqueue(() => deps.vault.save(saved)).catch(() => undefined);
+    },
+
+    async bindUser(userId) {
+      if (!held || state.status !== 'active' || state.readOnly || !userId) return;
+      if (held.userId === userId) return;
+      held = { ...held, userId };
+      const saved = held;
       await enqueue(() => deps.vault.save(saved)).catch(() => undefined);
     },
 

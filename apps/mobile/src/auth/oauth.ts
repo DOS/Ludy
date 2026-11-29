@@ -27,7 +27,19 @@ export interface OauthEndpoints {
 export interface PendingSignIn {
   state: string;
   verifier: string;
+  nonce: string;
   startedAt: number;
+}
+
+export interface StartSignInOptions {
+  prompt?: 'login';
+  maxAge?: number;
+}
+
+export interface AccountBinding {
+  sub: string;
+  iss: string | null;
+  email: string | null;
 }
 
 export interface Tokens {
@@ -47,9 +59,14 @@ const CLIENT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 // Starts a sign-in: the address of the provider's authorize endpoint and the secrets the callback will need (kept by the caller,
 // in memory, until completeSignIn). Built from the endpoint alone: nothing already in its query can stand in for a parameter.
-export async function startSignIn(endpoints: OauthEndpoints, deps: { crypto: CryptoPort; now: () => number }): Promise<{ url: string; pending: PendingSignIn }> {
+export async function startSignIn(
+  endpoints: OauthEndpoints,
+  deps: { crypto: CryptoPort; now: () => number },
+  options?: StartSignInOptions,
+): Promise<{ url: string; pending: PendingSignIn }> {
   const state = randomToken(deps.crypto);
   const verifier = randomToken(deps.crypto);
+  const nonce = randomToken(deps.crypto);
   const target = new URL(endpoints.authorizeUrl);
   target.search = '';
   target.hash = '';
@@ -58,9 +75,20 @@ export async function startSignIn(endpoints: OauthEndpoints, deps: { crypto: Cry
   target.searchParams.set('redirect_uri', REDIRECT_URI);
   target.searchParams.set('scope', OAUTH_SCOPE);
   target.searchParams.set('state', state);
+  target.searchParams.set('nonce', nonce);
   target.searchParams.set('code_challenge', await pkceChallenge(deps.crypto, verifier));
   target.searchParams.set('code_challenge_method', 'S256');
-  return { url: target.toString(), pending: { state, verifier, startedAt: deps.now() } };
+  if (options?.prompt) target.searchParams.set('prompt', options.prompt);
+  if (options?.maxAge !== undefined) target.searchParams.set('max_age', String(options.maxAge));
+  return { url: target.toString(), pending: { state, verifier, nonce, startedAt: deps.now() } };
+}
+
+// Starts a fresh OAuth authorization flow requesting active re-authentication (e.g. MFA step-up after the 5-minute window).
+export function startStepUpSignIn(
+  endpoints: OauthEndpoints,
+  deps: { crypto: CryptoPort; now: () => number },
+): Promise<{ url: string; pending: PendingSignIn }> {
+  return startSignIn(endpoints, deps, { prompt: 'login', maxAge: 0 });
 }
 
 interface Callback {
@@ -114,6 +142,25 @@ export function jwtClaims(token: string): Record<string, unknown> | null {
   }
 }
 
+// Reads the subject, issuer, and email claims from an access token payload for same-account binding checks.
+export function jwtAccountBinding(token: string): AccountBinding | null {
+  const claims = jwtClaims(token);
+  const sub = claims?.['sub'];
+  if (typeof sub !== 'string' || sub.trim() === '') return null;
+  const iss = typeof claims?.['iss'] === 'string' && claims['iss'].trim() !== '' ? claims['iss'].trim() : null;
+  const email = typeof claims?.['email'] === 'string' && claims['email'].trim() !== '' ? claims['email'].trim().toLowerCase() : null;
+  return { sub, iss, email };
+}
+
+// Verifies that a re-authenticated token belongs to the exact same account as the active session.
+export function isSameAccountBinding(expected: AccountBinding | null, actual: AccountBinding | null): boolean {
+  if (!expected || !actual) return false;
+  if (!constantTimeEqual(expected.sub, actual.sub)) return false;
+  if (expected.iss !== null && actual.iss !== null && !constantTimeEqual(expected.iss, actual.iss)) return false;
+  if (expected.email !== null && actual.email !== null && !constantTimeEqual(expected.email, actual.email)) return false;
+  return true;
+}
+
 function formBody(fields: Record<string, string>): string {
   return Object.entries(fields)
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
@@ -124,14 +171,14 @@ const TOKEN_REQUEST = { credentials: 'omit', cache: 'no-store', redirect: 'error
 const FORM_HEADERS = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
 
 // Reads a token endpoint answer: a JSON object with an access and a refresh token, the access token issued to this client.
-async function readTokens(response: Response, clientId: string, now: number): Promise<Tokens | null> {
+async function readTokens(response: Response, clientId: string, now: number, expectedNonce?: string): Promise<Tokens | null> {
   let body: unknown;
   try {
     body = await response.json();
   } catch {
     return null;
   }
-  const { access_token: accessToken, refresh_token: refreshToken, token_type: tokenType, expires_in: expiresIn } = (body ?? {}) as Record<string, unknown>;
+  const { access_token: accessToken, refresh_token: refreshToken, id_token: idToken, token_type: tokenType, expires_in: expiresIn } = (body ?? {}) as Record<string, unknown>;
   if (typeof accessToken !== 'string' || accessToken === '' || accessToken.length > 8192) return null;
   if (typeof refreshToken !== 'string' || refreshToken === '' || refreshToken.length > 1024) return null;
   if (tokenType !== undefined && (typeof tokenType !== 'string' || tokenType.toLowerCase() !== 'bearer')) return null;
@@ -139,6 +186,18 @@ async function readTokens(response: Response, clientId: string, now: number): Pr
   // A token for another client is not this app's sign-in, whatever answered with it.
   const claimed = claims?.['client_id'];
   if (typeof claimed !== 'string' || claimed.toLowerCase() !== clientId.toLowerCase()) return null;
+  if (idToken !== undefined) {
+    if (typeof idToken !== 'string' || idToken === '' || idToken.length > 8192) return null;
+    const idClaims = jwtClaims(idToken);
+    if (!idClaims) return null;
+    if (expectedNonce !== undefined) {
+      const idNonce = idClaims['nonce'];
+      if (typeof idNonce !== 'string' || !constantTimeEqual(idNonce, expectedNonce)) return null;
+    }
+    if (typeof idClaims['sub'] === 'string' && typeof claims?.['sub'] === 'string' && !constantTimeEqual(idClaims['sub'], claims['sub'])) {
+      return null;
+    }
+  }
   const exp = typeof claims?.['exp'] === 'number' && Number.isFinite(claims['exp']) ? claims['exp'] * 1000 : null;
   const fromExpiresIn = typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0 ? now + expiresIn * 1000 : null;
   const expiresAt = exp ?? fromExpiresIn;
@@ -166,6 +225,7 @@ export async function completeSignIn(
   if (!callback) return { ok: false, reason: 'redirect' };
   if (callback.denied) return { ok: false, reason: 'denied' };
   if (!callback.state || !STATE_PATTERN.test(pending.state) || !constantTimeEqual(callback.state, pending.state)) return { ok: false, reason: 'state' };
+  if (!STATE_PATTERN.test(pending.nonce)) return { ok: false, reason: 'state' };
   if (!callback.code || !CODE_PATTERN.test(callback.code)) return { ok: false, reason: 'code' };
   try {
     const response = await deps.fetchFn(endpoints.tokenUrl, {
@@ -175,7 +235,7 @@ export async function completeSignIn(
       ...TOKEN_REQUEST,
     });
     if (!response.ok) return { ok: false, reason: 'exchange' };
-    const tokens = await readTokens(response, endpoints.clientId, deps.now());
+    const tokens = await readTokens(response, endpoints.clientId, deps.now(), pending.nonce);
     return tokens ? { ok: true, tokens } : { ok: false, reason: 'response' };
   } catch {
     return { ok: false, reason: 'exchange' };

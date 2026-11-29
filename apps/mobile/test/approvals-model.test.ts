@@ -315,12 +315,12 @@ describe('cross-app queue aggregation and AI coworker attribution', () => {
     expect(snap.savedAt).toBe(5000);
     expect(snap.items).toHaveLength(7);
 
-    // Supplier payment must open web instead of blind mobile approval (missing vendor/bank details).
+    // Supplier payment is supported on mobile when its bank preview is loaded in detail (#5121).
     const payment = snap.items.find((i) => i.key === itemKey('inbox', 'p-1'));
     expect(payment?.amount).toBe('3200000');
     expect(payment?.currency).toBe('VND');
-    expect(payment?.multiDecisionOnly).toBe(true);
-    expect(payment?.multiDecisionReason).toBe('unsupported_on_mobile');
+    expect(payment?.multiDecisionOnly).toBe(false);
+    expect(payment?.multiDecisionReason).toBeNull();
     expect(payment?.aiCoworker).toEqual({ id: 'finance', label: 'Ly' });
 
     // `warnChecks` stays separate from `anomalyChecks` (no double counting).
@@ -502,7 +502,7 @@ describe('cross-app queue aggregation and AI coworker attribution', () => {
     expect(isEngageProposalKind('ads.pause_all')).toBe(true);
     expect(isAdsProposalKind('ads.pause_all')).toBe(false);
     expect(isAdsProposalKind('ads.cap_set')).toBe(true);
-    expect(isSupportedMobileInboxKind('finance.supplier_payment')).toBe(false);
+    expect(isSupportedMobileInboxKind('finance.supplier_payment')).toBe(true);
     expect(resolveInboxCoworker(fakeInboxItem({ requestedByMcp: { client: 'Claude', host: 'x' } }), DEFAULT_COWORKERS)?.label).toBe('Claude');
 
     const offlineClient = makeFakeClient({
@@ -591,6 +591,90 @@ describe('queue filtering, localized Today notices, directional accounts and det
       ),
     ).toBe('3 bank statement(s) waiting for confirmation');
 
+    expect(
+      formatTodayNoticeTitle(
+        {
+          key: 'k3',
+          kind: 'flag',
+          app: 'projects',
+          id: 'p',
+          titleKey: 'today.items.projects.taskOverdueDays',
+          titleParams: { days: 4 },
+          amount: null,
+          currency: null,
+          count: 1,
+          dueAt: null,
+          severity: 'warn',
+          webPath: '/projects',
+          aiCoworkerLabel: 'Vy',
+        },
+        'en',
+      ),
+    ).toBe('A project task for you is 4 day(s) overdue');
+
+    expect(
+      formatTodayNoticeTitle(
+        {
+          key: 'k4',
+          kind: 'message',
+          app: 'conversations',
+          id: 'c',
+          titleKey: 'conversations.oneUnanswered',
+          titleParams: { provider: 'zalo_oa' },
+          amount: null,
+          currency: null,
+          count: 1,
+          dueAt: null,
+          severity: null,
+          webPath: '/inbox',
+          aiCoworkerLabel: 'Dy',
+        },
+        'vi',
+      ),
+    ).toBe('Một khách hàng (Zalo OA) đang chờ bạn trả lời');
+
+    expect(
+      formatTodayNoticeTitle(
+        {
+          key: 'k5',
+          kind: 'flag',
+          app: 'warranty',
+          id: 'w1',
+          titleKey: 'warranty.claimsPending',
+          titleParams: { count: 3 },
+          amount: null,
+          currency: null,
+          count: 3,
+          dueAt: null,
+          severity: 'warn',
+          webPath: '/warranty',
+          aiCoworkerLabel: 'Vy',
+        },
+        'vi',
+      ),
+    ).toBe('warranty: Cảnh báo cần xem (3)');
+
+    expect(
+      formatTodayNoticeTitle(
+        {
+          key: 'k6',
+          kind: 'deadline',
+          app: 'sign',
+          id: 's1',
+          titleKey: 'sign.obligationDueSoon',
+          titleParams: { days: 5 },
+          amount: null,
+          currency: null,
+          count: 1,
+          dueAt: null,
+          severity: null,
+          webPath: '/sign',
+          aiCoworkerLabel: 'Vy',
+        },
+        'en',
+      ),
+    ).toBe('A contract obligation is due in 5 day(s)');
+
     const chart: ChartAccount[] = [
       { code: '6422', name: 'Chi phí QLDN', parentCode: '642', rootCode: '6', active: true, custom: false },
       { code: '5111', name: 'Doanh thu bán hàng', parentCode: '511', rootCode: '5', active: true, custom: false },
@@ -635,6 +719,7 @@ describe('queue filtering, localized Today notices, directional accounts and det
       reversal: null,
       voucher: null,
       journalVoucher: null,
+      supplierPayment: null,
       engage: null,
       error: null,
       file: null,
@@ -700,14 +785,60 @@ describe('queue filtering, localized Today notices, directional accounts and det
     expect(unclassifiedGuards.hasUnclassifiedLines).toBe(true);
     expect(unclassifiedGuards.canApproveNow).toBe(false);
 
-    // Supplier payment requires web view rather than blind mobile action.
-    const supplierGuards = resolveInboxActionGuards(
-      { ...detail, kind: 'finance.supplier_payment', payload: null, failedChecks: 0, signatureStatus: null },
+    // Supplier payment requires bank preview fields before allowing mobile approval (#5121).
+    const supplierMissingPreviewGuards = resolveInboxActionGuards(
+      { ...detail, kind: 'finance.supplier_payment', payload: null, supplierPayment: null, failedChecks: 0, signatureStatus: null },
       { isOffline: false, editingAccounts: false, acceptFailedChecks: true, acceptUnverifiedSig: true },
     );
-    expect(supplierGuards.unsupportedOnMobile).toBe(true);
-    expect(supplierGuards.canApproveNow).toBe(false);
-    expect(supplierGuards.showWebPrimary).toBe(true);
+    expect(supplierMissingPreviewGuards.unsupportedOnMobile).toBe(false);
+    expect(supplierMissingPreviewGuards.payloadReady).toBe(false);
+    expect(supplierMissingPreviewGuards.canApproveNow).toBe(false);
+    expect(supplierMissingPreviewGuards.showWebPrimary).toBe(true);
+
+    const supplierReadyGuards = resolveInboxActionGuards(
+      {
+        ...detail,
+        kind: 'finance.supplier_payment',
+        payload: null,
+        failedChecks: 0,
+        signatureStatus: null,
+        supplierPayment: {
+          purchaseDocumentId: '00000000-0000-4000-8000-000000000030',
+          partyId: '00000000-0000-4000-8000-000000000031',
+          partyName: 'NCC Alpha',
+          bankName: 'Vietcombank',
+          last4: '8901',
+          accountAddedOn: '2026-11-25',
+          amount: '3200000',
+          currency: 'VND',
+        },
+      },
+      { isOffline: false, editingAccounts: false, acceptFailedChecks: true, acceptUnverifiedSig: true },
+    );
+    expect(supplierReadyGuards.unsupportedOnMobile).toBe(false);
+    expect(supplierReadyGuards.payloadReady).toBe(true);
+    expect(supplierReadyGuards.canApproveNow).toBe(true);
+    expect(supplierReadyGuards.showWebPrimary).toBe(false);
+
+    // Foreign-currency sale invoices also enforce missingForeignRate cleanly.
+    const foreignSaleGuards = resolveInboxActionGuards(
+      {
+        ...detail,
+        kind: 'finance.sale',
+        failedChecks: 0,
+        signatureStatus: null,
+        payload: {
+          ...basePurchasePayload,
+          direction: 'sale',
+          checks: [],
+          invoice: { ...basePurchasePayload.invoice, currency: 'USD' },
+        },
+      },
+      { isOffline: false, editingAccounts: false, acceptFailedChecks: true, acceptUnverifiedSig: true },
+    );
+    expect(foreignSaleGuards.missingForeignRate).toBe(true);
+    expect(foreignSaleGuards.canApproveNow).toBe(false);
+    expect(foreignSaleGuards.showWebPrimary).toBe(true);
 
     // Journal reversal must wait for original journal entry lines before allowing approve.
     const reversalDetail: InboxDetail = {

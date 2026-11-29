@@ -461,4 +461,77 @@ suite('payments to a supplier (#3113 S2)', () => {
     );
     expect(freshRows).toEqual([{ status: 'approved', purchase_document_id: freshDoc }]);
   });
+
+  it('exposes org-scoped bank preview fields on kernel.inbox.get without leaking raw account numbers or cross-org parties (#5121)', async () => {
+    const o1 = await org(true);
+    const o2 = await org(false);
+    await addAccount(o1, NUMBER);
+    const doc1 = await invoice(o1, '250000');
+    const { proposalId } = await request(o1, doc1);
+
+    const detail = await query<{
+      kind: string;
+      total: string | null;
+      supplierPayment: {
+        purchaseDocumentId: string;
+        partyId: string;
+        partyName: string | null;
+        bankName: string;
+        last4: string;
+        accountAddedOn: string;
+        amount: string;
+        currency: string;
+      } | null;
+    }>(o1, 'kernel.inbox.get', { id: proposalId }, o1.admin as string);
+
+    expect(detail.kind).toBe('finance.supplier_payment');
+    expect(detail.total).toBe('250000');
+    expect(detail.supplierPayment).toMatchObject({
+      purchaseDocumentId: doc1,
+      partyId: o1.supplier,
+      partyName: 'Nhà cung cấp thử',
+      bankName: 'Vietcombank',
+      last4: '8901',
+      amount: '250000',
+      currency: 'VND',
+    });
+    expect(detail.supplierPayment?.accountAddedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain('0123 4567 8901');
+    expect(serialized).not.toContain(HOLDER);
+
+    // Another org cannot read o1's proposal via kernel.inbox.get.
+    expect(await refusal(query(o2, 'kernel.inbox.get', { id: proposalId }, o2.owner))).toBe('NOT_FOUND');
+
+    // A proposal in o1 referencing a cross-org partyId never resolves the other org's party name.
+    const crossPartyProposal = randomUUID();
+    await unguarded((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, authors, eligible_approvers)
+         VALUES ($1, $2, 'finance.supplier_payment', 'finance.supplier_payment.record', 'pending', 'Chi NCC', $3::jsonb, '[]'::jsonb, $4::uuid[])`,
+        [
+          o1.orgId,
+          crossPartyProposal,
+          JSON.stringify({
+            purchaseDocumentId: doc1,
+            partyId: o2.supplier,
+            accountId: randomUUID(),
+            bankName: 'ACB',
+            last4: '1234',
+            accountAddedOn: '2026-11-25',
+            amount: '100000',
+            currency: 'VND',
+          }),
+          [o1.owner, o1.admin],
+        ],
+      ),
+    );
+    const crossDetail = await query<{ supplierPayment: { partyName: string | null } | null }>(
+      o1,
+      'kernel.inbox.get',
+      { id: crossPartyProposal },
+      o1.owner,
+    );
+    expect(crossDetail.supplierPayment?.partyName).toBeNull();
+  });
 });

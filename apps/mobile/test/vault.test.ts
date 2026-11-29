@@ -45,4 +45,16 @@ describe('vault', () => {
     kv.failRemove = true;
     await expect(vault.clear()).rejects.toThrow();
   });
+
+  it('persists optional userId binding when set without altering legacy session shape', async () => {
+    const kv = memoryStore();
+    const vault = createVault(kv);
+    const bound: StoredSession = { ...session, orgSlug: 'acme', userId: 'kernel-user-1' };
+    await vault.save(bound);
+    expect(await vault.load()).toEqual(bound);
+
+    kv.data.set(SESSION_KEY, JSON.stringify({ v: 1, ...session, userId: '' }));
+    expect(await vault.load()).toBeNull();
+    expect(kv.data.size).toBe(0);
+  });
 });

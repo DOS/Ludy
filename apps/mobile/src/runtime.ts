@@ -40,7 +40,11 @@ export const session = createSessionManager({
   },
 });
 
-export const stepUp = createStepUpGate({ localAuth: deviceLocalAuth, now: () => Date.now() });
+export const stepUp = createStepUpGate({
+  localAuth: deviceLocalAuth,
+  now: () => Date.now(),
+  serverStepUp: () => session.stepUpMfa(),
+});
 
 // A request refused because the session is over signs the phone out; the other refusals are the screen's to show.
 export const queryClient = new QueryClient({

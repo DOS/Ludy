@@ -89,7 +89,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
-  const [busyAction, setBusyAction] = useState<'approve' | 'edit' | 'reject' | 'changes' | null>(null);
+  const [busyAction, setBusyAction] = useState<'approve' | 'edit' | 'reject' | 'changes' | 'mfa' | null>(null);
   const [note, setNote] = useState('');
   const [failedAckRevision, setFailedAckRevision] = useState<number | null>(null);
   const [sigAckRevision, setSigAckRevision] = useState<number | null>(null);
@@ -100,7 +100,12 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const [accountSearch, setAccountSearch] = useState('');
   const [showAllLines, setShowAllLines] = useState(false);
   const [tickedChecklistIds, setTickedChecklistIds] = useState<Record<string, boolean>>({});
-  const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string; showWebButton?: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: 'info' | 'warn' | 'danger';
+    text: string;
+    showVerifyButton?: boolean;
+    showWebButton?: boolean;
+  } | null>(null);
 
   // Reuse one idempotency key per `(action, revision)` across transient retries until resolved or revision advances.
   const retryKeysRef = useRef<Map<string, string>>(new Map());
@@ -115,25 +120,25 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const inboxDetailQuery = useQuery({
     queryKey: ['approvals', 'inbox-detail', serverUrl, orgSlug, summary.id],
     queryFn: () => client.inbox.get({ id: summary.id }),
-    enabled: summary.source === 'inbox',
+    enabled: !isOffline && summary.source === 'inbox',
   });
 
   const socialDetailQuery = useQuery({
     queryKey: ['approvals', 'social-detail', serverUrl, orgSlug, summary.id],
     queryFn: () => client.social.posts.get({ postId: summary.id }),
-    enabled: summary.source === 'social_post',
+    enabled: !isOffline && summary.source === 'social_post',
   });
 
   const einvoiceQuery = useQuery({
     queryKey: ['approvals', 'einvoice', serverUrl, orgSlug, summary.id],
     queryFn: () => client.einvoice.drafts.issueRequest({ proposalId: summary.id }),
-    enabled: summary.source === 'inbox' && summary.subtype === 'finance.einvoice_issue',
+    enabled: !isOffline && summary.source === 'inbox' && summary.subtype === 'finance.einvoice_issue',
   });
 
   const adsQuery = useQuery({
     queryKey: ['approvals', 'ads', serverUrl, orgSlug, summary.id],
     queryFn: () => client.ads.proposal({ id: summary.id }),
-    enabled: summary.source === 'inbox' && isAdsProposalKind(summary.subtype),
+    enabled: !isOffline && summary.source === 'inbox' && isAdsProposalKind(summary.subtype),
   });
 
   const inboxRefused = Boolean(
@@ -226,8 +231,42 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
     }
   }
 
+  async function handleVerifyMfa() {
+    if (effectiveOffline || busyAction !== null) return;
+    setFeedback(null);
+    setBusyAction('mfa');
+    try {
+      const mfa = await session.stepUpMfa();
+      if (!mfa.ok) {
+        if (mfa.reason === 'cancelled') {
+          setFeedback({ tone: 'warn', text: t('stepUp.mfaCancelled') });
+        } else if (mfa.reason === 'account-mismatch') {
+          setFeedback({ tone: 'danger', text: t('stepUp.accountMismatch') });
+        } else {
+          setFeedback({ tone: 'warn', text: t('stepUp.mfaFailed'), showVerifyButton: true, showWebButton: true });
+        }
+        return;
+      }
+      await qc.invalidateQueries({ queryKey: ['approvals', 'inbox-detail', serverUrl, orgSlug, summary.id] });
+      await qc.invalidateQueries({ queryKey: ['approvals', 'social-detail', serverUrl, orgSlug, summary.id] });
+      await qc.invalidateQueries({ queryKey: ['approvals', 'einvoice', serverUrl, orgSlug, summary.id] });
+      await qc.invalidateQueries({ queryKey: ['approvals', 'ads', serverUrl, orgSlug, summary.id] });
+      await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   function applyOutcomeError(outcome: {
-    reason: 'biometric' | 'kernel-step-up' | 'offline' | 'auth' | 'refused';
+    reason:
+      | 'biometric'
+      | 'kernel-step-up'
+      | 'server-mfa-cancelled'
+      | 'server-mfa-account-mismatch'
+      | 'server-mfa-failed'
+      | 'offline'
+      | 'auth'
+      | 'refused';
     code?: string | null;
     message?: string;
   }) {
@@ -236,8 +275,20 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
       setFeedback({ tone: 'warn', text: t('approvals.outcome.biometricCancelled') });
       return;
     }
+    if (outcome.reason === 'server-mfa-cancelled') {
+      setFeedback({ tone: 'warn', text: t('stepUp.mfaCancelled') });
+      return;
+    }
+    if (outcome.reason === 'server-mfa-account-mismatch') {
+      setFeedback({ tone: 'danger', text: t('stepUp.accountMismatch') });
+      return;
+    }
+    if (outcome.reason === 'server-mfa-failed') {
+      setFeedback({ tone: 'warn', text: t('stepUp.mfaFailed'), showVerifyButton: true, showWebButton: true });
+      return;
+    }
     if (outcome.reason === 'kernel-step-up') {
-      setFeedback({ tone: 'warn', text: t('stepUp.kernel'), showWebButton: true });
+      setFeedback({ tone: 'warn', text: t('stepUp.kernelMfaPrompt'), showVerifyButton: true, showWebButton: true });
       return;
     }
     if (outcome.reason === 'offline') {
@@ -255,6 +306,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const voucherPayload = inboxDetail?.voucher ?? null;
   const journalVoucherPayload = inboxDetail?.journalVoucher ?? null;
   const reversalPayload = inboxDetail?.reversal ?? null;
+  const supplierPaymentPayload = inboxDetail?.supplierPayment ?? null;
   const engagePayload = inboxDetail?.engage ?? null;
   const einvoiceDetail = einvoiceRefused ? null : (einvoiceQuery.data ?? null);
   const adsView = adsRefused ? null : (adsQuery.data ?? null);
@@ -525,14 +577,18 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
   const purchaseBookedCurrency = purchasePayload ? bookedInvoiceCurrency(purchasePayload.invoice) : null;
   const authoritativeSummaryCurrency = purchaseBookedCurrency
     ? purchaseBookedCurrency
-    : einvoiceDetail
-      ? einvoiceDetail.currency
-      : adsChange && 'currency' in adsChange
-        ? adsChange.currency
-        : summary.currency;
+    : supplierPaymentPayload
+      ? supplierPaymentPayload.currency
+      : einvoiceDetail
+        ? einvoiceDetail.currency
+        : adsChange && 'currency' in adsChange
+          ? adsChange.currency
+          : summary.currency;
   const formattedSummaryAmount = summary.amount
     ? formatMoney(summary.amount, authoritativeSummaryCurrency, locale)
-    : null;
+    : supplierPaymentPayload
+      ? formatMoney(supplierPaymentPayload.amount, supplierPaymentPayload.currency, locale)
+      : null;
   const anyBusy = busyAction !== null;
 
   const isMultiSocial = summary.source === 'social_post' && socialGuards.isMultiDecision;
@@ -611,8 +667,20 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
             <Body tone={feedback.tone === 'danger' ? 'danger' : feedback.tone === 'warn' ? 'warning' : 'normal'}>
               {feedback.text}
             </Body>
+            {feedback.showVerifyButton ? (
+              <PrimaryButton
+                label={busyAction === 'mfa' ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                busy={busyAction === 'mfa'}
+                disabled={effectiveOffline || anyBusy}
+                onPress={() => void handleVerifyMfa()}
+              />
+            ) : null}
             {feedback.showWebButton ? (
-              <PrimaryButton label={t('approvals.action.openWeb')} onPress={() => void handleOpenWeb()} />
+              feedback.showVerifyButton ? (
+                <SecondaryButton label={t('approvals.action.openWeb')} onPress={() => void handleOpenWeb()} />
+              ) : (
+                <PrimaryButton label={t('approvals.action.openWeb')} onPress={() => void handleOpenWeb()} />
+              )
             ) : null}
           </Banner>
         ) : null}
@@ -648,6 +716,14 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
             <Body tone="danger">
               {detailMfaRefused ? t('home.error.mfa') : t('approvals.detail.detailRefused')}
             </Body>
+            {detailMfaRefused ? (
+              <PrimaryButton
+                label={busyAction === 'mfa' ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                busy={busyAction === 'mfa'}
+                disabled={effectiveOffline || anyBusy}
+                onPress={() => void handleVerifyMfa()}
+              />
+            ) : null}
           </Banner>
         ) : detailLoadFailedOffline ? (
           <Banner tone="warn">
@@ -850,6 +926,32 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
                 onPress={() => setShowAllLines(true)}
               />
             ) : null}
+          </View>
+        ) : null}
+
+        {/* Supplier Payment Bank Preview */}
+        {supplierPaymentPayload ? (
+          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+            <SectionHeading>{t('approvals.detail.supplierPaymentTitle')}</SectionHeading>
+            {supplierPaymentPayload.partyName ? (
+              <Body>{`${t('approvals.detail.supplierName')}: ${supplierPaymentPayload.partyName}`}</Body>
+            ) : null}
+            <Body>{`${t('approvals.detail.bankName')}: ${supplierPaymentPayload.bankName}`}</Body>
+            <Body>{`${t('approvals.detail.bankLast4')}: ••••${supplierPaymentPayload.last4}`}</Body>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {`${t('approvals.detail.accountAddedOn')}: ${formatDateShort(supplierPaymentPayload.accountAddedOn, locale)}`}
+            </Text>
+            <Text style={[styles.amount, { color: palette.text }]}>
+              {formatMoney(supplierPaymentPayload.amount, supplierPaymentPayload.currency, locale)}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {`${t('approvals.detail.purchaseDocumentId')}: ${supplierPaymentPayload.purchaseDocumentId}`}
+            </Text>
+            <Banner tone="info">
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('approvals.detail.supplierPaymentVerifyHint')}
+              </Text>
+            </Banner>
           </View>
         ) : null}
 
@@ -1359,6 +1461,23 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
                 disabled={effectiveOffline || anyBusy}
                 onPress={() => void onDecideSocial('approved')}
               />
+            ) : !socialGuards.isFourEyesBlocked &&
+              !socialGuards.alreadyApprovedByMe &&
+              !socialGuards.clientWaitingOnly &&
+              !socialGuards.hasBlockingBannedWord &&
+              socialGuards.hasUnpreviewableMedia ? (
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.meta, { color: palette.warning }]}>
+                  {t('approvals.detail.socialMediaApproveDisabledHint')}
+                </Text>
+                <PrimaryButton
+                  label={t('approvals.action.approve')}
+                  accessibilityLabel={`${t('approvals.action.approve')}: ${summary.title}`}
+                  accessibilityHint={t('approvals.detail.socialMediaApproveDisabledHint')}
+                  disabled
+                  onPress={() => void onDecideSocial('approved')}
+                />
+              </View>
             ) : null}
             <View style={styles.actionsRow}>
               <View style={{ flex: 1 }}>
