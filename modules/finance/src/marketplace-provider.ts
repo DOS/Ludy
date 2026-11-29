@@ -168,6 +168,13 @@ export type MarketplaceAuthorizeResult =
   | { refused: string }
   | { failed: string };
 
+// What the platform's return address carried besides the one-time code, read by the return page and handed to the worker with the code (#5491, slice 3). Optional in every part: an adapter that needs nothing
+// more than the code (Lazada, TikTok Shop) ignores it. `shopId`: Shopee names the shop that authorized, which is the only way Ludy's own partner app (where the seller types no shop id) learns it; the code is
+// bound to that shop on Shopee's side. NOT confirmed by a live check (#2522).
+export interface MarketplaceAuthorizeReturned {
+  readonly shopId?: string;
+}
+
 export interface MarketplaceProvider {
   readonly id: MarketplaceAdapterId;
   // The hosts this adapter's calls are bound to (through guardedRequest).
@@ -185,7 +192,7 @@ export interface MarketplaceProvider {
   // in the deployment's environment. Its public id is what the consent page and the `app_key` column hold for every such connection.
   readonly partnerApp?: { readonly publicId: string };
   authorizeUrl?(input: { appKey: string; redirectUri: string; state: string }): string;
-  authorize?(secret: string, code: string): Promise<MarketplaceAuthorizeResult>;
+  authorize?(secret: string, code: string, returned?: MarketplaceAuthorizeReturned): Promise<MarketplaceAuthorizeResult>;
   testConnection(secret: string): Promise<MarketplaceTestResult>;
   // The orders changed since the cursor (null: from the start of the platform's window), at most one page.
   listOrders(secret: string, platform: MarketplacePlatformKey, since: string | null): Promise<MarketplaceOrderPage>;

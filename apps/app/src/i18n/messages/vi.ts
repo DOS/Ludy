@@ -9175,6 +9175,7 @@ export const vi = {
       received: 'Đã nhận quyền. Hệ thống đang hoàn tất; kết quả hiện ở thẻ kết nối sàn.',
       cancelled: 'Bạn chưa cấp quyền cho ứng dụng trên sàn. Có thể bấm Cấp quyền lại bất cứ lúc nào.',
       lost: 'Không tìm thấy lượt cấp quyền này (đã dùng, hết hạn hoặc mở ở trình duyệt khác). Hãy bắt đầu lại từ thẻ kết nối sàn.',
+      mainAccount: 'Shopee trả về tài khoản chính chứ không phải một gian hàng, nên chưa có gì được cấp quyền. Hãy bấm Cấp quyền lại và đăng nhập bằng tài khoản của chính gian hàng.',
       back: 'Về trang kết nối',
     },
     testQueued: 'Đã yêu cầu kiểm tra. Kết quả sẽ hiện ở đây sau ít giây.',
