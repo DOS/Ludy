@@ -124,9 +124,18 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.business_trip_expense',
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
   'crove_hr.interview_scorecard',
   'crove_hr.job_offer',
+  'crove_hr.kpi_commission_entry',
+  'crove_hr.offboarding_task',
+  'crove_hr.one_on_one_note',
+  'crove_hr.pulse_response',
+  'crove_hr.pulse_survey',
+  'crove_hr.recurring_allowance',
+  'crove_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
   // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.
@@ -180,6 +189,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
   ['crove_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['crove_hr.attendance_qr_config', () => 'false'], // HR, as above.
+  ['crove_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['crove_hr.business_trip_request', () => 'false'], // HR, as above.
   ['crove_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
   ['crove_hr.candidate_stage_transition', () => 'false'], // HR, as above.
@@ -189,10 +199,13 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['crove_hr.job_offer', () => 'false'], // HR, as above.
   ['crove_hr.job_opening', () => 'false'], // HR, as above.
+  ['crove_hr.kpi_commission_entry', () => 'false'], // HR, as above.
   ['crove_hr.leave_request', () => 'false'], // HR, as above.
+  ['crove_hr.offboarding_task', () => 'false'], // HR, as above.
   ['crove_hr.okr_key_result', () => 'false'], // HR, as above.
   ['crove_hr.okr_objective', () => 'false'], // HR, as above.
   ['crove_hr.onboarding_submission', () => 'false'], // HR, as above.
+  ['crove_hr.one_on_one_note', () => 'false'], // HR, as above.
   ['crove_hr.overtime_request', () => 'false'], // HR, as above.
   ['crove_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['crove_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -205,10 +218,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_hr.payslip_receipt', () => 'false'], // HR, as above.
   ['crove_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['crove_hr.probation_review', () => 'false'], // HR, as above.
+  ['crove_hr.pulse_response', () => 'false'], // HR, as above.
+  ['crove_hr.pulse_survey', () => 'false'], // HR, as above.
+  ['crove_hr.recurring_allowance', () => 'false'], // HR, as above.
   ['crove_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['crove_hr.shift_assignment', () => 'false'], // HR, as above.
   ['crove_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['crove_hr.shift_template', () => 'false'], // HR, as above.
+  ['crove_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['crove_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['crove_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
   ['crove_kernel.conversation', () => 'false'], // The inbox is read per member.
@@ -331,6 +348,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
   ['crove_hr.attendance_log', 'false'],
   ['crove_hr.attendance_qr_config', 'false'],
+  ['crove_hr.business_trip_expense', 'false'],
   ['crove_hr.business_trip_request', 'false'],
   ['crove_hr.candidate', 'false'],
   ['crove_hr.candidate_stage_transition', 'false'],
@@ -340,10 +358,13 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['crove_hr.interview_scorecard', 'false'],
   ['crove_hr.job_offer', 'false'],
   ['crove_hr.job_opening', 'false'],
+  ['crove_hr.kpi_commission_entry', 'false'],
   ['crove_hr.leave_request', 'false'],
+  ['crove_hr.offboarding_task', 'false'],
   ['crove_hr.okr_key_result', 'false'],
   ['crove_hr.okr_objective', 'false'],
   ['crove_hr.onboarding_submission', 'false'],
+  ['crove_hr.one_on_one_note', 'false'],
   ['crove_hr.overtime_request', 'false'],
   ['crove_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
@@ -358,10 +379,14 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['crove_hr.payslip_receipt', 'false'],
   ['crove_hr.policy_acknowledgement', 'false'],
   ['crove_hr.probation_review', 'false'],
+  ['crove_hr.pulse_response', 'false'],
+  ['crove_hr.pulse_survey', 'false'],
+  ['crove_hr.recurring_allowance', 'false'],
   ['crove_hr.salary_advance_request', 'false'],
   ['crove_hr.shift_assignment', 'false'],
   ['crove_hr.shift_swap_request', 'false'],
   ['crove_hr.shift_template', 'false'],
+  ['crove_hr.workplace_geofence', 'false'],
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
   ['crove_kernel.meeting_platform_recording', 'false'],
@@ -2407,6 +2432,44 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
+  'crove_hr.business_trip_expense': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const trip = randomUUID();
+      const day = `${payrollMonth()}-02`;
+      return {
+        setup: [
+          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          {
+            table: 'crove_hr.business_trip_request',
+            values: {
+              org_id: o.id,
+              id: trip,
+              employee_id: employee,
+              destination: 'Da Nang',
+              purpose: 'RLS matrix',
+              start_on: day,
+              end_on: day,
+              estimated_allowance: '1500000',
+              status: 'pending_final',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          trip_request_id: trip,
+          employee_id: employee,
+          category: 'transport',
+          amount: '250000',
+          expense_on: day,
+          status: 'draft',
+        },
+      };
+    },
+  },
   // #4527 (Stage 6B): employee business trip request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'crove_hr.business_trip_request': {
     update: { set: 'updated_at = updated_at' },
@@ -2522,6 +2585,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'title = title' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix opening' } }),
   },
+  // #5424 (Stage 8C): KPI bonus or sales commission entry per employee and month (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.kpi_commission_entry': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_month: payrollMonth(), kind: 'commission', amount: '1000000', status: 'draft' },
+      };
+    },
+  },
   // #4300: employee leave request with multi-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'crove_hr.leave_request': {
     update: { set: 'updated_at = updated_at' },
@@ -2532,6 +2606,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, month, start_on: day, end_on: day, kind: 'annual_leave', days: '1' },
+      };
+    },
+  },
+  // #5425 (Stage 8D): offboarding checklist task per leaving employee (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.offboarding_task': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, title: 'RLS matrix task', category: 'asset', status: 'pending' },
       };
     },
   },
@@ -2597,6 +2682,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, status: 'pending' },
+      };
+    },
+  },
+  // #5425 (Stage 8D): manager and employee 1:1 note (the manager, the employee and owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.one_on_one_note': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, manager_member_id: o.owner, note_date: `${payrollMonth()}-02`, summary: 'RLS matrix' },
       };
     },
   },
@@ -2773,6 +2869,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #5425 (Stage 8D): anonymous pulse eNPS response, one per employee and survey; never read as an individual rating (strict privacy; system and agent contexts read and write none).
+  'crove_hr.pulse_response': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const survey = randomUUID();
+      return {
+        setup: [
+          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'crove_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, employee_id: employee, score: 8 },
+      };
+    },
+  },
+  // #5425 (Stage 8D): pulse eNPS survey (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.pulse_survey': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }),
+  },
+  // #5424 (Stage 8C): recurring monthly allowance per employee with its PIT-exempt part (owner/admin and linked self employee in a user context; system and agent contexts read and write none).
+  'crove_hr.recurring_allowance': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
   // #4527 (Stage 6B): employee salary advance request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'crove_hr.salary_advance_request': {
     update: { set: 'updated_at = updated_at' },
@@ -2883,6 +3010,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         start_minute: 480,
         end_minute: 1020,
       },
+    }),
+  },
+  // #5423 (Stage 8B): opt-in GPS and WiFi geofence of a workplace (owners and admins in a user context; system and agent contexts read and write none). enabled=false avoids unique collisions across matrix rows.
+  'crove_hr.workplace_geofence': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), name: `RLS matrix ${tag()}`, latitude: '10.7769', longitude: '106.7009', radius_meters: 100, enabled: 'false' },
     }),
   },
   'crove_kernel."position"': {
