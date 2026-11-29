@@ -125,22 +125,22 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   });
 
   it('adds a pending domain with its four records and seals the DKIM key where no login role can read it', async () => {
-    const domain = await add(a, 'congty.vn');
-    expect(domain).toMatchObject({ domain: 'congty.vn', status: 'pending', checkedAt: null, heldElsewhere: false, marketingReady: false, verifiedAt: null, failingSince: null });
+    const domain = await add(a, 'example.com');
+    expect(domain).toMatchObject({ domain: 'example.com', status: 'pending', checkedAt: null, heldElsewhere: false, marketingReady: false, verifiedAt: null, failingSince: null });
     expect(domain.records.map((r) => [r.purpose, r.name, r.ok])).toEqual([
-      ['verify', '_ludy-challenge.congty.vn', null],
-      ['spf', 'congty.vn', null],
-      ['dkim', `${materials.get(`${a.orgId}:congty.vn`)?.dkimSelector}._domainkey.congty.vn`, null],
-      ['dmarc', '_dmarc.congty.vn', null],
+      ['verify', '_ludy-challenge.example.com', null],
+      ['spf', 'example.com', null],
+      ['dkim', `${materials.get(`${a.orgId}:example.com`)?.dkimSelector}._domainkey.example.com`, null],
+      ['dmarc', '_dmarc.example.com', null],
     ]);
     // The sealed envelope is there, is not the PEM, and the row and the answer carry no private key.
     const keys = await admin<{ envelope: Buffer }>('SELECT envelope FROM ludy_email.dkim_key WHERE org_id = $1', [a.orgId]);
     expect(keys).toHaveLength(1);
-    const pem = materials.get(`${a.orgId}:congty.vn`)?.privateKeyPem ?? '';
+    const pem = materials.get(`${a.orgId}:example.com`)?.privateKeyPem ?? '';
     expect(keys[0]?.envelope.includes(Buffer.from('PRIVATE KEY'))).toBe(false);
     expect(JSON.stringify(domain)).not.toContain('PRIVATE KEY');
     expect(pem).toContain('PRIVATE KEY');
-    expect(vault.open({ keyId: vault.keyId, envelope: keys[0]?.envelope as Buffer }, { orgId: a.orgId, provider: 'email_dkim', externalAccountId: 'congty.vn' })).toBe(pem);
+    expect(vault.open({ keyId: vault.keyId, envelope: keys[0]?.envelope as Buffer }, { orgId: a.orgId, provider: 'email_dkim', externalAccountId: 'example.com' })).toBe(pem);
     // No login role holds a grant on the key table, and the tenant role cannot call the definer's check-result writes either.
     const grants = await admin<{ n: string }>(
       "SELECT count(*)::text AS n FROM information_schema.role_table_grants WHERE table_schema = 'ludy_email' AND table_name = 'dkim_key' AND grantee IN ('ludy_tenant', 'ludy_app', 'ludy_worker', 'PUBLIC')",
@@ -150,54 +150,54 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   });
 
   it('refuses a name that is not a public domain, a repeat, and a member of another org', async () => {
-    for (const bad of ['http://congty.vn', 'localhost', 'a@congty.vn', '10.0.0.1', 'db.internal']) {
+    for (const bad of ['http://example.com', 'localhost', 'a@example.com', '10.0.0.1', 'db.internal']) {
       await expect(add(a, bad), bad).rejects.toMatchObject({ code: 'SENDER_DOMAIN_INVALID', status: 422 });
     }
-    await expect(add(a, 'CongTy.vn.')).rejects.toMatchObject({ code: 'SENDER_DOMAIN_EXISTS', status: 409 });
+    await expect(add(a, 'Example.com.')).rejects.toMatchObject({ code: 'SENDER_DOMAIN_EXISTS', status: 409 });
     // Nobody but the org's own owners and admins adds a domain to it.
     const stranger = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `stranger-${randomUUID().slice(0, 8)}`, email: `stranger-${randomUUID().slice(0, 8)}@example.com`, name: null });
     await expect(api.execute('email.sender_domain.add', { domain: 'x.vn', verifyToken: '0'.repeat(32), dkimSelector: 'ludy1', dkimPublicKey: 'A'.repeat(120), credential: { keyId: 'k', envelope: 'AAAA' } }, { actor: asUser(stranger), orgId: a.orgId })).rejects.toBeDefined();
   });
 
   it('verifies a domain whose records are found, and marketing may use it only with DMARC and SPF or DKIM', async () => {
-    const found = await record(a, (await find(a, 'congty.vn'))!.id, GOOD);
+    const found = await record(a, (await find(a, 'example.com'))!.id, GOOD);
     expect(found.status).toBe('verified');
-    const verified = await find(a, 'congty.vn');
+    const verified = await find(a, 'example.com');
     expect(verified).toMatchObject({ status: 'verified', marketingReady: true, heldElsewhere: false, checkError: null });
     expect(verified?.verifiedAt).not.toBeNull();
     expect(verified?.checkedAt).not.toBeNull();
     expect(verified?.records.map((r) => r.ok)).toEqual([true, true, true, true]);
-    expect(await from(a, 'marketing')).toMatchObject({ ok: true, address: 'no-reply@congty.vn', name: 'Công ty a', domain: 'congty.vn' });
-    expect(await from(a, 'transactional')).toMatchObject({ ok: true, address: 'no-reply@congty.vn', domain: 'congty.vn' });
+    expect(await from(a, 'marketing')).toMatchObject({ ok: true, address: 'no-reply@example.com', name: 'Công ty a', domain: 'example.com' });
+    expect(await from(a, 'transactional')).toMatchObject({ ok: true, address: 'no-reply@example.com', domain: 'example.com' });
   });
 
   it('keeps a domain another org verified out of reach: it waits pending until the holder removes it', async () => {
-    const mine = await add(b, 'congty.vn');
+    const mine = await add(b, 'example.com');
     const waiting = await record(b, mine.id, GOOD);
     expect(waiting.status).toBe('pending');
-    expect(await find(b, 'congty.vn')).toMatchObject({ status: 'pending', heldElsewhere: true, marketingReady: false, verifiedAt: null });
+    expect(await find(b, 'example.com')).toMatchObject({ status: 'pending', heldElsewhere: true, marketingReady: false, verifiedAt: null });
     // The holder's own checks go on verifying it.
-    const holder = (await find(a, 'congty.vn'))!;
+    const holder = (await find(a, 'example.com'))!;
     expect((await record(a, holder.id, GOOD)).status).toBe('verified');
     // The database holds it too: at most one verified or failing row per domain, whoever writes it.
-    const held = await admin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_email.sender_domain WHERE domain = 'congty.vn' AND status IN ('verified', 'failing')");
+    const held = await admin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_email.sender_domain WHERE domain = 'example.com' AND status IN ('verified', 'failing')");
     expect(held[0]?.n).toBe('1');
     // Neither org sees the other's rows.
     expect((await list(a)).map((d) => d.id)).toEqual([holder.id]);
     expect((await list(b)).map((d) => d.id)).toEqual([mine.id]);
     // The holder removes it, and the other org's next check verifies it.
     await api.execute('email.sender_domain.remove', { id: holder.id }, { actor: asUser(a.userId), orgId: a.orgId });
-    expect(await find(a, 'congty.vn')).toBeUndefined();
+    expect(await find(a, 'example.com')).toBeUndefined();
     expect(await admin('SELECT 1 FROM ludy_email.dkim_key WHERE org_id = $1', [a.orgId])).toHaveLength(0);
     expect((await record(b, mine.id, GOOD)).status).toBe('verified');
-    expect(await find(b, 'congty.vn')).toMatchObject({ status: 'verified', heldElsewhere: false });
+    expect(await find(b, 'example.com')).toMatchObject({ status: 'verified', heldElsewhere: false });
   });
 
   it('turns a verified domain failing when its records disappear and stops marketing from it, and verifies it again when they return', async () => {
-    const id = (await find(b, 'congty.vn'))!.id;
-    expect(await from(b, 'marketing')).toMatchObject({ ok: true, domain: 'congty.vn' });
+    const id = (await find(b, 'example.com'))!.id;
+    expect(await from(b, 'marketing')).toMatchObject({ ok: true, domain: 'example.com' });
     expect((await record(b, id, BAD)).status).toBe('failing');
-    const failing = await find(b, 'congty.vn');
+    const failing = await find(b, 'example.com');
     expect(failing).toMatchObject({ status: 'failing', marketingReady: false, heldElsewhere: false });
     expect(failing?.failingSince).not.toBeNull();
     expect(failing?.records.map((r) => r.ok)).toEqual([false, false, false, false]);
@@ -206,28 +206,28 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(await from(b, 'transactional')).toEqual({ ok: true, address: 'noreply@ludy.test', name: 'Công ty b', replyTo: null, domain: null, code: null });
     // A failing domain is still held: no other org takes it meanwhile.
     const third = await newOwner('c');
-    const rival = await add(third, 'congty.vn');
+    const rival = await add(third, 'example.com');
     expect((await record(third, rival.id, GOOD)).status).toBe('pending');
-    expect(await find(third, 'congty.vn')).toMatchObject({ status: 'pending', heldElsewhere: true });
+    expect(await find(third, 'example.com')).toMatchObject({ status: 'pending', heldElsewhere: true });
     // The records return.
     expect((await record(b, id, GOOD)).status).toBe('verified');
-    expect(await find(b, 'congty.vn')).toMatchObject({ status: 'verified', failingSince: null, marketingReady: true });
+    expect(await find(b, 'example.com')).toMatchObject({ status: 'verified', failingSince: null, marketingReady: true });
     expect((await admin<{ command: string; detail: { stoppedMarketing?: boolean } }>("SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'email.sender_domain.record_check' AND detail ->> 'status' = 'failing'", [b.orgId]))[0]?.detail.stoppedMarketing).toBe(true);
   });
 
   it('keeps the status when the resolver did not answer, and notes it', async () => {
-    const id = (await find(b, 'congty.vn'))!.id;
+    const id = (await find(b, 'example.com'))!.id;
     const done = await record(b, id, { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true });
     expect(done.status).toBe('verified');
-    expect(await find(b, 'congty.vn')).toMatchObject({ status: 'verified', checkError: 'dns_unavailable', marketingReady: true });
+    expect(await find(b, 'example.com')).toMatchObject({ status: 'verified', checkError: 'dns_unavailable', marketingReady: true });
     // What the last answered check found is kept, and the next good check clears the note.
-    expect((await find(b, 'congty.vn'))?.records.map((r) => r.ok)).toEqual([true, true, true, true]);
+    expect((await find(b, 'example.com'))?.records.map((r) => r.ok)).toEqual([true, true, true, true]);
     await record(b, id, GOOD);
-    expect((await find(b, 'congty.vn'))?.checkError).toBeNull();
+    expect((await find(b, 'example.com'))?.checkError).toBeNull();
   });
 
   it('writes the check result for the system alone, and a recheck for a person at most once a minute', async () => {
-    const id = (await find(b, 'congty.vn'))!.id;
+    const id = (await find(b, 'example.com'))!.id;
     // A user's own command cannot record a check (it is the system's), and the table refuses a direct status change from any context but the system's.
     await expect(api.execute('email.sender_domain.record_check', { id, ...GOOD }, { actor: asUser(b.userId), orgId: b.orgId })).rejects.toBeDefined();
     await expect(admin("UPDATE ludy_email.sender_domain SET status = 'failing', failing_since = now() WHERE id = $1", [id])).rejects.toThrow(/SENDER_DOMAIN_CHECK_SYSTEM_ONLY/);

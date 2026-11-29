@@ -22,7 +22,7 @@ import {
 
 // A made-up public key of the right shape (base64): the tests compare it, they never use it.
 const KEY = Buffer.alloc(294, 'k').toString('base64');
-const facts: DomainFacts = { domain: 'congty.vn', verifyToken: 'a1b2c3d4'.repeat(4), dkimSelector: 'ludy202611', dkimPublicKey: KEY };
+const facts: DomainFacts = { domain: 'example.com', verifyToken: 'a1b2c3d4'.repeat(4), dkimSelector: 'ludy202611', dkimPublicKey: KEY };
 const ok = (...values: string[]): TxtAnswer => ({ ok: true, values });
 const none: TxtAnswer = ok();
 const allGood: DomainReads = {
@@ -35,13 +35,13 @@ const good: DomainEvaluation = { txtOk: true, spfOk: true, dkimOk: true, dmarcPr
 
 describe('normalizeDomain', () => {
   it('keeps a public domain, lower cased, without a trailing dot, and turns an international name into punycode', () => {
-    expect(normalizeDomain('  CongTy.VN. ')).toBe('congty.vn');
+    expect(normalizeDomain('  ExAmple.COM. ')).toBe('example.com');
     expect(normalizeDomain('mail.congty.com.vn')).toBe('mail.congty.com.vn');
     expect(normalizeDomain('công-ty.vn')).toMatch(/^xn--[a-z0-9-]+\.vn$/);
   });
 
   it('refuses what is not a public domain name an org could own', () => {
-    for (const bad of ['', 'localhost', 'congty', 'http://congty.vn', 'congty.vn/path', 'a@congty.vn', 'user:pw@congty.vn', '192.168.1.1', '10.0.0.1', '[::1]', 'a b.vn', 'host.local', 'db.internal', 'x.test', 'x.example', '-a.vn', 'a-.vn', 'a..vn', `${'a'.repeat(64)}.vn`, `${'a.'.repeat(130)}vn`]) {
+    for (const bad of ['', 'localhost', 'congty', 'http://example.com', 'example.com/path', 'a@example.com', 'user:pw@example.com', '192.168.1.1', '10.0.0.1', '[::1]', 'a b.vn', 'host.local', 'db.internal', 'x.test', 'x.example', '-a.vn', 'a-.vn', 'a..vn', `${'a'.repeat(64)}.vn`, `${'a.'.repeat(130)}vn`]) {
       expect(normalizeDomain(bad), bad).toBeNull();
     }
   });
@@ -49,16 +49,16 @@ describe('normalizeDomain', () => {
 
 describe('the records an org publishes', () => {
   it('names the four lookups of a domain', () => {
-    expect(dnsNames('congty.vn', 'ludy202611')).toEqual({ verify: '_ludy-challenge.congty.vn', spf: 'congty.vn', dkim: 'ludy202611._domainkey.congty.vn', dmarc: '_dmarc.congty.vn' });
+    expect(dnsNames('example.com', 'ludy202611')).toEqual({ verify: '_ludy-challenge.example.com', spf: 'example.com', dkim: 'ludy202611._domainkey.example.com', dmarc: '_dmarc.example.com' });
   });
 
   it('lists the proof, SPF with the deployment include, the DKIM key and DMARC, in that order', () => {
     const records = expectedRecords(facts, 'spf.provider.test');
     expect(records.map((r) => r.purpose)).toEqual(['verify', 'spf', 'dkim', 'dmarc']);
     expect(records.map((r) => r.type)).toEqual(['TXT', 'TXT', 'TXT', 'TXT']);
-    expect(records[0]).toMatchObject({ name: '_ludy-challenge.congty.vn', value: `ludy-verify=${facts.verifyToken}` });
+    expect(records[0]).toMatchObject({ name: '_ludy-challenge.example.com', value: `ludy-verify=${facts.verifyToken}` });
     expect(records[1]?.value).toBe('v=spf1 include:spf.provider.test ~all');
-    expect(records[2]).toMatchObject({ name: 'ludy202611._domainkey.congty.vn', value: `v=DKIM1; k=rsa; p=${KEY}` });
+    expect(records[2]).toMatchObject({ name: 'ludy202611._domainkey.example.com', value: `v=DKIM1; k=rsa; p=${KEY}` });
     expect(records[3]?.value).toMatch(/^v=DMARC1; p=none;/);
   });
 
@@ -150,50 +150,50 @@ describe('nextStatus', () => {
 });
 
 const domain = (name: string, over: Partial<SenderDomainState> = {}): SenderDomainState => ({ domain: name, status: 'verified', spfOk: true, dkimOk: true, dmarcPresent: true, ...over });
-const base = { orgName: 'Công ty A', orgReplyTo: 'ketoan@congty.vn', deploymentFrom: 'noreply@ludy.test' } as const;
+const base = { orgName: 'Công ty A', orgReplyTo: 'ketoan@example.com', deploymentFrom: 'noreply@ludy.test' } as const;
 
 describe('marketingEligible', () => {
   it('wants a verified domain, SPF or DKIM aligned and a DMARC record', () => {
-    expect(marketingEligible(domain('a.vn'))).toBe(true);
-    expect(marketingEligible(domain('a.vn', { spfOk: false }))).toBe(true);
-    expect(marketingEligible(domain('a.vn', { dkimOk: false }))).toBe(true);
-    expect(marketingEligible(domain('a.vn', { spfOk: false, dkimOk: false }))).toBe(false);
-    expect(marketingEligible(domain('a.vn', { dmarcPresent: false }))).toBe(false);
-    expect(marketingEligible(domain('a.vn', { dmarcPresent: null }))).toBe(false);
-    expect(marketingEligible(domain('a.vn', { status: 'failing' }))).toBe(false);
-    expect(marketingEligible(domain('a.vn', { status: 'pending' }))).toBe(false);
+    expect(marketingEligible(domain('a.example.com'))).toBe(true);
+    expect(marketingEligible(domain('a.example.com', { spfOk: false }))).toBe(true);
+    expect(marketingEligible(domain('a.example.com', { dkimOk: false }))).toBe(true);
+    expect(marketingEligible(domain('a.example.com', { spfOk: false, dkimOk: false }))).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { dmarcPresent: false }))).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { dmarcPresent: null }))).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { status: 'failing' }))).toBe(false);
+    expect(marketingEligible(domain('a.example.com', { status: 'pending' }))).toBe(false);
   });
 });
 
 describe('resolveFrom (email plan 3.4)', () => {
   it('sends marketing only from an eligible org domain and refuses it otherwise', () => {
-    expect(resolveFrom({ ...base, stream: 'marketing', domains: [domain('congty.vn')] })).toEqual({ ok: true, address: 'no-reply@congty.vn', name: 'Công ty A', replyTo: 'ketoan@congty.vn', domain: 'congty.vn' });
-    for (const domains of [[], [domain('a.vn', { status: 'failing' })], [domain('a.vn', { status: 'pending' })], [domain('a.vn', { dmarcPresent: false })], [domain('a.vn', { spfOk: false, dkimOk: false })]]) {
+    expect(resolveFrom({ ...base, stream: 'marketing', domains: [domain('example.com')] })).toEqual({ ok: true, address: 'no-reply@example.com', name: 'Công ty A', replyTo: 'ketoan@example.com', domain: 'example.com' });
+    for (const domains of [[], [domain('a.example.com', { status: 'failing' })], [domain('a.example.com', { status: 'pending' })], [domain('a.example.com', { dmarcPresent: false })], [domain('a.example.com', { spfOk: false, dkimOk: false })]]) {
       expect(resolveFrom({ ...base, stream: 'marketing', domains }), JSON.stringify(domains)).toEqual({ ok: false, code: 'MARKETING_DOMAIN_REQUIRED' });
     }
   });
 
   it('picks the first eligible domain by name for marketing, skipping one that cannot carry it', () => {
-    const domains = [domain('b.vn'), domain('a.vn', { dmarcPresent: false }), domain('c.vn')];
-    expect(resolveFrom({ ...base, stream: 'marketing', domains })).toMatchObject({ ok: true, address: 'no-reply@b.vn' });
+    const domains = [domain('b.example.com'), domain('a.example.com', { dmarcPresent: false }), domain('c.example.com')];
+    expect(resolveFrom({ ...base, stream: 'marketing', domains })).toMatchObject({ ok: true, address: 'no-reply@b.example.com' });
   });
 
   it('sends transactional and system mail from a verified org domain when there is one, even without DMARC', () => {
     for (const stream of ['transactional', 'system'] as const) {
-      expect(resolveFrom({ ...base, stream, localPart: 'billing', domains: [domain('congty.vn', { dmarcPresent: false })] })).toMatchObject({ ok: true, address: 'billing@congty.vn', domain: 'congty.vn' });
+      expect(resolveFrom({ ...base, stream, localPart: 'billing', domains: [domain('example.com', { dmarcPresent: false })] })).toMatchObject({ ok: true, address: 'billing@example.com', domain: 'example.com' });
     }
   });
 
   it('falls back to the deployment sender with the org name and Reply-To, and never puts an unverified domain in From', () => {
     for (const status of ['pending', 'failing'] as const) {
-      expect(resolveFrom({ ...base, stream: 'transactional', domains: [domain('congty.vn', { status })] })).toEqual({ ok: true, address: 'noreply@ludy.test', name: 'Công ty A', replyTo: 'ketoan@congty.vn', domain: null });
+      expect(resolveFrom({ ...base, stream: 'transactional', domains: [domain('example.com', { status })] })).toEqual({ ok: true, address: 'noreply@ludy.test', name: 'Công ty A', replyTo: 'ketoan@example.com', domain: null });
     }
     expect(resolveFrom({ ...base, stream: 'system', domains: [] })).toMatchObject({ ok: true, address: 'noreply@ludy.test', domain: null });
   });
 
   it('uses no-reply for a local part that is not one', () => {
     for (const localPart of ['', 'A B', 'a@b', '-x', 'x'.repeat(70)]) {
-      expect(resolveFrom({ ...base, stream: 'transactional', localPart, domains: [domain('congty.vn')] })).toMatchObject({ address: 'no-reply@congty.vn' });
+      expect(resolveFrom({ ...base, stream: 'transactional', localPart, domains: [domain('example.com')] })).toMatchObject({ address: 'no-reply@example.com' });
     }
   });
 });
@@ -220,7 +220,7 @@ describe('readDomain', () => {
 
   it('looks up nothing for a damaged row whose domain is not a normalized public name', async () => {
     const asked: string[] = [];
-    for (const bad of ['169.254.169.254', 'Localhost', 'a.vn/../x', 'CongTy.vn']) {
+    for (const bad of ['169.254.169.254', 'Localhost', 'a.vn/../x', 'Example.com']) {
       expect(await readDomain(reader({}, asked), { ...facts, domain: bad }), bad).toMatchObject({ unavailable: true });
     }
     expect(asked).toEqual([]);
