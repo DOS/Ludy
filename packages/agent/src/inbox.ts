@@ -131,6 +131,7 @@ import {
   type SignDepositMatchResult,
 } from './sign-deposit-match.ts';
 import { checkVatLateSentence, vatLateInstructions, vatLatePrompt, vatLateQuiet, type VatLateFacts, type VatLateSentenceResult } from './vat-late.ts';
+import { checkVatWorkingNote, vatWorkingInstructions, vatWorkingPrompt, vatWorkingQuiet, type VatWorkingFacts, type VatWorkingNoteResult } from './vat-working.ts';
 import { checkMonthCloseNote, monthCloseInstructions, monthClosePrompt, monthCloseQuiet, type MonthCloseFacts, type MonthCloseNoteResult } from './month-close.ts';
 import { checkYearEndNote, yearEndInstructions, yearEndPrompt, yearEndQuiet, type YearEndFacts, type YearEndNoteResult } from './year-end.ts';
 import {
@@ -404,6 +405,10 @@ const zHouseholdQttOut = z.object({
   note: z.string().describe('Two to six short plain sentences explaining where the worksheet figures come from and why anything is held or incomplete, citing only given facts'),
 });
 export type HouseholdQttGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zHouseholdQttOut> | null; usage?: AiUsage }>;
+const zVatWorkingOut = z.object({
+  note: z.string().describe('Three to five short plain sentences explaining where the lines of the VAT worksheet come from and why anything is flagged, citing only the given facts and no figure'),
+});
+export type VatWorkingGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zVatWorkingOut> | null; usage?: AiUsage }>;
 export type OverviewGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zOverviewOut> | null; usage?: AiUsage }>;
 export type CashForecastGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zCashForecastOut> | null; usage?: AiUsage }>;
 export type CompanyRankGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zCompanyRankOut> | null; usage?: AiUsage }>;
@@ -509,6 +514,7 @@ export class InboxReader {
   private readonly generateMonthClose: MonthCloseGenerator;
   private readonly generateYearEnd: YearEndGenerator;
   private readonly generateHouseholdQtt: HouseholdQttGenerator;
+  private readonly generateVatWorking: VatWorkingGenerator;
   private readonly generateCashForecast: CashForecastGenerator;
   private readonly generateVatLate: VatLateGenerator;
   private readonly generatePayrollMatch: PayrollMatchGenerator;
@@ -556,7 +562,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -668,6 +674,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('finance.household_qtt_explain', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zHouseholdQttOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateVatWorking =
+      generators.vatWorking ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.vat_working_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zVatWorkingOut }), system, prompt, maxOutputTokens: 400, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -1123,6 +1137,15 @@ export class InboxReader {
     const { output, usage } = await this.generateHouseholdQtt({ system: householdQttInstructions(facts.language), prompt: householdQttPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkHouseholdQttNote(facts, output);
+  }
+
+  /** The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422), built strictly from the closed facts code derived from finance.vat.period (no amount, count, date, name or typed text)
+   * and checked for any figure, date, link, verdict, advice, promise, urgency, done-claim or claim the facts do not hold (vat-working.ts). With nothing to say the model is not asked. onUsage gets the tokens used for the org's AI cost limit. */
+  async vatWorkingNote(facts: VatWorkingFacts, onUsage?: (usage: AiUsage) => void): Promise<VatWorkingNoteResult> {
+    if (vatWorkingQuiet(facts)) return { kind: 'none', code: 'QUIET' };
+    const { output, usage } = await this.generateVatWorking({ system: vatWorkingInstructions(facts.language), prompt: vatWorkingPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkVatWorkingNote(facts, output);
   }
 
   /** The accounting coworker's note on the 30/60/90-day cash forecast (#4391) from its computed figures and dates, or why there is none: when nothing is expected in the 90 days the model is not

@@ -2,10 +2,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
+import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
@@ -27,7 +29,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -163,6 +165,7 @@ import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entri
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import type { FinanceQuarterSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
+import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
 import { explainMarketplaceFees, marketplaceFeeNoteAi } from './finance-marketplace-fee-note-ai.ts';
 import { explainMarketplaceProposal, marketplaceProposalNoteAi } from './finance-marketplace-proposal-note-ai.ts';
@@ -571,6 +574,8 @@ export function createRpcHandler(
   signAiReader: SignAi['reader'] = null,
   // Optional BlobStore for inline base64 image ingest (e.g., eSign VietQR deposit profile PNG #4723).
   store?: BlobStore,
+  // Optional offline ludy-extract client (used for PDPL-safe memory-only CCCD/BHXH OCR autofill).
+  extract?: ExtractClient,
 ) {
   const os = implement(contract).$context<RpcContext>();
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
@@ -624,6 +629,8 @@ export function createRpcHandler(
   const financeCashForecastAi = cashForecastAi(conversationReader?.cashForecastSentence ? { cashForecastSentence: conversationReader.cashForecastSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker that reads a question about the books (#5181): the same reader and model, a budget of its own; told only the owner's question with its dates and numbers blanked out, and it chooses an entry of a closed catalogue.
   const financeAskBooksAi = askBooksAi(conversationReader?.askBooksPick ? { askBooksPick: conversationReader.askBooksPick.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's plain-words note beside the VAT worksheet (#5422): the same reader and model, a budget of its own; told closed facts only (no amount, count, date or name).
+  const financeVatWorkingAi = vatWorkingAi(conversationReader?.vatWorkingNote ? { vatWorkingNote: conversationReader.vatWorkingNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's sentence naming the late sales invoices of a VAT working (#3540): the same reader and model, a budget of its own; told invoice numbers and periods only.
   const financeVatLateAi = vatLateAi(conversationReader?.vatLateSentence ? { vatLateSentence: conversationReader.vatLateSentence.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's possible reason per flagged expense line (#4392): the same reader and model, a budget of its own; told no figure at all.
@@ -1443,6 +1450,19 @@ export function createRpcHandler(
           get: os.hr.self.onboarding.get.handler(hrQuery('hr.self.onboarding.get')),
           submit: os.hr.self.onboarding.submit.handler(hrCommand('hr.self.onboarding.submit')),
           cancel: os.hr.self.onboarding.cancel.handler(hrCommand('hr.self.onboarding.cancel')),
+          ocrAutofill: os.hr.self.onboarding.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
+            return inHr(context, (orgId, actor) =>
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'self',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
@@ -1662,6 +1682,23 @@ export function createRpcHandler(
           erase: os.hr.payroll.employees.erase.handler(hrCommand('hr.payroll.employee.erase')),
           severance: os.hr.payroll.employees.severance.handler(hrQuery('hr.payroll.employee.severance')),
           job_loss: os.hr.payroll.employees.job_loss.handler(hrQuery('hr.payroll.employee.job_loss')),
+          bulkTemplate: os.hr.payroll.employees.bulkTemplate.handler(hrQuery('hr.employee.bulk_import.template')),
+          bulkPreview: os.hr.payroll.employees.bulkPreview.handler(hrQuery('hr.employee.bulk_import.preview')),
+          bulkCommit: os.hr.payroll.employees.bulkCommit.handler(hrCommand('hr.employee.bulk_import.commit')),
+          bulkExport: os.hr.payroll.employees.bulkExport.handler(hrQuery('hr.employee.bulk_export')),
+          ocrAutofill: os.hr.payroll.employees.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
+            return inHr(context, (orgId, actor) =>
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'admin',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
         },
         bankTemplates: {
           list: os.hr.payroll.bankTemplates.list.handler(hrQuery('hr.payroll.bank_template.list')),
@@ -4974,6 +5011,15 @@ export function createRpcHandler(
           return explainVatLate(financeVatLateAi, orgId, actor.userId, report, lang ?? 'vi');
         }),
       ),
+      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model answers `off` before any read.
+      workingExplain: os.vat.workingExplain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, deduct, carryEdited, ...ask } = input;
+          if (!financeVatWorkingAi.reader) return { ai: 'off' as const, text: null };
+          const report = await runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId });
+          return explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi');
+        }),
+      ),
       salesNumberGaps: os.vat.salesNumberGaps.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.sales_number_gaps', input, { actor, orgId })),
       ),
@@ -6244,17 +6290,17 @@ export function createRpcHandler(
               });
             };
 
-            if (
+            const canFetchLiveAppIssues = Boolean(
               source.githubEnabled &&
-              source.provider === 'github_app' &&
-              source.externalAccountId &&
-              channels?.github?.hasAppCredentials
-            ) {
-              const installationId = source.externalAccountId;
+                source.provider === 'github_app' &&
+                source.externalAccountId &&
+                channels?.github?.hasAppCredentials,
+            );
+            if (canFetchLiveAppIssues) {
+              const installationId = source.externalAccountId!;
+              const reposToFetch = source.repos.slice(0, 5);
               const repoBatches = await Promise.allSettled(
-                source.repos
-                  .slice(0, 5)
-                  .map((repo) => channels.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
+                reposToFetch.map((repo) => channels!.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
               );
               const repoLists = repoBatches.map((s) => (s.status === 'fulfilled' ? s.value : []));
               const maxLen = Math.max(0, ...repoLists.map((list) => list.length));
@@ -6297,6 +6343,7 @@ export function createRpcHandler(
                 githubEnabled: source.githubEnabled,
                 aiStopped: source.aiStopped,
                 aiBudgetSpent: source.aiBudgetSpent,
+                cachedOnly: source.githubEnabled && !canFetchLiveAppIssues,
               },
             );
           }),

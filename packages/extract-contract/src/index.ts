@@ -17,7 +17,7 @@ import { z } from 'zod';
 // docx_to_pdf: pure-JS conversion of a native .docx contract into a tagged A4 PDF for eSign (#4721).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'docx_text', 'docx_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'docx_text', 'docx_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -112,6 +112,8 @@ export const EXTRACT_LIMITS = {
   maxPdfEmbedCmsRequestBytes: 40 * MiB,
   // Native .docx upload to tagged A4 PDF for eSign (#4721).
   maxSignDocxBytes: 10 * MiB,
+  // PDPL-safe offline CCCD/BHXH image or PDF extraction (#5381 Stage 7D): processed in memory only.
+  maxIdOcrBytes: 5 * MiB,
 } as const;
 
 // Why the sandbox did not return an entry of an archive. The whole archive is refused instead (as invalid) when an
@@ -131,6 +133,7 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'marketplace_columns') return EXTRACT_LIMITS.maxColumnsRequestBytes;
   if (kind === 'html_meta') return EXTRACT_LIMITS.maxHtmlBytes;
   if (kind === 'feed') return EXTRACT_LIMITS.maxFeedBytes;
+  if (kind === 'hr_id_ocr') return EXTRACT_LIMITS.maxIdOcrBytes;
   return EXTRACT_LIMITS.maxFileBytes;
 }
 
@@ -1076,6 +1079,24 @@ export const zDocxToPdfResult = z.strictObject({
 });
 export type DocxToPdfResult = z.infer<typeof zDocxToPdfResult>;
 
+export const HR_ID_OCR_FORMATS = ['pdf', 'png', 'jpeg', 'webp'] as const;
+export type HrIdOcrFormat = (typeof HR_ID_OCR_FORMATS)[number];
+
+export const zHrIdOcrResult = z.strictObject({
+  ok: z.literal(true),
+  kind: z.literal('hr_id_ocr'),
+  format: z.enum(HR_ID_OCR_FORMATS),
+  documentKind: z.enum(['cccd', 'bhxh', 'unknown']),
+  textDetected: z.boolean(),
+  extractedChars: z.number().int().min(0).max(EXTRACT_LIMITS.maxTextChars),
+  displayName: z.string().min(1).max(200).nullable(),
+  idNumber: z.string().regex(/^\d{9}$|^\d{12}$/).nullable(),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  address: z.string().min(1).max(300).nullable(),
+  socialInsuranceNo: z.string().regex(/^\d{10}$/).nullable(),
+});
+export type HrIdOcrResult = z.infer<typeof zHrIdOcrResult>;
+
 export const zExtractSuccess = z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), kind: z.literal('einvoice_xml'), invoice: zExtractedInvoice }),
   z.strictObject({
@@ -1103,6 +1124,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), kind: z.literal('marketplace_orders'), orders: zExtractedMarketplaceOrders }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('marketplace_income'), income: zExtractedMarketplaceIncome }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('marketplace_columns'), columns: zExtractedMarketplaceColumns }),
+  zHrIdOcrResult,
 ]);
 export type ExtractSuccess = z.infer<typeof zExtractSuccess>;
 

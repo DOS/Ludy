@@ -148,6 +148,43 @@ export function LateSummary({ data, legalEntityId, ready, version }: { data: Pic
   );
 }
 
+// The coworker's plain-words note beside the worksheet (#5422): where the lines come from, the carry-forward, the supplementary block and why an invoice is flagged. The server writes it from closed facts it derives
+// by code from the working (no amount, count, date or name goes to the model) and the note states no figure; the screen asks again whenever the person's own choices (the [25] choice, an edited [22]) or the working
+// (`version`, when it was read) change, and the server keeps one by its facts, so asking again over unchanged facts costs no model call. With AI off, spent, busy, refused or nothing to say the answer has no text and
+// nothing renders: the worksheet, the strip and the files are the same. It reads and explains only: nothing is declared or posted, and a person reads the figures and files the return.
+export function WorkingNote({
+  period,
+  legalEntityId,
+  ready,
+  version,
+  deduct,
+  carryEdited,
+}: {
+  period: string;
+  legalEntityId: string | undefined;
+  ready: boolean;
+  version: number;
+  deduct: DeductChoice;
+  carryEdited: boolean;
+}) {
+  const t = useTranslations('vat.workingNote');
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
+  const base = orpc.vat.workingExplain.queryOptions({ input: { period, legalEntityId, deduct, carryEdited, lang } });
+  const note = useQuery({ ...base, queryKey: [...base.queryKey, version], enabled: ready, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
+  if (note.data?.ai !== 'used' || !note.data.text) return null;
+  return (
+    <section className="rounded-md bg-muted/50 p-3" role="note" aria-labelledby="vat-working-note-title" aria-busy={note.isFetching ? 'true' : undefined} data-testid="vat-working-note">
+      <h2 id="vat-working-note-title" className="text-xs font-medium text-muted-foreground">
+        {t('title')}
+      </h2>
+      <p className="mt-1 text-sm text-foreground" data-testid="vat-working-note-text">
+        {note.data.text}
+      </p>
+      <p className="mt-2 text-xs text-subtle-foreground">{t('hint')}</p>
+    </section>
+  );
+}
+
 // The sales of this period that must go in a supplementary return (#3535): issued after the period was locked or its return filed, for a sale made in it. Not in the figures above.
 export function SupplementaryItems({ data }: { data: Pick<VatReport, 'supplementary'> }) {
   const t = useTranslations('vat');
@@ -649,6 +686,7 @@ export function VatPage() {
             fileDeduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
             action={xmlButton}
           />
+          <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
           <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
           <section>
             <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>

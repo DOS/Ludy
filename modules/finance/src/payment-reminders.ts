@@ -127,10 +127,15 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
       .where('je.entry_date', '<=', bounds.entriesTo);
   }
   if (bounds !== undefined) balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
-  if (typeof only === 'string') balances = balances.where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ${only}`);
-  else if (only !== undefined) {
+  if (typeof only === 'string') {
+    balances = balances.where(
+      sql<boolean>`coalesce(x.duplicate_of, x.id) = coalesce((SELECT p.duplicate_of FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${only}::uuid), ${only}::uuid)`,
+    );
+  } else if (only !== undefined) {
     if (only.length === 0) return [];
-    balances = balances.where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ANY(${sql.val([...only])}::uuid[])`);
+    balances = balances.where(
+      sql<boolean>`coalesce(x.duplicate_of, x.id) IN (SELECT coalesce(p.duplicate_of, p.id) FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${sql.val([...only])}::uuid[]))`,
+    );
   }
   const owed = await balances.execute();
   if (owed.length === 0) return [];
@@ -170,6 +175,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
   const org = await readCollectionSetting(ctx);
   // The settings sit on the kept party; a party marked as a duplicate afterwards may still hold its own row (nothing moves it), so every party of the group is read: the
   // terms are the kept party's, else a duplicate's, and the pause is the latest of the group (the same rule as the customer's own screen: mergeGroupRows).
+  // customer_collection may hold rows for non-customer parties (so custom terms can be set before invoicing, #2496); only parties with open 131 receivables in `ids` are read.
   const rows = await ctx.trx
     .selectFrom('ludy_finance.customer_collection as c')
     .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'c.org_id').onRef('x.id', '=', 'c.party_id'))
@@ -432,7 +438,7 @@ export const paymentReminderSend = defineCommand({
     const lockPartyId = askedParty?.kept ?? input.partyId;
     // One reminder per customer per entity at a time: a double click waits here and then meets the first one's mail.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, await databaseToday(ctx.trx), input.partyId);
+    const [customer] = await loadCustomers(ctx, entity, await databaseToday(ctx.trx), lockPartyId);
     if (!customer || customer.overdue.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
     const level = noticeLevel(customer.overdue) as NoticeLevel;

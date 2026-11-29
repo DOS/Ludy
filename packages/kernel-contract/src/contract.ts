@@ -252,6 +252,7 @@ import { zCollectionSetting, zCustomerCollection, zCustomerCollectionList, zCust
 import { zContact, zContactGet, zContactList, zContactPage, zPartyCreate, zPartyKind } from './contacts.ts';
 import { zCompanySuggest, zCompanySuggested } from './contact-company.ts';
 import { zVatLateExplainAsk, zVatLateExplanation } from './vat-late.ts';
+import { zVatWorkingExplainAsk, zVatWorkingExplanation } from './vat-working.ts';
 import { zCashForecast, zCashForecastExplanation, zCashForecastItemRemove, zCashForecastItems, zCashForecastItemSaved, zCashForecastItemSet, zFinanceCashForecastExplainAsk, zFinanceCashForecastInput } from './finance-cash-forecast.ts';
 import { zAskBooksAnswer, zFinanceAskBooksInput } from './finance-ask-books.ts';
 import { zFinanceOverview, zFinanceOverviewExplainAsk, zFinanceOverviewInput, zOverviewExplanation } from './finance-overview.ts';
@@ -381,6 +382,17 @@ import {
   zHrEmploymentAdd,
   zHrWritten,
 } from './hr.ts';
+import {
+  zHrBulkExportInput,
+  zHrBulkFileExportResult,
+  zHrBulkImportCommitInput,
+  zHrBulkImportCommitResult,
+  zHrBulkImportPreviewInput,
+  zHrBulkImportPreviewResult,
+  zHrBulkTemplateAsk,
+  zHrIdOcrAutofillInput,
+  zHrIdOcrAutofillResult,
+} from './hr-bulk.ts';
 import { zPayrollSettlement, zPayrollSettlementRef, zHrCoworkerAsk, zHrCoworkerExplained, zHrCoworkerFlagged, zHrCoworkerPayslipAsk, zHrCoworkerPrepared, zHrLineAdjust, zHrLineInputsSet, zHrPayrollDiffExplainAsk, zHrPayrollDiffExplained, zHrPayrollPreviewDiff, zHrPayrollPreviewDiffAsk, zHrPayslip, zHrPaymentRequest, zHrPostingRequest, zHrPayslipRef, zHrRunApplyThirteenthMonth, zHrRunApprove, zHrRunImportTimekeeping, zHrRunList, zHrRunOpen, zHrRunRecalculate, zHrRunRef, zHrRunSheet, zHrRunSummary, zHrRunSyncStage6b, zHrRunThirteenthMonthPreview, zHrRunWritten, zHrThirteenthMonthPreviewResult } from './hr-payroll.ts';
 import { zHrBankTemplate, zHrBankTemplateCreate, zHrBankTemplateEdit, zHrBankTemplateList, zHrBankTemplateRef, zHrBankTemplateWritten } from './hr-bank-template.ts';
 import {
@@ -1689,6 +1701,7 @@ export const contract = {
         get: oc.input(z.strictObject({})).output(zHrSelfOnboardingState),
         submit: oc.input(zHrSelfOnboardingSubmit).output(zHrSelfOnboardingSubmitResult),
         cancel: oc.input(zHrOnboardingSubmissionRef).output(zHrOnboardingCancelResult),
+        ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
       },
       overtime: {
         list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
@@ -1836,6 +1849,11 @@ export const contract = {
         erase: oc.input(zHrEmployeeRef).output(zHrEmployeeErased),
         severance: oc.input(zHrEmployeeSeveranceAsk).output(zHrEmployeeSeveranceResult),
         job_loss: oc.input(zHrEmployeeJobLossAsk).output(zHrEmployeeJobLossResult),
+        bulkTemplate: oc.input(zHrBulkTemplateAsk).output(zHrBulkFileExportResult),
+        bulkPreview: oc.input(zHrBulkImportPreviewInput).output(zHrBulkImportPreviewResult),
+        bulkCommit: oc.input(zHrBulkImportCommitInput).output(zHrBulkImportCommitResult),
+        bulkExport: oc.input(zHrBulkExportInput).output(zHrBulkFileExportResult),
+        ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
       },
       // The saved layouts of the banks' bulk-salary files (#2893), owners and admins: list, create, edit and delete; the export applies one.
       bankTemplates: {
@@ -3782,6 +3800,9 @@ export const contract = {
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),
+    // workingExplain (#5422; finance roles, read-only): the coworker's plain-words note beside the worksheet (where the lines come from, the carry-forward, the supplementary block, why an invoice is flagged), written from
+    // closed facts derived by code (no amount, count, date or name reaches the model; the note states no figure). AI off, spent or refused: `ai` says so and the screen shows no note. Nothing is declared or posted.
+    workingExplain: oc.input(zVatWorkingExplainAsk).output(zVatWorkingExplanation),
     // salesNumberGaps (every role; #2140): the numbers missing in the org's own sales e-invoice series, per template,
     // series and year. With period, the runs that may fall in it (VAT working); with fromYear, the series of that year on
     // (Overview); alone, every year. Read-only.

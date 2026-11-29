@@ -51,6 +51,8 @@ import { cn } from '@ludy/ui/lib/utils';
 import { bankByCode, checkLaborContractTerms, deriveFixedTermEndDateIso, type LaborContractFinding } from '@ludy/l10n-vn';
 import { BankSelect } from '../components/bank-select.tsx';
 import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
+import { HrEmployeeBulkModal } from '../components/hr-employee-bulk-modal.tsx';
+import { HrIdOcrAutofill } from '../components/hr-id-ocr-autofill.tsx';
 import { HrContractNd337Notice, HrContractSignHandoff } from '../components/hr-contract-sign-handoff.tsx';
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
@@ -1618,6 +1620,18 @@ export function AddForm({
     <Card className="mb-6 block p-4" aria-label={t('newTitle')} data-testid="hr-employee-form">
       <h2 className="text-base font-medium text-foreground">{t('newTitle')}</h2>
       <form noValidate onSubmit={submit}>
+        <div className="mt-3">
+          <HrIdOcrAutofill
+            mode="admin"
+            onApplyDraft={(draft) => {
+              if (draft.displayName) setName(draft.displayName);
+              if (draft.address) setAddress(draft.address);
+              if (draft.idNumber) setIdentity(draft.idNumber);
+              if (draft.birthDate) setBirth(draft.birthDate);
+              if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
+            }}
+          />
+        </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor={`${id}-name`}>{t('name')}</Label>
@@ -2698,6 +2712,7 @@ export function HrEmployeesPage() {
     ...ONCE,
   });
   const [adding, setAdding] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const rows: readonly HrEmployeeSummary[] = list.data ?? [];
   return (
@@ -2706,11 +2721,23 @@ export function HrEmployeesPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          <Button disabled={adding} onClick={() => setAdding(true)} data-testid="hr-employee-new">
-            {t('new')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={bulkOpen} onClick={() => setBulkOpen(true)} data-testid="hr-employee-bulk">
+              {t('bulkButton')}
+            </Button>
+            <Button disabled={adding} onClick={() => setAdding(true)} data-testid="hr-employee-new">
+              {t('new')}
+            </Button>
+          </div>
         }
       />
+      {bulkOpen && (
+        <HrEmployeeBulkModal
+          entities={entities}
+          onClose={() => setBulkOpen(false)}
+          onImported={() => refresh()}
+        />
+      )}
       <DepartmentsSection
         departments={departments}
         entities={entities}
