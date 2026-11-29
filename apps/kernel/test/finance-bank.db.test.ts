@@ -2387,6 +2387,9 @@ suite('bank statement import (#326)', () => {
       const empty = await connect(owner, { apiToken: SEPAY_TOKEN_EMPTY });
       expect(empty).toMatchObject({ status: 422, body: { code: 'BANK_FEED_SEPAY_NO_ACCOUNT' } });
       expect(JSON.stringify(empty.body)).not.toContain(SEPAY_TOKEN_EMPTY);
+      // The refused ones reached SePay once each (the wrong token never passes the fake's check), and the next test counts its own calls.
+      expect(sepayCalls).toEqual(['accounts']);
+      sepayCalls.length = 0;
       expect(await credentialRows()).toBe(before);
       expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'bank_sepay'`, [orgId])).rows)).toEqual([]);
     });
