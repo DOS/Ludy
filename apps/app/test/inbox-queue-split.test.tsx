@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FileStatus } from '@ludy/kernel-contract';
+import { STAGED_STATEMENTS_LIMIT, type FileStatus } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 type ViewportMode = 'mobile' | 'md' | 'xl' | 'wide-detail';
@@ -246,7 +246,7 @@ function seedInboxBase() {
   qc.setQueryData(['marketplace', 'staged', {}], []);
   qc.setQueryData(['marketplace', 'columnsFiles', {}], []);
   qc.setQueryData(['marketplace', 'incomeStaged', {}], []);
-  qc.setQueryData(['files', 'staged'], []);
+  qc.setQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }], { items: [], nextCursor: null, totalCount: 0 });
   qc.setQueryData(['inbox', 'raised', {}], { total: 0, items: [] });
   qc.setQueryData(['inbox', 'originals', {}], { total: 0, items: [] });
   qc.setQueryData(['bank', 'openLines', { legalEntityId: null }], { accounts: [] });
@@ -407,6 +407,77 @@ describe('InboxActionStrip', () => {
     expect(collapsed).toContain('9 items need attention');
     expect(collapsed).toContain('AI parse failed (+1)');
     expect(collapsed).not.toContain('Second parse failure');
+  });
+
+  it('uses staged statement totalCount beyond the 100-item first page in InboxActionStrip badges (#2187)', () => {
+    seedInboxBase();
+    const stagedFile: FileStatus = {
+      id: '0190a000-0000-7000-8000-000000000001',
+      filename: 'sao-ke-001.xlsx',
+      contentType: 'application/zip',
+      status: 'staged',
+      error: null,
+      proposalId: null,
+      proposalStatus: null,
+      voided: false,
+      version: 1,
+      canReextract: false,
+      createdAt: '2026-11-23T01:00:00Z',
+      statement: {
+        state: 'staged',
+        bankAccount: '1121.VCB',
+        accountMask: '******1234',
+        filename: 'sao-ke-001.xlsx',
+        lines: 2,
+        newLines: 2,
+        duplicateLines: 0,
+        conflictLines: 0,
+        feed: null,
+        skippedRows: [],
+        skippedRowCount: 0,
+        from: '2026-11-01',
+        to: '2026-11-20',
+        totalIn: '500000',
+        totalOut: '0',
+        decidedBy: null,
+        origin: { channel: 'upload', by: 'An', from: null },
+        entity: null,
+      },
+    };
+    state.qc.setQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }], {
+      items: [stagedFile],
+      nextCursor: { createdAt: '2026-11-23T01:00:00.000000Z', id: stagedFile.id },
+      totalCount: 135,
+    });
+    const enHtml = renderNode(
+      <InboxActionStrip
+        slug="demo"
+        tab="pending"
+        role="owner"
+        failedFiles={[]}
+        onReextract={() => undefined}
+        reextractPending={false}
+        reextractError={null}
+      />,
+      'en',
+    );
+    expect(enHtml).toContain('135 items need attention');
+    expect(enHtml).toContain('135 staged imports');
+
+    const viHtml = renderNode(
+      <InboxActionStrip
+        slug="demo"
+        tab="pending"
+        role="owner"
+        failedFiles={[]}
+        onReextract={() => undefined}
+        reextractPending={false}
+        reextractError={null}
+      />,
+      'vi',
+    );
+    expect(viHtml).toContain('135 mục cần xử lý');
+    expect(viHtml).toContain('135 bảng kê chờ nhập');
   });
 });
 

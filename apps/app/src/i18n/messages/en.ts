@@ -11755,6 +11755,11 @@ export const en = {
       decidedBy: '{state, select, imported {Imported by} other {Skipped by}} {name} at {when}',
       formerMember: 'someone who is no longer a member',
       skippedBadge: '{count, plural, one {# row without date left out} other {# rows without date left out}}',
+      waitingCount: 'Showing {shown, number} of {total, number} waiting statements ({remaining, number} older remaining).',
+      waitingMore: 'Showing {shown, number} waiting statements; older statements remain.',
+      waitingAll: 'Showing all {shown, number} waiting statements.',
+      loadOlder: 'Load older statements ({remaining, number} left)',
+      loadOlderMore: 'Load older statements',
     },
     fileStatus: {
       processing: 'Reading',

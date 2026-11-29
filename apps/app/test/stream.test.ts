@@ -6,7 +6,7 @@ import type { ContractRouterClient } from '@orpc/contract';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { QueryClient, type QueryKey } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { STREAM_HINT_MANY_ID, type contract } from '@ludy/kernel-contract';
+import { STAGED_STATEMENTS_LIMIT, STREAM_HINT_MANY_ID, type contract } from '@ludy/kernel-contract';
 import {
   ACCESS_RETRY_MS,
   RECONNECT_MIN_MS,
@@ -106,6 +106,20 @@ describe('invalidateHint', () => {
       await invalidateHint(qc, { type, id: FILE });
       // marketplaceStaged: an order report read in the sandbox shows up as its card without a reload (#2515).
       expect(stale()).toEqual(['batch', 'detail1', 'files', 'inboxDone', 'inboxPending', 'marketplaceStaged']);
+    }
+  });
+
+  it('file and extraction: also invalidates paged files.staged queries (#2187)', async () => {
+    for (const type of ['file', 'extraction'] as const) {
+      const qc = new QueryClient();
+      const paged = orpc.files.staged.queryKey({ input: { limit: STAGED_STATEMENTS_LIMIT } });
+      const me = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(paged, { items: [], nextCursor: null, totalCount: 0 });
+      seed(me);
+      await invalidateHint(qc, { type, id: FILE });
+      expect(qc.getQueryState(paged)?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(me)?.isInvalidated).toBe(false);
     }
   });
 
