@@ -9320,7 +9320,7 @@ export const vi = {
       guideSecret: 'Dán API token vào bên dưới. Token được lưu mã hóa và không hiện lại lần nào nữa.',
       guideKey: 'Muốn giao dịch về trong vài phút (không bắt buộc): kết nối trước, làm mục Webhook bên dưới, rồi kết nối lại cùng token kèm Secret Key của webhook SePay. Kết nối cũ được cập nhật, không thành bản thứ hai. Mỗi lần kết nối lại hãy dán lại cả Secret Key (và tên nếu muốn giữ), vì lần sau không kèm Secret Key sẽ tắt webhook. Không có Secret Key, Ludy vẫn đọc mỗi ngày một lần.',
       guidePlan: 'Gói SHOP của SePay không có API: cần gói có API Access.',
-      guideRotate: 'Đổi API token ở SePay thì phải kết nối lại bằng token mới, và đó là một kết nối mới: hãy ngắt kết nối cũ.',
+      guideRotate: 'Đổi API token ở SePay: kết nối lại bằng token mới. Ludy nhận ra các tài khoản ngân hàng cũ và cập nhật cùng một kết nối; nhớ dán lại Secret Key nếu bạn dùng webhook.',
       tokenLabel: 'API token',
       tokenNeeded: 'Nhập API token lấy từ SePay.',
       keyLabel: 'Secret Key của webhook (không bắt buộc)',
