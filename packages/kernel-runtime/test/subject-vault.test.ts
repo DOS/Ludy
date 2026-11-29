@@ -103,6 +103,26 @@ describe('SubjectVault', () => {
     expect(vault.open(openedKey, org, subject, PLACE, (parsed as NonNullable<typeof parsed>).packed)).toBe('legacy-compat-secret');
   });
 
+  it('rejects a bit-flipped parsed.packed payload across both ludy:s1: and legacy crove:s1: envelopes (#4623)', () => {
+    const vault = vaultOf(root());
+    const { dataKey } = vault.newDataKey(org, subject);
+    const fresh = vault.seal(dataKey, org, subject, PLACE, 'tamper-check-secret');
+    expect(fresh.startsWith('ludy:s1:')).toBe(true);
+    const legacy = `crove:s1:${fresh.slice('ludy:s1:'.length)}`;
+
+    for (const envelope of [fresh, legacy]) {
+      const parsed = parseSealed(envelope);
+      expect(parsed).not.toBeNull();
+      const packed = (parsed as NonNullable<typeof parsed>).packed;
+      for (const offset of [0, 12, packed.length - 1]) {
+        const flipped = Buffer.from(packed);
+        flipped[offset] = (flipped[offset] ?? 0) ^ 1;
+        expect(() => vault.open(dataKey, org, subject, PLACE, flipped)).toThrow(SubjectKeyError);
+      }
+      expect(() => vault.open(dataKey, org, subject, PLACE, packed.subarray(0, 27))).toThrow(/damaged/);
+    }
+  });
+
   it('wraps a data key again under the current key (rotation, #2643): it opens with the new key alone, the values stay readable, and a fresh nonce is drawn', () => {
     const [oldRoot, newRoot] = [root(), root()];
     const before = vaultOf(oldRoot);
