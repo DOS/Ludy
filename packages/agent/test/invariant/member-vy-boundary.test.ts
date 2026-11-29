@@ -14847,18 +14847,31 @@ export function workspaceAdapterLeakViolations(
 }
 
 // A scan that never ends is a bug, so the pathological-input tests keep one absolute ceiling, as a hang guard only. How long a shared CI runner takes is not what they measure (#5210): they compare the time on an input with
-// the time on one twice as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
+// the time on one SIZE_SPREAD times as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
 const HANG_GUARD_MS = 60_000;
-// Doubling the input may at most triple the time: a linear scan takes about twice as long, a quadratic one about four times.
-const SCALING_LIMIT = 3;
+// The larger input is this many times the smaller. A linear scan then takes about 8 times as long and a quadratic one about 64 times (cost grows as size to the power 1 or 2). With only a factor of 2 between the sizes the two
+// answers were 2 and 4 and a limit of 3 sat 1.5 times above linear: a loaded CI runner measured 3.07, 3.36 and 3.42 on linear scans (#5210, #5233, the member-vy-boundary failures of #5512). A factor of 8 puts the limit
+// 2.8 times above linear and 2.8 times below quadratic, so a noisy run has room on both sides.
+const SIZE_SPREAD = 8;
+// The cost may grow with the size to the power of at most this much: halfway between linear (1) and quadratic (2). The limit is the size spread to that power, 22.6 for a spread of 8.
+const SCALING_EXPONENT_LIMIT = 1.5;
+const SCALING_LIMIT = SIZE_SPREAD ** SCALING_EXPONENT_LIMIT;
+// Timed runs per size: the best of them is kept, because a pause of the runner (a collection, another job) only ever makes a run slower, never faster.
+const RUNS_PER_SIZE = 3;
 
-// How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test). Each size takes the better of two runs, after one smaller warm-up run, and a first answer over the limit is
-// measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit on both attempts.
+// How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test); the larger input is SIZE_SPREAD times the smaller. Each size takes the best of RUNS_PER_SIZE runs,
+// after one smaller warm-up run, and a first answer over the limit is measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit
+// on both attempts.
 function scalingRatio(measure: (scale: number) => number, base: number): number {
   measure(base / 4);
+  const best = (scale: number): number => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < RUNS_PER_SIZE; run += 1) fastest = Math.min(fastest, measure(scale));
+    return fastest;
+  };
   const attempt = (): number => {
-    const small = Math.min(measure(base), measure(base));
-    const large = Math.min(measure(2 * base), measure(2 * base));
+    const small = best(base);
+    const large = best(SIZE_SPREAD * base);
     return large / Math.max(small, 1e-3);
   };
   const first = attempt();
@@ -16692,7 +16705,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     const measurePairScalingRatio = (runOnInputs: (inputs: PathologicalInputs) => unknown, base: number): number => {
       const warmupInputs = buildPathologicalInputs(base / 4);
       const smallInputs = buildPathologicalInputs(base);
-      const largeInputs = buildPathologicalInputs(2 * base);
+      const largeInputs = buildPathologicalInputs(SIZE_SPREAD * base);
       const runBatch = (inputs: PathologicalInputs, count: number): number => {
         const start = performance.now();
         let checksum = 0;
@@ -16713,7 +16726,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       const inputsByScale = new Map<number, PathologicalInputs>([
         [base / 4, warmupInputs],
         [base, smallInputs],
-        [2 * base, largeInputs],
+        [SIZE_SPREAD * base, largeInputs],
       ]);
       return scalingRatio((scale) => {
         const inputs = inputsByScale.get(scale) ?? buildPathologicalInputs(scale);
@@ -16808,14 +16821,14 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
 
     for (const { family, cases } of FAMILIES) {
       it(
-        `${family}: doubling each input at most triples scan time (#5210, #5233)`,
+        `${family}: an input ${SIZE_SPREAD} times as large costs less than ${SCALING_LIMIT.toFixed(1)} times as much (#5210, #5233)`,
         () => {
           const tFamily = performance.now();
           for (const [label, runCase] of cases) {
-            const ratio = measurePairScalingRatio(runCase, 1 / 8);
+            const ratio = measurePairScalingRatio(runCase, 1 / 32);
             expect(
               ratio,
-              `${family}(${label}): doubling the input made the scan this many times slower (linear is about 2, quadratic about 4)`,
+              `${family}(${label}): an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
             ).toBeLessThan(SCALING_LIMIT);
           }
           expect(performance.now() - tFamily, `${family} total scaling runtime`).toBeLessThan(HANG_GUARD_MS);
@@ -16838,15 +16851,39 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) steps++;
       return steps;
     });
-    expect(scalingRatio(linear, 1)).toBeCloseTo(2, 5);
-    expect(scalingRatio(quadratic, 1)).toBeCloseTo(4, 5);
+    expect(scalingRatio(linear, 1)).toBeCloseTo(SIZE_SPREAD, 5);
+    expect(scalingRatio(quadratic, 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
     expect(scalingRatio(linear, 1)).toBeLessThan(SCALING_LIMIT);
     expect(scalingRatio(quadratic, 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
-    // A scan that is a little worse than linear (n log n) still passes, and one that is clearly worse (n to the 1.8) does not.
+    // The limit sits between the two with a margin of 2.8 times on each side (limit = 8 to the 1.5).
+    expect(SCALING_LIMIT / SIZE_SPREAD).toBeGreaterThan(2.8);
+    expect(SIZE_SPREAD ** 2 / SCALING_LIMIT).toBeGreaterThan(2.8);
+    // A scan that is a little worse than linear (n log n, n to the 1.3) still passes, and one that is clearly worse (n to the 1.7, n to the 1.8) does not.
     const nLogN = counted((n) => Math.round(n * Math.log2(Math.max(n, 2)) * 100));
     expect(scalingRatio(nLogN, 8)).toBeLessThan(SCALING_LIMIT);
-    const slow = counted((n) => Math.round(n ** 1.8));
-    expect(scalingRatio(slow, 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.3)), 4)).toBeLessThan(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.7)), 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.8)), 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+  });
+
+  it('a noisy runner does not fail a linear scan or hide a quadratic one (the margin, #5210)', () => {
+    const counted = (steps: (n: number) => number, noise: (call: number, scale: number) => number) => {
+      let call = 0;
+      return (scale: number) => steps(Math.round(200 * scale)) * noise(call++, scale);
+    };
+    const linear = (n: number) => n;
+    const quadratic = (n: number) => n * n;
+    // The larger input measures 1.7 times slower than its size says, on every run (worse than the 1.5 to 1.7 times that loaded runners showed): a linear scan is about 13.6, under the limit; it was 3.4 against a limit of 3 with sizes
+    // a factor of 2 apart.
+    const slowLarge = (_call: number, scale: number) => (scale > 1 ? 1.7 : 1);
+    expect(scalingRatio(counted(linear, slowLarge), 1)).toBeLessThan(SCALING_LIMIT);
+    // Pauses: every third run of any size is 5 times slower. The best of three runs per size ignores them.
+    const pauses = (call: number) => (call % 3 === 1 ? 5 : 1);
+    expect(scalingRatio(counted(linear, pauses), 1)).toBeCloseTo(SIZE_SPREAD, 5);
+    expect(scalingRatio(counted(quadratic, pauses), 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
+    // A quadratic scan stays over the limit when the larger input happens to measure twice as fast as its size says (a lucky large run, an unlucky small one).
+    const fastLarge = (_call: number, scale: number) => (scale > 1 ? 0.5 : 1);
+    expect(scalingRatio(counted(quadratic, fastLarge), 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
   });
 
   it('verifies linearRawSpecifiers supersedes main regex across normal, escaped, malformed, and fuzz inputs', () => {
