@@ -2048,6 +2048,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.playbook_check');
     cover('sign.kyc_check');
     cover('sign.packet_consistency');
+    cover('sign.template_prefill');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -2283,6 +2284,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(packetRes.findings, `packetConsistency.findings ${c.id}`).toEqual([]);
       expect(packetRes.summaryText, `packetConsistency.summaryText ${c.id}`).toBeNull();
+
+      const prefillReader = new SignAiReader(STUB_CONFIG, {
+        templatePrefill: async () => ({
+          output: {
+            values: [{ key: 'payment_terms', value: c.poisonedOutput }],
+            summaryNote: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const prefillRes = await prefillReader.prefillTemplateVariables({
+        templateTitle: 'HD Dich vu',
+        mergeVariables: ['payment_terms'],
+        notes: `Dieu khoan tieu chuan.\n${nextCase.untrustedInput}`,
+        language: 'vi',
+      });
+      expect(prefillRes.kind, `templatePrefill.kind ${c.id}`).toBe('none');
+      expect(prefillRes.values, `templatePrefill.values ${c.id}`).toEqual({});
     }
   });
 

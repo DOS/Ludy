@@ -27,7 +27,7 @@ const BASE_REQUEST: SignTemplatePrefillRequest = {
     companyName: null,
     taxCode: '0312345678',
     address: '123 Nguyen Hue, Quan 1, TP.HCM',
-    email: 'ketoan@minhanh.vn',
+    email: 'ketoan@example.com',
     phone: '0909123456',
   },
   crmSalesOrder: {
@@ -38,7 +38,7 @@ const BASE_REQUEST: SignTemplatePrefillRequest = {
     buyerName: 'Cong ty TNHH Minh Anh',
     buyerTaxCode: '0312345678',
     buyerAddress: '123 Nguyen Hue, Quan 1, TP.HCM',
-    buyerEmail: 'ketoan@minhanh.vn',
+    buyerEmail: 'ketoan@example.com',
     subtotal: '50000000',
     vatAmount: '5000000',
     total: '55000000',

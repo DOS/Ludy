@@ -2064,7 +2064,7 @@ function collectAndApplyBlockVariables(
       visitParagraph(block);
     } else if (block.kind === 'table') {
       for (const row of block.rows) {
-        for (const cell of row.cells) {
+        for (const cell of row) {
           for (const p of cell.paragraphs) {
             visitParagraph(p);
           }

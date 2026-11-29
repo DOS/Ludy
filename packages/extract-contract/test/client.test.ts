@@ -502,7 +502,7 @@ describe('crove-extract client concurrency (#2119)', () => {
     if (!tooLarge.ok) expect(tooLarge.code).toBe('too_large');
 
     const res = await client.extract('docx_to_pdf', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-    expect(res).toEqual(valid);
+    expect(res).toEqual({ ...valid, detectedVariables: [] });
   });
 
   it('validates docx_merge_to_pdf request encoding, limits, reserved tag keys, and result schema', async () => {
