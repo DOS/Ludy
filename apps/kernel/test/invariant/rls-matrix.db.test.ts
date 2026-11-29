@@ -129,8 +129,6 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'crove_email.dkim_key',
   'crove_email.sender_domain',
-  // #5427 (step 0): learned bank-line account rules (key_hash + key_version -> account_code per legal entity, apply_tenant_rls + le_scope).
-  'crove_finance.bank_account_rule',
   // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
   'crove_hr.business_trip_expense',
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
@@ -145,8 +143,6 @@ const PENDING_TABLES = new Set<string>([
   'crove_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
-  // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.
-  'crove_sign.template_document',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

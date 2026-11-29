@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import type { Database, Db } from '@ludy/db';
-import type { BankFeedProvider } from '@ludy/bank-feed';
+import type { BankFeedHookAck, BankFeedHookHeaders, BankFeedProvider } from '@ludy/bank-feed';
 import { BANK_FEED_HOOK_KEY_LENGTH } from '@ludy/kernel-contract';
 import type { CredentialBroker, Runtime } from '@ludy/kernel-runtime';
 
@@ -30,7 +30,19 @@ const hasControlCharacter = (text: string): boolean => [...text].some((ch) => ch
 
 export const bankFeedHookKeyHash = (key: string): string => createHash('sha256').update(key, 'utf8').digest('hex');
 
-// What the provider answers to: 200 with its own success body for a notice that is stored or deliberately not (a duplicate, a stopped hook, a validation challenge); the codes below otherwise. An unknown key is a 404 and
+// What a provider's notice looks like when its adapter declares nothing of its own (S0 of #5492): the shape Tingee's are, which is all the route knew before the adapter could say (BankFeedProvider.hookHeaders, hookIsValidation, hookAck).
+const defaultHookHeaders = (headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders => ({
+  requestId: headers['x-request-id'],
+  timestamp: headers['x-request-timestamp'],
+  signature: headers['x-signature'],
+});
+const defaultHookIsValidation = (headers: Readonly<Record<string, string | undefined>>): boolean => (headers['webhook-type'] ?? '').toLowerCase() === 'url-validation';
+const DEFAULT_HOOK_ACK: BankFeedHookAck = { status: 200, body: { code: '00', message: 'Success' } };
+
+// The answer the route gives for a notice it stored or deliberately did not: the provider's own, else the default.
+export const bankFeedHookAckOf = (provider: BankFeedProvider): BankFeedHookAck => provider.hookAck ?? DEFAULT_HOOK_ACK;
+
+// What the provider answers to: its adapter's own success answer (hookAck, 200 or 201 with its own body; the route sends it for a status 200 here) for a notice that is stored or deliberately not (a duplicate, a stopped hook, a validation challenge); the codes below otherwise. An unknown key is a 404 and
 // nothing is stored for it.
 export type BankFeedHookOutcome =
   | { status: 200 }
@@ -61,12 +73,10 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
       return row ? { hookId: row.hook_id, standing: row.standing } : null;
     });
   // The provider's check of an address, when a customer saves it in its portal: answered for a key we know, nothing stored.
-  if ((request.headers['webhook-type'] ?? '').toLowerCase() === 'url-validation') {
+  if (provider.hookIsValidation ? provider.hookIsValidation(request.headers) : defaultHookIsValidation(request.headers)) {
     return (await lookup()) ? { status: 200 } : { status: 404 };
   }
-  const requestId = request.headers['x-request-id'];
-  const timestamp = request.headers['x-request-timestamp'];
-  const signature = request.headers['x-signature'];
+  const { requestId, timestamp, signature } = provider.hookHeaders ? provider.hookHeaders(request.headers) : defaultHookHeaders(request.headers);
   const fine = (v: string | undefined, max: number): v is string => typeof v === 'string' && v.length >= 1 && v.length <= max && !hasControlCharacter(v);
   if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256)) return { status: 400, code: 'WEBHOOK_MALFORMED' };
   let bodyText: string;

@@ -573,6 +573,7 @@ export const declarationGet = defineQuery({
   input: zHrDeclarationQuery,
   access: MANAGERS,
   sensitive: true,
+  stepUp: true,
   // The kind names what is read (a name of fixed shape), so the audit row of the read says which form it was before a value is opened.
   auditDetail: (input) => ({ kind: auditKindOf(input.kind) }),
   handler: async (ctx, input): Promise<HrDeclarationDocument> => {

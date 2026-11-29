@@ -13,7 +13,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, isAdProviderId, isAdWriteProviderId, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
+import { ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, isAdProviderId, isAdWriteProviderId, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountLiveView, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { historyStart } from './domain.ts';
 import { hasOpenLaunch, openLaunchObjects } from './launch-ledger.ts';
@@ -374,5 +374,32 @@ export const adsSyncRuns = defineQuery({
   },
 });
 
+// Keeping read (ids and state only) for owners and admins to disconnect, disable write, or delete history while Ads is off (#3361).
+export const adsAccountLive = defineQuery({
+  name: 'ads.account.live',
+  runsWhenOff: 'lists ad accounts (ids and state only) for owners and admins to disconnect, disable write, or delete history while Ads is off',
+  input: z.object({}),
+  access: MANAGERS,
+  handler: async (ctx): Promise<AdAccountLiveView[]> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_ads.ad_account as a')
+      .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
+      .leftJoin('ludy_kernel.channel_connection as w', (j) => j.onRef('w.org_id', '=', 'a.org_id').onRef('w.id', '=', 'a.write_connection_id'))
+      .select(['a.id', 'a.provider', 'c.status', 'a.write_enabled', 'w.status as write_status'])
+      .where('a.org_id', '=', ctx.orgId)
+      .orderBy('a.id')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      provider: r.provider,
+      connectionStatus: r.status as AdAccountLiveView['connectionStatus'],
+      writeEnabled: r.write_enabled,
+      writeConnectionStatus: r.write_status as AdAccountLiveView['writeConnectionStatus'],
+      canRunAds: r.write_status === 'active',
+    }));
+  },
+});
+
 export const accountCommands = [adsAccountLink, adsAccountConfigure, adsSyncRequest, adsAccountDeleteHistory, adsAccountErase];
-export const accountQueries = [adsAccountList, adsSyncRuns];
+export const accountQueries = [adsAccountList, adsAccountLive, adsSyncRuns];

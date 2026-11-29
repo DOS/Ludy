@@ -74,6 +74,13 @@ export interface SignTemplateInspectJob {
   templateId: string;
 }
 
+export interface SignTemplateDocumentInspectJob {
+  orgId: string;
+  targetKind: 'template_document';
+  templateId: string;
+  documentId: string;
+}
+
 export interface SignKycAttachmentInspectJob {
   orgId: string;
   targetKind: 'kyc_attachment';
@@ -91,11 +98,16 @@ export interface SignEnvelopeDocumentInspectJob {
 export type SignPdfInspectJob =
   | SignEnvelopeJob
   | SignTemplateInspectJob
+  | SignTemplateDocumentInspectJob
   | SignKycAttachmentInspectJob
   | SignEnvelopeDocumentInspectJob;
 
 export function isSignTemplateInspectJob(job: SignPdfInspectJob): job is SignTemplateInspectJob {
   return 'targetKind' in job && job.targetKind === 'template';
+}
+
+export function isSignTemplateDocumentInspectJob(job: SignPdfInspectJob): job is SignTemplateDocumentInspectJob {
+  return 'targetKind' in job && job.targetKind === 'template_document';
 }
 
 export function isSignKycAttachmentInspectJob(job: SignPdfInspectJob): job is SignKycAttachmentInspectJob {
@@ -137,7 +149,7 @@ async function inspectPdfTarget(
   deps: Pick<SignWorkerDeps, 'runtime' | 'store' | 'extract'>,
   options: { actor: typeof SIGN_ACTOR; orgId: string },
   completeCommand: 'sign.template.inspect_complete' | 'sign.envelope.inspect_complete',
-  targetField: { templateId: string } | { envelopeId: string; documentId?: string },
+  targetField: { templateId: string; documentId?: string } | { envelopeId: string; documentId?: string },
   source: { key: string; generation: string; sha256: string },
 ): Promise<{ status: 'passed' | 'failed'; pageCount?: number }> {
   let pdfBytes: Uint8Array;
@@ -268,6 +280,25 @@ export async function runSignPdfInspectJob(
     return { status: 'passed', pageCount: res.pageCount };
   }
 
+  if (isSignTemplateDocumentInspectJob(job)) {
+    const docData = await deps.runtime.query<SignInspectJobData | null>(
+      'sign.template.inspect_job_data',
+      { templateId: job.templateId, documentId: job.documentId },
+      options,
+    );
+    const validStatus = docData?.status === 'draft' || docData?.status === 'active';
+    if (!docData || !validStatus || docData.inspectStatus !== 'pending') {
+      return { status: 'skipped_not_pending' };
+    }
+    return inspectPdfTarget(
+      deps,
+      options,
+      'sign.template.inspect_complete',
+      { templateId: job.templateId, documentId: job.documentId },
+      { key: docData.sourceStorageKey, generation: docData.sourceGeneration, sha256: docData.sourceSha256 },
+    );
+  }
+
   if (isSignEnvelopeDocumentInspectJob(job)) {
     const docData = await deps.runtime.query<SignInspectJobData | null>(
       'sign.envelope.inspect_job_data',
@@ -296,16 +327,19 @@ export async function runSignPdfInspectJob(
     return { status: 'skipped_not_pending' };
   }
 
-  if (!isTemplate && data.pendingDocuments && data.pendingDocuments.length > 0) {
+  if (data.pendingDocuments && data.pendingDocuments.length > 0) {
     let totalPageCount = 0;
     let anyFailed = false;
     for (const doc of data.pendingDocuments) {
       if (doc.inspectStatus !== 'pending') continue;
+      const docTarget = isSignTemplateInspectJob(job)
+        ? { templateId: job.templateId, documentId: doc.id }
+        : { envelopeId: job.envelopeId, documentId: doc.id };
       const docRes = await inspectPdfTarget(
         deps,
         options,
-        'sign.envelope.inspect_complete',
-        { envelopeId: job.envelopeId, documentId: doc.id },
+        completeCommand,
+        docTarget,
         { key: doc.sourceStorageKey, generation: doc.sourceGeneration, sha256: doc.sourceSha256 },
       );
       if (docRes.status === 'failed') {

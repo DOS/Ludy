@@ -24,9 +24,13 @@
 //   - verifyArchive, nightly: reads the batches back from the store, checks the chain, and recomputes every row hash
 //     from the database. Each night it reads only the batches after the last run that passed, chained from that run's
 //     head hash (#2121: the archive grows by about 105,000 objects a year, and a nightly run that read them all would
-//     outgrow its time limit); about monthly (FULL_VERIFY_DAYS), and whenever a restore acknowledgement is in force, it
-//     reads every batch, which alone shows an old batch rewritten (planVerification). After a restore, the rows the restore lost are named by an acknowledgement the restore check
-//     wrote to the store (restores/v1/, #2020): those rows, in those batches, are excused, and nothing else is. A changed, missing or added row, a broken chain, a window gap, or a store and database that
+//     outgrow its time limit); about monthly (FULL_VERIFY_DAYS), and whenever a restore acknowledgement has not yet
+//     passed a full verification pass (#2169), it reads every batch, which alone shows an old batch rewritten
+//     (planVerification). After a restore, the rows the restore lost are named by an acknowledgement the restore check
+//     wrote to the store (restores/v1/, #2020): those rows, in those batches, are excused, and nothing else is. Once a
+//     full pass passes with that acknowledgement, nightly runs return to incremental mode from that pass's checkpoint
+//     while still verifying the restore's hold range and watching for any lost row that comes back. A changed, missing
+//     or added row, a broken chain, a window gap, or a store and database that
 //     disagree fail the run: the job fails without a retry, and the prober alerts on the dead letter. So does an
 //     anchored number series whose period key does not fit its reset (ludy_kernel.archive_series_misfits, #1820): a
 //     reset switched and switched back before the series was anchored, which its row hash alone cannot show.
@@ -41,7 +45,7 @@
 //     Lock. This is the store that holds against the database owner.
 //   - local: read-only files under ARCHIVE_DIR, written create-only. It keeps the same chain and catches edits made in
 //     the database, but whoever controls the host can rewrite it; use s3 in production (docs/runbooks/worm-archive.md).
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -761,6 +765,24 @@ async function restoreAckChain(store: ArchiveStore): Promise<{ ack: RestoreAck |
   return { ack: previous, sha256: prevSha, problems: [] };
 }
 
+// Reads a batch's window from the store if not already collected, verifying its own batch and chain hashes (#2169).
+async function batchWindow(
+  store: ArchiveStore,
+  windows: Map<number, ArchiveBatch['window']>,
+  batchSeq: number,
+): Promise<ArchiveBatch['window'] | undefined> {
+  const known = windows.get(batchSeq);
+  if (known) return known;
+  const bytes = await store.get(archiveKey(batchSeq));
+  const batch = bytes ? parseBatch(bytes) : null;
+  if (!batch || batch.seq !== batchSeq) return undefined;
+  const batchHash = batchSha256(batch.rows);
+  if (batchHash !== batch.batchSha256) return undefined;
+  if (chainSha256(batch.prevChainSha256, batch.seq, batch.window.from, batch.window.to, batch.batchSha256) !== batch.chainSha256) return undefined;
+  windows.set(batchSeq, batch.window);
+  return batch.window;
+}
+
 // Whether a restore still reads as one (see RestoreAck): batch first ends less than RESTORE_SLACK_MS before its backup
 // point, and the database holds no row of any kind the archive anchors stamped from the backup point to the end of
 // batch last (one read over that range, every kind from the point, so the rows a version's first batch took in from
@@ -812,14 +834,16 @@ const RESTORE_ACK_ALERT_DAYS = 14;
 
 // `from` (#2121) makes the run incremental: the batches up to `from.seq` are not read back; the batch at `from.seq` must
 // still carry `from.chainSha256` (else the history changed since the run that named it: chain_broken), and the batches
-// after it are checked, chain from that hash, in full. Without `from`, or while a restore acknowledgement is in force
-// (its excuses reach across batches), every batch is read: the full pass, which the worker runs monthly
-// (planVerification) and which alone catches an old batch rewritten.
+// after it are checked, chain from that hash, in full. Without `from`, when the restore acknowledgement chain has a
+// problem, or before a passing post-restore full pass covers the newest acknowledgement at or below `from.seq` (#2169),
+// every batch is read: the full pass, which the worker runs monthly (planVerification) and which alone catches an old
+// batch rewritten.
 export async function verifyArchive(
   db: Db,
   store: ArchiveStore,
   options: { restoreAlertDays?: number; now?: () => Date; from?: VerifyCheckpoint } = {},
 ): Promise<ArchiveVerification> {
+  const verifyNow = (options.now ?? (() => new Date()))();
   const problems: ArchiveProblem[] = [];
   const note = (problem: ArchiveProblem) => {
     if (problems.length < MAX_PROBLEMS) problems.push(problem);
@@ -844,7 +868,7 @@ export async function verifyArchive(
   // reads as one (restoreHolds).
   const acks = await restoreAckChain(store);
   for (const problem of acks.problems) note(problem);
-  for (const problem of await multiVersionProblems(store, (options.now ?? (() => new Date()))())) note(problem);
+  for (const problem of await multiVersionProblems(store, verifyNow)) note(problem);
   const excuses = new Set((acks.ack?.refs ?? []).map(refKey));
   const listed: Array<{ seq: number; ref: string; code: 'row_missing' | 'row_changed' }> = [];
   const windows = new Map<number, ArchiveBatch['window']>();
@@ -852,7 +876,13 @@ export async function verifyArchive(
   const laterRefs = new Set<string>();
   let excused = 0;
   const isListed = (seq: number, ref: string) => excuses.has(`${seq} ${ref}`);
-  const start = options.from && !acks.ack ? options.from : null;
+  let canIncremental = options.from !== undefined && acks.problems.length === 0;
+  if (canIncremental && acks.ack) {
+    canIncremental =
+      options.from!.seq >= acks.ack.batchesAtRestore &&
+      (await ackVerifiedByFullPass(store, acks.ack, await scanRecentMarkers(store, verifyNow)));
+  }
+  const start = canIncremental ? options.from! : null;
   let batchesRead = 0;
   for (const key of keys) {
     seq += 1;
@@ -871,6 +901,7 @@ export async function verifyArchive(
         break;
       }
       if (seed.chainSha256 !== start.chainSha256) note({ code: 'chain_broken', seq });
+      windows.set(seq, seed.window);
       prev = seed.chainSha256;
       prevTo = seed.window.to;
       previous = seed;
@@ -940,6 +971,10 @@ export async function verifyArchive(
   // The rows the acknowledgement names: excused within an interval that still reads as a restore, findings otherwise.
   const holding: RestoreInterval[] = [];
   for (const interval of acks.ack?.intervals ?? []) {
+    if (start) {
+      await batchWindow(store, windows, interval[0]);
+      await batchWindow(store, windows, interval[1]);
+    }
     if (await restoreHolds(db, interval, windows)) holding.push(interval);
     else if (acks.ack) note({ code: 'restore_ack_mismatch', seq: interval[0], ref: restoreAckKey(acks.ack.sequence) });
   }
@@ -983,7 +1018,7 @@ export async function verifyArchive(
   const restoreAck = acks.ack?.sequence ?? null;
   const ackWritten = restoreAck !== null && store.writtenAt ? await store.writtenAt(restoreAckKey(restoreAck)) : null;
   const alertDays = options.restoreAlertDays ?? RESTORE_ACK_ALERT_DAYS;
-  const now = (options.now ?? (() => new Date()))().getTime();
+  const now = verifyNow.getTime();
   // An acknowledgement whose write time the store cannot tell alerts too.
   const alertRestoreAck = restoreAck !== null && (ackWritten === null || now - ackWritten.getTime() < alertDays * 86_400_000);
   await sql`SELECT ludy_kernel.archive_verified(${problems.length === 0}, ${seq}::int, ${rowsChecked}::bigint, ${JSON.stringify(problems)}::jsonb, ${excused}::bigint,
@@ -1045,6 +1080,9 @@ export interface VerifyMarker {
   // On an incremental marker: when the newest full pass the run knew of was done (null: it found none), so the prober
   // can tell from the newest marker alone that full passes have stopped (#2121).
   lastFullAt?: string | null;
+  // On a full-pass marker written while a restore acknowledgement was in force (#2169): the acknowledgement sequence
+  // that passed with it, binding the full pass to that restore even within the same store-clock second.
+  restoreAck?: number;
 }
 
 export const verifyMarkerKey = (at: Date) => `${VERIFY_MARKER_PREFIX}${at.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}.json`;
@@ -1086,7 +1124,11 @@ export async function writeVerifyMarker(
       verifiedAt: at.toISOString(),
       batches: result.batches,
       chainSha256: result.headChainSha256,
-      ...(result.mode === 'incremental' ? { incremental: true as const, lastFullAt: options.lastFullAt ?? null } : {}),
+      ...(result.mode === 'incremental'
+        ? { incremental: true as const, lastFullAt: options.lastFullAt ?? null }
+        : result.restoreAck !== null
+          ? { restoreAck: result.restoreAck }
+          : {}),
     };
     const key = verifyMarkerKey(at);
     try {
@@ -1108,21 +1150,32 @@ function parseVerifyMarker(bytes: Uint8Array): VerifyMarker | null {
     if (value.chainSha256 !== null && (typeof value.chainSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.chainSha256))) return null;
     if (value.incremental !== undefined && value.incremental !== true) return null;
     if (value.lastFullAt !== undefined && value.lastFullAt !== null && (typeof value.lastFullAt !== 'string' || Number.isNaN(Date.parse(value.lastFullAt)))) return null;
+    if (value.restoreAck !== undefined && (!Number.isSafeInteger(value.restoreAck) || value.restoreAck < 1)) return null;
     return value;
   } catch {
     return null;
   }
 }
 
-// Days between full passes (#2121): the nightly run reads only the batches after the last passing run, and every this
-// many days (the schedule is nightly, so about monthly) reads every batch again, which alone shows an old batch rewritten.
+// Days between full passes (#2121): the nightly run reads only the batches after the last passing run, and within a
+// randomized window ending at this ceiling reads every batch again, which alone shows an old batch rewritten.
 export const FULL_VERIFY_DAYS = 30;
+// Width in days of the randomized window ending at FULL_VERIFY_DAYS (#2171): a full pass triggers on a random night
+// between (FULL_VERIFY_DAYS - FULL_VERIFY_WINDOW_DAYS) and FULL_VERIFY_DAYS days (20 to 30 days by default), so the
+// database owner cannot plan an edit-and-revert around one predictable night each month.
+export const FULL_VERIFY_WINDOW_DAYS = 10;
 // Markers read at most to find the last full pass (a nightly marker a day: a month and a half).
 const PLAN_MAX_MARKERS = 45;
 
 // The prober alerts when the newest full pass is older than this (#2121): a full pass that never finishes (the database
 // owner can stop its queries) must not hide behind incremental runs that keep the heartbeat fresh.
 export const FULL_VERIFY_ALERT_DAYS = FULL_VERIFY_DAYS + 2;
+
+export interface PlanVerificationOptions {
+  fullEveryDays?: number;
+  windowDays?: number;
+  random?: () => number;
+}
 
 export interface VerificationPlan {
   // 'incremental': start from `checkpoint`. 'full': read every batch; `checkpoint`, when there is one, is where a quick
@@ -1135,32 +1188,128 @@ export interface VerificationPlan {
   reason: string;
 }
 
-// Decides tonight's run from the verification markers in the store alone (no database): incremental from the newest
-// marker's batch while a full pass is recent, full when there is no marker, one does not read, a marker's time is not
-// credible, or the newest full pass is older than `fullEveryDays`. A full pass never depends on a marker, so a forged or
-// missing one can at worst delay the next full pass by the days it can hide, not turn a run into a pass.
-export async function planVerification(store: ArchiveStore, now: Date = new Date(), fullEveryDays: number = FULL_VERIFY_DAYS): Promise<VerificationPlan> {
-  const keys = (await store.list(VERIFY_MARKER_PREFIX)).filter((key) => !verifyMarkerExpired(key, now)).sort().reverse().slice(0, PLAN_MAX_MARKERS);
-  if (keys.length === 0) return { mode: 'full', checkpoint: null, lastFullAt: null, reason: 'no verification marker yet' };
+async function markerWriteTimes(store: ArchiveStore, keys: readonly string[]): Promise<{ supported: boolean; times: Map<string, Date> }> {
+  const times = new Map<string, Date>();
+  if (store.writtenTimes) {
+    for (const [k, at] of await store.writtenTimes(VERIFY_MARKER_PREFIX)) times.set(k, at);
+    return { supported: true, times };
+  }
+  if (store.writtenAt) {
+    for (const k of keys) {
+      const at = await store.writtenAt(k);
+      if (at) times.set(k, at);
+    }
+    return { supported: true, times };
+  }
+  return { supported: false, times };
+}
+
+function shouldTriggerFullPass(elapsedMs: number, fullEveryDays: number, windowDays: number, random?: () => number): boolean {
+  // A marker is stamped when its run ends, a little after the 03:10 start: a day short of the limit, so the full pass
+  // falls by `fullEveryDays` days at most, not one more.
+  const ceilingMs = Math.max(fullEveryDays - 1, 0) * 86_400_000;
+  if (elapsedMs >= ceilingMs) return true;
+  const effectiveWindow = Math.min(Math.max(Math.trunc(windowDays), 1), Math.max(fullEveryDays - 1, 1));
+  const floorMs = Math.max(fullEveryDays - effectiveWindow, 0) * 86_400_000;
+  if (elapsedMs < floorMs) return false;
+  const remainingNights = Math.max(Math.ceil((ceilingMs - elapsedMs) / 86_400_000) + 1, 2);
+  return random ? random() < 1 / remainingNights : randomInt(remainingNights) === 0;
+}
+
+interface MarkerScan {
+  checkpoint: VerifyCheckpoint | null;
+  fullPass: { marker: VerifyMarker; at: Date } | null;
+  hasWriteTimes: boolean;
+  problemReason: string | null;
+}
+
+async function scanRecentMarkers(store: ArchiveStore, now: Date): Promise<MarkerScan> {
+  const listed = await store.list(VERIFY_MARKER_PREFIX);
+  if (listed.length === 0) return { checkpoint: null, fullPass: null, hasWriteTimes: false, problemReason: 'no verification marker yet' };
+  const { supported: hasWriteTimes, times } = await markerWriteTimes(store, listed);
+  const active = listed.filter((key) => {
+    const at = hasWriteTimes ? (times.get(key) ?? verifyMarkerTime(key)) : verifyMarkerTime(key);
+    return at === null || now.getTime() - at.getTime() <= VERIFY_MARKER_RETENTION_DAYS * 86_400_000;
+  });
+  if (active.length === 0) return { checkpoint: null, fullPass: null, hasWriteTimes, problemReason: 'no verification marker yet' };
+  const keys = (hasWriteTimes
+    ? [...active].sort((a, b) => {
+        const diff = (times.get(b)?.getTime() ?? -1) - (times.get(a)?.getTime() ?? -1);
+        return diff !== 0 ? diff : a < b ? 1 : a > b ? -1 : 0;
+      })
+    : [...active].sort().reverse()
+  ).slice(0, PLAN_MAX_MARKERS);
   let checkpoint: VerifyCheckpoint | null = null;
   for (const key of keys) {
     const bytes = await store.get(key);
     const marker = bytes ? parseVerifyMarker(bytes) : null;
-    if (!marker) return { mode: 'full', checkpoint, lastFullAt: null, reason: `marker ${key} does not read as a verification marker` };
+    if (!marker) return { checkpoint, fullPass: null, hasWriteTimes, problemReason: `marker ${key} does not read as a verification marker` };
     if (checkpoint === null) {
-      if (marker.batches === 0 || marker.chainSha256 === null) return { mode: 'full', checkpoint: null, lastFullAt: null, reason: 'the newest marker has no batch to start from' };
+      if (marker.batches === 0 || marker.chainSha256 === null) {
+        return { checkpoint: null, fullPass: null, hasWriteTimes, problemReason: 'the newest marker has no batch to start from' };
+      }
       checkpoint = { seq: marker.batches, chainSha256: marker.chainSha256 };
     }
-    const named = verifyMarkerTime(key);
-    if (!named || named.getTime() > now.getTime() + 3_600_000) return { mode: 'full', checkpoint, lastFullAt: null, reason: `marker ${key} names no credible time` };
+    const at = hasWriteTimes ? (times.get(key) ?? null) : verifyMarkerTime(key);
+    if (!at || at.getTime() > now.getTime() + 3_600_000) {
+      return { checkpoint, fullPass: null, hasWriteTimes, problemReason: `marker ${key} names no credible time` };
+    }
     if (marker.incremental) continue;
-    // A marker is stamped when its run ends, a little after the 03:10 start: a day short of the limit, so the full pass
-    // falls about every `fullEveryDays` days, not one more.
-    const lastFullAt = named.toISOString();
-    if (now.getTime() - named.getTime() >= (fullEveryDays - 1) * 86_400_000) return { mode: 'full', checkpoint, lastFullAt, reason: `the last full pass was on ${lastFullAt.slice(0, 10)}` };
-    return { mode: 'incremental', checkpoint, lastFullAt, reason: '' };
+    return { checkpoint, fullPass: { marker, at }, hasWriteTimes, problemReason: null };
   }
-  return { mode: 'full', checkpoint, lastFullAt: null, reason: 'no full pass among the newest markers' };
+  return { checkpoint, fullPass: null, hasWriteTimes, problemReason: 'no full pass among the newest markers' };
+}
+
+// Whether a passing full-pass marker proves the baseline after `ack` was verified (#2169): the store tells when both
+// were written, the marker is a full pass written after the acknowledgement (or in the same store-clock second when
+// naming this acknowledgement), covers at least `ack.batchesAtRestore`, and matches the batch in the store.
+async function ackVerifiedByFullPass(store: ArchiveStore, ack: RestoreAck, scan: MarkerScan): Promise<boolean> {
+  if (!scan.hasWriteTimes || !scan.fullPass || !store.writtenAt) return false;
+  const ackWritten = await store.writtenAt(restoreAckKey(ack.sequence));
+  if (!ackWritten) return false;
+  const { marker, at } = scan.fullPass;
+  if (marker.batches < ack.batchesAtRestore || marker.chainSha256 === null) return false;
+  const afterAck =
+    marker.restoreAck !== undefined
+      ? marker.restoreAck === ack.sequence && at.getTime() >= ackWritten.getTime()
+      : at.getTime() > ackWritten.getTime();
+  if (!afterAck) return false;
+  const batchBytes = await store.get(archiveKey(marker.batches));
+  const batch = batchBytes ? parseBatch(batchBytes) : null;
+  return batch !== null && batch.seq === marker.batches && batch.chainSha256 === marker.chainSha256;
+}
+
+// Decides tonight's run from the verification markers (and restore acknowledgements) in the store alone (no database):
+// incremental from the newest marker's batch while a full pass is recent and covers any restore acknowledgement, full
+// when there is no marker, one does not read, a marker's time is not credible, a restore acknowledgement has not yet
+// passed a full pass (#2169), or the newest full pass enters the randomized full-pass window. Markers are ordered and
+// dated by the store's write time when available (#2171), so a worker clock ahead of the store cannot hide a stopped
+// full pass. A full pass never depends on a marker, so a forged or missing one can at worst delay the next full pass by
+// the days it can hide, not turn a run into a pass.
+export async function planVerification(
+  store: ArchiveStore,
+  now: Date = new Date(),
+  options: number | PlanVerificationOptions = {},
+): Promise<VerificationPlan> {
+  const opts: PlanVerificationOptions = typeof options === 'number' ? { fullEveryDays: options } : options;
+  const fullEveryDays = opts.fullEveryDays ?? FULL_VERIFY_DAYS;
+  const fullWindowDays = opts.windowDays ?? FULL_VERIFY_WINDOW_DAYS;
+  const scan = await scanRecentMarkers(store, now);
+  const lastFullAt = scan.fullPass ? scan.fullPass.at.toISOString() : null;
+  if (scan.problemReason !== null || !scan.fullPass) {
+    return { mode: 'full', checkpoint: scan.checkpoint, lastFullAt, reason: scan.problemReason ?? 'no full pass among the newest markers' };
+  }
+  const acks = await restoreAckChain(store);
+  if (acks.problems.length > 0) {
+    return { mode: 'full', checkpoint: null, lastFullAt, reason: `restore acknowledgement problem (${acks.problems[0]!.code})` };
+  }
+  if (acks.ack && !(await ackVerifiedByFullPass(store, acks.ack, scan))) {
+    return { mode: 'full', checkpoint: null, lastFullAt, reason: `restore acknowledgement #${acks.ack.sequence} has not been verified by a full pass yet` };
+  }
+  if (shouldTriggerFullPass(now.getTime() - scan.fullPass.at.getTime(), fullEveryDays, fullWindowDays, opts.random)) {
+    return { mode: 'full', checkpoint: scan.checkpoint, lastFullAt, reason: `the last full pass was on ${lastFullAt!.slice(0, 10)}` };
+  }
+  return { mode: 'incremental', checkpoint: scan.checkpoint, lastFullAt, reason: '' };
 }
 
 export interface VerifyMarkerState {
@@ -1197,14 +1346,7 @@ export async function readVerifyMarker(store: ArchiveStore, now: Date = new Date
         .sort()
     : [];
   if (keys.length === 0) return { key: null, writtenAt: null, problem: null, rewritten, firstBatchAt: await writtenAt(archiveKey(1)), incremental: false, fullPassAt: null };
-  const times = new Map<string, Date>();
-  if (store.writtenTimes) for (const [k, at] of await store.writtenTimes(VERIFY_MARKER_PREFIX)) times.set(k, at);
-  else if (store.writtenAt) {
-    for (const k of keys) {
-      const at = await store.writtenAt(k);
-      if (at) times.set(k, at);
-    }
-  }
+  const { times } = await markerWriteTimes(store, keys);
   // With no write time at all, the last key, which the check then reports as one the store cannot date.
   let key = keys.at(-1)!;
   let newest: Date | null = null;
@@ -1221,7 +1363,22 @@ export async function readVerifyMarker(store: ArchiveStore, now: Date = new Date
     if (!batch || batch.chainSha256 !== marker.chainSha256) problem = `it names a chain hash that batch ${marker.batches} in the store does not hold`;
   }
   const incremental = marker?.incremental === true;
-  const fullPassAt = incremental ? (marker?.lastFullAt ? new Date(marker.lastFullAt) : null) : newest;
+  let fullPassAt: Date | null = newest;
+  if (incremental) {
+    if (marker?.lastFullAt) {
+      const parsed = new Date(marker.lastFullAt);
+      // Distrust a lastFullAt later than the marker's own store write time (#2171), so a skewed worker clock
+      // cannot hide a stopped full pass.
+      if (newest && parsed.getTime() > newest.getTime()) {
+        problem ??= 'it records a full pass later than its own write time';
+        fullPassAt = null;
+      } else {
+        fullPassAt = parsed;
+      }
+    } else {
+      fullPassAt = null;
+    }
+  }
   return { key, writtenAt: newest, problem, rewritten, firstBatchAt: null, incremental, fullPassAt };
 }
 
@@ -1266,6 +1423,7 @@ export interface NightlyVerificationDeps {
   // A line for the worker log marking a failed run (the ALERT line the prober's dead letter check is read against).
   logFailure: (elapsed: string, message: string) => void;
   now?: () => Date;
+  random?: () => number;
 }
 
 // The nightly verification job (#2121), as the worker runs it: plans from the markers in the store, runs an incremental
@@ -1278,7 +1436,10 @@ export async function runNightlyVerification(deps: NightlyVerificationDeps): Pro
   const clock = deps.now ?? (() => new Date());
   const started = clock().getTime();
   const elapsed = () => `${Math.round((clock().getTime() - started) / 1000)} s`;
-  const alertOptions = deps.restoreAlertDays === undefined ? {} : { restoreAlertDays: deps.restoreAlertDays };
+  const alertOptions = {
+    ...(deps.restoreAlertDays === undefined ? {} : { restoreAlertDays: deps.restoreAlertDays }),
+    ...(deps.now ? { now: clock } : {}),
+  };
   // One verification pass: records and alerts as before, and writes the marker of a pass that held.
   const pass = async (from?: VerifyCheckpoint, lastFullAt?: string | null) => {
     const result = await verifyArchive(deps.db, deps.store, from ? { ...alertOptions, from } : alertOptions);
@@ -1305,7 +1466,7 @@ export async function runNightlyVerification(deps: NightlyVerificationDeps): Pro
     if (early) deps.opsAlert(`[archive] ALERT ${early}`);
     const plan: VerificationPlan = deps.forceFull
       ? { mode: 'full', checkpoint: null, lastFullAt: null, reason: 'requested by the job' }
-      : await planVerification(deps.store, clock());
+      : await planVerification(deps.store, clock(), deps.random ? { random: deps.random } : {});
     if (plan.mode === 'incremental') {
       await pass(plan.checkpoint ?? undefined, plan.lastFullAt);
     } else {

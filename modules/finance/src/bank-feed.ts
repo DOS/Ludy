@@ -24,7 +24,7 @@ import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, advisoryLockKey } from '@ludy/kernel';
 import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedDisconnect, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { accountNumberDigits, feedAccountDigits } from './account-number.ts';
+import { feedAccountNumber, listedAccountNumber } from './account-number.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -56,7 +56,8 @@ function firstDayStillFetched(provider: string, cursor: string): string | null {
     const day = iso ? calendarDay(iso[1] as string, iso[2] as string, iso[3] as string) : null;
     return day === null ? null : addDay(day);
   }
-  if (provider === 'bank_tingee') {
+  // Tingee's cursor and SePay's are the same form: a Vietnam time stamp yyyyMMddHHmmss.
+  if (provider === 'bank_tingee' || provider === 'bank_sepay') {
     const stamp = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(cursor);
     if (!stamp) return null;
     const [, y, mo, d, h, mi, sec] = stamp as unknown as [string, string, string, string, string, string, string];
@@ -101,7 +102,7 @@ export const bankFeedMap = defineCommand({
     // Only an account the connection reaches, as the worker listed it with the credential.
     const listed = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_listed_account')
-      .select('id')
+      .select(['id', 'account_number'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connection.id)
       .where('external_account_id', '=', input.externalAccountId)
@@ -112,7 +113,9 @@ export const bankFeedMap = defineCommand({
     // such as SBX-7770001111 counts as the number 7770001111. The lock is the recording's own (bank-account-number.ts), so
     // the two cannot race. Owners and admins, the only callers, always hold the org-wide entity scope (enter_context seals
     // '*' for them), so no recorded number of another entity is hidden from this lookup.
-    const feedDigits = accountNumberDigits(feedAccountDigits(input.externalAccountId));
+    // A provider that names its accounts by an opaque id (SePay's UUID) reports the number apart: the listing stored it (listedAccountNumber), and it is the
+    // number here, never the digits of the id. When it reported none, there is no number to hold the account to.
+    const feedDigits = feedAccountNumber(listed.account_number, input.externalAccountId, connection.provider);
     if (feedDigits !== null) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}:${feedDigits}`}, 0))`.execute(ctx.trx);
       const recorded = await ctx.trx
@@ -148,7 +151,12 @@ export const bankFeedMap = defineCommand({
       if (existing.legal_entity_id !== legalEntityId) throw accountMapped();
       await ctx.trx
         .updateTable('ludy_finance.bank_feed_account')
-        .set({ bank_account: input.bankAccount, ...(input.feedFrom !== undefined ? { feed_from: input.feedFrom } : {}) })
+        .set({
+          bank_account: input.bankAccount,
+          ...(input.feedFrom !== undefined ? { feed_from: input.feedFrom } : {}),
+          // The number the listing now reports (a remap takes the latest); a provider whose id is the number stores none.
+          ...(listed.account_number !== null ? { account_number: listed.account_number } : {}),
+        })
         .where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
       feedAccountId = existing.id;
     } else {
@@ -164,6 +172,7 @@ export const bankFeedMap = defineCommand({
           external_account_id: input.externalAccountId,
           bank_account: input.bankAccount,
           feed_from: input.feedFrom ?? null,
+          account_number: listed.account_number,
           created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
         })
         .onConflict((oc) => oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doNothing())
@@ -367,8 +376,10 @@ export const bankFeedRecordAccounts = defineCommand({
     for (const account of input.accounts) {
       await ctx.trx
         .insertInto('ludy_finance.bank_feed_listed_account')
-        .values({ org_id: ctx.orgId, channel_connection_id: connection.id, external_account_id: account.externalAccountId, display_name: account.displayName })
-        .onConflict((oc) => oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({ display_name: account.displayName, listed_at: ctx.now }))
+        .values({ org_id: ctx.orgId, channel_connection_id: connection.id, external_account_id: account.externalAccountId, display_name: account.displayName, account_number: listedAccountNumber(account.accountNumber) })
+        .onConflict((oc) =>
+          oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({ display_name: account.displayName, listed_at: ctx.now, account_number: listedAccountNumber(account.accountNumber) }),
+        )
         .execute();
     }
     let gone = ctx.trx.deleteFrom('ludy_finance.bank_feed_listed_account').where('org_id', '=', ctx.orgId).where('channel_connection_id', '=', connection.id);

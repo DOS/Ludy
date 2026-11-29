@@ -882,6 +882,36 @@ suite('WhatsApp conversations on PostgreSQL (#3131)', () => {
       expect((await messageRow(messageId))?.send_error_code).not.toBe('WA_131030');
     });
 
+    it('keeps a failed status that arrives before its reply’s wamid is recorded, and applies it once the wamid is stored (#3148)', async () => {
+      const o = await org();
+      const { thread } = await customerWrites(o);
+      const { messageId } = await reply(o, thread);
+      // The reply waited in the queue for an hour (as a retry does: the row's received_at is from its first queueing); the send begins only now.
+      await rows("UPDATE ludy_kernel.conversation_message SET received_at = now() - interval '1 hour' WHERE org_id = $1 AND id = $2", [o.orgId, messageId]);
+      // The worker began the send and Meta answered with a wamid, but reply_record has not committed it yet.
+      const begun = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.reply_begin', { messageId }, { actor: SYSTEM, orgId: o.orgId });
+      expect(begun).toMatchObject({ action: 'call' });
+      const wamid = 'wamid.slow-record-3148';
+      const failed = noticeOf(o, { statuses: [{ id: wamid, status: 'failed', timestamp: secondsAgo(5), recipient_id: LAN, errors: [{ code: 131047, title: 'Re-engagement message' }] }] });
+      expect((await post(app, failed)).status).toBe(200);
+      // Nobody holds that wamid yet: nothing is stored and the notice stays for its next read instead of being lost.
+      expect(await intake()).toEqual({ stored: 0, dropped: 0 });
+      expect(await waiting()).toBe(1);
+      // The answer is recorded: the message is sent under that wamid.
+      await worker.execute('kernel.conversation.reply_record', { messageId, callKey: begun.callKey, result: { kind: 'accepted', externalId: wamid } }, { actor: SYSTEM, orgId: o.orgId });
+      expect(await messageRow(messageId)).toMatchObject({ send_state: 'sent', external_message_id: wamid });
+      // The lease passes and the notice is read again: now the status marks the message failed, and the notice is gone.
+      await rows('UPDATE ludy_kernel.conversation_inbound_pending SET claimed_until = NULL');
+      expect(await intake()).toEqual({ stored: 1, dropped: 0 });
+      expect(await messageRow(messageId)).toMatchObject({ send_state: 'failed', send_error_code: 'WA_131047' });
+      expect(await waiting()).toBe(0);
+      // A status for a wamid nobody holds, with no reply in flight, is still ignored at once (a message written outside Ludy).
+      const outside = noticeOf(o, { statuses: [{ id: 'wamid.never-sent-by-ludy-3148', status: 'failed', timestamp: secondsAgo(5), recipient_id: MINH, errors: [{ code: 131026 }] }] });
+      expect((await post(app, outside)).status).toBe(200);
+      expect(await intake()).toEqual({ stored: 0, dropped: 0 });
+      expect(await waiting()).toBe(0);
+    });
+
     it('does not let a late failed status of an earlier attempt turn a retried send back to failed, and marks the new attempt by its own wamid', async () => {
       const o = await org();
       const { thread } = await customerWrites(o);

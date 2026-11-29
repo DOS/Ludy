@@ -21,7 +21,7 @@ import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
-import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, fieldLabelKey, incomePollStateKey, marketplaceCardShown, PLATFORM_KEYS, pollStateKey, reauthorizeNotice, reauthorizeNoticeKey, testStateKey } from '../lib/marketplace-connections.ts';
+import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, fieldLabelKey, incomePollStateKey, marketplaceCardShown, PLATFORM_KEYS, pollStateKey, reauthorizeNotice, reauthorizeNoticeKey, signsShopeeInBrowser, testStateKey } from '../lib/marketplace-connections.ts';
 import type { Role } from '../lib/members.ts';
 
 const refresh = async () => {
@@ -119,8 +119,9 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
             </Button>
           )}
           {canAuthorize(connection, adapters) &&
-            (adapterIdOf(connection) === 'shopee' ? (
-              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API.
+            (signsShopeeInBrowser(connection) ? (
+              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. A connection on Ludy's own partner app (#5491, slice 3)
+              // needs no signature and has no key to type, so the plain Authorize button below is used for it; this is decided by CONNECTION, so one the seller made with their own app keeps the retype step.
               <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
             ) : (
               <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
@@ -164,6 +165,8 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). */}
       {canManage && live && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {/* Ludy's own partner app (#5491) has no push address for a connection yet (one app has one callback address): the orders are read on the schedule, said in plain words. */}
+      {live && adapters.find((a) => a.id === adapterIdOf(connection))?.partnerApp === true && <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>}
       {watching && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {t('testQueued')}
@@ -301,6 +304,8 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
         </Button>
       </div>
       {adapter.connectFields.length > 0 && <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>}
+      {/* Ludy's own partner app (#5491): there is nothing to type, the seller only authorizes after connecting. */}
+      {adapter.partnerApp === true && <p className="text-xs text-subtle-foreground">{t('partnerAppNote')}</p>}
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );

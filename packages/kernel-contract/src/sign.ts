@@ -1383,6 +1383,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   id: zId,
   templateRoleId: zId,
   roleKey: zSignTemplateRoleKey,
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
   fieldType: zSignFieldType,
   pageNumber: z.number().int(),
   xNorm: z.number(),
@@ -1394,6 +1395,26 @@ export const zSignTemplateFieldRecord = z.strictObject({
   fontSizePt: z.number().int().nullable(),
   options: z.array(z.string()).nullable().optional(),
 });
+
+export const zSignTemplateDocumentSummary = z.strictObject({
+  id: zId.nullable(),
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS),
+  title: z.string(),
+  fileId: zId,
+  sourceSha256: z.string(),
+  sourceDocxFileId: zId.nullable().default(null),
+  sourceDocxSha256: z.string().nullable().default(null),
+  mergeVariables: z.array(zSignDocxVarKey).max(SIGN_DOCX_MAX_MERGE_VARS).default([]),
+  inspectStatus: zSignInspectStatus,
+  inspectError: z.string().nullable(),
+  pageCount: z.number().int().nullable(),
+  pageDimensions: z.array(zSignEnvelopePageDimension).nullable(),
+  detectedTags: z.array(zSignDetectedTag),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignTemplateDocumentSummary = z.infer<typeof zSignTemplateDocumentSummary>;
 
 export const zSignTemplateSummary = z.strictObject({
   id: zId,
@@ -1407,6 +1428,7 @@ export const zSignTemplateSummary = z.strictObject({
   inspectStatus: zSignInspectStatus,
   inspectError: z.string().nullable(),
   pageCount: z.number().int().nullable(),
+  documentCount: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
   roleCount: z.number().int(),
   nonCcRoleCount: z.number().int(),
   fieldCount: z.number().int(),
@@ -1458,6 +1480,7 @@ export const zSignTemplateDetail = z.strictObject({
     createdAt: z.string(),
     updatedAt: z.string(),
   }),
+  documents: z.array(zSignTemplateDocumentSummary).optional(),
   roles: z.array(zSignTemplateRoleRecord),
   fields: z.array(zSignTemplateFieldRecord),
   directLink: zSignTemplateDirectLinkDetail.nullable(),
@@ -1572,6 +1595,7 @@ export const zSignTemplateFieldItemInput = z
   .strictObject({
     templateRoleId: zId.optional(),
     roleKey: zSignTemplateRoleKey.optional(),
+    docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).default(1),
     fieldType: zSignFieldType,
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
     xNorm: z.number().finite().min(0).lt(1),
@@ -3294,6 +3318,58 @@ export const zSignEnvelopeDocumentReorderResult = z.strictObject({
   version: z.number().int(),
 });
 export type SignEnvelopeDocumentReorderResult = z.infer<typeof zSignEnvelopeDocumentReorderResult>;
+
+export const zSignTemplateDocumentAddInput = z.strictObject({
+  templateId: zId,
+  sourceFileId: zId,
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .refine(hasNoNul, 'NUL characters are not permitted')
+    .optional(),
+  sourceDocxFileId: zId.optional(),
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignTemplateDocumentAddInput = z.infer<typeof zSignTemplateDocumentAddInput>;
+
+export const zSignTemplateDocumentAddResult = z.strictObject({
+  templateId: zId,
+  documentId: zId,
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS),
+  version: z.number().int(),
+});
+export type SignTemplateDocumentAddResult = z.infer<typeof zSignTemplateDocumentAddResult>;
+
+export const zSignTemplateDocumentRemoveInput = z.strictObject({
+  templateId: zId,
+  documentId: zId,
+  idempotencyKey: zId.optional(),
+});
+export type SignTemplateDocumentRemoveInput = z.infer<typeof zSignTemplateDocumentRemoveInput>;
+
+export const zSignTemplateDocumentRemoveResult = z.strictObject({
+  templateId: zId,
+  removedDocumentId: zId,
+  version: z.number().int(),
+});
+export type SignTemplateDocumentRemoveResult = z.infer<typeof zSignTemplateDocumentRemoveResult>;
+
+export const zSignTemplateDocumentReorderInput = z.strictObject({
+  templateId: zId,
+  documentIds: z.array(zId).min(1).max(SIGN_MAX_PACKET_DOCS),
+  idempotencyKey: zId.optional(),
+});
+export type SignTemplateDocumentReorderInput = z.infer<typeof zSignTemplateDocumentReorderInput>;
+
+export const zSignTemplateDocumentReorderResult = z.strictObject({
+  templateId: zId,
+  documentIds: z.array(zId).min(1).max(SIGN_MAX_PACKET_DOCS),
+  version: z.number().int(),
+});
+export type SignTemplateDocumentReorderResult = z.infer<typeof zSignTemplateDocumentReorderResult>;
 
 export const SIGN_PACKET_CONSISTENCY_SEVERITIES = ['info', 'warn', 'critical'] as const;
 export const zSignPacketConsistencySeverity = z.enum(SIGN_PACKET_CONSISTENCY_SEVERITIES);

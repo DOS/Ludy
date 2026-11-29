@@ -6,10 +6,12 @@
 // Each adapter declares the hosts its fetch is bound to; the offline sandbox reaches none.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, tingeeBankFeed } from './tingee.ts';
+import { SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, sepayBankFeed } from './sepay.ts';
 
 export { TINGEE_HOSTS, TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, TingeeError, parseTingeeSecret, signTingeeRequest, tingeeBankFeed, vietnamStamp, minifyJson, type TingeeErrorKind, type TingeeOptions } from './tingee.ts';
+export { SEPAY_HOSTS, SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, SepayError, parseSepaySecret, sepayBankFeed, signSepayWebhook, type SepayErrorKind, type SepayOptions } from './sepay.ts';
 
-export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee'] as const;
+export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee', 'bank_sepay'] as const;
 export type BankFeedProviderId = (typeof BANK_FEED_PROVIDERS)[number];
 
 export function isBankFeedProvider(value: string): value is BankFeedProviderId {
@@ -20,6 +22,9 @@ export function isBankFeedProvider(value: string): value is BankFeedProviderId {
 export interface BankFeedAccount {
   externalAccountId: string;
   displayName: string;
+  // How the books learn the account's number (the digits a statement file is matched on, #2183). Left out: the account's external id IS its number (the test feed, Tingee). A string: the provider names the account by an
+  // opaque id of its own (SePay's), and this is the number it reports with the grouping separators (spaces, dots, dashes) removed ('' when it reports none), so the id's digits are never read as a number.
+  accountNumber?: string;
 }
 
 // One transaction as the bank reports it: a signed decimal amount (money in positive), the balance after it when the
@@ -78,6 +83,20 @@ export interface BankFeedHookNotice {
 // signature: the HMAC does not match (a bad key, a changed body); client: it matches but the body names another client than the connection's; malformed: the body is not one the adapter reads.
 export type BankFeedHookVerdict = 'ok' | 'signature' | 'client' | 'malformed';
 
+// The three values of a hook notice the API stores for the worker, read from the request headers as this provider names them (S0 of #5492): the id a waiting notice is deduplicated by, the provider's timestamp and its
+// signature, each exactly as sent. A header the provider did not send is undefined; the route checks the length and characters of what comes back and refuses the notice (400) when one is missing.
+export interface BankFeedHookHeaders {
+  requestId: string | undefined;
+  timestamp: string | undefined;
+  signature: string | undefined;
+}
+
+// What the route answers a notice it stored, or deliberately did not store (a repeat, a stopped hook, an address check): the status and the JSON body the provider's retry logic reads as success.
+export interface BankFeedHookAck {
+  status: 200 | 201;
+  body: Readonly<Record<string, string | number | boolean>>;
+}
+
 export interface BankFeedProvider {
   readonly id: BankFeedProviderId;
   // The hosts this adapter's fetch is bound to.
@@ -94,6 +113,12 @@ export interface BankFeedProvider {
   // worker's check of the signature (HMAC, constant-time) and of the client the body names against the connection's own, with the connection's opened secret. It throws when the stored credential cannot be read.
   hookTimestampFresh?(timestamp: string, now: number): boolean;
   verifyHook?(secret: string, notice: BankFeedHookNotice): BankFeedHookVerdict;
+  // The provider's own shape of a hook notice (S0 of #5492); each is optional, and an adapter that declares none gets the shape Tingee's notices have (see apps/kernel/src/bank-feed-hook.ts). `headers` are the request's, names
+  // lower-cased. `hookHeaders` names where the request id, timestamp and signature are; `hookIsValidation` says the request is the provider's check of the address, answered for a known key and stored for none; `hookAck`
+  // is the answer its retry logic reads as success.
+  hookHeaders?(headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders;
+  hookIsValidation?(headers: Readonly<Record<string, string | undefined>>): boolean;
+  readonly hookAck?: BankFeedHookAck;
 }
 
 // A control character in an id (a NUL makes the database refuse the whole batch) is not one a provider sends.
@@ -124,19 +149,35 @@ export function bankFeedProviders(options: { sandbox: boolean; now?: () => Date;
   return options.sandbox ? { bank_sandbox: sandboxBankFeed(options.now, options.sandboxWebhookSecret) } : {};
 }
 
-// The adapters of the real providers this deployment offers, by provider id (ADR-0039, #2045): Tingee when BANK_FEED_TINGEE is on. Each reaches only its own host, through
-// allowlistedFetch; `uat` points Tingee at its UAT host for the UAT run (and leaves its production host out of the allowlist). The sandbox is not here: it reaches no host and
-// stays in bankFeedProviders, so what a worker reaches is classified field by field (channels.bankFeeds reaches nothing, channels.bankFeedHosted a provider).
-export function bankFeedHostedProviders(options: { tingee: boolean; uat?: boolean; fetchImpl?: Fetch; now?: () => Date }): Readonly<Record<string, BankFeedProvider>> {
-  if (!options.tingee) return {};
-  const host = options.uat === true ? TINGEE_UAT_HOST : TINGEE_PRODUCTION_HOST;
-  return {
-    bank_tingee: tingeeBankFeed({
+// The adapters of the real providers this deployment offers, by provider id (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on, SePay when BANK_FEED_SEPAY is on. Each reaches only its own host,
+// through allowlistedFetch; `uat` points Tingee at its UAT host and `sepaySandbox` points SePay at its sandbox host for the UAT run (and each leaves its production host out of the allowlist). The sandbox is not here: it reaches
+// no host and stays in bankFeedProviders, so what a worker reaches is classified field by field (channels.bankFeeds reaches nothing, channels.bankFeedHosted a provider).
+export function bankFeedHostedProviders(options: {
+  tingee: boolean;
+  uat?: boolean;
+  sepay?: boolean;
+  sepaySandbox?: boolean;
+  fetchImpl?: Fetch;
+  now?: () => Date;
+}): Readonly<Record<string, BankFeedProvider>> {
+  const providers: Record<string, BankFeedProvider> = {};
+  if (options.tingee) {
+    const host = options.uat === true ? TINGEE_UAT_HOST : TINGEE_PRODUCTION_HOST;
+    providers.bank_tingee = tingeeBankFeed({
       fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
       host,
       ...(options.now ? { now: options.now } : {}),
-    }),
-  };
+    });
+  }
+  if (options.sepay === true) {
+    const host = options.sepaySandbox === true ? SEPAY_SANDBOX_HOST : SEPAY_PRODUCTION_HOST;
+    providers.bank_sepay = sepayBankFeed({
+      fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
+      host,
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
+  return providers;
 }
 
 // The offline sandbox (ADR-0039): no network, so the connect, map and sync flow runs on a laptop and in tests. Its

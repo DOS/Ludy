@@ -761,6 +761,7 @@ export type MarketplaceConnectionTable = Refine<
   'legal_entity_id'
 >;
 export type BankPartyRuleTable = Refine<G.FinanceBankPartyRuleTable, { kind: ColumnType<BankPartyRuleKind, BankPartyRuleKind, never>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type BankAccountRuleTable = Refine<G.FinanceBankAccountRuleTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
 // Learned account rules (#1399, #1452): the line's whole item description, normalized, or a keyword in it, for
 // purchases or sales. What a rule matches and its direction never change in place.
@@ -1953,6 +1954,10 @@ export type SignTemplateTable = Refine<
     status: Generated<SignTemplateStatus>;
   }
 >;
+export type SignTemplateDocumentTable = Refine<
+  G.SignTemplateDocumentTable,
+  { inspect_status: Generated<SignInspectStatus> }
+>;
 export type SignTemplateRoleTable = Refine<
   G.SignTemplateRoleTable,
   {
@@ -2108,6 +2113,7 @@ type Refined = Tables<{
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
   'ludy_kernel.calendar_connection': CalendarConnectionTable;
@@ -2172,6 +2178,7 @@ type Refined = Tables<{
   'ludy_finance.org_account': OrgAccountTable;
   'ludy_finance.cash_voucher': CashVoucherTable;
   'ludy_finance.fixed_asset': FixedAssetTable;
+  'ludy_finance.bank_account_rule': BankAccountRuleTable;
   'ludy_finance.bank_party_rule': BankPartyRuleTable;
   'ludy_finance.bank_feed_account': BankFeedAccountTable;
   'ludy_finance.einvoice_draft': EInvoiceDraftTable;
