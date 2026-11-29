@@ -4,7 +4,8 @@
 import { PostgresQueryCompiler } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
-import { Runtime, type BlobStore, type Db } from '@ludy/kernel-runtime';
+import type { Db } from '@ludy/db';
+import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { crmQueries } from '@ludy/mod-crm';
 import { bookingManageView } from '../src/booking-page.ts';
 import { loadConfig } from '../src/config.ts';
