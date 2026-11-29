@@ -19,8 +19,26 @@ export function feedAccountDigits(externalAccountId: string): string {
   return externalAccountId.replace(/[^0-9]/g, '');
 }
 
-// The bank accounts and legal entities the org's own number `digits` is mapped to: by a bank feed mapping (#2099), whose number is the
-// digits of its external account id, or by a number an owner or admin recorded on the bank account itself (#2183). One place for what
+// What the worker's listing says of a feed account's number, as stored (bank_feed_listed_account.account_number): null when the listing says nothing
+// (the external id IS the number: the test feed, Tingee), the digits when the provider names the account by an opaque id (SePay) and reports a usable
+// number, and '' when it reports none (the id's digits then mean nothing).
+export function listedAccountNumber(reported: string | undefined): string | null {
+  return reported === undefined ? null : (accountNumberDigits(reported) ?? '');
+}
+
+// The number a feed account takes to the books, from what its listing stored (see listedAccountNumber): the stored digits, the digits of its external id
+// when nothing is stored, and null when the provider reported none.
+export function feedAccountNumber(stored: string | null, externalAccountId: string): string | null {
+  if (stored === null) return accountNumberDigits(feedAccountDigits(externalAccountId));
+  return stored === '' ? null : stored;
+}
+
+// The same rule in SQL, over bank_feed_account's own columns: the number stored on the mapping, else the digits of the external id (the rows made before the
+// column existed, and the providers whose id is the number); '' (no usable number) never equals the 6 to 20 digits a number is compared as.
+export const feedAccountNumberSql = sql<string>`COALESCE(account_number, pg_catalog.regexp_replace(external_account_id, '[^0-9]', '', 'g'))`;
+
+// The bank accounts and legal entities the org's own number `digits` is mapped to: by a bank feed mapping (#2099), whose number is the one stored on it
+// or the digits of its external account id (feedAccountNumberSql), or by a number an owner or admin recorded on the bank account itself (#2183). One place for what
 // counts as the org's own account number, for routing a statement (bank-statement-file.ts) and for learning no rule from it
 // (bank-rules.ts). Read under the caller's own row security.
 export async function mappedAccounts(ctx: QueryContext, digits: string): Promise<Array<{ bank_account: string; legal_entity_id: string }>> {
@@ -28,7 +46,7 @@ export async function mappedAccounts(ctx: QueryContext, digits: string): Promise
     .selectFrom('ludy_finance.bank_feed_account')
     .select(['bank_account', 'legal_entity_id'])
     .where('org_id', '=', ctx.orgId)
-    .where(sql<boolean>`pg_catalog.regexp_replace(external_account_id, '[^0-9]', '', 'g') = ${digits}`)
+    .where(sql<boolean>`${feedAccountNumberSql} = ${digits}`)
     .execute();
   const recorded = await ctx.trx
     .selectFrom('ludy_finance.bank_account_number')

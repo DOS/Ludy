@@ -2,7 +2,7 @@
 // The number of a bank account as the books keep it (#2183): digits only, 6 to 20, however the bank groups them, and the
 // mask shown where the whole number must not be.
 import { describe, expect, it } from 'vitest';
-import { accountNumberDigits, feedAccountDigits, maskAccountNumber } from '../src/account-number.ts';
+import { accountNumberDigits, feedAccountDigits, feedAccountNumber, listedAccountNumber, maskAccountNumber } from '../src/account-number.ts';
 
 describe('feedAccountDigits', () => {
   it('drops every non-digit, as the statement path does, and gives an empty string for an id with none', () => {
@@ -10,6 +10,26 @@ describe('feedAccountDigits', () => {
     expect(feedAccountDigits('1988 0001 234')).toBe('19880001234');
     expect(feedAccountDigits('VCB/0123.456.789')).toBe('0123456789');
     expect(feedAccountDigits('SBX-ABC')).toBe('');
+  });
+});
+
+// A provider that names its accounts by an opaque id (SePay's UUID) reports the number apart; the books keep that, never the digits of the id (#5492, #2183).
+describe('the number of a feed account', () => {
+  it('stores nothing when the listing says nothing, the digits when the provider reports a number, and an empty string when it reports none', () => {
+    expect(listedAccountNumber(undefined)).toBeNull();
+    expect(listedAccountNumber('0011223344')).toBe('0011223344');
+    expect(listedAccountNumber('0011 223 344')).toBe('0011223344');
+    for (const none of ['', '123', '12345678901234567890123', 'abc', '0011/223/344']) expect(listedAccountNumber(none), none).toBe('');
+  });
+
+  it('is the stored number, else the digits of the id, and none when the provider reported none', () => {
+    // Nothing stored: the id is the number (the test feed, Tingee), as before.
+    expect(feedAccountNumber(null, 'SBX-7770001111')).toBe('7770001111');
+    expect(feedAccountNumber(null, 'SBX-ABC')).toBeNull();
+    // Stored: the id (a UUID with digits in it) is never read.
+    expect(feedAccountNumber('0011223344', '5d3c8a1e-0000-4000-8000-0000000000aa')).toBe('0011223344');
+    expect(feedAccountNumber('0011223344', 'sepay-acct-5550006666')).toBe('0011223344');
+    expect(feedAccountNumber('', 'sepay-acct-5550006666')).toBeNull();
   });
 });
 

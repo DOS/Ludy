@@ -282,7 +282,8 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
           // An account that takes money only through virtual accounts reads nothing on its main number: the name says so (to confirm in the sandbox: how its transactions appear).
           const vaOnly = item.va_only === true ? ' (VA only)' : '';
           const displayName = [bank, number].filter((p) => p !== '').join(' ') + (holder !== '' ? ` - ${holder}` : '') + vaOnly;
-          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200) });
+          // The id is SePay's own (opaque): the number the account reports travels apart from it ('' when SePay gives none), so the books never read digits out of the id.
+          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), accountNumber: number.slice(0, 64) });
         }
         if (!answer.more || answer.items.length === 0) return [...found.values()];
       }

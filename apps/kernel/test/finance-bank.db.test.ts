@@ -65,6 +65,14 @@ const SEPAY_ACCOUNT = '5d3c8a1e-0000-4000-8000-0000000000aa';
 // A token SePay issued after the first was revoked (same accounts), and one of a SePay account with no active bank account.
 const SEPAY_TOKEN_ROTATED = 'sepay-rotated-token-for-the-test-0123456789abcdef0123456789abcdef';
 const SEPAY_TOKEN_EMPTY = 'sepay-empty-token-for-the-test-0123456789abcdef0123456789abcdef';
+// SePay names an account by an opaque id of its own and reports its number apart (#5492, #2183): the number of the main test account, a token whose account has an id with digits in it
+// (those digits must mean nothing) and a number, and a token whose account SePay gave no number for.
+const SEPAY_NUMBER = '0011223344';
+const SEPAY_TOKEN_OPAQUE = 'sepay-opaque-token-for-the-test-0123456789abcdef0123456789abcdef';
+const SEPAY_OPAQUE_ACCOUNT = 'sepay-acct-5550006666';
+const SEPAY_OPAQUE_NUMBER = '0099887766';
+const SEPAY_TOKEN_NONUM = 'sepay-nonumber-token-for-the-test-0123456789abcdef0123456789abcdef';
+const SEPAY_NONUM_ACCOUNT = 'sepay-acct-5550007777';
 
 suite('bank statement import (#326)', () => {
   const dbName = `ludy_test_bank_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -82,6 +90,8 @@ suite('bank statement import (#326)', () => {
   let tingeeAdapter: BankFeedProvider;
   // The SePay bank feed (S2 of #5492): the same kind of stand-in, reading the sealed credential the way the adapter does (parseSepaySecret).
   let sepayApp: ReturnType<typeof createHttpApp>;
+  // A SePay app of its own, so its connect limits start empty (the broker is the real vault unless a test passes another).
+  let newSepayApp: (broker?: typeof vault) => ReturnType<typeof createHttpApp>;
   let sepayAdapter: BankFeedProvider;
   const sepayCalls: string[] = [];
   const tingeeCalls: string[] = [];
@@ -233,7 +243,7 @@ suite('bank statement import (#326)', () => {
       { date: `${day(2).slice(0, 4)}-${day(2).slice(4, 6)}-${day(2).slice(6, 8)}`, description: 'Phi dich vu', amount: '-30000', balance: null, reference: 'SP26000002' },
     ];
     const sepayKnown = (secret: string, call: string) => {
-      if (![SEPAY_TOKEN, SEPAY_TOKEN_ROTATED, SEPAY_TOKEN_EMPTY].includes(parseSepaySecret(secret).apiToken)) throw new SepayError('credentials', 'sepay refused the credential (HTTP 401)');
+      if (![SEPAY_TOKEN, SEPAY_TOKEN_ROTATED, SEPAY_TOKEN_EMPTY, SEPAY_TOKEN_OPAQUE, SEPAY_TOKEN_NONUM].includes(parseSepaySecret(secret).apiToken)) throw new SepayError('credentials', 'sepay refused the credential (HTTP 401)');
       sepayCalls.push(call);
     };
     sepayAdapter = {
@@ -241,8 +251,11 @@ suite('bank statement import (#326)', () => {
       hosts: SEPAY_HOSTS,
       async accounts(secret) {
         sepayKnown(secret, 'accounts');
-        if (parseSepaySecret(secret).apiToken === SEPAY_TOKEN_EMPTY) return [];
-        return [{ externalAccountId: SEPAY_ACCOUNT, displayName: 'BIDV 0011223344 - CONG TY ABC' }];
+        const token = parseSepaySecret(secret).apiToken;
+        if (token === SEPAY_TOKEN_EMPTY) return [];
+        if (token === SEPAY_TOKEN_OPAQUE) return [{ externalAccountId: SEPAY_OPAQUE_ACCOUNT, displayName: `MB ${SEPAY_OPAQUE_NUMBER} - CONG TY XYZ`, accountNumber: SEPAY_OPAQUE_NUMBER }];
+        if (token === SEPAY_TOKEN_NONUM) return [{ externalAccountId: SEPAY_NONUM_ACCOUNT, displayName: 'TCB - CONG TY XYZ', accountNumber: '' }];
+        return [{ externalAccountId: SEPAY_ACCOUNT, displayName: `BIDV ${SEPAY_NUMBER} - CONG TY ABC`, accountNumber: SEPAY_NUMBER }];
       },
       // The same lines every time (an overlapping pull), at a cursor that does not move.
       async pull(secret, externalAccountId) {
@@ -251,7 +264,8 @@ suite('bank statement import (#326)', () => {
         return { transactions: sepayLines(), cursor: `${day(2)}000000`, more: false };
       },
     };
-    sepayApp = createHttpApp({ ...feedDeps, channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_sepay: sepayAdapter } } });
+    newSepayApp = (broker = vault) => createHttpApp({ ...feedDeps, channels: { broker, sandbox: false, bankFeedHosted: { bank_sepay: sepayAdapter } } });
+    sepayApp = newSepayApp();
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
@@ -2432,6 +2446,101 @@ suite('bank statement import (#326)', () => {
       expect(live).toEqual([{ id: connectionId, external_account_id: `sepay-${SEPAY_ACCOUNT}` }]);
       for (const token of [SEPAY_TOKEN, SEPAY_TOKEN_ROTATED]) expect(live[0]?.external_account_id).not.toContain(token.slice(6, 22));
     });
+
+    // The number of a SePay account is the one SePay reports, never the digits of its opaque id (#2183, #5492): a statement for it reaches the mapped bank account, the digits of the id reach nothing, and the
+    // one-number-one-bank-account rule holds both when it is mapped and when a number is recorded.
+    const WORKER_ACTOR = { type: 'system' as const, component: 'finance.bank_statement' };
+    const stageNumber = (accountNumber: string) =>
+      worker.query<StatementStageOutcome>(
+        'finance.bank.statement_stage',
+        { fileId: randomUUID(), filename: 'sao-ke.xlsx', accountNumber, rows: [row('01/09/2026', '2000000', '', '12000000', `FT-${randomUUID().slice(0, 8)}-1`)] },
+        { actor: WORKER_ACTOR, orgId },
+      );
+    const storedNumbers = async (connectionId: string) =>
+      admin(async (c) => (await c.query<{ account_number: string | null }>('SELECT account_number FROM ludy_finance.bank_feed_account WHERE org_id = $1 AND channel_connection_id = $2', [orgId, connectionId])).rows);
+
+    it('maps a SePay account by the number SePay reports: a statement for it reaches the bank account, the digits of the opaque id reach nothing', async () => {
+      const connected = await connect(owner, { apiToken: SEPAY_TOKEN_OPAQUE }, newSepayApp());
+      expect(connected.status).toBe(200);
+      const connectionId = String(connected.body.connectionId);
+      expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1 });
+      expect((await feed('map', owner, { connectionId, externalAccountId: SEPAY_OPAQUE_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() })).status).toBe(200);
+      // The mapping took the number from the listing.
+      expect(await storedNumbers(connectionId)).toEqual([{ account_number: SEPAY_OPAQUE_NUMBER }]);
+      expect(await stageNumber(SEPAY_OPAQUE_NUMBER)).toMatchObject({ outcome: 'staged', summary: { bankAccount: '1121.VCB' } });
+      // 5550006666 is in the id, not the number: it names no account of the books.
+      expect(await stageNumber('5550006666')).toEqual({ outcome: 'unmapped', accountNumber: '5550006666' });
+    });
+
+    it('holds a SePay account to the one-number-one-bank-account rule: a number recorded on another bank account refuses the map, and a SePay number may not be recorded on another bank account', async () => {
+      const connected = await connect(owner, { apiToken: SEPAY_TOKEN_OPAQUE }, newSepayApp());
+      const connectionId = String(connected.body.connectionId);
+      expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1 });
+      const setNumber = async (bankAccount: string, accountNumber: string) => rpc('bankAccountNumbers/set', await tokenFor(owner), { bankAccount, accountNumber, idempotencyKey: randomUUID() }, slug);
+      // Mapped to 1121.VCB (the mapping of the test above may exist: a remap to the same bank account is the same answer), its number may not be recorded on 1121.
+      const mapped = await feed('map', owner, { connectionId, externalAccountId: SEPAY_OPAQUE_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() });
+      expect(mapped.status).toBe(200);
+      expect(await setNumber('1121', SEPAY_OPAQUE_NUMBER)).toMatchObject({ status: 409, body: { code: 'BANK_ACCOUNT_NUMBER_TAKEN' } });
+      // On the same bank account it is fine, and then another map is the one refused.
+      expect((await setNumber('1121.VCB', SEPAY_OPAQUE_NUMBER)).status).toBe(200);
+      expect((await feed('unmap', owner, { feedAccountId: mapped.body.feedAccountId, idempotencyKey: randomUUID() })).status).toBe(200);
+      expect(await feed('map', owner, { connectionId, externalAccountId: SEPAY_OPAQUE_ACCOUNT, bankAccount: '1121', idempotencyKey: randomUUID() })).toMatchObject({ status: 409, body: { code: 'BANK_ACCOUNT_NUMBER_TAKEN' } });
+      expect((await feed('map', owner, { connectionId, externalAccountId: SEPAY_OPAQUE_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() })).status).toBe(200);
+    });
+
+    it('maps a SePay account that reported no number without the rule, and the digits of its id are not a number', async () => {
+      const connected = await connect(owner, { apiToken: SEPAY_TOKEN_NONUM }, newSepayApp());
+      const connectionId = String(connected.body.connectionId);
+      expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1 });
+      expect((await feed('map', owner, { connectionId, externalAccountId: SEPAY_NONUM_ACCOUNT, bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+      expect(await storedNumbers(connectionId)).toEqual([{ account_number: '' }]);
+      expect(await stageNumber('5550007777')).toEqual({ outcome: 'unmapped', accountNumber: '5550007777' });
+    });
+
+    it('seals the new token when a SePay connection is made again: the worker opens the latest token and webhook secret', async () => {
+      const app = newSepayApp();
+      const first = await connect(owner, { apiToken: SEPAY_TOKEN, webhookSecret: 'whsec-the-first-one' }, app);
+      expect(first.status).toBe(200);
+      const again = await connect(owner, { apiToken: SEPAY_TOKEN_ROTATED, webhookSecret: 'whsec-the-second-one' }, app);
+      expect(again.status).toBe(200);
+      expect(again.body.connectionId).toBe(first.body.connectionId);
+      const sealed = await worker.query<{ keyId: string; envelope: string; provider: string; externalAccountId: string }>(
+        'kernel.channel.credential',
+        { connectionId: String(again.body.connectionId) },
+        { actor: { type: 'system', component: 'finance.bank_feed' }, orgId },
+      );
+      const opened = JSON.parse(vault.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId })) as { apiToken: string; webhookSecret?: string };
+      expect(opened).toEqual({ apiToken: SEPAY_TOKEN_ROTATED, webhookSecret: 'whsec-the-second-one' });
+    });
+
+    it('answers 503 and tests nothing when the server has no credential key', async () => {
+      const before = sepayCalls.length;
+      const keyless = newSepayApp({ id: 'none' } as unknown as typeof vault);
+      expect(await connect(owner, { apiToken: SEPAY_TOKEN }, keyless)).toMatchObject({ status: 503, body: { code: 'BROKER_NOT_CONFIGURED' } });
+      expect(sepayCalls.length).toBe(before);
+    });
+
+    it('limits how often an org may try a SePay token, and how often the whole deployment may, before any call to SePay', async () => {
+      // One org: five tries a minute, the sixth is refused and made no call.
+      const app = newSepayApp();
+      const before = sepayCalls.length;
+      const answers = [];
+      for (let i = 0; i < 6; i++) answers.push((await connect(owner, { apiToken: SEPAY_TOKEN }, app)).status);
+      expect(answers).toEqual([200, 200, 200, 200, 200, 429]);
+      expect(sepayCalls.length - before).toBe(5);
+      expect(await connect(owner, { apiToken: SEPAY_TOKEN }, app)).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+
+      // The deployment: thirty tries a minute across orgs. Six orgs spend them (five each); a seventh org, which has tried nothing, is refused, and a refused org does not spend the deployment's tries.
+      const wide = newSepayApp();
+      const orgs: string[] = [];
+      for (let i = 0; i < 7; i++) orgs.push(String((await rpc('org/create', await tokenFor(owner), { name: `Công ty SePay ${i}`, idempotencyKey: randomUUID() }, null)).body?.slug));
+      const connectIn = async (org: string) => rpc('bankFeeds/connectSepay', await tokenFor(owner), { apiToken: SEPAY_TOKEN }, org, wide);
+      const callsBefore = sepayCalls.length;
+      for (const org of orgs.slice(0, 6)) for (let i = 0; i < 5; i++) expect((await connectIn(org)).status, `${org} try ${i + 1}`).toBe(200);
+      expect(sepayCalls.length - callsBefore).toBe(30);
+      expect(await connectIn(orgs[6] as string)).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+      expect(sepayCalls.length - callsBefore).toBe(30);
+    }, 120_000);
   });
 
   // The Tingee bank feed (ADR-0039, #2045 S2): the org's own Client ID and Secret Token, tested once through the adapter and sealed; the worker lists and pulls.
