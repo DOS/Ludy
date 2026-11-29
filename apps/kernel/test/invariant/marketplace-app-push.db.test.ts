@@ -131,14 +131,16 @@ suite('marketplace app-level push security invariants (#5491)', () => {
     expect(hook).toHaveLength(1);
     expect(hook[0]).toMatchObject({ kind: 'app', key_sha256: null });
     const hookId = String(hook[0]?.id);
-    // No key lookup finds it, no key put stores into it, and the owner's command to set a key fails closed (the CHECK) instead of turning it into a key hook.
+    // No key lookup finds it and no key put stores into it. (The owner's command to set a key turns it into a key hook, tried below inside a rolled-back transaction.)
     expect((await appPool.query("SELECT * FROM crove_finance.marketplace_hook_lookup('lazada', $1)", [sha('anything')])).rows).toEqual([]);
     expect((await appPool.query<{ put: string }>('SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, NULL) AS put', [hookId, sha('anything'), sha('d'), HEADER, BODY])).rows[0]?.put).toBe('gone');
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(ownerId, orgId)]);
-      await expect(client.query('SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [connectionId, sha('new-key')])).rejects.toMatchObject({ code: '23514' });
+      // A connection that is an own-app one again (the deployment dropped or changed its app) can have its address set: the update turns the app hook into a key hook, not a CHECK failure. Rolled back below.
+      const set = await client.query<{ set: boolean }>('SELECT crove_finance.marketplace_hook_set($1::uuid, $2) AS set', [connectionId, sha('new-key')]);
+      expect(set.rows[0]?.set).toBe(false);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
       client.release();

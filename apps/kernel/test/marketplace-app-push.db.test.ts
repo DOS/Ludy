@@ -385,6 +385,28 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     expect(await rows('SELECT rejected_count FROM ludy_finance.marketplace_hook WHERE id = $1', [c.ownHookId])).toEqual([{ rejected_count: 1 }]);
   });
 
+  it('turns the key hook of a connection that was reconnected to the deployment\'s app into an app hook, and the push reaches it', async () => {
+    await clearNotices();
+    sent.length = 0;
+    // A reconnect keeps the connection row and its key hook (here: made while the connection still used the seller's own app, with a rejected count and a stop on it, and a push waiting for the old key).
+    await rows("UPDATE ludy_finance.marketplace_hook SET kind = 'key', key_sha256 = $2, rejected_count = 3, stopped_at = now() WHERE marketplace_connection_id = $1", [c.reached1, sha('old-address-key')]);
+    const before = (await rows<{ id: string; generation: number }>('SELECT id, generation FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [c.reached1]))[0];
+    await rows("INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body) SELECT org_id, id, $2, 'x', 'old'::bytea FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1", [c.reached1, sha('waiting-for-old-key')]);
+    const body = lazadaBody(40);
+    expect((await postApp(app, 'lazada', body, deploymentSign(body))).status).toBe(200);
+    const after = await rows<{ id: string; kind: string; key_sha256: string | null; generation: number; rejected_count: number; stopped: boolean }>(
+      'SELECT id, kind, key_sha256, generation, rejected_count, stopped_at IS NOT NULL AS stopped FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1',
+      [c.reached1],
+    );
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: before?.id, kind: 'app', key_sha256: null, rejected_count: 0, stopped: false });
+    expect(after[0]?.generation).toBeGreaterThan(before?.generation ?? 0);
+    // Only the new push waits for it (the one signed for the old key was dropped), and the old address finds nothing.
+    expect((await stored()).map((r) => r.connection).sort()).toEqual([c.reached1, c.reached2].sort());
+    expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook_notice n WHERE n.dedupe_key = $1', [sha('waiting-for-old-key')])).toHaveLength(0);
+    expect(await relay()).toEqual({ claimed: 2, tally: { ok: 2, refused: 0, dropped: 0 } });
+  });
+
   it('drops a partner push when the deployment\'s app is not the one the connection was authorized with', async () => {
     await clearNotices();
     sent.length = 0;

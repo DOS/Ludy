@@ -74,9 +74,10 @@ DECLARE
   r record;
   v_hook uuid;
   v_stopped timestamptz;
-  v_kind text;
   v_rows integer;
   v_stored integer := 0;
+  v_locked boolean := false;
+  v_total integer := 0;
 BEGIN
   IF p_adapter IS NULL OR p_adapter NOT IN ('lazada', 'shopee', 'tiktok_shop')
      OR p_public_id IS NULL OR p_public_id !~ '^[!-~]{1,100}$'
@@ -87,8 +88,25 @@ BEGIN
      OR (p_request_url IS NOT NULL AND (p_adapter <> 'shopee' OR pg_catalog.char_length(p_request_url) NOT BETWEEN 1 AND 400)) THEN
     RAISE EXCEPTION 'MARKETPLACE_HOOK_INVALID' USING ERRCODE = '22P02';
   END IF;
-  -- The machine's cap counts and inserts under one transaction lock (the same lock as marketplace_hook_put_notice), so two puts cannot both pass the count.
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('crove_finance.marketplace_hook_notice.capacity', 0));
+  -- Pass 1, no machine lock held: a connection that moved from the seller's own app to the deployment's (a reconnect keeps its row and its key hook) has its key hook turned into an app hook,
+  -- so its old address stops and the new push reaches it. The generation moves (the rotate guard), what waited for the old key is dropped, a stop is cleared. Rows are taken in one fixed order.
+  FOR r IN
+    SELECT h.org_id, h.id
+    FROM ludy_finance.marketplace_hook h
+    JOIN ludy_finance.marketplace_connection m ON m.org_id = h.org_id AND m.id = h.marketplace_connection_id
+    WHERE h.kind = 'key' AND m.provider = 'marketplace_' || p_adapter AND m.seller_ref = p_seller_ref AND m.app_key = p_public_id
+    ORDER BY h.org_id, h.id
+    LIMIT 50
+  LOOP
+    UPDATE ludy_finance.marketplace_hook h SET
+      kind = 'app', key_sha256 = NULL, rotated_at = pg_catalog.clock_timestamp(), rejected_count = 0, rejected_window_start = NULL, stopped_at = NULL
+    WHERE h.org_id = r.org_id AND h.id = r.id AND h.kind = 'key';
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows > 0 THEN
+      DELETE FROM ludy_finance.marketplace_hook_notice n WHERE n.org_id = r.org_id AND n.hook_id = r.id;
+    END IF;
+  END LOOP;
+  -- Pass 2: the connections of the seller, a bounded number (one per org and entity that authorized this seller).
   FOR r IN
     SELECT m.org_id, m.id AS connection_id
     FROM ludy_finance.marketplace_connection m
@@ -96,16 +114,24 @@ BEGIN
     JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
     WHERE m.provider = 'marketplace_' || p_adapter AND m.seller_ref = p_seller_ref AND m.app_key = p_public_id
     ORDER BY m.org_id, m.id
+    LIMIT 50
   LOOP
-    -- The connection's hook: made here the first time (an app hook, no key), left alone when it is a key hook (an own-app connection never gets an app hook) or stopped.
     INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, kind)
     VALUES (r.org_id, r.connection_id, 'app')
     ON CONFLICT ON CONSTRAINT marketplace_hook_connection_uq DO NOTHING;
-    SELECT h.id, h.stopped_at, h.kind INTO v_hook, v_stopped, v_kind
+    -- The machine's cap counts and inserts under the SAME transaction lock as marketplace_hook_put_notice (that function's key is the ludy_ spelling: the schema rename rewrote its string), taken once, at the
+    -- first connection that needs it. Only app hooks are row-locked here (the key put locks key hooks, then this lock), so the two orders never cross.
+    IF NOT v_locked THEN
+      PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ludy_finance.marketplace_hook_notice.capacity', 0));
+      SELECT pg_catalog.count(*) INTO v_total FROM (SELECT 1 FROM ludy_finance.marketplace_hook_notice LIMIT 10000) s;
+      v_locked := true;
+    END IF;
+    v_hook := NULL;
+    SELECT h.id, h.stopped_at INTO v_hook, v_stopped
     FROM ludy_finance.marketplace_hook h
-    WHERE h.org_id = r.org_id AND h.marketplace_connection_id = r.connection_id
+    WHERE h.org_id = r.org_id AND h.marketplace_connection_id = r.connection_id AND h.kind = 'app'
     FOR UPDATE OF h;
-    IF v_hook IS NULL OR v_kind IS DISTINCT FROM 'app' OR v_stopped IS NOT NULL THEN
+    IF v_hook IS NULL OR v_stopped IS NOT NULL THEN
       CONTINUE;
     END IF;
     DELETE FROM ludy_finance.marketplace_hook_notice n WHERE n.org_id = r.org_id AND n.hook_id = v_hook AND n.received_at < pg_catalog.clock_timestamp() - interval '10 minutes';
@@ -113,7 +139,7 @@ BEGIN
       CONTINUE;
     END IF;
     IF (SELECT pg_catalog.count(*) FROM (SELECT 1 FROM ludy_finance.marketplace_hook_notice n WHERE n.org_id = r.org_id AND n.hook_id = v_hook LIMIT 20) s) >= 20
-       OR (SELECT pg_catalog.count(*) FROM (SELECT 1 FROM ludy_finance.marketplace_hook_notice LIMIT 10000) s) >= 10000 THEN
+       OR v_total >= 10000 THEN
       CONTINUE;
     END IF;
     INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body, request_url)
@@ -123,12 +149,59 @@ BEGIN
     IF v_rows > 0 THEN
       UPDATE ludy_finance.marketplace_hook h SET last_seen_at = pg_catalog.clock_timestamp() WHERE h.org_id = r.org_id AND h.id = v_hook;
       v_stored := v_stored + 1;
+      v_total := v_total + 1;
     END IF;
   END LOOP;
   IF v_stored > 0 THEN
-    PERFORM pg_catalog.pg_notify('crove_outbox', '');
+    -- The worker listens on ludy_outbox.
+    PERFORM pg_catalog.pg_notify('ludy_outbox', '');
   END IF;
   RETURN v_stored;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- 3b. An owner's address for a connection whose hook was an app hook (the deployment changed or dropped its app, so the connection is an own-app one now) makes it a key hook again.
+-- Restated from 20270328170000 with kind = 'key' in the update; the grants stay with the function.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_finance.marketplace_hook_set(p_connection uuid, p_key_sha256 text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_new boolean;
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() AND m.role IN ('owner', 'admin')
+  ) THEN
+    RAISE EXCEPTION 'MARKETPLACE_HOOK_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF p_connection IS NULL OR p_key_sha256 IS NULL OR p_key_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'MARKETPLACE_HOOK_INVALID' USING ERRCODE = '22023';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_finance.marketplace_connection m
+    JOIN ludy_kernel.channel_connection c ON c.org_id = m.org_id AND c.id = m.channel_connection_id AND c.status = 'active'
+    WHERE m.org_id = v_org AND m.id = p_connection AND m.provider IN ('marketplace_lazada', 'marketplace_shopee', 'marketplace_tiktok_shop')
+  ) THEN
+    RAISE EXCEPTION 'MARKETPLACE_HOOK_NOT_FOUND' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO ludy_finance.marketplace_hook AS h (org_id, marketplace_connection_id, key_sha256)
+  VALUES (v_org, p_connection, p_key_sha256)
+  ON CONFLICT ON CONSTRAINT marketplace_hook_connection_uq DO UPDATE SET
+    kind = 'key',
+    key_sha256 = EXCLUDED.key_sha256,
+    generation = h.generation + 1,
+    reject_token = pg_catalog.gen_random_uuid(),
+    rotated_at = pg_catalog.clock_timestamp(),
+    rejected_count = 0,
+    rejected_window_start = NULL,
+    stopped_at = NULL
+  RETURNING (xmax = 0) INTO v_new;
+  -- A rotation also drops the pushes still waiting for the old address: they were signed for the old hook's key and no one is to read them.
+  IF NOT v_new THEN
+    DELETE FROM ludy_finance.marketplace_hook_notice n USING ludy_finance.marketplace_hook h WHERE h.org_id = v_org AND h.marketplace_connection_id = p_connection AND n.org_id = h.org_id AND n.hook_id = h.id;
+  END IF;
+  RETURN v_new;
 END $$;
 
 -- ---------------------------------------------------------------------------
