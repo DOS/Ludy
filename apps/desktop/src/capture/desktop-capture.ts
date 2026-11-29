@@ -115,9 +115,13 @@ export function createPcmFrameChunker(onFrame: (buf: ArrayBuffer) => void) {
 
 async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) throw new CaptureCancelledError();
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    throw new CaptureCancelledError();
+  }
   return await new Promise<T>((resolve, reject) => {
     const onAbort = () => {
+      promise.catch(() => undefined);
       reject(new CaptureCancelledError());
     };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -355,21 +359,38 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         });
         activeCleanup.push(offChunk, offLevels, offEnded);
 
-        await raceAbort(
-          new Promise<void>((resolve, reject) => {
-            const offReady = deps.bridge.onWorkerReady((res) => {
-              offReady();
-              if (!res.ok) {
-                reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
-                return;
+        if (signal?.aborted) {
+          throw new CaptureCancelledError();
+        }
+        const readyRef: { off: (() => void) | null } = { off: null };
+        try {
+          await raceAbort(
+            new Promise<void>((resolve, reject) => {
+              let settled = false;
+              const unsubscribe = deps.bridge.onWorkerReady((res) => {
+                settled = true;
+                readyRef.off?.();
+                readyRef.off = null;
+                if (!res.ok) {
+                  reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
+                  return;
+                }
+                if (res.micMissing) options?.onMicMissing?.();
+                resolve();
+              });
+              if (settled) {
+                unsubscribe();
+              } else {
+                readyRef.off = unsubscribe;
               }
-              if (res.micMissing) options?.onMicMissing?.();
-              resolve();
-            });
-            worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
-          }),
-          signal,
-        );
+              worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
+            }),
+            signal,
+          );
+        } finally {
+          readyRef.off?.();
+          readyRef.off = null;
+        }
 
         let stopping: Promise<void> | null = null;
         stopFn = () => {
