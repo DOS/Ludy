@@ -101,5 +101,14 @@ describe('the original difference card', () => {
     expect(unread).toContain('hd-1234.xml');
     expect(unread).toContain('data-testid="original-difference-signature"');
     expect(unread).not.toContain('original-difference-matches');
+    expect(unread).not.toContain('original-difference-uncompared');
+    // One flagged as differing whose reading cannot be compared says so, rather than showing a name alone.
+    const flagged = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, differs: true, difference: null }] });
+    expect(flagged).toContain('data-testid="original-difference-uncompared"');
+    // Equal counts with other line numbers do not read "3 in the books, 3 in the original".
+    const renumbered = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'count', lineCounts: { posted: 3, read: 3 }, lines: [] } }] });
+    expect(renumbered).toContain('data-testid="original-difference-line-count"');
+    expect(renumbered).toContain('The line numbers do not match');
+    expect(renumbered).not.toContain('3 in the books');
   });
 });

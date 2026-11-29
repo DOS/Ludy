@@ -37,6 +37,12 @@ function Difference({ original }: { original: Explained }) {
           {o('matches')}
         </p>
       )}
+      {/* Flagged as differing when it arrived, but its stored reading cannot be compared any more: say so rather than show a name alone. */}
+      {!difference && original.differs && (
+        <p className="text-sm text-destructive" data-testid="original-difference-uncompared">
+          {t('uncompared')}
+        </p>
+      )}
       {difference && !nothing && (
         <>
           {difference.currency !== null && (
@@ -62,7 +68,7 @@ function Difference({ original }: { original: Explained }) {
           )}
           {difference.linesComparison === 'count' && difference.lineCounts !== null && (
             <p className="text-sm text-foreground" data-testid="original-difference-line-count">
-              {t('linesCount', { posted: f.number(difference.lineCounts.posted), read: f.number(difference.lineCounts.read) })}
+              {difference.lineCounts.posted === difference.lineCounts.read ? t('linesNumbers') : t('linesCount', { posted: f.number(difference.lineCounts.posted), read: f.number(difference.lineCounts.read) })}
             </p>
           )}
           {difference.linesComparison === 'not_compared' && difference.currency === null && <p className="text-xs text-muted-foreground">{t('linesNotCompared')}</p>}

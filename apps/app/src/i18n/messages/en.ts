@@ -12027,6 +12027,8 @@ export const en = {
       fieldNoPosted: '{field}: the books keep no amount in this currency, the original reads {read}.',
       lineRow: 'Line {no}: {posted} in the books, {read} in the original (difference {delta}).',
       linesCount: 'The lines do not match: {posted} in the books, {read} in the original. They cannot be compared line by line.',
+      uncompared: "The original's figures differ from the posted document but cannot be compared in detail.",
+      linesNumbers: 'The line numbers do not match between the posted document and the original. They cannot be compared line by line.',
       linesNotCompared: 'An invoice in a foreign currency: its lines are not compared line by line.',
       noteAi: '{finance} wrote this in words, with no figures. Compare it with the figures shown.',
     },

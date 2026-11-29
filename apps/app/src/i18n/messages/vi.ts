@@ -12023,6 +12023,8 @@ export const vi = {
       fieldNoPosted: '{field}: sổ không giữ số theo loại tiền này, hóa đơn gốc {read}.',
       lineRow: 'Dòng {no}: trong sổ {posted}, hóa đơn gốc {read} (chênh {delta}).',
       linesCount: 'Số dòng không khớp: trong sổ {posted} dòng, hóa đơn gốc {read} dòng. Không so từng dòng được.',
+      uncompared: 'Số liệu của hóa đơn gốc KHÁC chứng từ trong sổ nhưng không so sánh chi tiết được.',
+      linesNumbers: 'Số thứ tự các dòng không khớp giữa chứng từ trong sổ và hóa đơn gốc. Không so từng dòng được.',
       linesNotCompared: 'Hóa đơn bằng ngoại tệ: các dòng không được so từng dòng.',
       noteAi: '{finance} viết bằng lời, không kèm con số. Hãy đối chiếu với các con số đang hiển thị.',
     },
