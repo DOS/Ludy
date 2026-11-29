@@ -15,11 +15,12 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
-import { MARKETPLACE_POSTING_MAPS, createMarketplacePayoutCommands, createMarketplaceSettlementCommands, createMarketplaceWorklist, financeCommands, financeQueries, type MarketplacePostingMap } from '@ludy/mod-finance';
+import { Runtime, defineQuery, type QueryDef } from '@ludy/kernel-runtime';
+import { MARKETPLACE_POSTING_MAPS, bankLineStates, createMarketplacePayoutCommands, createMarketplaceSettlementCommands, createMarketplaceWorklist, financeCommands, financeQueries, type MarketplacePostingMap } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -185,9 +186,15 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     const base = { queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] };
     // The runtime that posts registers both marketplace command sets over a confirmed map; the other, the shipped sets.
     // The work list of this runtime reads "today" from the test (the month-end accrual depends on the day).
+    const testBankLineStates = defineQuery({
+      name: 'test.bank_line_states',
+      input: z.object({ ids: z.array(z.string()) }),
+      access: ['owner'],
+      handler: async (ctx, input) => [...(await bankLineStates(ctx, input.ids)).entries()],
+    }) as QueryDef<unknown, unknown>;
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands.filter((c) => notMarketplace(c.name)), ...createMarketplaceSettlementCommands({ maps: confirmedMaps() }).commands, ...createMarketplacePayoutCommands({ maps: confirmedMaps() }).commands],
-      queries: [...base.queries.filter((q) => q.name !== 'finance.marketplace.worklist'), createMarketplaceWorklist({ maps: confirmedMaps(), today: () => today.value })],
+      queries: [...base.queries.filter((q) => q.name !== 'finance.marketplace.worklist'), createMarketplaceWorklist({ maps: confirmedMaps(), today: () => today.value }), testBankLineStates],
     });
     rtShipped = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], ...base });
   }, 120_000);
@@ -1085,5 +1092,90 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     expect((await balance(o)).rows).toEqual([
       expect.objectContaining({ platform: 'shopee', salesPosted: '335000', paidOut: '335000', awaitingPayout: '0', feesAwaitingInvoice: '28000' }),
     ]);
+  });
+
+  it('matches pending proposals case-insensitively in bankLineStates and maps back to every original-case caller id (#3214)', async () => {
+    const { o, settlement, line } = await posted();
+    const voucherLine = await bankLine(o, '2026-10-21', RECEIVED);
+    const openLine = await bankLine(o, '2026-10-22', RECEIVED);
+
+    // 1) A pending payout proposal whose stored payload.bankLineId has uppercase UUID letters.
+    const payoutAsk = await ask(o, settlement, line);
+    await rows(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{bankLineId}', to_jsonb($3::text)) WHERE org_id = $1 AND id = $2`, [o.orgId, payoutAsk.proposalId, line.toUpperCase()]);
+
+    // 2) A pending bank voucher proposal requested directly with an uppercase bankLineId.
+    const voucherAsk = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: { type: 'bank_credit', date: '2026-10-21', cashAccount: '1121', description: 'thu', lines: [{ account: '711', amount: RECEIVED }], bankLineId: voucherLine.toUpperCase() },
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const listed = await rt.query<{ lines: { id: string; state: { status: string; proposalId?: string } }[] }>('finance.bank.lines', { bankAccount: '1121', period: '2026-10' }, { actor: asUser(o.owner), orgId: o.orgId });
+    const byId = new Map(listed.lines.map((l) => [l.id, l.state]));
+    expect(byId.get(line)).toEqual({ status: 'proposed', proposalId: payoutAsk.proposalId });
+    expect(byId.get(voucherLine)).toEqual({ status: 'proposed', proposalId: voucherAsk.proposalId });
+    expect(byId.get(openLine)).toEqual({ status: 'open' });
+
+    // Direct call with mixed/uppercase ids returns the state under every original-case caller key.
+    const direct = new Map(
+      await rt.query<[string, { status: string; proposalId?: string; voucherId?: string; code?: string }][]>(
+        'test.bank_line_states',
+        { ids: [line.toUpperCase(), line, voucherLine.toUpperCase(), openLine.toUpperCase()] },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    );
+    expect(direct.get(line.toUpperCase())).toEqual({ status: 'proposed', proposalId: payoutAsk.proposalId });
+    expect(direct.get(line)).toEqual({ status: 'proposed', proposalId: payoutAsk.proposalId });
+    expect(direct.get(voucherLine.toUpperCase())).toEqual({ status: 'proposed', proposalId: voucherAsk.proposalId });
+    expect(direct.get(openLine.toUpperCase())).toEqual({ status: 'open' });
+
+    // Approving the uppercase-id payout proposal transitions both original-case caller keys to matched.
+    const done = await approve(o, payoutAsk.proposalId);
+    const afterApprove = new Map(
+      await rt.query<[string, { status: string; voucherId?: string; code?: string }][]>(
+        'test.bank_line_states',
+        { ids: [line.toUpperCase(), line] },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    );
+    expect(afterApprove.get(line.toUpperCase())).toMatchObject({ status: 'matched', voucherId: done.voucherId, code: expect.stringMatching(/^NVK\d{5,}$/) });
+    expect(afterApprove.get(line)).toEqual(afterApprove.get(line.toUpperCase()));
+  });
+
+  it('refuses a second pending payout proposal for the same settlement even with a different bank line of the same amount, sequentially and under concurrency (#3214 note 5)', async () => {
+    const { o, settlement, line } = await posted();
+    const secondLine = await bankLine(o, '2026-10-21', RECEIVED);
+    const first = await ask(o, settlement, line);
+    await expect(ask(o, settlement, secondLine, o.member)).rejects.toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: first.proposalId } });
+    await expect(ask(o, settlement.toUpperCase(), secondLine, o.member)).rejects.toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: first.proposalId } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [o.orgId])).toHaveLength(1);
+
+    // Rejecting the pending proposal frees the settlement for a new payout request with the other bank line.
+    await rt.execute('kernel.proposal.reject', { id: first.proposalId, reason: 'Nhầm dòng' }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    const replacement = await ask(o, settlement, secondLine);
+    const done = await approve(o, replacement.proposalId);
+    expect(await payoutsOf(o, settlement)).toEqual([{ id: done.voucherId, proposal_id: replacement.proposalId, payout_bank_line_id: secondLine }]);
+
+    // Concurrent prepare requests for one settlement across two different bank lines serialize so only one proposal is created.
+    const second = await posted('tiktok_shop');
+    const otherLine = await bankLine(second.o, '2026-10-21', RECEIVED);
+    type AskOutcome = { ok: true; value: { proposalId: string } } | { ok: false; err: unknown };
+    const results: AskOutcome[] = await Promise.all(
+      [second.line, otherLine].map((candidate, idx) =>
+        ask(second.o, second.settlement, candidate, idx === 0 ? second.o.admin : second.o.member).then(
+          (value): AskOutcome => ({ ok: true, value }),
+          (err: unknown): AskOutcome => ({ ok: false, err }),
+        ),
+      ),
+    );
+    const succeeded = results.filter((r): r is { ok: true; value: { proposalId: string } } => r.ok);
+    const failed = results.filter((r): r is { ok: false; err: unknown } => !r.ok);
+    expect(succeeded).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.err).toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: succeeded[0]?.value.proposalId } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [second.o.orgId])).toHaveLength(1);
   });
 });

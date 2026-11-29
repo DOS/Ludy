@@ -90,9 +90,11 @@ export function withShopeeAuthorize(provider: MarketplaceProvider, options: Shop
         return { refused: 'BAD_SECRET' };
       }
       if (!typed || !partnerIdText(typed.partnerId) || !keyText(typed.partnerKey)) return { refused: 'BAD_SECRET' };
-      // The shop: the one the seller typed (own app), else the one Shopee's return named (Ludy's own partner app, #5491 slice 3). A typed id that is not a shop id is a bad secret, never replaced by the return's.
+      // The shop: the one Shopee's return named when it named one (a number), else the one in the secret (typed at connect for the own app, or sealed by an earlier authorization of a partner connection). The return's
+      // wins because it is the shop that authorized NOW: the code is bound to it, and the finance command then refuses it when it is not the connection's shop (#4285), where trading the code for the sealed shop would
+      // only fail at Shopee. A shop id in the secret that is not a shop id is a bad secret.
       if (typed.shopId !== undefined && !shopIdText(typed.shopId)) return { refused: 'BAD_SECRET' };
-      const shopId = typed.shopId ?? returned?.shopId;
+      const shopId = returned?.shopId !== undefined && shopIdText(returned.shopId) ? returned.shopId : typed.shopId;
       // Neither: Shopee's return did not name the shop (or the seller authorized from the main account). Nothing is traded, so the code is not spent on a guess; the seller authorizes again.
       if (shopId === undefined || !shopIdText(shopId)) return { failed: 'NO_SHOP_ID' };
       const granted = await createShopeeToken({ fetch: options.tokenFetch, now }, { partnerId: typed.partnerId, partnerKey: typed.partnerKey, shopId, code });

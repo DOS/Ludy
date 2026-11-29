@@ -919,9 +919,8 @@ export function createRpcHandler(
     marketplaceHookBaseUsable(channels?.apiUrl) &&
     channels?.broker !== undefined &&
     channels.broker.id !== 'none';
-  // Whose app a connection runs on (#5491): Ludy's own partner app when the deployment runs the adapter on one AND the connection holds the app's public key, else the seller's own app. Compared with the public app
-  // key kept beside the sealed secret; the secret is never opened here.
-  const appModeOf = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): 'partner' | 'own' => (provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId ? 'partner' : 'own');
+  // Whether a connection runs on Ludy's own partner app (#5491): the deployment runs the adapter on one AND the connection holds the app's public id (kept beside the sealed secret; the secret is never opened here).
+  const isPartnerConnection = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): boolean => provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
   const marketplaceProviderOf = (id: string): MarketplaceProvider | undefined => (Object.hasOwn(channels?.marketplaceProviders ?? {}, id) ? channels?.marketplaceProviders?.[id] : undefined);
   const einvoiceProviderOf = (id: string): EInvoiceProvider | undefined => (Object.hasOwn(channels?.einvoiceProviders ?? {}, id) ? channels?.einvoiceProviders?.[id] : undefined);
   // The commands check the role again; this answers first, in words, before anything is sealed or called.
@@ -4629,11 +4628,14 @@ export function createRpcHandler(
       ),
       // The org's own seller account at a marketplace (ADR-0045 point 7). The fields it types are sealed here, once; the command gets the envelope, never the secret, and only the worker opens it.
       connections: {
-        // The public app key is only compared here, never answered: the card learns whose app a connection runs on (#5491), not the key.
         list: os.marketplace.connections.list.handler(({ context }) =>
           inFinance(context, async (orgId, actor) => {
-            const rows = await runtime.query<Array<MarketplaceConnection & { appKey?: string | null }>>('finance.marketplace_connection.list', {}, { actor, orgId });
-            return rows.map(({ appKey, ...rest }) => ({ ...rest, appMode: appModeOf({ appKey }, marketplaceProviderOf(rest.provider.slice('marketplace_'.length))) }));
+            const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            // A connection on Ludy's own partner app (#5491) is the one whose public id is the deployment's (the card draws the flow by connection, not by adapter).
+            return rows.map((row) => {
+              const app = marketplaceProviderOf(row.provider.slice('marketplace_'.length))?.partnerApp;
+              return app !== undefined && row.appKey === app.publicId ? { ...row, partnerApp: true } : row;
+            });
           }),
         ),
         connect: os.marketplace.connections.connect.handler(({ context, input }) =>
@@ -4778,7 +4780,7 @@ export function createRpcHandler(
               throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Sàn này chưa nhận thông báo đẩy ở hệ thống này');
             }
             // A connection on Ludy's own partner app has no address to make: its pushes arrive at the app's one callback address (#5491). An own-app connection of the same deployment still makes and rotates its own.
-            if (appModeOf(row as MarketplaceConnection & { appKey?: string | null }, provider) === 'partner') {
+            if (isPartnerConnection(row, provider)) {
               throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
             }
             const made = await runtime.execute<{ adapter: (typeof MARKETPLACE_PUSH_ADAPTERS)[number]; key: string; created: boolean }>('finance.marketplace_connection.push_hook_set', { id: row.id }, { actor, orgId });

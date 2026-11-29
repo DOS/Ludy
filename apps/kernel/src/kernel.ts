@@ -164,7 +164,7 @@ import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
 import { partnerAppRefresher, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from './marketplace-shopee.ts';
-import { shopeePartnerAuthorizeUrl, withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
+import { shopeeAuthorizeUrl, shopeePartnerAuthorizeUrl, withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
 import { shopeeFinance } from './marketplace-shopee-finance.ts';
 import { shopeeMarketplace } from './marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS, ShopeeRefresher } from './marketplace-shopee-token.ts';
@@ -671,7 +671,11 @@ export function marketplaceProvidersOf(
       // Ludy's own partner app (#5491, slice 3): with the deployment's partner id and key set, the seller types nothing and signs nothing in the browser (the key never reaches it), the connection seals a mark and the
       // partner id, and the worker fills the key in for each call. The consent address is Shopee's newer one, which needs no signature; the shop comes from the return.
       const partner = shopeePartnerApp(config);
-      out[id] = partner ? { ...withPartnerApp(authorized, partner), authorizeUrl: shopeePartnerAuthorizeUrl } : authorized;
+      // The consent address is chosen PER CONNECTION by the public id it keeps in the clear (`appKey`): a connection on the deployment's app gets the newer unsigned address; one the seller made with their own app (before the
+      // deployment set its app) keeps the legacy address that their browser signs (#5491 follow-up).
+      out[id] = partner
+        ? { ...withPartnerApp(authorized, partner), authorizeUrl: (input) => (input.appKey === partner.publicId ? shopeePartnerAuthorizeUrl(input) : shopeeAuthorizeUrl(input)) }
+        : authorized;
     }
     // Lazada (#2524, S2 = #4238): named by the deployment, never on its own. Its calls are bound to the hosts the adapter names; the seller's own App Key and Secret are sealed per connection.
     // The income leg (#4302, #4306) is gated behind MARKETPLACE_INCOME_PROVIDERS until the live settlement check passes on a real Lazada shop (#2522).
