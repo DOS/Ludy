@@ -1,0 +1,136 @@
+# SePay bank feed: help for owners and admins / Nguồn giao dịch SePay: hướng dẫn cho chủ sở hữu và quản trị viên
+
+Connect your own SePay account so bank transactions reach Ludy by themselves, instead of uploading a statement every month. Vietnamese first, English second. For the person who sets it up (an owner or an admin); members and viewers only see the result.
+
+Kết nối tài khoản SePay của chính bạn để giao dịch ngân hàng tự về Ludy, không phải tải sao kê lên mỗi tháng. Tiếng Việt trước, tiếng Anh sau. Dành cho người thiết lập (chủ sở hữu hoặc quản trị viên); thành viên và người chỉ xem chỉ thấy kết quả.
+
+**Trạng thái / Status:** the feed is written and tested against SePay's public documentation only; it has not yet been run against SePay's sandbox. It is offered to a real company only after that check settles a few facts ([research and the list of facts to confirm](../research/bank-feed-aggregators-2026-11.md)). Until then, ask your Ludy administrator whether it is switched on for you. / Nguồn này mới viết và kiểm thử theo tài liệu công khai của SePay, chưa chạy thử với môi trường sandbox của SePay. Chỉ khi kiểm tra đó xong và xác nhận một vài điểm ([nghiên cứu và danh sách điểm cần xác nhận](../research/bank-feed-aggregators-2026-11.md)) thì mới mở cho công ty thật. Trước đó, hãy hỏi quản trị viên Ludy xem đã bật cho bạn chưa.
+
+---
+
+## Tiếng Việt
+
+### Ludy làm gì và không làm gì
+
+- **Chỉ đọc.** Ludy chỉ gọi hai lệnh đọc của SePay: danh sách tài khoản ngân hàng và danh sách giao dịch. Ludy **không bao giờ** chuyển tiền, không tạo mã QR thanh toán, không tạo đơn hay hoàn tiền.
+- **Người vẫn là người duyệt.** Giao dịch về từ SePay vào màn hình ngân hàng như các dòng nhập từ sao kê; mọi phiếu vẫn chờ một người duyệt như thường lệ.
+- **Webhook chỉ là tín hiệu.** Khi có giao dịch mới, SePay báo cho Ludy qua một địa chỉ riêng. Thông báo đó không tự ghi giao dịch nào: nó chỉ làm Ludy đi đọc lại tài khoản ngay. Mỗi ngày Ludy cũng tự đọc một lần dù không có thông báo.
+
+### Điều cần biết trước về API token của SePay
+
+**API token của SePay không chia quyền.** Token này làm được mọi việc mà API SePay cho phép, không có nhóm quyền chỉ đọc như một số dịch vụ khác. Vì vậy:
+
+- Hãy tạo **một token riêng cho Ludy**, không dùng chung với hệ thống khác, để thu hồi được mà không ảnh hưởng nơi khác.
+- Ludy chỉ lưu token mã hóa, chỉ bộ phận đọc giao dịch của Ludy mới mở được, và không bao giờ hiện lại token, kể cả với bạn.
+- Ludy chỉ gọi hai lệnh đọc nói trên; mã nguồn của Ludy có kiểm tra tự động bảo đảm điều đó.
+- Khi thôi dùng, hãy xóa token trong SePay (xem "Muốn thôi hẳn" bên dưới).
+
+### Bạn cần chuẩn bị
+
+1. Một tài khoản SePay của bạn, đã liên kết tài khoản ngân hàng (việc liên kết làm ở SePay, không làm ở Ludy).
+2. Một gói SePay có **API Access**. Gói SHOP của SePay không có API.
+3. Vai trò chủ sở hữu hoặc quản trị viên trong Ludy.
+
+### Bước 1. Trong SePay: tạo API token cho Ludy
+
+1. Đăng nhập SePay, vào **Cấu hình Công ty**, mục **API Access**.
+2. Tạo một API token riêng cho Ludy và giữ lại giá trị của nó.
+
+### Bước 2. Trong Ludy: kết nối
+
+1. Mở **Cài đặt**, thẻ **Nguồn giao dịch ngân hàng**, mục **Kết nối SePay**.
+2. Dán **API token**. Có thể đặt tên cho kết nối (không bắt buộc). Để trống ô Secret Key của webhook lúc này.
+3. Bấm **Kết nối SePay**.
+
+Nếu SePay không nhận token, Ludy báo một câu cố định và không lưu gì. Nếu mất token, hãy tạo token mới ở SePay rồi kết nối lại.
+
+Sau vài phút, các tài khoản ngân hàng SePay cung cấp sẽ hiện ở thẻ này (khi chưa có, thẻ ghi "Đang chờ lần đồng bộ đầu tiên").
+
+### Bước 3. Gắn từng tài khoản vào sổ
+
+1. Với mỗi tài khoản hiện ra, chọn **Tài khoản ngân hàng trong sổ** (tài khoản 112 nhận các giao dịch này), và **Pháp nhân** nếu công ty có nhiều pháp nhân.
+2. Bấm **Gắn**. Từ lúc này các giao dịch của tài khoản đó đi vào màn hình ngân hàng.
+3. **Ngày bắt đầu (không bắt buộc):** nếu bạn đã nhập sao kê cho tài khoản này, điền "Nguồn tự động lấy giao dịch từ ngày ...". Từ ngày đó trở đi, sao kê nhập cho tài khoản này sẽ bỏ qua các dòng từ ngày đó, và nguồn tự động bỏ qua các dòng trước ngày đó, để không ghi một giao dịch hai lần. Chọn ngày là ngày đầu tiên chưa có trong sao kê.
+
+Lần đọc đầu tiên lấy giao dịch của khoảng 31 ngày gần nhất; sau đó Ludy đọc tiếp từ chỗ đã dừng, có đọc lại vài ngày cuối để không sót, và không ghi một giao dịch hai lần.
+
+Muốn ngừng, bấm **Gỡ liên kết** ở tài khoản đó.
+
+### Bước 4. Webhook: để giao dịch về ngay (không bắt buộc)
+
+Không làm bước này cũng được: Ludy vẫn đọc mỗi ngày một lần. Làm bước này khi bạn muốn giao dịch về trong vài phút. Webhook của SePay được ký bằng một **Secret Key**, nên Ludy chỉ nhận thông báo khi biết Secret Key đó. Vì Secret Key nằm ở phía SePay, bước này có hai lượt:
+
+1. Ở thẻ kết nối, mục **Webhook**, bấm **Tạo địa chỉ**.
+2. Bấm **Sao chép địa chỉ**. **Địa chỉ chỉ hiện một lần.** Sau khi đóng, chỉ có thể tạo địa chỉ mới.
+3. Trong SePay, tạo một webhook mới và dán địa chỉ đó làm địa chỉ nhận thông báo; chọn cách xác thực bằng chữ ký (Secret Key) và lấy Secret Key của webhook. (Tên chính xác các mục trong SePay sẽ được xác nhận khi chạy thử trên sandbox của SePay.)
+4. Quay lại Ludy, mục **Kết nối SePay**: dán lại **cùng API token** và thêm **Secret Key của webhook**, rồi bấm **Kết nối SePay**. Ludy nhận ra cùng một kết nối và cập nhật nó, không tạo bản thứ hai. Địa chỉ webhook giữ nguyên.
+5. Bấm **Tôi đã dán xong, ẩn địa chỉ**.
+
+Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ SePay, số thông báo bị từ chối trong giờ này. Kết nối chưa có Secret Key thì Ludy bỏ qua mọi thông báo (không tính là bị từ chối) và vẫn đọc mỗi ngày một lần.
+
+**Địa chỉ là bí mật.** Ai có địa chỉ có thể gửi thông báo thử. Thông báo không có chữ ký đúng không ghi được giao dịch nào, và 10 thông báo bị từ chối trong một giờ làm địa chỉ ngừng nhận (mục Webhook sẽ báo "đã ngừng nhận thông báo"). Nếu địa chỉ bị lộ, hoặc đã ngừng, bấm **Đổi địa chỉ mới**.
+
+**Đổi địa chỉ làm địa chỉ cũ ngừng hoạt động ngay.** SePay vẫn gửi đến địa chỉ cũ cho đến khi bạn dán địa chỉ mới vào SePay; trong lúc đó Ludy vẫn đọc mỗi ngày một lần. Vì vậy Ludy hỏi lại một lần ("Đúng, đổi địa chỉ ngay") trước khi đổi.
+
+SePay yêu cầu trả lời đúng dạng và coi thông báo là đã nhận khi nhận được trả lời thành công; Ludy trả lời như vậy khi nhận được thông báo hợp lệ về mặt hình thức. Thông báo quá 5 phút kể từ dấu thời gian của nó bị từ chối.
+
+### Khi có điều bất thường
+
+- **Kết nối báo lỗi hoặc hết hạn:** kiểm tra token còn dùng được ở SePay, nếu cần tạo token mới rồi bấm **Ngắt kết nối** ở kết nối đó và kết nối lại.
+- **Đổi token ở SePay:** token mới là một kết nối mới trong Ludy (Ludy nhận kết nối theo token). Hãy kết nối bằng token mới, gắn lại tài khoản, rồi **Ngắt kết nối** kết nối cũ. Nếu quản trị viên đổi khóa mã hóa của Ludy (CREDENTIAL_KEY), cùng một token cũng thành một kết nối mới theo cách đó.
+- **Giao dịch không về dù đã gắn tài khoản:** xem "Đồng bộ lần cuối" ở thẻ; Ludy đọc ít nhất mỗi ngày một lần. Webhook chậm hoặc ngừng không làm mất giao dịch.
+- **SePay báo quá nhiều yêu cầu:** Ludy tự giãn nhịp và thử lại sau; không cần làm gì.
+- **Thấy một giao dịch hai lần (một từ SePay, một từ sao kê):** đặt ngày bắt đầu ở Bước 3, rồi báo quản trị viên Ludy.
+- **Muốn thôi hẳn:** bấm **Ngắt kết nối** trên kết nối đó trong Ludy và xác nhận: Ludy sẽ xóa token đã lưu và làm địa chỉ webhook ngừng hoạt động ngay, trong khi các tài khoản đã gắn và giao dịch đã lưu vẫn giữ (có thể bấm **Gỡ liên kết** ở từng tài khoản nếu không cần nữa). Sau đó nhớ **xóa API token** đã tạo cho Ludy trong SePay, và xóa webhook đã tạo nếu có.
+
+---
+
+## English
+
+### What Ludy does and does not do
+
+- **Read only.** Ludy calls only two read commands of SePay: the list of bank accounts and the list of transactions. It **never** moves money, makes payment QR codes, creates orders or refunds.
+- **A person still approves.** Transactions from SePay reach the bank screen like statement lines, and every voucher still waits for a person to approve it.
+- **The webhook is only a hint.** When a transaction arrives, SePay tells Ludy through an address of its own. That message stores no transaction: it only makes Ludy read the account again at once. Ludy also reads once a day with no message.
+
+### What to know first about a SePay API token
+
+**A SePay API token has no permission levels.** It can do everything the SePay API allows; there is no read-only group as some other services have. So:
+
+- Make **a token just for Ludy**, shared with no other system, so you can revoke it without touching anything else.
+- Ludy stores the token only encrypted, only Ludy's transaction reader can open it, and it is never shown again, not even to you.
+- Ludy calls only the two read commands above; Ludy's source has an automated check that keeps it so.
+- When you stop, delete the token in SePay (see "To stop for good" below).
+
+### Before you start
+
+1. A SePay account of your own with the bank account linked in SePay (done in SePay, not in Ludy).
+2. A SePay plan with **API Access**. SePay's SHOP plan has no API.
+3. The owner or admin role in Ludy.
+
+### Step 1. In SePay
+
+Sign in, open **Company Settings**, **API Access**, create an API token just for Ludy and keep its value.
+
+### Step 2. In Ludy
+
+**Settings**, **Bank feeds**, **Connect SePay**: paste the **API token**, optionally name the connection, leave the webhook Secret Key empty for now, and connect. If SePay does not accept the token, Ludy says so in one fixed sentence and stores nothing. After a few minutes the accounts SePay gives the token are listed on the card.
+
+### Step 3. Map each account
+
+Choose the bank account of the books that takes the transactions (and the legal entity, if there are several), then **Gắn**. Optionally set the date the feed starts: from that date on, statement imports for the account skip their lines, and the feed skips lines before it, so no transaction is booked twice. Use the first day not yet in your statements. The first read takes about the last 31 days; later reads continue where the last one stopped, re-read a few days at the end so nothing is missed, and never book a transaction twice.
+
+### Step 4. The webhook (optional, for minutes instead of a day)
+
+SePay signs its webhook with a **Secret Key**, so Ludy accepts a notice only when it knows that key. The key lives on SePay's side, so this takes two passes:
+
+1. **Webhook**, **Tạo địa chỉ**, copy the address (**it is shown once**).
+2. In SePay create a webhook with that address, choose signature authentication (Secret Key) and take the webhook's Secret Key. (The exact names of SePay's screens are confirmed by the sandbox check.)
+3. Back in Ludy, **Connect SePay** again with the **same API token** plus the **webhook Secret Key**. Ludy recognises the same connection and updates it, with no second one; the webhook address stays.
+4. Hide the address in Ludy.
+
+A connection with no Secret Key ignores every notice (not counted as refused) and still reads once a day. The address is a secret: anyone who has it can send test messages. A message without a valid signature stores nothing, and ten refused in an hour stop the address; if it leaks or stops, use **Đổi địa chỉ mới**. Replacing it stops the old one at once, so paste the new one into SePay right away. SePay wants a specific success answer and treats the notice as delivered when it gets it; Ludy answers that way to a well-formed notice. A notice more than 5 minutes older than its timestamp is refused.
+
+### If something looks wrong
+
+A connection that errors or expires: check the token at SePay, create a new one, click **Disconnect** on that connection in Ludy, and connect again. A changed token at SePay is a **new** connection in Ludy (Ludy knows a connection by its token): connect with the new token, map the accounts again and disconnect the old connection; the same happens if your administrator rotates Ludy's encryption key (CREDENTIAL_KEY). No transactions after mapping: look at "last synced" on the card; Ludy reads at least once a day, and a slow or stopped webhook never loses a transaction. SePay says too many requests: Ludy slows down and tries later; nothing to do. A transaction twice: set the start date in Step 3 and tell your Ludy administrator. To stop for good: click **Disconnect** on the connection in Ludy and confirm. Ludy deletes the saved token and stops any webhook address at once, while mapped accounts and stored transactions stay (click **Unmap** on any account you no longer use). Then **delete the API token** you made for Ludy in SePay, and the webhook if you made one.
