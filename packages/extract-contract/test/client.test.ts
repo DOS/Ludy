@@ -502,7 +502,54 @@ describe('crove-extract client concurrency (#2119)', () => {
     if (!tooLarge.ok) expect(tooLarge.code).toBe('too_large');
 
     const res = await client.extract('docx_to_pdf', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-    expect(res).toEqual(valid);
+    expect(res).toEqual({ ...valid, detectedVariables: [] });
+  });
+
+  it('validates docx_merge_to_pdf request encoding, limits, reserved tag keys, and result schema', async () => {
+    const {
+      DocxMergeToPdfInputError,
+      encodeDocxMergeToPdfInput,
+      decodeDocxMergeToPdfInput,
+      zDocxMergeToPdfResult,
+    } = await import('../src/index.ts');
+
+    expect(maxRequestBytes('docx_merge_to_pdf')).toBe(EXTRACT_LIMITS.maxDocxMergeRequestBytes);
+    const sampleDocxBase64 = Buffer.from('PK\x03\x04test-docx').toString('base64');
+    const encoded = encodeDocxMergeToPdfInput({
+      docxBase64: sampleDocxBase64,
+      variables: { company_name: 'Cty TNHH Ludy', tax_code: '0101234567' },
+    });
+    expect(decodeDocxMergeToPdfInput(encoded)).toEqual({
+      docxBase64: sampleDocxBase64,
+      variables: { company_name: 'Cty TNHH Ludy', tax_code: '0101234567' },
+    });
+
+    expect(() =>
+      encodeDocxMergeToPdfInput({
+        docxBase64: sampleDocxBase64,
+        variables: { signature: 'bad' },
+      }),
+    ).toThrow(DocxMergeToPdfInputError);
+
+    expect(() =>
+      encodeDocxMergeToPdfInput({
+        docxBase64: sampleDocxBase64,
+        variables: { long_val: 'x'.repeat(501) },
+      }),
+    ).toThrow(DocxMergeToPdfInputError);
+
+    const validMergeResult = {
+      ok: true,
+      kind: 'docx_merge_to_pdf',
+      pdfBase64: Buffer.from('%PDF-1.7\n').toString('base64'),
+      pageCount: 1,
+      pageDimensions: [{ page: 1, widthPt: 595.28, heightPt: 841.89, rotation: 0 }],
+      warnings: [],
+      detectedVariables: ['company_name', 'tax_code'],
+      detectedTags: [],
+    };
+    expect(zDocxMergeToPdfResult.safeParse(validMergeResult).success).toBe(true);
+    expect(zExtractResponse.safeParse(validMergeResult).success).toBe(true);
   });
 });
 
