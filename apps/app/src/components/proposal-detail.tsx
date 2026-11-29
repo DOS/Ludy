@@ -115,12 +115,60 @@ function CardProposalHeader({
   return <CoworkerAttribution showIcon={false} badgeLabel={badgeLabel} source={source} />;
 }
 
-function FilePreview({ fileId, contentType, filename }: { fileId: string; contentType: string; filename: string }) {
+const FILE_URL_REVOKE_MS = 60_000;
+
+function FilePreview({
+  fileId,
+  contentType,
+  filename,
+  roleLabel,
+  testId,
+}: {
+  fileId: string;
+  contentType: string;
+  filename: string;
+  roleLabel?: string | undefined;
+  testId?: string | undefined;
+}) {
   const t = useTranslations('inboxDetail');
+  const root = useTranslations();
+  const isImage = contentType.startsWith('image/');
+  const isPdf = contentType === 'application/pdf';
   const [url, setUrl] = useState<string | null>(null);
   // The error itself, worded at render (issue #215).
-  const [error, setError] = useState<unknown>(null);
+  const [previewError, setPreviewError] = useState<unknown>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<unknown>(null);
+  const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadUrlRef = useRef<string | null>(null);
+  const downloadReqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const clearDownloadObjectUrl = () => {
+    if (revokeTimerRef.current !== null) {
+      clearTimeout(revokeTimerRef.current);
+      revokeTimerRef.current = null;
+    }
+    if (downloadUrlRef.current !== null) {
+      URL.revokeObjectURL(downloadUrlRef.current);
+      downloadUrlRef.current = null;
+    }
+  };
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      downloadReqRef.current += 1;
+      clearDownloadObjectUrl();
+    };
+  }, []);
+  useEffect(() => {
+    downloadReqRef.current += 1;
+    setDownloading(false);
+    setUrl(null);
+    setPreviewError(null);
+    setDownloadError(null);
+    clearDownloadObjectUrl();
+    if (!isImage && !isPdf) return;
     let revoked: string | null = null;
     let cancelled = false;
     fetchFile(fileId)
@@ -131,32 +179,112 @@ function FilePreview({ fileId, contentType, filename }: { fileId: string; conten
         setUrl(revoked);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(e ?? new Error());
+        if (!cancelled) setPreviewError(e ?? new Error());
       });
     return () => {
       cancelled = true;
       if (revoked) URL.revokeObjectURL(revoked);
     };
-  }, [fileId]);
-  if (error) return <ErrorText>{errorMessage(error)}</ErrorText>;
-  if (!url) return <DocumentSkeleton image={contentType.startsWith('image/')} />;
-  if (contentType.startsWith('image/')) return <img src={url} alt={filename} className="w-full rounded-lg border" />;
-  if (contentType === 'application/pdf')
+  }, [fileId, isImage, isPdf]);
+  const triggerDownload = (href: string) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  };
+  const download = async () => {
+    if (downloading) return;
+    setDownloadError(null);
+    if (url) {
+      triggerDownload(url);
+      return;
+    }
+    const reqId = downloadReqRef.current + 1;
+    downloadReqRef.current = reqId;
+    setDownloading(true);
+    try {
+      const blob = await fetchFile(fileId);
+      if (!mountedRef.current || downloadReqRef.current !== reqId) return;
+      clearDownloadObjectUrl();
+      const blobUrl = URL.createObjectURL(blob);
+      downloadUrlRef.current = blobUrl;
+      triggerDownload(blobUrl);
+      revokeTimerRef.current = setTimeout(() => {
+        if (downloadUrlRef.current === blobUrl) {
+          URL.revokeObjectURL(blobUrl);
+          downloadUrlRef.current = null;
+        }
+        revokeTimerRef.current = null;
+      }, FILE_URL_REVOKE_MS);
+    } catch (e) {
+      if (mountedRef.current && downloadReqRef.current === reqId) setDownloadError(e ?? new Error());
+    } finally {
+      if (mountedRef.current && downloadReqRef.current === reqId) setDownloading(false);
+    }
+  };
+  const downloadButton = (
+    <Button
+      type="button"
+      variant="outline"
+      className="min-h-11"
+      loading={downloading}
+      aria-label={`${t('downloadFile')}: ${filename}`}
+      onClick={() => void download()}
+    >
+      {t('downloadFile')}
+    </Button>
+  );
+  if (isImage) {
     return (
-      <div className="rounded-lg border bg-muted p-4 text-sm">
-        <p className="text-foreground">{filename}</p>
-        <a href={url} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block text-link hover:underline">
-          {t('openPdf')}
-        </a>
+      <div className={roleLabel ? 'space-y-2 rounded-lg border bg-muted p-4 text-sm' : 'space-y-3'} data-testid={testId}>
+        {roleLabel && <p className="text-xs font-medium text-muted-foreground">{roleLabel}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-medium break-all text-foreground">{filename}</p>
+          {downloadButton}
+        </div>
+        {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
+        {previewError ? <ErrorText>{errorMessage(previewError)}</ErrorText> : !url ? <DocumentSkeleton image /> : <img src={url} alt={filename} className="w-full rounded-lg border" />}
       </div>
     );
+  }
+  if (isPdf) {
+    return (
+      <div className="space-y-2 rounded-lg border bg-muted p-4 text-sm" data-testid={testId}>
+        {roleLabel && <p className="text-xs font-medium text-muted-foreground">{roleLabel}</p>}
+        <p className="font-medium break-all text-foreground">{filename}</p>
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          {downloadButton}
+          {url ? (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`${t('openPdf')}: ${filename}`}
+              className="inline-flex min-h-11 items-center text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('openPdf')}
+            </a>
+          ) : !previewError ? (
+            <span className="text-xs text-subtle-foreground" role="status">
+              {root('common.loading')}
+            </span>
+          ) : null}
+        </div>
+        {previewError !== null && <ErrorText>{errorMessage(previewError)}</ErrorText>}
+        {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
+      </div>
+    );
+  }
   return (
-    <div className="rounded-lg border bg-muted p-4 text-sm">
+    <div className="space-y-2 rounded-lg border bg-muted p-4 text-sm" data-testid={testId}>
+      {roleLabel && <p className="text-xs font-medium text-muted-foreground">{roleLabel}</p>}
       <p className="text-foreground">{t('xmlFile')}</p>
-      <p className="mt-1 text-xs text-subtle-foreground">{t('xmlHint')}</p>
-      <a href={url} download={filename} className="mt-3 inline-block text-link hover:underline">
-        {t('download', { filename })}
-      </a>
+      <p className="font-medium break-all text-foreground">{filename}</p>
+      <p className="text-xs text-subtle-foreground">{t('xmlHint')}</p>
+      <div className="pt-1">{downloadButton}</div>
+      {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
     </div>
   );
 }
@@ -1091,7 +1219,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         </p>
       )}
       {!reading && lastRunFailed && (
-        <div className="mb-4">
+        <div className="mb-4" data-testid="last-run-failed">
           <ErrorText>
             {t('lastRunFailed', { version: String(lastRun?.version ?? ''), error: lastRun?.error ?? t('lastRunUnknownError') })}
             {pending ? ` ${t('lastRunKept')}` : ''}
@@ -1443,9 +1571,40 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         {/* A reversal or a voucher has no source file; its card above shows what it posts. */}
         {!plain && (
           <div className={embedded ? 'min-w-0' : 'min-w-0 lg:col-span-2'}>
-            <Card className="block p-4">
+            <Card className="block p-4" data-testid="proposal-files-card">
               <p className="mb-3 text-sm font-medium text-muted-foreground">{t('original')}</p>
-              {item.file ? <FilePreview fileId={item.file.id} contentType={item.file.contentType} filename={item.file.filename} /> : <p className="text-sm text-subtle-foreground">{t('noFile')}</p>}
+              {item.readFromFile ? (
+                <div className={embedded ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-1'}>
+                  <FilePreview
+                    key={item.readFromFile.id}
+                    fileId={item.readFromFile.id}
+                    contentType={item.readFromFile.contentType}
+                    filename={item.readFromFile.filename}
+                    roleLabel={t('revisedFromFileRole')}
+                    testId="proposal-read-from-file"
+                  />
+                  {item.file && (
+                    <FilePreview
+                      key={item.file.id}
+                      fileId={item.file.id}
+                      contentType={item.file.contentType}
+                      filename={item.file.filename}
+                      roleLabel={t('firstReadingFileRole')}
+                      testId="proposal-source-file"
+                    />
+                  )}
+                </div>
+              ) : item.file ? (
+                <FilePreview
+                  key={item.file.id}
+                  fileId={item.file.id}
+                  contentType={item.file.contentType}
+                  filename={item.file.filename}
+                  testId="proposal-source-file"
+                />
+              ) : (
+                <p className="text-sm text-subtle-foreground">{t('noFile')}</p>
+              )}
             </Card>
           </div>
         )}

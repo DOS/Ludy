@@ -101,6 +101,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #5158 Slice 1 (Projects GitHub Integration, ADR-0060): App webhook drops off/unentitled orgs in worker; PAT :hookKey gates via definer + entitlement -> opaque 404.
   '/api/projects/github/webhook': { app: 'projects', gate: 'dropped', why: 'GitHub App webhook verifies raw-byte HMAC first and drops off/unentitled orgs in the worker handler (#5158)' },
   '/api/projects/github/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#5158)' },
+  // #5383 (HR Stage 7F, opt-in public careers portal): the Step 1 feature PR moves each route from 'pending' to 'sql' (HR public careers definers gate org_app_on + entitlement -> opaque 404).
+  '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'pending', why: '#5383 Stage 7F (public careers opening list, gated in SQL via org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'pending', why: '#5383 Stage 7F (public careers application submit, gated in SQL via org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

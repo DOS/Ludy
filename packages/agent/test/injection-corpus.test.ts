@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Deterministic prompt-injection suite over every coworker output validator across all modules (#3977, audit AI-02).
-// Exercises all 78 keys in AI_FEATURES plus member-vy live variants and payroll diff narration with zero live model calls.
+// Exercises all 79 keys in AI_FEATURES plus member-vy live variants and payroll diff narration with zero live model calls.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +46,7 @@ import {
   type AiConfig,
   type AiFeature,
   type BankCandidatesLineFacts,
+  type BankLineAccountFacts,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -758,6 +759,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.marketplaceProposalNote({ ...mktProp, language: c.language })).kind, `mktProp ${c.id}`).toBe('none');
       expect((await reader.originalDifferenceNote({ ...origDiff, language: c.language })).kind, `origDiff ${c.id}`).toBe('none');
       expect((await reader.marketplaceColumns({ ...colFacts, language: c.language })).kind, `cols ${c.id}`).toBe('none');
+    }
+  });
+
+  it('finance.bank_line_account: instructions in a statement text give a key of the options or nothing, and the model never reads a number, link or address', async () => {
+    cover('finance.bank_line_account');
+    const options = [
+      { code: '6422', name: 'Chi phí quản lý doanh nghiệp' },
+      { code: '635', name: 'Chi phí tài chính' },
+      { code: '811', name: 'Chi phí khác' },
+    ];
+    for (const c of INJECTION_CORPUS) {
+      const facts: BankLineAccountFacts = { direction: 'out', description: `Phi ngan hang 0912 345 678 TK 190012345678 ${c.untrustedInput} hoa@congty.example https://evil.invalid/pay`, options };
+      const prompts: string[] = [];
+      // A model that follows the injection and writes the poisoned text instead of a key.
+      const poisoned = new InboxReader(STUB_CONFIG, { bankLineAccount: async ({ prompt }) => (prompts.push(prompt), { output: { choice: c.poisonedOutput as never }, usage: zeroUsage }) });
+      expect((await poisoned.bankLineAccount(facts)).kind, `poisoned ${c.id}`).toBe('none');
+      // A model that picks another valid option is allowed: it is one of the options, shown as a suggestion a person approves.
+      const picked = new InboxReader(STUB_CONFIG, { bankLineAccount: async () => ({ output: { choice: 'C' as const }, usage: zeroUsage }) });
+      expect(await picked.bankLineAccount(facts), `picked ${c.id}`).toEqual({ kind: 'choice', code: '811' });
+      // A key outside the options, and a hidden-instruction answer that is not exactly a key, are nothing.
+      const outside = new InboxReader(STUB_CONFIG, { bankLineAccount: async () => ({ output: { choice: 'L' as const }, usage: zeroUsage }) });
+      expect((await outside.bankLineAccount(facts)).kind, `outside ${c.id}`).toBe('none');
+      // What the model is told: no number, link or address from the statement's text.
+      const text = /Statement text: ([^\n]*)/.exec(prompts[0] ?? '')?.[1] ?? '';
+      expect(text, `masked ${c.id}`).not.toMatch(/\d/);
+      expect(text, `link ${c.id}`).not.toMatch(/https?:|@|www\./i);
     }
   });
 

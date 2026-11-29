@@ -22,6 +22,7 @@ import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AmountInput } from '../components/amount-input.tsx';
+import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
@@ -132,6 +133,8 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     setType(next);
   };
   const setLine = (key: string, patch: Partial<Line>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  // The one line of a voucher made from a bank line that names no party: where a suggested account may go (#5421).
+  const onlyLine = lines.length === 1 ? (lines[0] ?? null) : null;
 
   if (request.data) {
     return (
@@ -338,6 +341,17 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
 
       <div>
         <p className="text-xs font-medium text-subtle-foreground">{t('form.lines')}</p>
+        {fromLine && prefill && onlyLine && partyId === '' && !fromLine.suggested && fromLine.candidates.length === 0 && (
+          <BankAccountSuggestion
+            bankLineId={fromLine.line.id}
+            currentAccount={onlyLine.account}
+            onUse={(account) => {
+              setLine(onlyLine.key, { account });
+              fields.edit(`line:${onlyLine.key}`);
+              fields.edit('party');
+            }}
+          />
+        )}
         <div className="mt-2 space-y-2">
           {lines.map((l, i) => {
             const lineField = `line:${l.key}` as const;
