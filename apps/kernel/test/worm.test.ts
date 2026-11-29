@@ -1339,9 +1339,10 @@ describe('series highs and the restore report (#2007)', () => {
         lastFullAt: preRestoreTime.toISOString(),
         reason: 'restore acknowledgement #1 has not been verified by a full pass yet',
       });
+      counted.read.length = 0;
       const preCheckpointResult = await verifyArchive(db3, counted.store, { from: checkpointOf(batches3, 2), now: () => night1 });
       expect(preCheckpointResult).toMatchObject({ ok: true, mode: 'full', batches: 3, batchesRead: 3, excused: lost.length, restoreAck: 1 });
-      expect(counted.read).toEqual([1, 2, 3]);
+      expect(counted.read).toEqual([2, 1, 2, 3]);
 
       // Even a pre-restore marker stamped in the same second as the ack (without restoreAck: 1) does not bound it.
       const sameSecondStore = markerStore(
