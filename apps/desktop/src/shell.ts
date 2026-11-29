@@ -6,7 +6,7 @@ import type { DesktopConfig } from './config.ts';
 import { ExchangeError, exchangeCode, type FetchLike } from './exchange.ts';
 import { startLoopback, type LoopbackListener, type LoopbackOptions } from './loopback.ts';
 import { newPkce, type Pkce } from './pkce.ts';
-import { fetchPublicConfig } from './server-api.ts';
+import { fetchPublicConfig, revokeDesktopToken } from './server-api.ts';
 import { inspectSession } from './session-check.ts';
 import type { AuthState, CaptureTrayState, ShellModel } from './tray-model.ts';
 import type { SessionStore } from './token-store.ts';
@@ -65,6 +65,7 @@ const SIGN_IN_FAILURES: Record<string, string> = {
   unreachable: 'Không kết nối được máy chủ Ludy',
   unexpected: 'Máy chủ Ludy trả lời không như mong đợi',
   browser: 'Không mở được trình duyệt',
+  desktop_sign_in_off: 'Đăng nhập từ Ludy Desktop đã bị tắt trên máy chủ này',
 };
 
 const INITIAL_CAPTURE: CaptureTrayState = {
@@ -165,6 +166,10 @@ export function createShell(deps: ShellDeps): Shell {
     const ludyUrl = config.ludyUrl;
     const publicCfg = await fetchPublicConfig(deps.fetch, ludyUrl);
     uploadsMode = publicCfg.uploads;
+    if (!publicCfg.desktopSignIn) {
+      setAuth(auth.kind === 'signed-in' && token !== null ? auth : { kind: 'signed-out' }, SIGN_IN_FAILURES.desktop_sign_in_off ?? null);
+      return;
+    }
     // Request capture scopes only when the deployment has desktop capture enabled (#4516).
     const requestedScopes = publicCfg.meetingsDesktopCapture ? ['meetings', 'agenda'] : [];
     const pkce = makePkce();
@@ -261,6 +266,19 @@ export function createShell(deps: ShellDeps): Shell {
     },
     async signOut() {
       pending?.close();
+      const activeToken = token;
+      const ludyUrl = config.ludyUrl;
+      // Revoke on the server first while the bearer token is still in hand; bound the wait so offline/hanging fetches never block local sign-out.
+      if (activeToken !== null && ludyUrl !== null) {
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          revokeDesktopToken(deps.fetch, ludyUrl, activeToken).catch(() => undefined),
+          new Promise<void>((resolve) => {
+            timerId = setTimeout(resolve, 3_000);
+          }),
+        ]);
+        if (timerId !== undefined) clearTimeout(timerId);
+      }
       await signedOut(null);
     },
     async openLudy() {

@@ -188,6 +188,7 @@ export interface ExtensionRoute {
 // the same token created and reads its status. The agenda scope reads the member's next few calendar events, title, times and join host.
 export const EXTENSION_ROUTES: readonly ExtensionRoute[] = Object.freeze([
   { method: 'GET', path: '/api/extension/me', scope: null, write: false, why: 'who the token is for: org, scopes, end date and the features this deployment runs; no tenant data' },
+  { method: 'POST', path: '/api/extension/revoke', scope: null, write: true, why: 'revoke the calling extension or desktop token on sign-out (kernel.extension.token.revoke_self)' },
   { method: 'POST', path: '/api/rpc/meetings/create', scope: 'meetings', write: true, why: 'create a meeting with its consent record (meetings.meeting.create)' },
   { method: 'POST', path: '/api/rpc/meetings/extensionStatus', scope: 'meetings', write: false, why: "a meeting this token created: its status and whether its audio and video arrived, never its content (meetings.meeting.extension_status)" },
   { method: 'POST', path: '/api/rpc/meetings/recordingStopped', scope: 'meetings', write: true, why: 'a recording of this token ended with no media reaching the server: its end time and a stop code on a meeting this token created, once, so the recording chip lets go (meetings.meeting.recording_stopped)' },

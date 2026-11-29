@@ -22,6 +22,7 @@ import {
 } from '../src/authenticode.ts';
 import { build } from './build.mjs';
 import { buildNative, isMainEntry } from './build-native.mjs';
+import { buildDesktopFusesAfterExtract, verifyDesktopFuses } from './fuses.mjs';
 import {
   buildPackagerWindowsSign,
   buildWinstallerSignOptions,
@@ -344,6 +345,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
         arch: 'x64',
         electronVersion,
         asar: { unpackDir: 'bin' },
+        afterExtract: buildDesktopFusesAfterExtract(),
         overwrite: true,
         appVersion: built.version,
         appCopyright: 'AGPL-3.0-only',
@@ -356,6 +358,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
         },
         ...(windowsSign ? { windowsSign } : {}),
       });
+      await verifyDesktopFuses(join(appDirectory, 'ludy-desktop.exe'));
 
       const winstallerSignOptions = buildWinstallerSignOptions(effectiveSigning);
       await createWindowsInstaller({

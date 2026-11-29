@@ -248,4 +248,19 @@ describe('Ludy Desktop sign-in (ADR-0055 slice 2, #4515)', () => {
     rememberConnect(request, 1_700_000_000_000);
     expect(pendingConnect([], 1_700_000_000_500)).toEqual(request);
   });
+
+  it('refuses desktop requests when desktopSignIn is false while keeping browser extensions working (#4586)', () => {
+    expect(parseConnectRequest(desktop(), [], { desktopSignIn: false })).toBeNull();
+    expect(parseConnectRequest(desktop({ scope: 'meetings' }), [], { desktopSignIn: false, desktopCapture: true })).toBeNull();
+    expect(parseConnectRequest(query(), ALLOWED, { desktopSignIn: false })?.extensionId).toBe(EXTENSION);
+
+    const request = parseConnectRequest(desktop(), [], { desktopSignIn: true })!;
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
+    });
+    rememberConnect(request, 1_700_000_000_000);
+    expect(pendingConnect([], 1_700_000_000_500, { desktopSignIn: false })).toBeNull();
+  });
 });

@@ -785,6 +785,8 @@ const schema = z.object({
       .pipe(z.array(zExtensionId, { error: 'EXTENSION_IDS lists extension ids: 32 letters a to p each, separated by commas or spaces' }).min(1).max(20))
       .optional(),
   ),
+  // Ludy Desktop sign-in (#4586): on by default; off refuses desktop authorization codes and token exchanges regardless of EXTENSION_IDS.
+  DESKTOP_SIGN_IN: optional.pipe(z.enum(['on', 'off']).default('on')),
   // The product name users see (#1040): in the app, the page title and the product's own mails (sender name and texts). Code,
   // schemas, logs and the AGPL source notice keep "Ludy". Plain text of 1 to 40 characters (letters, digits, spaces
   // and . , & ' + _ ! ( ) -), so it needs no escaping in HTML, ICU messages or a mail's From header. Browsers read it
