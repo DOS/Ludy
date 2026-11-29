@@ -448,7 +448,8 @@ async function ingestEvents(
       continue;
     }
     const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved);
-    out[result]++;
+    if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
+    else out[result]++;
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   ctx.audit({ connection_id: connectionId, ...out });
@@ -659,7 +660,11 @@ async function reserveMailImages(ctx: CommandContext, messageId: string, connect
 // of the attempt in flight: a retry and a person's "marked sent" clear the id of the attempt before, in reply_settle), and one the platform never named to us
 // (written outside Ludy) are left alone, so a late or repeated status of an earlier attempt can neither undo a settled answer nor turn an unclear send back into
 // one a button may send again.
-async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, event: ConversationEvent): Promise<'stored' | 'duplicates' | 'ignored'> {
+// One exception to "left alone": a status for a platform id nobody holds yet while a reply of this connection is still being sent and has no id (reply_record has
+// not committed the answer's id) is "deferred": the worker keeps the notice and reads it again, by then the id is stored (#3148). Only a reply begun in the last
+// DELIVERY_FAILED_DEFER_MS counts, so a status for a message written outside Ludy is ignored at once, and a lost send ends in the unclear state the stale sweep gives it.
+const DELIVERY_FAILED_DEFER_MS = 15 * 60_000;
+async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, event: ConversationEvent): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   const message = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
     .select(['id', 'direction', 'author_kind', 'send_state'])
@@ -668,7 +673,22 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
     .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
-  if (!message || message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
+  if (!message) {
+    const inFlight = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('direction', '=', 'out')
+      .where('author_kind', '=', 'member')
+      .where('send_state', '=', 'sending')
+      .where('external_message_id', 'is', null)
+      .where('received_at', '>', new Date(ctx.now.getTime() - DELIVERY_FAILED_DEFER_MS))
+      .limit(1)
+      .executeTakeFirst();
+    return inFlight ? 'deferred' : 'ignored';
+  }
+  if (message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
   if (message.send_state === 'failed') return 'duplicates';
   if (message.send_state !== 'sent') return 'ignored';
   await ctx.trx
@@ -687,7 +707,7 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
-): Promise<'stored' | 'duplicates' | 'ignored'> {
+): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
   if (original.deliveryFailed) return original.direction === 'out' ? applyDeliveryFailed(ctx, connectionId, original) : 'ignored';
