@@ -12015,6 +12015,21 @@ export const vi = {
       matches: 'Số liệu trong XML khớp chứng từ đã ghi sổ.',
       differs: 'Số liệu trong XML KHÁC chứng từ đã ghi sổ (tiền hàng, thuế GTGT hoặc tổng). Sổ không bị sửa; kế toán cần xem lại.',
     },
+    originalRemedy: {
+      title: 'Sửa khi hóa đơn gốc khác hóa đơn đã ghi sổ',
+      hint: 'Cách sửa đúng là đảo bút toán đã ghi, rồi đọc lại hóa đơn gốc thành một đề xuất mới để duyệt, nên sổ, chứng từ và sổ thuế cùng đổi với nhau. Mỗi bước do người bấm và duyệt; Ludy không tự sửa gì.',
+      step1: 'Bước 1: đảo bút toán đã ghi sổ của hóa đơn này.',
+      reasonDefault: 'Hóa đơn gốc XML khác chứng từ đã ghi sổ',
+      pending: 'Đã có đề xuất đảo bút toán đang chờ duyệt. Khi nó được duyệt, hóa đơn trong sổ bị hủy và bước đọc lại bản gốc hiện ở đây.',
+      viewProposal: 'Xem đề xuất',
+      locked: 'Kỳ của hóa đơn này đã khóa sổ (đến ngày {date}). Kế toán quyết định cách sửa, kể cả kê khai bổ sung; Ludy không đảo bút toán trong kỳ đã khóa.',
+      cannot: 'Không tìm thấy bút toán của hóa đơn này để đảo. Kế toán quyết định cách sửa.',
+      viewerNote: 'Chủ sở hữu, quản trị viên hoặc thành viên mới yêu cầu được việc đảo bút toán.',
+      voided: 'Hóa đơn đã ghi sổ đã bị hủy trong sổ. Bước 2: đọc lại hóa đơn gốc để tạo đề xuất ghi sổ mới từ chính nó.',
+      reread: 'Đọc lại hóa đơn gốc',
+      rereadRefused: 'Chưa đọc lại được hóa đơn gốc lúc này; hãy thử lại sau ít phút hoặc nhờ kế toán xem.',
+      rereadDone: 'Đã có đề xuất ghi sổ từ hóa đơn gốc này.',
+    },
     originalDifference: {
       title: 'Hóa đơn gốc khác hóa đơn trong sổ ở đâu',
       hint: 'So sánh số liệu trong tệp XML của người bán với chứng từ đã ghi sổ. Các con số do hệ thống tính, sổ không bị sửa.',
@@ -20028,6 +20043,7 @@ export const vi = {
       },
       original: {
         difference: 'Đọc điểm khác của hóa đơn gốc đến sau so với hóa đơn đã ghi sổ',
+        remedy: 'Xem bước sửa khi hóa đơn gốc khác hóa đơn đã ghi sổ',
       },
       marketplace_income: {
         confirm: 'Nhập báo cáo thu nhập của sàn',

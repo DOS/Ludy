@@ -27,6 +27,7 @@ import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, fetchFile, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { AttachedOriginalsCard } from './attached-originals-card.tsx';
 import { OriginalDifference } from './original-difference.tsx';
+import { OriginalRemedy } from './original-remedy.tsx';
 import { PROPOSAL_STATUS_VARIANT } from '../lib/status.ts';
 import { isZeroAmount, linesBalance, previewPurchaseJournal, previewSalesJournal } from '../lib/decimal.ts';
 import { nextDay, postingDateAllowed } from '../lib/period-lock.ts';
@@ -1133,6 +1134,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       {!plain && (detail.data?.originals?.length ?? 0) > 0 && <AttachedOriginalsCard originals={detail.data?.originals ?? []} />}
       {/* What the original says differently, from the books and the original's own reading, and the coworker's words on it (#2376): a read, with no button. */}
       {!plain && (detail.data?.originals?.length ?? 0) > 0 && <OriginalDifference proposalId={id} originals={detail.data?.originals ?? []} />}
+      {/* What a person may do about it (#2376 B2): reverse the posting, then read the original again; each step is an existing command a person presses. */}
+      {!plain && (detail.data?.originals?.length ?? 0) > 0 && <OriginalRemedy proposalId={id} slug={slug} role={org.data?.role} originals={detail.data?.originals ?? []} />}
       {!plain && unverified && (
         <Card className="mb-4 block space-y-2 border border-destructive/60 p-4 ring-0" data-testid="signature-unverified">
           <p className="text-sm font-medium text-foreground">{t('signatureUnverifiedTitle')}</p>
