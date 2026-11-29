@@ -19203,7 +19203,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     ).toContain('uses computed dynamic import or require');
     expect(
       workspaceAdapterLeakViolations(
-        "export const leak = import('\u00A0../agent/src/index');",
+        "export const leak = import('\u00A0../../agent/src/index');",
         DEFAULT_ADAPTER_EXPORTS,
         'packages/notes/src/foo.ts',
       ),
