@@ -16,7 +16,7 @@ import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { ErrorText, Field } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { adminConsentLink, oauthProviderOf, rememberAdminLink } from '../lib/calendar-oauth.ts';
+import { adminConsentLink, oauthProviderOf, offersWriteBack, rememberAdminLink } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 
 // The longer words of an option, folded behind "Tìm hiểu thêm" (#3650): one short line shows, the permissions and what is kept are one click away.
@@ -50,8 +50,8 @@ function ConnectionRow({
   const disconnect = useMutation(orpc.calendar.disconnect.mutationOptions({ onSuccess: refresh }));
   const writeBack = useMutation(orpc.calendar.setWriteBack.mutationOptions({ onSuccess: refresh }));
   const readEvents = useMutation(orpc.meetings.agenda.setReadEvents.mutationOptions({ onSuccess: refreshAgenda }));
-  // Writing appointments is offered for a Google or Microsoft connection, to a member who edits, on a connection that works.
-  const offerWriteBack = canEdit && connection.status === 'active';
+  // Writing appointments: for a member who edits, on a connection that works; a CalDAV one only when it may write (it has no grant to reconnect for).
+  const offerWriteBack = offersWriteBack(connection, canEdit);
   // Reading the names and times of the member's own meetings (B1, B3): offered with the meetings module, for a Google or Microsoft connection that works. Off until the member ticks it; Google
   // asks its own consent for it, Microsoft's carries it from the connect.
   const offerReadEvents = canEdit && oauthProviderOf(connection.provider) !== null && connection.status === 'active' && meetingsInstalled();
