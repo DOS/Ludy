@@ -113,6 +113,10 @@ function Source({ file, statement }: { file: FileStatus; statement: Statement })
   return <>{by === null ? t('sourceUploadUnknown', { when }) : t('sourceUpload', { name: by, when })}</>;
 }
 
+function cursorKey(cursor: StagedStatementCursor | null): string | null {
+  return cursor ? `${cursor.createdAt}\0${cursor.id}` : null;
+}
+
 export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean; refetchMs: number | false }) {
   const t = useTranslations('inbox.staged');
   const tBank = useTranslations('bank');
@@ -122,12 +126,14 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   // The statement whose lines are open (one at a time keeps the page short).
   const [open, setOpen] = useState<string | null>(null);
   const [extra, setExtra] = useState<{
+    baseCursorKey: string;
     items: FileStatus[];
     nextCursor: StagedStatementCursor | null;
     totalCount: number;
     fetchedAt: number;
   } | null>(null);
   const loadEpochRef = useRef(0);
+  const lastFirstPageCursorKeyRef = useRef<string | null>(null);
   // Snapshot skippedRowCount when Confirm starts so concurrent SSE refetches cannot clear it before the toast fires.
   const skippedOnConfirm = useRef(new Map<string, number>());
   // Asked apart from the recent files, which show only the newest: a statement waits however many files came since.
@@ -136,7 +142,9 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
     refetchInterval: refetchMs,
   });
   const firstPage = normalizeStagedStatementsPage(listed.data);
-  const activeExtra = firstPage?.nextCursor ? extra : null;
+  const firstPageCursorKey = cursorKey(firstPage?.nextCursor ?? null);
+  const activeExtra =
+    extra && firstPageCursorKey !== null && extra.baseCursorKey === firstPageCursorKey ? extra : null;
   const staged = mergeStagedStatementPages(firstPage?.items ?? [], activeExtra?.items ?? []).filter(isStagedStatementFile);
   const activeNextCursor = activeExtra ? activeExtra.nextCursor : (firstPage?.nextCursor ?? null);
   const totalCount =
@@ -163,7 +171,7 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   };
   const settle = () => void queryClient.invalidateQueries();
   const loadMore = useMutation({
-    mutationFn: (vars: { cursor: StagedStatementCursor; epoch: number }) =>
+    mutationFn: (vars: { cursor: StagedStatementCursor; baseCursorKey: string; epoch: number }) =>
       client.files.staged({ cursor: vars.cursor, limit: STAGED_STATEMENTS_LIMIT }),
     onSuccess: (raw, vars) => {
       if (loadEpochRef.current !== vars.epoch) return;
@@ -173,6 +181,7 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
         const baseItems = prev?.items ?? [];
         const seen = new Set(baseItems.map((file) => file.id));
         return {
+          baseCursorKey: prev?.baseCursorKey ?? vars.baseCursorKey,
           items: [...baseItems, ...page.items.filter((file) => !seen.has(file.id))],
           nextCursor: page.nextCursor,
           totalCount: page.totalCount,
@@ -187,11 +196,20 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const resetLoadMore = loadMore.reset;
   const loadMoreIsError = loadMore.isError;
   useEffect(() => {
-    if (firstPage?.nextCursor === null && (extra !== null || loadMoreIsError)) {
+    const prevCursorKey = lastFirstPageCursorKeyRef.current;
+    lastFirstPageCursorKeyRef.current = firstPageCursorKey;
+    const cursorChanged = prevCursorKey !== null && prevCursorKey !== firstPageCursorKey;
+    const staleExtra =
+      extra !== null && (firstPageCursorKey === null || extra.baseCursorKey !== firstPageCursorKey);
+    const staleError = loadMoreIsError && (firstPageCursorKey === null || cursorChanged);
+    if (staleExtra || staleError || cursorChanged) {
+      loadEpochRef.current += 1;
+    }
+    if (staleExtra || staleError) {
       setExtra(null);
       resetLoadMore();
     }
-  }, [firstPage?.nextCursor, extra, loadMoreIsError, resetLoadMore]);
+  }, [firstPageCursorKey, extra, loadMoreIsError, resetLoadMore]);
   const confirm = useMutation(
     orpc.bank.statementConfirm.mutationOptions({
       onSuccess: (result, variables) => {
@@ -391,8 +409,9 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
             aria-describedby={showPagingStatus ? statusId : undefined}
             data-testid="staged-statements-load-more"
             onClick={() => {
-              if (!activeNextCursor) return;
-              loadMore.mutate({ cursor: activeNextCursor, epoch: loadEpochRef.current });
+              const baseCursorKey = activeExtra?.baseCursorKey ?? firstPageCursorKey;
+              if (!activeNextCursor || baseCursorKey === null) return;
+              loadMore.mutate({ cursor: activeNextCursor, baseCursorKey, epoch: loadEpochRef.current });
             }}
           >
             {remaining > 0 ? t('loadOlder', { remaining }) : t('loadOlderMore')}

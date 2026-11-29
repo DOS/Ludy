@@ -294,4 +294,146 @@ describe('StagedStatements DOM pagination (#2187)', () => {
     filenames = container.querySelectorAll('[data-testid="staged-statement"]').map((c) => c.querySelector('p')?.textContent);
     expect(filenames).toEqual(['statement-001.xlsx', 'statement-002.xlsx']);
   });
+
+  it('clears stale extra pages when firstPage refetches with a different non-null nextCursor', async () => {
+    const cursor1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.100000Z',
+      id: makeId(2),
+    };
+    const cursorTail1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.050000Z',
+      id: makeId(4),
+    };
+    const cursor2: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.200000Z',
+      id: makeId(1),
+    };
+
+    testState.firstPage = {
+      items: [makeStagedFile(1), makeStagedFile(2)],
+      nextCursor: cursor1,
+      totalCount: 6,
+    };
+    testState.pagedHandler = async (input) => {
+      if (input?.cursor?.id === cursor1.id) {
+        return {
+          items: [makeStagedFile(3), makeStagedFile(4)],
+          nextCursor: cursorTail1,
+          totalCount: 6,
+        };
+      }
+      return {
+        items: [makeStagedFile(2), makeStagedFile(3), makeStagedFile(4), makeStagedFile(5), makeStagedFile(6)],
+        nextCursor: null,
+        totalCount: 7,
+      };
+    };
+
+    const container = await mountStaged('en');
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 2, 'initial page 1 loaded');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="staged-statements-load-more"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 4, 'page 2 merged');
+    expect(container.querySelector('[data-testid="staged-statements-status"]')?.textContent).toBe(
+      'Showing 4 of 6 waiting statements (2 older remaining).',
+    );
+
+    // New item shifts page 1 so firstPage.nextCursor changes to cursor2 (still non-null).
+    testState.firstPage = {
+      items: [makeStagedFile(0), makeStagedFile(1)],
+      nextCursor: cursor2,
+      totalCount: 7,
+    };
+    await act(async () => {
+      await testState.queryClient.invalidateQueries();
+      await flushAsync();
+    });
+
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 2, 'stale extra cleared on cursor shift');
+    const filenames = container.querySelectorAll('[data-testid="staged-statement"]').map((c) => c.querySelector('p')?.textContent);
+    expect(filenames).toEqual(['statement-000.xlsx', 'statement-001.xlsx']);
+    expect(container.querySelector('[data-testid="staged-statements-status"]')?.textContent).toBe(
+      'Showing 2 of 7 waiting statements (5 older remaining).',
+    );
+
+    // Load older must use the fresh cursor2 rather than stale cursorTail1.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="staged-statements-load-more"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 7, 'fresh chain loaded from cursor2');
+    expect(testState.pagedCalls.map((call) => call.cursor)).toEqual([cursor1, cursor2]);
+  });
+
+  it('keeps extra pages open when firstPage refetches with the same nextCursor', async () => {
+    const cursor1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.100000Z',
+      id: makeId(2),
+    };
+    const cursorTail1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.050000Z',
+      id: makeId(4),
+    };
+
+    testState.firstPage = {
+      items: [makeStagedFile(1), makeStagedFile(2)],
+      nextCursor: cursor1,
+      totalCount: 5,
+    };
+    testState.pagedHandler = async (input) => {
+      if (input?.cursor?.id === cursor1.id) {
+        return {
+          items: [makeStagedFile(3), makeStagedFile(4)],
+          nextCursor: cursorTail1,
+          totalCount: 5,
+        };
+      }
+      return {
+        items: [makeStagedFile(5)],
+        nextCursor: null,
+        totalCount: 5,
+      };
+    };
+
+    const container = await mountStaged('en');
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 2, 'initial page 1 loaded');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="staged-statements-load-more"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 4, 'page 2 merged');
+
+    // Refetch firstPage returning equivalent nextCursor coordinates.
+    const refetchedFirstPage: StagedStatementsPage = {
+      items: [makeStagedFile(1), makeStagedFile(2)],
+      nextCursor: { createdAt: cursor1.createdAt, id: cursor1.id },
+      totalCount: 5,
+    };
+    testState.firstPage = refetchedFirstPage;
+    await act(async () => {
+      await testState.queryClient.invalidateQueries();
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => testState.queryClient.getQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }]) === refetchedFirstPage,
+      'firstPage refetched with equivalent nextCursor',
+    );
+    expect(container.querySelectorAll('[data-testid="staged-statement"]').length).toBe(4);
+    expect(container.querySelector('[data-testid="staged-statements-status"]')?.textContent).toBe(
+      'Showing 4 of 5 waiting statements (1 older remaining).',
+    );
+
+    // Continuing pagination still uses cursorTail1 from activeExtra.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="staged-statements-load-more"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 5, 'page 3 loaded from cursorTail1');
+    expect(testState.pagedCalls.map((call) => call.cursor)).toEqual([cursor1, cursorTail1]);
+  });
 });
