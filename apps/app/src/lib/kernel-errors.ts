@@ -366,6 +366,8 @@ export const KERNEL_ERROR_CODES = [
   'HR_SHIFT_TEMPLATE_ARCHIVED',
   'HR_SHIFT_TEMPLATE_CODE_EXISTS',
   'HR_SHIFT_WINDOW_INVALID',
+  // Stage 7B team absence calendar (#5379).
+  'HR_ABSENCE_RANGE_TOO_LONG',
   // Stage 7D bulk employee import/export & offline ID/BHXH OCR autofill (#5381).
   'HR_BULK_EMPTY',
   'HR_BULK_TOO_MANY_ROWS',

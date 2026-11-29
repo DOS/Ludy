@@ -20,6 +20,7 @@ import { hrSalaryAdvanceCommands, hrSalaryAdvanceQueries } from './salary-advanc
 import { hrAddendumAssetsCommands, hrAddendumAssetsQueries } from './addendum-assets.ts';
 import { hrOkrCommands, hrOkrQueries } from './okr.ts';
 import { hrShiftCommands, hrShiftQueries } from './shifts.ts';
+import { hrTeamCommands, hrTeamQueries } from './team-directory.ts';
 import { hrRecruitingCommands, hrRecruitingQueries } from './recruiting.ts';
 import { hrTodayQueries } from './today.ts';
 import { hrRecruitingAnalyticsQueries } from './recruiting-analytics.ts';
@@ -47,12 +48,13 @@ export * from './labor-register.ts';
 export * from './bank-template.ts';
 export * from './shifts.ts';
 export * from './executive-dashboard.ts';
+export * from './team-directory.ts';
 export { declarationMonths, type HrLaborCheckFact, type HrLaborCheckSnapshot } from './declaration-export.ts';
 export { buildDeclarationWorkbook, amountCell } from './declaration-xlsx.ts';
 export { buildBankFileWorkbook } from './bank-file-xlsx.ts';
 
-export const hrCommands = [...hrDepartmentCommands, ...hrEmployeeCommands, ...hrEmployeeBulkCommands, ...hrPayrollCommands, ...hrPostingCommands, ...hrPaymentCommands, ...hrBankFileCommands, ...hrDeclarationCommands, ...hrBankTemplateCommands, ...hrLeaveCommands, ...hrLeaveRequestCommands, ...hrAttendanceCommands, ...hrOnboardingCommands, ...hrOvertimeCommands, ...hrProbationCommands, ...hrSalaryAdvanceCommands, ...hrPayrollAdjustmentCommands, ...hrBusinessTripCommands, ...hrAddendumAssetsCommands, ...hrOkrCommands, ...hrShiftCommands, ...hrRecruitingCommands, ...hrRecruitingIntakeCommands, ...hrExecutiveCommands];
-export const hrQueries = [...hrDepartmentQueries, ...hrEmployeeQueries, ...hrEmployeeBulkQueries, ...hrPayrollQueries, ...hrPayrollPreviewQueries, ...hrPaymentQueries, ...hrBankFileQueries, ...hrDeclarationQueries, ...hrBankTemplateQueries, ...hrLeaveQueries, ...hrLeaveRequestQueries, ...hrAttendanceQueries, ...hrOnboardingQueries, ...hrOvertimeQueries, ...hrProbationQueries, ...hrSalaryAdvanceQueries, ...hrPayrollAdjustmentQueries, ...hrBusinessTripQueries, ...hrAddendumAssetsQueries, ...hrOkrQueries, ...hrShiftQueries, ...hrRecruitingQueries, ...hrTodayQueries, ...hrRecruitingAnalyticsQueries, ...hrRecruitingIntakeQueries, ...hrSelfCoworkerQueries, ...hrExecutiveQueries];
+export const hrCommands = [...hrDepartmentCommands, ...hrEmployeeCommands, ...hrEmployeeBulkCommands, ...hrPayrollCommands, ...hrPostingCommands, ...hrPaymentCommands, ...hrBankFileCommands, ...hrDeclarationCommands, ...hrBankTemplateCommands, ...hrLeaveCommands, ...hrLeaveRequestCommands, ...hrAttendanceCommands, ...hrOnboardingCommands, ...hrOvertimeCommands, ...hrProbationCommands, ...hrSalaryAdvanceCommands, ...hrPayrollAdjustmentCommands, ...hrBusinessTripCommands, ...hrAddendumAssetsCommands, ...hrOkrCommands, ...hrShiftCommands, ...hrTeamCommands, ...hrRecruitingCommands, ...hrRecruitingIntakeCommands, ...hrExecutiveCommands];
+export const hrQueries = [...hrDepartmentQueries, ...hrEmployeeQueries, ...hrEmployeeBulkQueries, ...hrPayrollQueries, ...hrPayrollPreviewQueries, ...hrPaymentQueries, ...hrBankFileQueries, ...hrDeclarationQueries, ...hrBankTemplateQueries, ...hrLeaveQueries, ...hrLeaveRequestQueries, ...hrAttendanceQueries, ...hrOnboardingQueries, ...hrOvertimeQueries, ...hrProbationQueries, ...hrSalaryAdvanceQueries, ...hrPayrollAdjustmentQueries, ...hrBusinessTripQueries, ...hrAddendumAssetsQueries, ...hrOkrQueries, ...hrShiftQueries, ...hrTeamQueries, ...hrRecruitingQueries, ...hrTodayQueries, ...hrRecruitingAnalyticsQueries, ...hrRecruitingIntakeQueries, ...hrSelfCoworkerQueries, ...hrExecutiveQueries];
 export type { HrProbationBriefSource } from './probation.ts';
 export type { HrSelfAiStatusContext, HrSelfPolicyNoteCandidate, HrSelfPolicySearchContext } from './self-coworker.ts';
 export type { HrAddendumCheckSource } from './addendum-assets.ts';

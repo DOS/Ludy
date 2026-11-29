@@ -112,7 +112,12 @@ import {
   type ExecutiveDigestAi,
   type ExecutiveDigestPorts,
 } from './hr-executive-ai.ts';
-import type { HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
+import {
+  generateAbsenceCoverageBrief,
+  type AbsenceCoverageAi,
+  type AbsenceCoveragePorts,
+} from './hr-absence-ai.ts';
+import type { HrAbsenceCoverageSnapshot, HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
   HrExecutiveDigestSource,
@@ -697,6 +702,10 @@ export function createRpcHandler(
     reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
+  const absenceCoverageAi: AbsenceCoverageAi = {
+    reader: conversationReader?.absenceCoverageSummary ? { absenceCoverageSummary: conversationReader.absenceCoverageSummary.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const probationAi = hrProbationAi(
     conversationReader?.hrProbationSummary
       ? { hrProbationSummary: conversationReader.hrProbationSummary.bind(conversationReader) }
@@ -1001,6 +1010,15 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrExecutiveDigestSource>('hr.executive.digest.read', input, { actor, orgId }),
     record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
       runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
+  });
+  const absenceCoveragePorts = (orgId: string, actor: UserActor): AbsenceCoveragePorts => ({
+    read: (input) => runtime.query<HrAbsenceCoverageSnapshot>('hr.team.absence_coverage.read', input, { actor, orgId }),
+    record: (legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount) =>
+      runtime.execute(
+        'hr.team.absence_coverage.audit',
+        { legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount },
+        { actor, orgId },
+      ),
   });
   const hrProbationPorts = (orgId: string, actor: UserActor): HrProbationPorts => ({
     read: (input) => runtime.query<HrProbationBriefSource>('hr.probation.brief.read', input, { actor, orgId }),
@@ -1546,6 +1564,17 @@ export function createRpcHandler(
             ),
           ),
         },
+      },
+      team: {
+        directory: os.hr.team.directory.handler(hrQuery('hr.team.directory')),
+        orgChart: os.hr.team.orgChart.handler(hrQuery('hr.team.org_chart')),
+        absences: os.hr.team.absences.handler(hrQuery('hr.team.absences')),
+        celebrations: os.hr.team.celebrations.handler(hrQuery('hr.team.celebrations')),
+        absenceCoverage: os.hr.team.absenceCoverage.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),

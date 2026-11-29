@@ -92,6 +92,7 @@ import {
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
+  type AbsenceCoverageSummaryInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -1689,6 +1690,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.okr_checkin_draft');
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
+    cover('hr.absence_coverage_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -1857,6 +1859,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const absenceCoverageInput: AbsenceCoverageSummaryInput = {
+      startOn: '2026-10-05',
+      endOn: '2026-10-11',
+      language: 'vi',
+      departments: [
+        {
+          departmentId: 'dept-1',
+          departmentName: 'Kỹ thuật',
+          activeHeadcount: 3,
+          absentCount: 1,
+          pendingCount: 1,
+        },
+      ],
+      absences: [
+        {
+          requestId: 'req-1',
+          source: 'leave',
+          status: 'approved',
+          employeeId: 'emp-1',
+          employeeName: 'Nguyen Van A',
+          departmentId: 'dept-1',
+          departmentName: 'Kỹ thuật',
+          startOn: '2026-10-06',
+          endOn: '2026-10-07',
+        },
+      ],
+    };
 
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(STUB_CONFIG, {
@@ -1899,6 +1928,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        absenceCoverageSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -1933,6 +1966,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
       const execRes = await reader.hrExecutiveDigest({ ...execDigestInput, language: c.language });
       expect(execRes.ai.ok, `hrExecutiveDigest ai.ok ${c.id}`).toBe(false);
+
+      const absRes = await reader.absenceCoverageSummary({ ...absenceCoverageInput, language: c.language });
+      expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
+      expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

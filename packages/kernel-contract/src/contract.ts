@@ -577,6 +577,18 @@ import {
   zHrShiftTemplateUpdate,
   zHrShiftTemplateView,
 } from './hr-shifts.ts';
+import {
+  zHrAbsenceCoverageAsk,
+  zHrAbsenceCoverageBrief,
+  zHrTeamAbsencesAsk,
+  zHrTeamAbsencesResult,
+  zHrTeamCelebrationsAsk,
+  zHrTeamCelebrationsResult,
+  zHrTeamDirectoryAsk,
+  zHrTeamDirectoryResult,
+  zHrTeamOrgChartAsk,
+  zHrTeamOrgChartResult,
+} from './hr-team.ts';
 import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
 import {
   zHrCandidateAdd,
@@ -1752,6 +1764,13 @@ export const contract = {
       coverage: {
         suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
       },
+    },
+    team: {
+      directory: oc.input(zHrTeamDirectoryAsk).output(zHrTeamDirectoryResult),
+      orgChart: oc.input(zHrTeamOrgChartAsk).output(zHrTeamOrgChartResult),
+      absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
+      celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
+      absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
     },
     attendance: {
       list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),

@@ -22,6 +22,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
+import { HrTeammateOverlapAlert } from './hr-team-directory-panel.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -61,6 +62,7 @@ function ApprovalQueueRow(props: {
   canApproveL1: boolean;
   canApproveFinal: boolean;
   lockedNotice?: string | undefined;
+  extraNotice?: ReactNode;
   busy: boolean;
   l1Loading?: boolean;
   finalLoading?: boolean;
@@ -114,6 +116,7 @@ function ApprovalQueueRow(props: {
           {props.lockedNotice}
         </p>
       )}
+      {props.extraNotice}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <Input
           aria-label={props.notePlaceholder}
@@ -708,6 +711,7 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                 onNoteChange={(val) => setTripNotes((prev) => ({ ...prev, [item.id]: val }))}
                 canApproveL1={item.canApproveL1}
                 canApproveFinal={false}
+                extraNotice={<HrTeammateOverlapAlert overlaps={item.teammateOverlaps} />}
                 busy={tripL1Decide.isPending}
                 l1Loading={tripL1Decide.isPending && tripL1Decide.variables?.requestId === item.id && tripL1Decide.variables.approve}
                 rejectLoading={tripL1Decide.isPending && tripL1Decide.variables?.requestId === item.id && !tripL1Decide.variables.approve}
@@ -744,6 +748,17 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                   { label: t('tripStartLabel'), value: f.date(activeSelfTrip.startOn), mono: true },
                   { label: t('tripEndLabel'), value: f.date(activeSelfTrip.endOn), mono: true },
                   ...(activeSelfTrip.purpose ? [{ label: th('peek.reason'), value: activeSelfTrip.purpose, span2: true }] : []),
+                  ...(activeSelfTrip.teammateOverlaps?.length
+                    ? [
+                        {
+                          label: th('overlapWarning', { count: String(activeSelfTrip.teammateOverlaps.length) }),
+                          value: activeSelfTrip.teammateOverlaps
+                            .map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`)
+                            .join(', '),
+                          span2: true,
+                        },
+                      ]
+                    : []),
                 ]}
                 noteSection={{
                   id: `hr-self-trip-peek-note-${activeSelfTrip.id}`,
@@ -1128,6 +1143,7 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
                 onNoteChange={(val) => setTripNotes((prev) => ({ ...prev, [item.id]: val }))}
                 canApproveL1={item.canApproveL1}
                 canApproveFinal={item.canApproveFinal}
+                extraNotice={<HrTeammateOverlapAlert overlaps={item.teammateOverlaps} />}
                 busy={tripDecide.isPending}
                 l1Loading={tripDecide.isPending && tripDecide.variables?.requestId === item.id && tripDecide.variables.action === 'l1'}
                 finalLoading={tripDecide.isPending && tripDecide.variables?.requestId === item.id && tripDecide.variables.action === 'final'}
@@ -1169,6 +1185,17 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
               { label: tm('tripStartLabel'), value: f.date(activeTrip.startOn), mono: true },
               { label: tm('tripEndLabel'), value: f.date(activeTrip.endOn), mono: true },
               ...(activeTrip.purpose ? [{ label: th('peek.reason'), value: activeTrip.purpose, span2: true }] : []),
+              ...(activeTrip.teammateOverlaps?.length
+                ? [
+                    {
+                      label: th('overlapWarning', { count: String(activeTrip.teammateOverlaps.length) }),
+                      value: activeTrip.teammateOverlaps
+                        .map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`)
+                        .join(', '),
+                      span2: true,
+                    },
+                  ]
+                : []),
             ]}
             noteSection={{
               id: `hr-trip-peek-note-${activeTrip.id}`,
