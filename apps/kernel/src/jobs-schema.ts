@@ -111,6 +111,9 @@ export const QUEUES = {
   // Created by the MISA AMIS test queue migration (20270119130000): one MISA AMIS connection's test, a token and the company's information (#3885, S2b of #3854).
   misaAmisTest: 'finance-misa-amis-test',
   misaAmisMatch: 'finance-misa-amis-match',
+  // Created by the MISA item lookup migration (20270405070000): one connection's browse of the item catalogue (#4153), and its delayed expiry (one per request, which empties the list when its time is up).
+  misaAmisItemLookup: 'finance-misa-amis-item-lookup',
+  misaAmisItemLookupExpire: 'finance-misa-amis-item-lookup-expire',
   // Created by the marketplace column check migration (20270125200000): one unrecognised order report's check of a column mapping through the extract sandbox (#4036, slice 1c of #3850).
   marketplaceColumns: 'finance-marketplace-column-check',
   misaAmisPush: 'finance-misa-amis-push',
@@ -274,6 +277,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The column check of an unrecognised order report reads a file from the blob store and calls the extract sandbox (which has no egress of its own); it reaches no provider and no tenant URL (#4036).
   [QUEUES.marketplaceColumns]: 'none',
   [QUEUES.misaAmisMatch]: ['provider:misa_amis'],
+  [QUEUES.misaAmisItemLookup]: ['provider:misa_amis'],
+  // The expiry reaches no provider: it only empties columns of the connection row.
+  [QUEUES.misaAmisItemLookupExpire]: 'none',
   [QUEUES.misaAmisPush]: ['provider:misa_amis'],
   // The ad platform adapters (channels.adPlatforms, @ludy/ad-platform): the offline sandbox reaches nothing, the real ones
   // (Meta from A2, #2218) the host of their platform, each through its own host-bound fetch.
