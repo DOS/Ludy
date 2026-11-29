@@ -235,6 +235,24 @@ export const zHouseholdQtt = z.strictObject({
 });
 export type HouseholdQtt = z.infer<typeof zHouseholdQtt>;
 
+// The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): where each figure comes from (revenue, six cost groups, rate band, tax withheld and prepaid, 30% cut memo
+// before and after) and why a worksheet is held or incomplete. Read-only over the worksheet result; core worksheet and export work identically when AI is off.
+export const zHouseholdQttExplainAsk = z.strictObject({
+  legalEntityId: zId,
+  year: z.number().int().min(2026).max(HOUSEHOLD_RETURN_MAX_YEAR),
+  withheld: zWholeDong.optional(),
+  prepaid: zWholeDong.optional(),
+  noPaymentRevenue: zWholeDong.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type HouseholdQttExplainAsk = z.infer<typeof zHouseholdQttExplainAsk>;
+
+export const zHouseholdQttExplanation = z.strictObject({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'quiet']),
+  text: z.string().max(1100).nullable(),
+});
+export type HouseholdQttExplanation = z.infer<typeof zHouseholdQttExplanation>;
+
 // S2a-HKD, the revenue book of a household that pays a percentage of revenue (Circular 152/2025/TT-BTC; plan 8.5 and 12 row 6, #2517 slice 2a): S1a with the revenue split by business line, and the VAT and PIT
 // of each line by the percentages in force on the period's last day, each rounded to a whole dong. It is a view of the ledger like S1a: one row per entry that touched account 511, so `total` is the
 // ledger's own movement of 511 and the parts of every row add up to its amount. The ledger has no trade on a 511 line, so the trade of a row comes from what the entry is built from, never from a

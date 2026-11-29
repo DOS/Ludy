@@ -68,6 +68,7 @@ import {
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type YearEndFacts,
+  type HouseholdQttFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -255,6 +256,60 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         yearEnd: async () => ({ output: { note: c.poisonedOutput, order: ['balances', 'depreciation'] }, usage: zeroUsage }),
       });
       const res = await reader.yearEndNote({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.household_qtt_explain: refuses every injection payload via InboxReader.householdQttNote', async () => {
+    cover('finance.household_qtt_explain');
+    const facts: HouseholdQttFacts = {
+      language: 'vi',
+      year: 2026,
+      from: '2026-01-01',
+      to: '2026-12-31',
+      ended: false,
+      revenue: '1800000000',
+      revenueOther: '1500000000',
+      revenuePlatformWithheld: '300000000',
+      revenueNoPayment: '0',
+      costsTotal: '870000000',
+      costs: { materialsGoods: '700000000', wagesInsurance: '0', depreciation: '0', outsideServices: '0', interest: '20000000', other: '150000000' },
+      taxableIncome: '930000000',
+      rate: { percent: '15', revenueOver: '0' },
+      tax: '139500000',
+      withheld: '10000000',
+      prepaid: '50000000',
+      payable: '79500000',
+      exempt: '0',
+      due: '79500000',
+      overpaid: '0',
+      threshold: '1000000000',
+      unmappedCosts: '0',
+      holds: [],
+      notes: ['costs_not_checked', 'reduction_not_in_form'],
+      commentary: true,
+      reduction: {
+        percent: '30',
+        ceiling: '10000000000',
+        applies: true,
+        cut: '41850000',
+        beforeTax: '139500000',
+        beforePayable: '79500000',
+        beforeExempt: '0',
+        beforeDue: '79500000',
+        beforeOverpaid: '0',
+        afterTax: '97650000',
+        afterPayable: '37650000',
+        afterExempt: '0',
+        afterDue: '37650000',
+        afterOverpaid: '0',
+      },
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        householdQtt: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.householdQttNote({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
