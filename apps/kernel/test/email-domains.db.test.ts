@@ -284,7 +284,7 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(before.map((r) => r.key_id)).toEqual([vault.keyId]);
     expect(Number(before[0]?.n)).toBeGreaterThan(0);
     // The deployment rotates: a new key seals, the old one is kept as the previous key.
-    const rotated = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64')), ...[...vaultKeys]]);
+    const rotated = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64')), ...vaultKeys]);
     const done = await resealCredentials({ runtime: worker, broker: rotated, workerDb });
     expect(done).toMatchObject({ failed: 0, leftActive: 0, unopenable: [] });
     expect(done.resealed).toBe(Number(before[0]?.n));
