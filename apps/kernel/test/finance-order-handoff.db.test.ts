@@ -536,6 +536,19 @@ suite('invoice draft and stock move from a sales order (#2818)', () => {
         ),
         'EINVOICE_SOURCE_LINE_LOCKED',
       );
+      // Simultaneous unit edit during a description swap must still be refused.
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveTwo([
+            { description: 'Gói Y', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Gói X', unit: 'Hộp', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Gói Z', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
       const storedTwo = await rows<{ line_no: number; description: string; source_kind: string | null; source_id: string | null; source_line_no: number | null }>(
         'SELECT line_no, description, source_kind, source_id, source_line_no FROM ludy_finance.einvoice_draft_line WHERE org_id = $1 AND draft_id = $2 ORDER BY line_no',
         [o.orgId, draftTwo.id],
@@ -545,6 +558,28 @@ suite('invoice draft and stock move from a sales order (#2818)', () => {
         [2, 'Gói Y', 'crm.sales_order', sameRates.orderId, 2],
         [3, 'Gói Z', 'crm.sales_order', sameRates.orderId, 3],
       ]);
+
+      // Case 3: equal-amount sourced lines that start with different units also refuse a description swap.
+      const diffUnits = handoffOf(o.entity, [
+        { description: 'Dịch vụ A', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+        { description: 'Dịch vụ B', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+      ]);
+      diffUnits.lines[1] = { ...(diffUnits.lines[1] as object), unit: 'Tháng' };
+      const draftThree = await draftFrom(o, diffUnits);
+      await refused(
+        execute(o, 'finance.einvoice_draft.save', {
+          draftId: draftThree.id,
+          legalEntityId: null,
+          date: today(),
+          seriesId: draftThree.seriesId,
+          buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email: null },
+          lines: [
+            { description: 'Dịch vụ B', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Dịch vụ A', unit: 'Tháng', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+          ],
+        }),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
     });
 
     it('refuses a discounted line, a text line, an unknown line and a payload whose amounts do not add up', async () => {

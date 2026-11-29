@@ -40,6 +40,18 @@ const plain = (value: string): string => money(value).toFixed();
 const normalizedVatRate = (rate: string): string => normalizeVatRate(rate) ?? writtenVatRate(rate) ?? rate.trim().toUpperCase().replace(/\s+/g, '');
 const lineMetaKey = (description: string, unit: string | null): string => JSON.stringify([description.trim(), unit ?? null]);
 
+function hasSwapCycle(changes: ReadonlyArray<{ prev: string; next: string }>): boolean {
+  let candidates = changes;
+  while (candidates.length >= 2) {
+    const prevs = new Set(candidates.map((c) => c.prev));
+    const nexts = new Set(candidates.map((c) => c.next));
+    const filtered = candidates.filter((c) => prevs.has(c.next) && nexts.has(c.prev));
+    if (filtered.length === candidates.length) return true;
+    candidates = filtered;
+  }
+  return false;
+}
+
 interface KeptSourceLine {
   line_no: number;
   description: string;
@@ -61,9 +73,10 @@ function assertSourcedLinesPreserved(kept: readonly KeptSourceLine[], nextLines:
     new DomainError(
       'EINVOICE_SOURCE_LINE_LOCKED',
       422,
-      'Dòng này lập từ đơn hàng nên không đổi số lượng, đơn giá, thuế suất, số tiền hoặc xóa được; hãy xóa bản nháp và lập lại từ đơn hàng',
+      'Dòng này lập từ đơn hàng nên không đổi số lượng, đơn giá, thuế suất, số tiền hoặc xóa hay đổi vị trí được; hãy xóa bản nháp và lập lại từ đơn hàng',
     );
 
+  const changedDescriptions: Array<{ prev: string; next: string }> = [];
   const changedMeta: Array<{ prev: string; next: string }> = [];
   for (const old of kept) {
     const next = nextLines[old.line_no - 1];
@@ -77,19 +90,15 @@ function assertSourcedLinesPreserved(kept: readonly KeptSourceLine[], nextLines:
     ) {
       throw lockedError();
     }
-    const prevMeta = lineMetaKey(old.description, old.unit);
-    const nextMeta = lineMetaKey(next.description, next.unit);
+    const prevDesc = old.description.trim();
+    const nextDesc = next.description.trim();
+    if (nextDesc !== prevDesc) changedDescriptions.push({ prev: prevDesc, next: nextDesc });
+    const prevMeta = lineMetaKey(prevDesc, old.unit);
+    const nextMeta = lineMetaKey(nextDesc, next.unit);
     if (nextMeta !== prevMeta) changedMeta.push({ prev: prevMeta, next: nextMeta });
   }
-  // Refuse any swap or cyclic permutation of (description, unit) across sourced lines that share identical numeric fields.
-  let candidates = changedMeta;
-  while (candidates.length >= 2) {
-    const prevs = new Set(candidates.map((c) => c.prev));
-    const nexts = new Set(candidates.map((c) => c.next));
-    const filtered = candidates.filter((c) => prevs.has(c.next) && nexts.has(c.prev));
-    if (filtered.length === candidates.length) throw lockedError();
-    candidates = filtered;
-  }
+  // Refuse any swap or cyclic permutation of descriptions alone (even if units differ or change) or (description, unit) pairs across sourced lines.
+  if (hasSwapCycle(changedDescriptions) || hasSwapCycle(changedMeta)) throw lockedError();
 }
 
 export async function loadSeries(ctx: Ctx): Promise<EInvoiceSeries[]> {
