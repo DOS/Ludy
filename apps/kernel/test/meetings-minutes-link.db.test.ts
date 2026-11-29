@@ -5,6 +5,7 @@
 // the audit rows hold ids and never the token; and only the API login may run the definer.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
@@ -26,6 +27,8 @@ suite('the minutes link for people outside the org (#4822)', () => {
   const pools: pg.Pool[] = [];
   let orgId = '';
   let db: ReturnType<typeof createDb>;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
   let runtime: Runtime;
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
@@ -84,8 +87,13 @@ suite('the minutes link for people outside the org (#4822)', () => {
     const url = new URL(adminUrl);
     url.username = 'ludy_app';
     url.password = 'test-app-pw';
-    const appPool = createPool({ connectionString: url.toString(), max: 4 });
+    appPool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(appPool);
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    pools.push(workerPool);
     db = createDb(appPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     for (const key of ['owner', 'rec', 'other', 'gone']) users[key] = await upsertIdentity(db, { issuer: 'mlink', subject: key, email: `${key}@mlink.test`, name: key });
@@ -388,5 +396,113 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(auditText).not.toContain('Họp giao ban toàn công ty');
     expect(auditText).not.toContain('Cô Lan');
     expect(auditText).not.toContain(privateMeetingId);
+  });
+
+  it('enforces ADR-0053 billing entitlement parity and public_page_org privileges without incrementing views (#4903)', async () => {
+    const priv = await sqlAdmin<{ app: boolean; tenant: boolean; worker: boolean; definer: boolean; pub: boolean }>(
+      `SELECT has_function_privilege('ludy_app', 'ludy_meetings.public_page_org(text,text)', 'EXECUTE') AS app,
+              has_function_privilege('ludy_tenant', 'ludy_meetings.public_page_org(text,text)', 'EXECUTE') AS tenant,
+              has_function_privilege('ludy_worker', 'ludy_meetings.public_page_org(text,text)', 'EXECUTE') AS worker,
+              has_function_privilege('ludy_definer_tenant', 'ludy_meetings.public_page_org(text,text)', 'EXECUTE') AS definer,
+              has_function_privilege('public', 'ludy_meetings.public_page_org(text,text)', 'EXECUTE') AS pub`,
+    );
+    expect(priv.rows[0]).toEqual({ app: true, tenant: false, worker: false, definer: false, pub: false });
+
+    const meta = await sqlAdmin<{ prosecdef: boolean; provolatile: string; proconfig: string[] | null }>(
+      `SELECT p.prosecdef, p.provolatile::text AS provolatile, p.proconfig
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'ludy_meetings' AND p.proname = 'public_page_org'`,
+    );
+    expect(meta.rows).toEqual([{ prosecdef: true, provolatile: 's', proconfig: ['search_path=pg_catalog, pg_temp'] }]);
+
+    await setSwitch(true);
+    const id = await published('Họp kiểm tra gói dịch vụ');
+    const link = await makeLink(id);
+
+    const lookup = (kind: string | null, key: string | null) =>
+      runtime.orgless(async (conn) => (await sql<{ id: string | null }>`SELECT ludy_meetings.public_page_org(${kind}, ${key}) AS id`.execute(conn)).rows[0]?.id ?? null);
+
+    await expect(appPool.query('SELECT ludy_meetings.public_page_org($1, $2)', ['unknown', link.token])).rejects.toMatchObject({ code: '22023' });
+    await expect(appPool.query('SELECT ludy_meetings.public_page_org($1, $2)', [null, link.token])).rejects.toMatchObject({ code: '22023' });
+    expect(await refuses(lookup('unknown', link.token))).toBe('INTERNAL');
+    expect(await refuses(lookup(null, link.token))).toBe('INTERNAL');
+    await expect(workerPool.query("SELECT ludy_meetings.public_page_org('minutes_link', $1)", [link.token])).rejects.toMatchObject({ code: '42501' });
+    expect(await lookup('minutes_link', 'short')).toBeNull();
+    expect(await lookup('minutes_link', null)).toBeNull();
+    expect(await lookup('minutes_link', link.token)).toBe(orgId);
+
+    // Parity with minutes_link_view: unpublished minutes, past text_retention_date, and departed creator return null.
+    const parityUser = await upsertIdentity(db, { issuer: 'mlink-4903', subject: 'parity', email: 'parity@mlink.test', name: 'Parity' });
+    users.parity = parityUser;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, parityUser]);
+    const parityMeetingId = await published('Họp kiểm tra điều kiện hiển thị', 'parity');
+    const parityLink = await makeLink(parityMeetingId, 'parity');
+    expect(await lookup('minutes_link', parityLink.token)).toBe(orgId);
+
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET stage = 'draft' WHERE org_id = $1 AND meeting_id = $2`, [orgId, parityMeetingId]);
+    expect(await lookup('minutes_link', parityLink.token)).toBeNull();
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET stage = 'published' WHERE org_id = $1 AND meeting_id = $2 AND summary = 'Tóm tắt đã xuất bản'`, [orgId, parityMeetingId]);
+    expect(await lookup('minutes_link', parityLink.token)).toBe(orgId);
+
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2`, [orgId, parityMeetingId]);
+    expect(await lookup('minutes_link', parityLink.token)).toBeNull();
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 365 WHERE org_id = $1 AND id = $2`, [orgId, parityMeetingId]);
+    expect(await lookup('minutes_link', parityLink.token)).toBe(orgId);
+
+    await sqlAdmin('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, parityUser]);
+    expect(await lookup('minutes_link', parityLink.token)).toBeNull();
+
+    const tenantBefore = await sqlAdmin<{ apps_off: string[] }>('SELECT apps_off FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]);
+    expect(tenantBefore.rows[0]?.apps_off).toEqual([]);
+
+    const unentitledRuntime = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      entitlements: async () => ['finance'],
+    }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+    const entitledRuntime = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      entitlements: async () => ['meetings'],
+    }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+
+    // Unentitled org (even with apps_off empty and switch on) gets the same opaque null without touching views.
+    expect(await minutesView(unentitledRuntime, { token: link.token })).toBeNull();
+    expect(await minutesView(unentitledRuntime, { token: 'u'.repeat(43) })).toBeNull();
+
+    const afterUnentitled = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>(
+      'SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2',
+      [orgId, link.linkId],
+    );
+    expect(afterUnentitled.rows[0]).toEqual({ views: 0, first_viewed_at: null });
+
+    // Org toggle off (apps_off includes 'meetings') also blocks public_page_org and minutesView without incrementing views.
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['meetings']::text[] WHERE org_id = $1`, [orgId]);
+    try {
+      expect(await lookup('minutes_link', link.token)).toBeNull();
+      expect(await minutesView(entitledRuntime, { token: link.token })).toBeNull();
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgId]);
+    }
+
+    const afterAppsOff = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>(
+      'SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2',
+      [orgId, link.linkId],
+    );
+    expect(afterAppsOff.rows[0]).toEqual({ views: 0, first_viewed_at: null });
+
+    // Once entitled and switched on, minutesView serves the page and increments views.
+    const okPage = await minutesView(entitledRuntime, { token: link.token });
+    expect(okPage).toMatchObject({ title: 'Họp kiểm tra gói dịch vụ', orgName: 'Công ty Chia Sẻ' });
+    const afterEntitled = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>(
+      'SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2',
+      [orgId, link.linkId],
+    );
+    expect(afterEntitled.rows[0]?.views).toBe(1);
+    expect(afterEntitled.rows[0]?.first_viewed_at).not.toBeNull();
   });
 });
