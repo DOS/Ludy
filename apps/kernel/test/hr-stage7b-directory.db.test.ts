@@ -193,9 +193,9 @@ suite('HR Stage 7B team absence calendar, org chart, RBAC directory, celebration
           jobTitle: opts.jobTitle,
           birthDate: opts.birthDate,
           address: '123 Secret Street',
-          idNumber: opts.idNumber,
+          identityNumber: opts.idNumber,
           bankCode: 'VCB',
-          bankAccount: opts.bankAccount,
+          accountNumber: opts.bankAccount,
           taxCode: opts.taxCode,
           employment: {
             effectiveFrom: opts.effectiveFrom,
