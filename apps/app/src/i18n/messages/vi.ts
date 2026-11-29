@@ -4764,6 +4764,7 @@ export const vi = {
   },
   bankRules: {
     title: 'Quy tắc khớp dòng sao kê đã học',
+    count: '{count, plural, =0 {Chưa có quy tắc} other {# quy tắc}}',
     intro: 'Khi bạn tự chọn đối tượng cho chứng từ của một dòng sao kê rồi duyệt, {brand} nhớ cách nội dung chuyển khoản trỏ tới đối tượng đó và gợi ý nó ở lần sau. Chỉ lưu mã băm của các từ chính hoặc của số tài khoản đối tác, không lưu nội dung hay số tài khoản. Quy tắc chỉ là gợi ý: chứng từ vẫn do người dùng lập và duyệt.',
     empty: 'Chưa có quy tắc nào. Quy tắc sẽ có khi bạn tự chọn đối tượng cho chứng từ của một dòng sao kê rồi duyệt.',
     forParty: 'Nội dung chuyển khoản như lần trước thì khớp với {party}',
@@ -4773,6 +4774,20 @@ export const vi = {
     remove: 'Xóa',
     removeOf: 'Xóa quy tắc khớp {party}',
     confirmRemove: 'Xóa quy tắc này? Từ nay dòng sao kê mới sẽ không được gợi ý theo quy tắc này nữa.',
+    confirm: 'Xóa quy tắc',
+  },
+  bankAccountRules: {
+    title: 'Quy tắc tài khoản dòng sao kê đã học',
+    count: '{count, plural, =0 {Chưa có quy tắc} other {# quy tắc}}',
+    intro:
+      'Khi bạn duyệt chứng từ của dòng sao kê chưa có đối tượng và chọn tài khoản hạch toán, {brand} nhớ các từ của dòng sao kê cho tài khoản đó để gợi ý trước ở lần sau. Chỉ lưu mã băm theo khóa, không lưu nội dung dòng sao kê. Quy tắc chỉ là gợi ý: chứng từ vẫn do người dùng lập và duyệt.',
+    empty: 'Chưa có quy tắc nào. Quy tắc sẽ có khi bạn duyệt chứng từ của dòng sao kê chưa có đối tượng.',
+    forAccount: 'Nội dung dòng sao kê như lần trước trỏ vào tài khoản {account}',
+    learnedFrom: 'Do {name} xác nhận ngày {date}, khi duyệt chứng từ {code}',
+    formerMember: 'người đã rời tổ chức',
+    remove: 'Xóa',
+    removeOf: 'Xóa quy tắc cho tài khoản {account}',
+    confirmRemove: 'Xóa quy tắc này? Từ nay dòng sao kê tương tự sẽ không ưu tiên gợi ý tài khoản này nữa.',
     confirm: 'Xóa quy tắc',
   },
   accountRules: {
@@ -11800,6 +11815,7 @@ export const vi = {
       lineTotal: 'Tổng các dòng hạch toán phải bằng số tiền của dòng sao kê: {amount}.',
       suggested: 'Gợi ý: {name}, vì {reason}. Hãy kiểm tra trước khi gửi.',
       candidates: 'Có thể là: {names}. Hãy chọn đối tượng.',
+      accountSuggestLearned: 'Gợi ý tài khoản {code} ({name}) theo chứng từ tương tự đã duyệt trước đây. Hãy kiểm tra trước khi dùng.',
       accountSuggestKeyword: 'Gợi ý tài khoản {code} ({name}) theo từ khóa trong diễn giải của dòng sao kê. Hãy kiểm tra trước khi dùng.',
       accountSuggestAi: '{finance}, đồng nghiệp AI của bạn, gợi ý tài khoản {code} ({name}) từ diễn giải của dòng sao kê. Đây chỉ là gợi ý: hãy kiểm tra, rồi lập chứng từ và duyệt như bình thường.',
       accountSuggestUse: 'Dùng tài khoản {code}',
@@ -20003,6 +20019,7 @@ export const vi = {
         link: 'Liên kết tài khoản quảng cáo đã kết nối',
         link_write: 'Gắn kết nối chạy quảng cáo vào một tài khoản quảng cáo',
         list: 'Xem các tài khoản quảng cáo',
+        live: 'Xem các tài khoản quảng cáo (mã và trạng thái) khi tắt Quảng cáo',
         prepare_enable_write: 'Đề nghị cho phép chạy quảng cáo trên một tài khoản',
         write_ready: 'Xem tài khoản quảng cáo nào đã đọc được số liệu để tạo kết nối chạy quảng cáo',
         write_target: 'Xem tài khoản quảng cáo cần tạo kết nối chạy quảng cáo',
@@ -20060,6 +20077,7 @@ export const vi = {
       launch: {
         begin: 'Quyết định lần gọi tiếp theo của một lần chạy quảng cáo đã duyệt',
         cancel: 'Hủy một lần chạy chưa bắt đầu và trả lại số tiền của nó',
+        live: 'Xem các lần chạy quảng cáo đang mở (mã và trạng thái) khi tắt Quảng cáo',
         record: 'Ghi kết quả một lần gọi nền tảng của lần chạy quảng cáo',
         retry: 'Chạy lại một lần chạy quảng cáo đang chờ người xem xét',
         stop: 'Dừng một lần chạy quảng cáo đã bắt đầu',
@@ -20232,6 +20250,7 @@ export const vi = {
         document: 'Đọc báo giá cùng thông tin bên bán và bên mua để làm PDF',
         get: 'Xem một báo giá',
         list: 'Xem danh sách báo giá',
+        live_links: 'Xem các liên kết báo giá công khai còn hạn (mã và trạng thái) khi tắt CRM',
         report: 'Xem số báo giá và giá trị theo trạng thái',
         revise: 'Tạo bản sửa đổi của báo giá đã gửi',
         save: 'Tạo báo giá từ cơ hội hoặc lưu báo giá nháp',
@@ -20375,6 +20394,12 @@ export const vi = {
       },
       bank_party_rules: {
         list: 'Xem các quy tắc khớp dòng sao kê',
+      },
+      bank_account_rule: {
+        remove: 'Xóa quy tắc tài khoản dòng sao kê',
+      },
+      bank_account_rules: {
+        list: 'Xem các quy tắc tài khoản dòng sao kê',
       },
       household: {
         profile_get: 'Xem hồ sơ hộ kinh doanh của một pháp nhân và các sổ phải lập',
@@ -22850,6 +22875,7 @@ export const vi = {
       report_link: {
         create: 'Tạo liên kết báo cáo',
         list: 'Xem danh sách liên kết báo cáo',
+        live: 'Xem các liên kết báo cáo còn hạn (mã và trạng thái) khi tắt Hộp thư & Bài đăng',
         revoke: 'Thu hồi liên kết báo cáo',
       },
       report_schedule: {
@@ -22880,6 +22906,7 @@ export const vi = {
         create_plan: 'Tạo liên kết duyệt kế hoạch',
         list: 'Xem danh sách liên kết duyệt bài',
         list_plans: 'Xem danh sách liên kết duyệt kế hoạch',
+        live: 'Xem các liên kết duyệt còn hạn (mã và trạng thái) khi tắt Hộp thư & Bài đăng',
         revoke: 'Thu hồi liên kết duyệt',
       },
       saved_view: {

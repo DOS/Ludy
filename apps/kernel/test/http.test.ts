@@ -242,6 +242,71 @@ describe('configuration guards', () => {
     expect(() => assertSplitRoles(loadConfig({ ...base, ...admin, ...dbPostgres, ...dbWorker, ...listenWorker, ...listenPostgres }), 'api')).not.toThrow();
   });
 
+  // #5535: userless DATABASE_URL / DATABASE_LISTEN_URL falls back to PGUSER || USER in pg's ConnectionParameters.
+  it('refuses privileged PGUSER or USER fallback on userless DATABASE_URL / DATABASE_LISTEN_URL for api on a public PUBLIC_URL', () => {
+    const publicConfig = (extra: Record<string, string> = {}) => loadConfig({ ...base, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1', ...extra });
+    const appDb = { DATABASE_URL: 'postgres://ludy_app:db-app-ref@db:5432/postgres' };
+    const appListen = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-app-ref@db:5432/postgres' };
+    const userlessListenUrls = [
+      'postgres://:listen-pguser-ref@db:5432/postgres',
+      'postgres://db:5432/postgres?password=listen-q-ref',
+      'postgres://db:5432/postgres?user=&password=listen-empty-ref',
+      'postgres://db:5432/postgres?user=ludy_app&user=&password=listen-override-empty-ref',
+      '/var/run/postgresql postgres',
+    ];
+    const userlessDbUrls = [
+      'postgres://:db-pguser-ref@db:5432/postgres',
+      'postgres://db:5432/postgres?user=&password=db-empty-ref',
+      '/var/run/postgresql postgres',
+    ];
+
+    for (const listenUrl of userlessListenUrls) {
+      const cfg = publicConfig({ ...appDb, DATABASE_LISTEN_URL: listenUrl });
+      for (const pgUser of ['postgres', 'POSTGRES']) {
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the postgres login/);
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).not.toThrow(/-ref/);
+      }
+      for (const pgUser of ['ludy_worker', 'LUDY_WORKER', 'crove_worker', 'CROVE_WORKER']) {
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the worker login/);
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).not.toThrow(/-ref/);
+      }
+      // When PGUSER is unset or empty, pg falls back to USER.
+      expect(() => assertSplitRoles(cfg, 'api', { USER: 'postgres' })).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the postgres login/);
+      expect(() => assertSplitRoles(cfg, 'api', { PGUSER: '', USER: 'ludy_worker' })).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the worker login/);
+      // PGUSER wins over USER, and ludy_app stays allowed.
+      expect(() => assertSplitRoles(cfg, 'api', { PGUSER: 'ludy_app', USER: 'postgres' })).not.toThrow();
+    }
+
+    for (const dbUrl of userlessDbUrls) {
+      const cfg = publicConfig({ DATABASE_URL: dbUrl });
+      for (const pgUser of ['postgres', 'POSTGRES']) {
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).toThrow(/postgres login in DATABASE_URL/);
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).not.toThrow(/-ref/);
+      }
+      for (const pgUser of ['ludy_worker', 'crove_worker']) {
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).toThrow(/worker login in DATABASE_URL/);
+        expect(() => assertSplitRoles(cfg, 'api', { PGUSER: pgUser })).not.toThrow(/-ref/);
+      }
+      expect(() => assertSplitRoles(cfg, 'api', { PGUSER: 'ludy_app' })).not.toThrow();
+    }
+
+    // Explicit userinfo or non-empty ?user= wins over PGUSER in pg, so PGUSER=postgres is ignored.
+    const explicitUrls = [
+      { ...appDb, ...appListen },
+      { DATABASE_URL: 'postgres://db:5432/postgres?user=ludy_app', DATABASE_LISTEN_URL: 'postgres://db:5432/postgres?user=ludy_app' },
+      { DATABASE_URL: 'postgres://ludy_app:db-ref@db:5432/postgres?user=', DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-ref@db:5432/postgres?user=' },
+    ];
+    for (const extra of explicitUrls) {
+      expect(() => assertSplitRoles(publicConfig(extra), 'api', { PGUSER: 'postgres', USER: 'ludy_worker' })).not.toThrow();
+    }
+
+    // Not for the worker, not for the all role with its opt-in, and not on a laptop.
+    const userlessBoth = { DATABASE_URL: 'postgres://db:5432/postgres', DATABASE_LISTEN_URL: '/var/run/postgresql postgres' };
+    expect(() => assertSplitRoles(publicConfig(userlessBoth), 'worker', { PGUSER: 'postgres' })).not.toThrow();
+    expect(() => assertSplitRoles(publicConfig({ ...userlessBoth, LUDY_ALLOW_ALL_IN_ONE: 'true' }), 'all', { PGUSER: 'postgres' })).not.toThrow();
+    expect(() => assertSplitRoles(loadConfig({ ...base, ...userlessBoth }), 'api', { PGUSER: 'postgres' })).not.toThrow();
+  });
+
   // #2119: how many extract jobs the worker runs at once, and how often an AI call is sent again.
   it('runs up to 4 extract jobs at once, never more than the sandbox has slots, and bounds the AI retries', () => {
     const sandbox = { EXTRACT_URL: 'http://crove-extract:8090' };

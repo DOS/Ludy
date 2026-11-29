@@ -761,6 +761,7 @@ export type MarketplaceConnectionTable = Refine<
   'legal_entity_id'
 >;
 export type BankPartyRuleTable = Refine<G.FinanceBankPartyRuleTable, { kind: ColumnType<BankPartyRuleKind, BankPartyRuleKind, never>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type BankAccountRuleTable = Refine<G.FinanceBankAccountRuleTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
 // Learned account rules (#1399, #1452): the line's whole item description, normalized, or a keyword in it, for
 // purchases or sales. What a rule matches and its direction never change in place.
@@ -2177,6 +2178,7 @@ type Refined = Tables<{
   'ludy_finance.org_account': OrgAccountTable;
   'ludy_finance.cash_voucher': CashVoucherTable;
   'ludy_finance.fixed_asset': FixedAssetTable;
+  'ludy_finance.bank_account_rule': BankAccountRuleTable;
   'ludy_finance.bank_party_rule': BankPartyRuleTable;
   'ludy_finance.bank_feed_account': BankFeedAccountTable;
   'ludy_finance.einvoice_draft': EInvoiceDraftTable;

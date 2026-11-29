@@ -49,6 +49,7 @@ vi.mock('../src/routes/account-rules.tsx', () => ({ AccountRulesCard: stub('acco
 vi.mock('../src/routes/accounts.tsx', () => ({ ChartOfAccountsCard: stub('chart-of-accounts') }));
 vi.mock('../src/routes/approval-preset.tsx', () => ({ ApprovalPresetCard: ({ children }: { children?: unknown }) => <div data-card="approval-preset">{children as never}</div>, MEMBERS_CARD_ID: 'settings-members' }));
 vi.mock('../src/routes/bank-account-numbers.tsx', () => ({ BankAccountNumbersCard: stub('bank-account-numbers') }));
+vi.mock('../src/routes/bank-account-rules.tsx', () => ({ BankAccountRulesCard: stub('bank-account-rules') }));
 vi.mock('../src/routes/bank-party-rules.tsx', () => ({ BankPartyRulesCard: stub('bank-party-rules') }));
 vi.mock('../src/routes/event-types.tsx', () => ({ EventTypesCard: stub('event-types') }));
 vi.mock('../src/routes/integrations.tsx', () => ({ IntegrationsSection: stub('integrations') }));
@@ -132,7 +133,7 @@ describe('which cards each tab of Settings holds', () => {
   });
 
   it('Kế toán và thuế: the master data of the books', () => {
-    expect(cardsOf(render('SettingsAccountingPage'))).toEqual(['chart-of-accounts', 'misa-goods-codes', 'account-rules', 'bank-party-rules']);
+    expect(cardsOf(render('SettingsAccountingPage'))).toEqual(['chart-of-accounts', 'misa-goods-codes', 'account-rules', 'bank-party-rules', 'bank-account-rules']);
   });
 
   it('Kết nối: the integrations and the bank account numbers', () => {

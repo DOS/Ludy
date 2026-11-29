@@ -81,6 +81,16 @@ export async function learnFromVoucher(
   return text || account ? { ...(text ? { text } : {}), ...(account ? { account } : {}) } : null;
 }
 
+export async function memberDisplayNames(ctx: QueryContext, userIds: readonly (string | null)[]): Promise<Map<string, string>> {
+  const users = [...new Set(userIds.filter((u): u is string => u !== null))];
+  const names = new Map<string, string>();
+  if (users.length === 0) return names;
+  const { rows } = await sql<{ user_id: string; email: string; display_name: string | null }>`
+    SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${users}::uuid[])`.execute(ctx.trx);
+  for (const p of rows) names.set(p.user_id, p.display_name ?? p.email);
+  return names;
+}
+
 export const bankPartyRulesList = defineQuery({
   name: 'finance.bank_party_rules.list',
   // The rules of one legal entity (#1280): legalEntityId as in zLegalEntityChoice.
@@ -100,13 +110,7 @@ export const bankPartyRulesList = defineQuery({
       .limit(BANK_RULE_LIST_LIMIT)
       .execute();
     // Who confirmed a rule, by name while they are a member (ludy_kernel.member_profiles answers only members).
-    const users = [...new Set(rows.map((r) => r.confirmed_by).filter((u): u is string => u !== null))];
-    const names = new Map<string, string>();
-    if (users.length > 0) {
-      const { rows: people } = await sql<{ user_id: string; email: string; display_name: string | null }>`
-        SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${users}::uuid[])`.execute(ctx.trx);
-      for (const p of people) names.set(p.user_id, p.display_name ?? p.email);
-    }
+    const names = await memberDisplayNames(ctx, rows.map((r) => r.confirmed_by));
     return rows.map((r) => ({
       id: r.id,
       kind: r.kind,

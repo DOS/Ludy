@@ -164,6 +164,7 @@ export const liveStart = defineCommand({
 // are never touched. A finished window the tick had not copied yet is not: it is at most a window of text of a preview the batch transcript replaces. Start begins again.
 export const liveStop = defineCommand({
   name: 'meetings.live.stop',
+  runsWhenOff: 'stops live notes AI transcription for an active meeting, so AI spend can still be stopped while Meetings is off',
   input: zLiveRef,
   // Stopping the recorder's own run spends nothing and sends nothing.
   risk: 'R1',
