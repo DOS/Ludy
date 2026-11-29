@@ -20017,6 +20017,9 @@ export const en = {
         columns_confirm: 'Confirm how the columns of a marketplace report are read',
         columns_profile: 'See how the columns of a marketplace report were confirmed',
       },
+      original: {
+        difference: 'Read how an original that arrived after posting differs from the posted invoice',
+      },
       marketplace_income: {
         confirm: 'Import a marketplace income report',
         preview: 'Preview a marketplace income report',

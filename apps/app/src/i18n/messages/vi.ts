@@ -20017,6 +20017,9 @@ export const vi = {
         columns_confirm: 'Xác nhận cách đọc các cột của báo cáo sàn',
         columns_profile: 'Xem cách đọc các cột của báo cáo sàn đã xác nhận',
       },
+      original: {
+        difference: 'Đọc điểm khác của hóa đơn gốc đến sau so với hóa đơn đã ghi sổ',
+      },
       marketplace_income: {
         confirm: 'Nhập báo cáo thu nhập của sàn',
         preview: 'Xem trước báo cáo thu nhập của sàn',
