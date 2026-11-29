@@ -78,7 +78,7 @@ export type StatementStageOutcome =
 type Place = { kind: 'none' } | { kind: 'ambiguous' } | { kind: 'one'; bankAccount: string; legalEntityId: string };
 
 // The bank account and legal entity an account number is mapped to: by a bank feed mapping (#2099), whose account number is
-// the digits of its external account id (banks print it with spaces or dots), or by a number an owner or admin recorded on
+// the number it was made with (the digits of its external account id, or the number the provider reported when the id is opaque; banks print it with spaces or dots), or by a number an owner or admin recorded on
 // the bank account itself (#2183, the way without a bank feed). The same account named by both is one place; two
 // different accounts are ambiguous, and nothing is staged against a guess.
 async function mappedPlace(ctx: QueryContext, accountNumber: string): Promise<Place> {

@@ -279,7 +279,8 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
     hookHeaders(headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders {
       const timestamp = headers['x-sepay-timestamp'];
       const signature = headers['x-sepay-signature'];
-      const requestId = timestamp !== undefined && signature !== undefined ? createHash('sha256').update(`${timestamp}.${signature}`, 'utf8').digest('hex') : undefined;
+      // The signature is lowercased for the id only (the hex digits are the same in either case, and the check accepts both): two spellings of one signed notice are one notice, not two to pull for.
+      const requestId = timestamp !== undefined && signature !== undefined ? createHash('sha256').update(`${timestamp}.${signature.toLowerCase()}`, 'utf8').digest('hex') : undefined;
       return { requestId, timestamp, signature };
     },
     hookIsValidation(): boolean {
@@ -294,10 +295,12 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
     },
 
     // The worker's check of a stored notice: HMAC-SHA256 over `<timestamp>.<raw body>` with the connection's webhook Secret Key, in constant time, then that the body is a JSON object (SePay's body names no client, so a good
-    // signature of the seller's own key is what ties the notice to the connection). It throws when the stored credential cannot be read, or holds no webhook secret (the worker then drops the notice and counts nothing against the hook).
+    // signature of the seller's own key is what ties the notice to the connection). It throws when the stored credential cannot be read (the worker then drops the notice and counts nothing against the hook).
+    // A connection that holds no webhook secret yet (the address is made before SePay hands the key over, so a notice can arrive first) has nothing to check a notice with: it is not one that is verified, so it is
+    // refused ('signature') and counted against the hook, and the stop after 10 refusals shows the owner that the Secret Key was never given, instead of the notices being dropped without a trace.
     verifyHook(secret: string, notice: BankFeedHookNotice): BankFeedHookVerdict {
       const credential = parseSepaySecret(secret);
-      if (credential.webhookSecret === null) throw new SepayError('config', 'sepay: the connection has no webhook secret');
+      if (credential.webhookSecret === null) return 'signature';
       const given = /^sha256=([0-9a-fA-F]{64})$/.exec(notice.signature);
       if (!given) return 'signature';
       const expected = createHmac('sha256', credential.webhookSecret).update(`${notice.timestamp}.`, 'utf8').update(notice.body).digest();
@@ -332,7 +335,8 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
           // An account that takes money only through virtual accounts reads nothing on its main number: the name says so (to confirm in the sandbox: how its transactions appear).
           const vaOnly = item.va_only === true ? ' (VA only)' : '';
           const displayName = [bank, number].filter((p) => p !== '').join(' ') + (holder !== '' ? ` - ${holder}` : '') + vaOnly;
-          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200) });
+          // The id is SePay's own (opaque): the number the account reports travels apart from it ('' when SePay gives none), so the books never read digits out of the id.
+          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), accountNumber: number.replace(/[\s.-]/g, '').slice(0, 64) });
         }
         if (!answer.more || answer.items.length === 0) return [...found.values()];
       }

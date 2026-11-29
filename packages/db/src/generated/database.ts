@@ -50,6 +50,7 @@ export interface LudyCrmSchema {
 export interface LudyFinanceSchema {
   'ludy_finance.account': FinanceAccountTable;
   'ludy_finance.bank_account_number': FinanceBankAccountNumberTable;
+  'ludy_finance.bank_account_rule': FinanceBankAccountRuleTable;
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
   'ludy_finance.bank_feed_listed_account': FinanceBankFeedListedAccountTable;
   'ludy_finance.bank_line': FinanceBankLineTable;
@@ -984,6 +985,20 @@ export interface FinanceBankAccountNumberTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_finance.bank_account_rule */
+export interface FinanceBankAccountRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  key_hash: ColumnType<string, string, NotGranted>;
+  key_version: ColumnType<number, number | undefined, NotGranted>;
+  account_code: ColumnType<string, string, NotGranted>;
+  confirmed_by: ColumnType<string | null, string | null, NotGranted>;
+  confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  source_voucher_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_finance.bank_feed_account */
 export interface FinanceBankFeedAccountTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1000,6 +1015,7 @@ export interface FinanceBankFeedAccountTable {
   last_pull_outcome: string | null;
   last_pull_outcome_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_pull_item: number | null;
+  account_number: string | null;
 }
 
 /** ludy_finance.bank_feed_listed_account */
@@ -1010,6 +1026,7 @@ export interface FinanceBankFeedListedAccountTable {
   external_account_id: ColumnType<string, string, NotGranted>;
   display_name: string;
   listed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  account_number: string | null;
 }
 
 /** ludy_finance.bank_line */

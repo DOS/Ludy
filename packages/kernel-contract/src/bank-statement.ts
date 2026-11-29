@@ -456,7 +456,8 @@ export type BankFeedConnectionView = z.infer<typeof zBankFeedConnectionView>;
 
 // The accounts a bank feed connection reaches, as the worker listed them with its credential (#2044 part 2b).
 export const BANK_FEED_MAX_ACCOUNTS = 50;
-export const zBankFeedListedAccount = z.object({ externalAccountId: z.string().trim().min(1).max(200), displayName: z.string().trim().min(1).max(200) });
+// accountNumber: left out when the external id is the account's number (the test feed, Tingee); a string when the provider names accounts by an opaque id (SePay) and reports the number apart (digits only: record_accounts keeps it when it is 1 to 32 digits and stores anything else as '', so the id's digits are never read).
+export const zBankFeedListedAccount = z.object({ externalAccountId: z.string().trim().min(1).max(200), displayName: z.string().trim().min(1).max(200), accountNumber: z.string().trim().max(64).optional() });
 export type BankFeedListedAccount = z.infer<typeof zBankFeedListedAccount>;
 export const zBankFeedRecordAccounts = z.strictObject({ connectionId: zId, accounts: z.array(zBankFeedListedAccount).max(BANK_FEED_MAX_ACCOUNTS) });
 // One page a pull brought for a mapped account: the cursor it was pulled from (null for the first), and where the next
@@ -525,16 +526,17 @@ export const zBankAccountSuggestRead = z.strictObject({
   direction: z.enum(['in', 'out']),
   description: z.string(),
   options: z.array(z.strictObject({ code: zAccountCode, name: z.string() })).max(12),
+  learned: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
   keyword: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
 });
 export type BankAccountSuggestRead = z.infer<typeof zBankAccountSuggestRead>;
-// What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (the built-in keyword list, or the finance coworker's pick from the options), or none.
-// `ai` names the state of the model call: used (its pick was accepted), none (no call was needed), off, busy, budget, failed (an unusable answer or an error); a keyword suggestion is shown whatever `ai` says.
+// What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (a learned rule, the built-in keyword list, or the finance coworker's pick from the options), or none.
+// `ai` names the state of the model call: used (its pick was accepted), none (no call was needed), off, busy, budget, failed (an unusable answer or an error); a learned or keyword suggestion is shown whatever `ai` says.
 export const zBankAccountSuggestionAsk = z.strictObject({ bankLineId: zId });
 export type BankAccountSuggestionAsk = z.infer<typeof zBankAccountSuggestionAsk>;
 export const zBankAccountSuggestion = z.strictObject({
   ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']),
-  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['keyword', 'ai']) }).nullable(),
+  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['learned', 'keyword', 'ai']) }).nullable(),
 });
 export type BankAccountSuggestion = z.infer<typeof zBankAccountSuggestion>;
 
