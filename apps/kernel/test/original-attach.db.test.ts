@@ -193,14 +193,14 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     admin(async (c) => Number((await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.purchase_document WHERE org_id = $1 AND invoice_number = $2`, [orgId, number])).rows[0]?.n));
 
   // Reads and approves the PDF of an invoice: the posting an original comes after.
-  async function postPdf(number: string, by = users.owner, legalEntityId?: string, reading = reader(number), exchangeRate?: string) {
+  async function postPdf(number: string, by = users.owner, legalEntityId?: string, reading = reader(number), exchangeRate?: string, postingDate?: string) {
     const { fileId } = await ingest(by, pdfOf(number), `hd-${number}.pdf`, 'application/pdf', legalEntityId);
     const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: reading as never, extract, today: () => '2026-10-13' }, orgId, fileId);
     // A fresh org has no rule for the discount line: the person who uploaded it picks its account, a third person approves.
     const read = await detailOf(users.owner, proposalId as string);
     await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }], ...(exchangeRate ? { exchangeRate } : {}) }, { actor: asUser(by), orgId });
     const detail = await detailOf(users.approver, proposalId as string);
-    await rt.execute('kernel.proposal.approve', { id: proposalId, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true }, { actor: asMfa(users.approver), orgId });
+    await rt.execute('kernel.proposal.approve', { id: proposalId, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true, ...(postingDate ? { postingDate } : {}) }, { actor: asMfa(users.approver), orgId });
     return { fileId, proposalId: proposalId as string };
   }
 
@@ -675,27 +675,60 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     expect(await remedyOf(users.owner, posted.proposalId)).toMatchObject({ state: 'can_reverse' });
     await expect(remedyOf(userId, posted.proposalId)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
   });
+  // A VAT return mark as the VAT screen leaves it, written as a fixture row (the audit row the command writes beside it is not the subject here). The marks are append-only: a later one withdraws an earlier one.
+  const markReturn = async (entity: string, period: string, status: 'filed' | 'withdrawn') => {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        status === 'filed'
+          ? `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, $3, 'filed', 'entered', 0, 0, 0, $4::uuid)`
+          : `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, $3, 'withdrawn', NULL, NULL, NULL, NULL, $4::uuid)`,
+        [orgId, entity, period, users.owner],
+      );
+      await c.query('COMMIT');
+    });
+  };
+  const defaultEntityId = async () => (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
+
   it('says the VAT return is filed, and offers no step, when the period the invoice declares in is marked filed, and offers it again once the mark is withdrawn (#2376 B2)', async () => {
     const pdf = await postPdf('6205', users.owner, undefined, differing('6205'));
     await readXml('6205');
-    const entity = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
-    // A mark as the VAT screen leaves it, written as a fixture row (the audit row the command writes beside it is not the subject here). The marks are append-only: a later one withdraws it.
-    const mark = (status: 'filed' | 'withdrawn') =>
-      admin(async (c) => {
-        await c.query('BEGIN');
-        await c.query('SET LOCAL session_replication_role = replica');
-        await c.query(
-          status === 'filed'
-            ? `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, '2026-Q3', 'filed', 'entered', 0, 0, 0, $3::uuid)`
-            : `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, '2026-Q3', 'withdrawn', NULL, NULL, NULL, NULL, $3::uuid)`,
-          [orgId, entity, users.owner],
-        );
-        await c.query('COMMIT');
-      });
-    // The fixture invoice is dated 2026-09-15, in the quarter 2026-Q3.
-    await mark('filed');
+    const entity = await defaultEntityId();
+    // The fixture invoice is dated 2026-09-15 and posted the same day, in the quarter 2026-Q3.
+    await markReturn(entity, '2026-Q3', 'filed');
     expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'declared', period: '2026-Q3' });
-    await mark('withdrawn');
+    await markReturn(entity, '2026-Q3', 'withdrawn');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
+  });
+
+  it('puts a purchase posted late in the period of its entry date, not of its invoice date: the filed return of the later month blocks the step (#2376 B2)', async () => {
+    const entity = await defaultEntityId();
+    const lock = (through: string | null) =>
+      admin((c) =>
+        through === null
+          ? c.query('UPDATE ludy_finance.period_lock SET locked_from = NULL, locked_through = NULL WHERE org_id = $1 AND legal_entity_id = $2', [orgId, entity])
+          : c.query(
+              `INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id, locked_from, locked_through) VALUES ($1, $2, '2026-09-01', $3)
+               ON CONFLICT (org_id, legal_entity_id) DO UPDATE SET locked_from = excluded.locked_from, locked_through = excluded.locked_through`,
+              [orgId, entity, through],
+            ),
+      );
+    // The invoice's month (2026-09) is locked when it is approved, so it posts on a later day; then the lock is lifted, as after an unlock.
+    await lock('2026-09-30');
+    let pdf: { fileId: string; proposalId: string };
+    try {
+      pdf = await postPdf('6206', users.owner, undefined, differing('6206'), undefined, '2026-10-05');
+    } finally {
+      await lock(null);
+    }
+    await readXml('6206');
+    expect((await entryOf('6206')).entry_date).toBe('2026-10-05');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
+    // The return of 2026-10 is filed: the invoice is in it by its entry, though its invoice date is in 2026-09.
+    await markReturn(entity, '2026-10', 'filed');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'declared', period: '2026-10' });
+    await markReturn(entity, '2026-10', 'withdrawn');
     expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
   });
 });

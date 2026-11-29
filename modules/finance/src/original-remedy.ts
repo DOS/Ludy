@@ -4,8 +4,8 @@
 // is voided), so this file only reads: it says which step is open and, where none is, why, as a code the screen words. Code reads the STORED proposal in the caller's own context (the Inbox's visibility: another
 // org, or an entity outside the caller's scope, is not found), the posted document, its entry and the originals' own rows. Nothing comes from the caller but the id, nothing is written, and no model is involved.
 // The invoice's date in a locked period, or its VAT period already marked filed, means no button: the books of that period are closed or its return was filed, so how to correct it (a supplementary declaration
-// included) is the accountant's call. The period an invoice declares in is the one of its invoice date, and for a sale the one of the sale date of the e-invoice draft it was issued from (#3535, as the VAT working
-// finds it); the filed mark is the latest of the period's month and of its quarter for the entity (a withdrawn mark counts as none). Every other refusal (a reversal date
+// included) is the accountant's call. The period an invoice declares in is, as the VAT working finds it, the one of its entry's date for a purchase (later than the invoice date when it was posted late), and for a
+// sale the one of the sale date of the e-invoice draft it was issued from (#3535), else of its invoice date; the filed mark is the latest of the period's month and of its quarter for the entity (a withdrawn mark counts as none). Every other refusal (a reversal date
 // inside a lock, a supplier payment that is settled, a second request) stays with the commands themselves, which answer it when the button is pressed.
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -100,7 +100,8 @@ export const originalRemedyQuery = defineQuery({
     // Both are YYYY-MM-DD, so string order is date order.
     const lockedThrough = await periodLockedThrough(ctx, entry.legal_entity_id);
     if (lockedThrough !== null && document.invoice_date <= lockedThrough) return { state: 'locked', lockedThrough };
-    const declaredOn = await declaringDate(ctx, document);
+    // A purchase is in the period of its entry's date (the VAT working groups purchases by the journal entry date), which is later than the invoice date when it was posted late (a locked month, an opening entry).
+    const declaredOn = document.direction === 'sale' ? await saleDeclaringDate(ctx, document) : entry.entry_date;
     const periods = [vatPeriodOf(declaredOn, 'month'), vatPeriodOf(declaredOn, 'quarter')];
     const marks = await ctx.trx
       .selectFrom('ludy_finance.vat_return_filed')
@@ -119,12 +120,11 @@ export const originalRemedyQuery = defineQuery({
   },
 });
 
-// The date whose period the document declares in: the invoice date, and for a sale the sale date of the issued e-invoice draft with its symbol and number, when it has one (the VAT working's own join).
-async function declaringDate(
+// The date whose period a sales document declares in: the sale date of the issued e-invoice draft with its symbol and number, when it has one, else the invoice date (the VAT working's own join).
+async function saleDeclaringDate(
   ctx: QueryContext,
-  document: { invoice_date: string; direction: string; invoice_series: string; invoice_number: string; legal_entity_id: string },
+  document: { invoice_date: string; invoice_series: string; invoice_number: string; legal_entity_id: string },
 ): Promise<string> {
-  if (document.direction !== 'sale') return document.invoice_date;
   const { rows } = await sql<{ sale_date: string | null }>`
     SELECT e.sale_date::text AS sale_date
     FROM ludy_finance.einvoice_draft e
