@@ -10,6 +10,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   firstPage: { items: [], nextCursor: null, totalCount: 0 } as StagedStatementsPage,
+  firstPageFetchCount: 0,
   pagedCalls: [] as Array<{ cursor?: StagedStatementCursor; limit?: number }>,
   pagedHandler: null as null | ((input?: { cursor?: StagedStatementCursor; limit?: number }) => Promise<StagedStatementsPage>),
   confirmCalls: [] as Array<{ fileId: string }>,
@@ -31,7 +32,10 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
               queryFn: async () => {
-                if (route === 'files.staged') return testState.firstPage;
+                if (route === 'files.staged') {
+                  testState.firstPageFetchCount += 1;
+                  return testState.firstPage;
+                }
                 return [];
               },
             };
@@ -150,6 +154,7 @@ describe('StagedStatements DOM pagination (#2187)', () => {
 
   beforeEach(() => {
     testState.queryClient.clear();
+    testState.firstPageFetchCount = 0;
     testState.pagedCalls = [];
     testState.pagedHandler = null;
     testState.confirmCalls = [];
@@ -408,21 +413,24 @@ describe('StagedStatements DOM pagination (#2187)', () => {
     await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 4, 'page 2 merged');
 
     // Refetch firstPage returning equivalent nextCursor coordinates.
-    const refetchedFirstPage: StagedStatementsPage = {
+    const fetchesBeforeRefetch = testState.firstPageFetchCount;
+    testState.firstPage = {
       items: [makeStagedFile(1), makeStagedFile(2)],
       nextCursor: { createdAt: cursor1.createdAt, id: cursor1.id },
       totalCount: 5,
     };
-    testState.firstPage = refetchedFirstPage;
     await act(async () => {
       await testState.queryClient.invalidateQueries();
       await flushAsync();
     });
 
     await waitUntil(
-      () => testState.queryClient.getQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }]) === refetchedFirstPage,
+      () => testState.firstPageFetchCount > fetchesBeforeRefetch,
       'firstPage refetched with equivalent nextCursor',
     );
+    await act(async () => {
+      await flushAsync();
+    });
     expect(container.querySelectorAll('[data-testid="staged-statement"]').length).toBe(4);
     expect(container.querySelector('[data-testid="staged-statements-status"]')?.textContent).toBe(
       'Showing 4 of 5 waiting statements (1 older remaining).',
