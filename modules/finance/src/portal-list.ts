@@ -43,8 +43,8 @@ import { portalStatus } from './domain/portal-status.ts';
 import { PORTAL_SYNC_CONTENT_TYPE, readSyncedList } from './domain/portal-api.ts';
 import { portalLookupWindows, reconcilePortalList, type LudyInvoice, type PortalRow, type Reconciliation } from './domain/portal-reconcile.ts';
 import { vatPeriod, type VatPeriod } from './domain/vat-return.ts';
-import { defaultLegalEntityId, resolveLegalEntity } from './legal-entity.ts';
-import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity } from './own-tax-code.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity, readSeller, type OwnTaxCodes, type SellerReading } from './own-tax-code.ts';
 import { latestRevision } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -91,7 +91,7 @@ export const portalListImport = defineCommand({
     if (Number(file.size_bytes) > MAX_IMPORT_BYTES) throw new DomainError('TOO_LARGE', 413, 'Tệp danh sách vượt quá 10 MB');
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // A portal list is told apart from another company's or the other direction's list by the entity's own tax code (checkPortalList).
-    const ownTaxCode = ownTaxCodeForEntity(legalEntityId, await loadOwnTaxCodes(ctx));
+    const ownTaxCode = parseTaxCode(ownTaxCodeForEntity(legalEntityId, await loadOwnTaxCodes(ctx)))?.normalized ?? null;
     if (!ownTaxCode) {
       throw new DomainError('TAX_CODE_REQUIRED', 409, 'Hãy nhập mã số thuế của công ty trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế');
     }
@@ -175,7 +175,8 @@ export const portalListSource = defineQuery({
       .where('f.original_deleted_at', 'is', null)
       .executeTakeFirst();
     if (!row) return null;
-    const ownTaxCode = ownTaxCodeForEntity(row.legal_entity_id, await loadOwnTaxCodes(ctx));
+    const ownTaxCodes = await loadOwnTaxCodes(ctx);
+    const ownTaxCode = ownTaxCodeForEntity(row.legal_entity_id, ownTaxCodes);
     return {
       id: row.id,
       pending: row.status === 'pending',
@@ -183,6 +184,7 @@ export const portalListSource = defineQuery({
       direction: row.direction,
       legalEntityId: row.legal_entity_id,
       ownTaxCode,
+      ownTaxCodes,
       file: { key: row.storage_key, generation: row.generation, sha256: row.sha256 },
       // An uploaded workbook, or the portal answer a sync stored (#325).
       contentType: row.content_type,
@@ -431,13 +433,17 @@ async function ludyInvoices(
       )
       .limit(PORTAL_RECONCILE_LIMIT + 1);
 
-  const isDefault = legalEntityId === (await defaultLegalEntityId(ctx));
   const baseProposals = () =>
     ctx.trx
       .selectFrom('ludy_kernel.proposal')
       .select(['id', 'payload', 'source_file_id'])
       .where('org_id', '=', ctx.orgId)
-      .where(isDefault ? sql<boolean>`coalesce(payload ->> 'legalEntityId', ${legalEntityId}) = ${legalEntityId}` : sql<boolean>`payload ->> 'legalEntityId' = ${legalEntityId}`)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb(sql<string | null>`payload ->> 'legalEntityId'`, 'is', null), eb('legal_entity_id', '=', legalEntityId)]),
+          eb(sql<string>`pg_catalog.lower(payload ->> 'legalEntityId')`, '=', legalEntityId.toLowerCase()),
+        ]),
+      )
       .where('kind', '=', 'finance.purchase')
       .where('status', '=', 'pending')
       .where(sql`coalesce(payload ->> 'direction', 'purchase')`, '=', direction)
@@ -633,6 +639,7 @@ interface ListSource {
   direction: PortalListDirection;
   legalEntityId: string;
   ownTaxCode: string | null;
+  ownTaxCodes?: OwnTaxCodes;
   file: { key: string; generation: string | null; sha256: string };
   contentType: string;
 }
@@ -657,9 +664,10 @@ export function recordPortalListFailure(runtime: Runtime, orgId: string, listId:
 
 // Checks the sandbox's answer again (it is untrusted) and turns it into the rows recorded for the list, or a reason the
 // list cannot be used. Pure, so the rules are tested without a database. The portal's list names both parties on each
-// row and has the same columns for purchases and sales, so the parties decide: a purchase list is one where the org is
-// the buyer. Rows where the org is the seller (its own sales) or someone else is the buyer are not purchases of the
-// org and are dropped; a list with none left is refused with the reason.
+// row and has the same columns for purchases and sales, so readSeller and the legal entity's own tax code decide (#686,
+// #2141, #2158, #2568): a purchase list keeps purchases of this entity and drops its own sales, other entities' sales,
+// or rows naming another buyer; a sales list keeps sales of this entity and counts purchases and other entities' or
+// foreign sellers' rows apart. A list with none left is refused with the reason.
 // The sandbox reads dates as calendar dates and numbers rows by their place in the sheet; an answer that breaks either
 // (an impossible date, a row number twice) is refused here with the reason, not left to the database insert (#506).
 export interface CheckedPortalList {
@@ -667,27 +675,74 @@ export interface CheckedPortalList {
   rows: z.infer<typeof zRecordRow>[];
   listFrom: string | null;
   listTo: string | null;
-  // Rows dropped as not the org's purchases: the org is the seller, or another buyer is named. On a sales list: rows
-  // naming the org as the buyer, and rows of another seller.
+  // Rows dropped as not this entity's purchases: its own sales, or another buyer. On a sales list: rows naming this
+  // entity as the buyer (its purchases), and rows of another seller (another legal entity of the org or a stranger).
   ownSales: number;
   otherBuyers: number;
 }
 
+export type PortalListOwner = string | null | { entityId: string; own: OwnTaxCodes };
+
+// A tax code claimed by another legal entity row of the org (#2568): a branch (<org>-NNN) that has its own
+// legal_entity row belongs to that entity's books rather than the head office's (<org>), while a branch without its own
+// entity row still belongs to its 10-digit parent entity.
+function otherEntityOwner(code: string | null, ownCode: string, otherEntities: readonly string[]): string | null {
+  const normalized = parseTaxCode(code)?.normalized;
+  if (!normalized) return null;
+  for (const other of otherEntities) {
+    if (isOwnTaxCode(normalized, other) && (!isOwnTaxCode(normalized, ownCode) || !isOwnTaxCode(ownCode, other))) {
+      return other;
+    }
+  }
+  return null;
+}
+
+function readPortalParty(
+  seller: string,
+  buyer: string | null,
+  entityId: string,
+  own: string,
+  ownCodes: OwnTaxCodes,
+  otherEntities: readonly string[],
+): { reading: SellerReading; ownBuyer: boolean } {
+  const sellerOther = otherEntityOwner(seller, own, otherEntities);
+  const ownBuyer = buyer !== null && isOwnTaxCode(buyer, own) && otherEntityOwner(buyer, own, otherEntities) === null;
+  const raw = readSeller({ seller, buyer, entityId }, ownCodes);
+  if (raw === 'sale' && sellerOther !== null) {
+    return { reading: ownBuyer ? 'purchase' : 'sale_other_entity', ownBuyer };
+  }
+  if (raw === 'purchase' && !ownBuyer && (sellerOther !== null || (!isOwnTaxCode(seller, own) && isOwnTaxCode(seller, ownCodes.tenant)))) {
+    return { reading: 'sale_other_entity', ownBuyer };
+  }
+  return { reading: raw, ownBuyer };
+}
+
 export function checkPortalList(
   list: ExtractedPortalList,
-  ownTaxCode: string | null,
+  ownTaxCode: PortalListOwner,
   direction: PortalListDirection = 'purchase',
 ): CheckedPortalList | { ok: false; error: string } {
-  const own = parseTaxCode(ownTaxCode)?.normalized ?? null;
+  const entityId = typeof ownTaxCode === 'object' && ownTaxCode !== null ? ownTaxCode.entityId : 'entity';
+  const rawOwn = typeof ownTaxCode === 'object' && ownTaxCode !== null ? ownTaxCodeForEntity(entityId, ownTaxCode.own) : ownTaxCode;
+  const own = parseTaxCode(rawOwn)?.normalized ?? null;
   const sale = direction === 'sale';
   // Without the entity's own tax code any company's list, or the other direction's list, would pass as its own.
   if (!own) return { ok: false, error: 'Hãy nhập mã số thuế của công ty trong Cài đặt rồi nhập lại danh sách' };
+  const ownCodes: OwnTaxCodes =
+    typeof ownTaxCode === 'object' && ownTaxCode !== null ? ownTaxCode.own : { tenant: own, entities: [{ id: entityId, taxCode: own }] };
+  const otherEntities = ownCodes.entities.flatMap((e) => {
+    if (e.id === entityId || !e.taxCode) return [];
+    const normalized = parseTaxCode(e.taxCode)?.normalized;
+    return normalized ? [normalized] : [];
+  });
   const preamble = parseTaxCode(list.buyerTaxCode)?.normalized ?? null;
   const otherCompany = (code: string) =>
     `Danh sách này của mã số thuế ${code}, không phải của công ty này (${own}); hãy kiểm tra đã chọn đúng khách hàng chưa`;
   // The line above the header names the buyer (the purchase list's owner); a sales list has the entity as seller, which
   // the rows below tell.
-  if (!sale && preamble && !isOwnTaxCode(preamble, own)) return { ok: false, error: otherCompany(preamble) };
+  if (!sale && preamble && (!isOwnTaxCode(preamble, own) || otherEntityOwner(preamble, own, otherEntities) !== null)) {
+    return { ok: false, error: otherCompany(preamble) };
+  }
   for (const date of [list.listFrom, list.listTo]) {
     if (date !== null && !isCalendarDate(date)) return { ok: false, error: `Khoảng ngày tra cứu trong tệp có ngày không hợp lệ (${date}); hãy xuất lại danh sách từ cổng thuế` };
   }
@@ -710,8 +765,8 @@ export function checkPortalList(
     };
   }
   const rows: z.infer<typeof zRecordRow>[] = [];
-  // Rows of the other direction (a purchase list: the org is the seller; a sales list: the org is the buyer) and rows of
-  // other companies, counted apart.
+  // Rows of the other direction (a purchase list: this entity is the seller; a sales list: this entity is the buyer) and
+  // rows of other entities or companies, counted apart.
   let otherDirection = 0;
   const foreignParties = new Map<string, number>();
   const amount = (value: string | null) => (value === null ? null : toMoney(money(value)));
@@ -719,19 +774,23 @@ export function checkPortalList(
     const seller = parseTaxCode(r.sellerTaxCode)?.normalized;
     if (!seller) return { ok: false, error: `Dòng ${r.rowNo}: mã số thuế người bán không hợp lệ` };
     const buyer = parseTaxCode(r.buyerTaxCode)?.normalized ?? null;
+    const { reading, ownBuyer } = readPortalParty(seller, buyer, entityId, own, ownCodes, otherEntities);
     if (sale) {
-      // A sale is the entity's own invoice: the seller matches the entity's tax code (or a branch of it when 10-digit, #686, #2158).
-      if (!isOwnTaxCode(seller, own)) {
-        if (buyer && isOwnTaxCode(buyer, own)) otherDirection += 1;
+      if (reading !== 'sale') {
+        if (reading === 'purchase' && ownBuyer) otherDirection += 1;
         else foreignParties.set(seller, (foreignParties.get(seller) ?? 0) + 1);
         continue;
       }
     } else {
-      if (isOwnTaxCode(seller, own)) {
+      if (reading === 'sale') {
         otherDirection += 1;
         continue;
       }
-      if (buyer && !isOwnTaxCode(buyer, own)) {
+      if (reading === 'sale_other_entity') {
+        foreignParties.set(buyer ?? seller, (foreignParties.get(buyer ?? seller) ?? 0) + 1);
+        continue;
+      }
+      if (buyer && !ownBuyer) {
         foreignParties.set(buyer, (foreignParties.get(buyer) ?? 0) + 1);
         continue;
       }
@@ -800,7 +859,8 @@ export async function importPortalList(deps: PortalListDeps, orgId: string, list
     }
     list = result.list;
   }
-  const checked = checkPortalList(list, source.ownTaxCode, source.direction);
+  const owner: PortalListOwner = source.ownTaxCodes ? { entityId: source.legalEntityId, own: source.ownTaxCodes } : source.ownTaxCode;
+  const checked = checkPortalList(list, owner, source.direction);
   if (!checked.ok) {
     await recordPortalListFailure(deps.runtime, orgId, listId, checked.error);
     return null;
