@@ -144,9 +144,9 @@ export const MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS = 999_999_999;
 export const MEETING_PLATFORM_LIST_SIZE_MAX_BYTES = 999_999_999_999_999;
 
 export const zMeetingPlatformListed = z.strictObject({
-  id: z.string().min(1).max(1024).refine((value) => !value.includes('\0')),
-  title: z.string().max(200).refine((value) => !value.includes('\0')),
-  startedAt: zInstant,
+  id: z.string().min(1).max(1024).refine((value) => !value.includes('\0') && value.isWellFormed()),
+  title: z.string().max(200).refine((value) => !value.includes('\0') && value.isWellFormed()),
+  startedAt: zInstant.refine((value) => !value.startsWith('0000-')),
   lengthSeconds: z.number().int().min(0).max(MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS).nullable(),
   sizeBytes: z.number().int().min(0).max(MEETING_PLATFORM_LIST_SIZE_MAX_BYTES).nullable(),
   hasAudio: z.boolean(),
@@ -182,7 +182,7 @@ const LISTED_SKIP_CODE_BY_FIELD: Readonly<Record<string, MeetingPlatformListedSk
 
 function listedRowSkipCode(issues: readonly { path: readonly PropertyKey[] }[]): MeetingPlatformListedSkipCode {
   const firstField = issues[0]?.path[0];
-  return typeof firstField === 'string' && firstField in LISTED_SKIP_CODE_BY_FIELD
+  return typeof firstField === 'string' && Object.hasOwn(LISTED_SKIP_CODE_BY_FIELD, firstField)
     ? (LISTED_SKIP_CODE_BY_FIELD[firstField] ?? 'malformed_row')
     : 'malformed_row';
 }

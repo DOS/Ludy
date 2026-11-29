@@ -422,8 +422,11 @@ suite('the meetings import sweep and job on PostgreSQL (meetings integrations C1
       list: async () => [
         listed('valid-1', { title: 'Cuộc họp hợp lệ 1', startedAt: now }),
         listed('bad-title', { title: 'Quá dài '.repeat(40), startedAt: now }),
+        listed('bad-high-surrogate', { title: 'Tiêu đề\uD800lỗi', startedAt: now }),
+        listed('bad-low-surrogate\uDC00', { title: 'Id lỗi', startedAt: now }),
         listed('bad-size', { sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES + 1, startedAt: now }),
         listed('bad-date', { startedAt: 'not-an-iso-instant' }),
+        listed('bad-year-zero', { startedAt: '0000-01-01T00:00:00Z' }),
         listed('valid-2', { title: 'Cuộc họp hợp lệ 2', startedAt: now }),
       ],
     };
@@ -431,11 +434,12 @@ suite('the meetings import sweep and job on PostgreSQL (meetings integrations C1
     const done = await runMeetingsImportSweep(sweepDeps(o, { adapters: { sandbox: mixedAdapter } }).deps);
     expect(done.failures).toBe(0);
     expect(done.listed).toBeGreaterThanOrEqual(1);
-    expect(done.skippedRows).toBe(3);
+    expect(done.skippedRows).toBe(6);
     expect(done.skippedCodes).toEqual({
-      invalid_title: 1,
+      invalid_id: 1,
+      invalid_title: 2,
       invalid_size: 1,
-      invalid_started_at: 1,
+      invalid_started_at: 2,
     });
 
     // The connection remains active with no sync_failed status_reason and last_synced_at updated.
@@ -451,7 +455,9 @@ suite('the meetings import sweep and job on PostgreSQL (meetings integrations C1
     const views = await mine(o, o.lan);
     expect(views.map((v) => v.title).sort()).toEqual(['Cuộc họp hợp lệ 1', 'Cuộc họp hợp lệ 2']);
     expect(await rowOf('bad-title', connectionId)).toBeUndefined();
+    expect(await rowOf('bad-high-surrogate', connectionId)).toBeUndefined();
     expect(await rowOf('bad-size', connectionId)).toBeUndefined();
     expect(await rowOf('bad-date', connectionId)).toBeUndefined();
+    expect(await rowOf('bad-year-zero', connectionId)).toBeUndefined();
   });
 });

@@ -92,26 +92,31 @@ describe('validateMeetingPlatformListedPage', () => {
       validRow('bad-huge-size', { sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES + 1 }),
       validRow('bad-huge-len', { lengthSeconds: MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS + 1 }),
       validRow('bad-date', { startedAt: 'not-a-date' }),
+      validRow('bad-year-zero', { startedAt: '0000-01-01T00:00:00Z' }),
       validRow('bad-nul', { title: 'has\0nul' }),
+      validRow('bad-high-surrogate-title', { title: 'bad\uD800title' }),
+      validRow('bad-low-surrogate-id\uDC00'),
+      validRow('bad-proto-hasOwn', { toString: 'not-valid-extra' }),
       null,
       { ...validRow('bad-extra'), unexpectedField: 'https://secret.example.com/private' },
       validRow('ok-2', { lengthSeconds: null, sizeBytes: null }),
     ]);
 
     expect(page.rows.map((r) => r.id)).toEqual(['ok-1', 'ok-2']);
-    expect(page.skipped).toBe(8);
+    expect(page.skipped).toBe(12);
     expect(page.skippedCodes).toEqual({
-      invalid_title: 2,
+      invalid_id: 1,
+      invalid_title: 3,
       invalid_size: 2,
       invalid_length: 1,
-      invalid_started_at: 1,
-      malformed_row: 2,
+      invalid_started_at: 2,
+      malformed_row: 3,
     });
     expect(JSON.stringify(page.skippedCodes)).not.toContain('SECRET_OVERSIZE');
     expect(JSON.stringify(page.skippedCodes)).not.toContain('secret.example.com');
   });
 
-  it('enforces lengthSeconds and sizeBytes bounds matching the SQL definer', () => {
+  it('rejects lone UTF-16 surrogates, year 0000, and SQL-range violations in zMeetingPlatformListed', () => {
     expect(zMeetingPlatformListed.safeParse(validRow('at-limit', {
       lengthSeconds: MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS,
       sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES,
@@ -122,5 +127,12 @@ describe('validateMeetingPlatformListedPage', () => {
     expect(zMeetingPlatformListed.safeParse(validRow('over-len', {
       lengthSeconds: MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS + 1,
     })).success).toBe(false);
+    expect(zMeetingPlatformListed.safeParse(validRow('lone-high', { title: 'hi\uD800' })).success).toBe(false);
+    expect(zMeetingPlatformListed.safeParse(validRow('lone-low', { title: 'lo\uDC00' })).success).toBe(false);
+    expect(zMeetingPlatformListed.safeParse(validRow('id-\uD800')).success).toBe(false);
+    expect(zMeetingPlatformListed.safeParse(validRow('id-\uDC00')).success).toBe(false);
+    expect(zMeetingPlatformListed.safeParse(validRow('year-zero', { startedAt: '0000-01-01T00:00:00Z' })).success).toBe(false);
+    // Valid surrogate pairs (emoji) remain accepted.
+    expect(zMeetingPlatformListed.safeParse(validRow('valid-emoji', { title: 'Sync \uD83D\uDE00' })).success).toBe(true);
   });
 });
