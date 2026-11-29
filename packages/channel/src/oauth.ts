@@ -25,6 +25,10 @@ export interface ExchangeInput {
   // permission to change campaigns is accepted and its full set of permissions recorded. Left out, such a token is refused. Every
   // other connector ignores it.
   spendScopesAllowed?: boolean;
+  // The "also read and answer comments or replies" choice the member made when the attempt began (#3140), read back from the attempt's own state, which
+  // the database matched before the exchange. A connector that records what the choice allowed (Threads: the reply permission) records it only when this
+  // is true. Left out: not chosen.
+  comments?: boolean;
 }
 
 export interface OAuthConnector {
@@ -53,11 +57,21 @@ export class ConnectorError extends Error {
 
 const base64url = (bytes: Buffer) => bytes.toString('base64url');
 
-// A fresh attempt: the state for the provider, its hash for the database, and a PKCE pair when asked for.
-export function newOAuthAttempt(pkce: boolean): { state: string; stateHash: string; codeVerifier: string | null; codeChallenge: string | null } {
-  const state = base64url(randomBytes(32));
+// A fresh attempt: the state for the provider, its hash for the database, and a PKCE pair when asked for. The member's "also read comments"
+// choice (#3140) rides in the state's last byte (the other 31 are random): the finish route trusts it only after the database matched the state's
+// hash to an attempt this org began, and a state with another last byte has another hash, so it cannot be flipped on the way back.
+export function newOAuthAttempt(pkce: boolean, options: { comments?: boolean } = {}): { state: string; stateHash: string; codeVerifier: string | null; codeChallenge: string | null } {
+  const bytes = randomBytes(32);
+  bytes[31] = options.comments ? 1 : 0;
+  const state = base64url(bytes);
   const codeVerifier = pkce ? base64url(randomBytes(48)) : null;
   return { state, stateHash: oauthStateHash(state), codeVerifier, codeChallenge: codeVerifier ? base64url(createHash('sha256').update(codeVerifier).digest()) : null };
+}
+
+// The "also read comments" choice an attempt began with (#3140), from its state; call it only on a state the database has consumed.
+export function oauthStateComments(state: string): boolean {
+  const bytes = Buffer.from(state, 'base64url');
+  return bytes.length === 32 && bytes[31] === 1;
 }
 
 export function oauthStateHash(state: string): string {

@@ -181,13 +181,16 @@ export class ThreadsConnector implements OAuthConnector {
     const id = typeof me.id === 'string' || typeof me.id === 'number' ? String(me.id) : '';
     if (!NUMERIC_ID.test(id)) throw new ConnectorError('provider', 'Threads answered without a user id');
     const name = typeof me.username === 'string' && me.username ? `@${me.username}` : `Threads ${id}`;
-    // Threads does not say what was granted, so the reply-reading permission is recorded only when a read that needs it works with this token
-    // (#3133): a profile that never opted in, or declined it, is read as without, and nothing is ever read for it. [M]: the probe is
-    // `GET /me/replies`, settled by the live check; an answer that is not a clear success counts as not granted, never as granted.
-    const replies = await this.client
-      .call<{ data?: unknown }>('GET', `${VERSION}/me/replies`, { token, params: { fields: 'id', limit: '1' }, timeoutMs: 10_000 })
-      .then((answer) => Array.isArray(answer.data))
-      .catch(() => false);
+    // Threads does not say what was granted, so the reply-reading permission is recorded only when the member chose it for this attempt (#3140:
+    // a token that still holds the permission from an earlier grant must not turn it on for an attempt that left the option unticked) AND a read that
+    // needs it works with this token (#3133). [M]: the probe is `GET /me/replies`, settled by the live check; an answer that is not a clear success
+    // counts as not granted, never as granted. Without the choice nothing is probed.
+    const replies =
+      input.comments === true &&
+      (await this.client
+        .call<{ data?: unknown }>('GET', `${VERSION}/me/replies`, { token, params: { fields: 'id', limit: '1' }, timeoutMs: 10_000 })
+        .then((answer) => Array.isArray(answer.data))
+        .catch(() => false));
     return [
       {
         provider: 'threads',
