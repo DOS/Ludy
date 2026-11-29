@@ -1521,13 +1521,11 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
     }
     rmSync(`${dir}/compose.host.yml`, { force: true });
 
-    // 3) Both deploy workflows reject ambiguous dual /opt/ludy + /opt/crove hosts when DEPLOY_DIR is unset.
-    for (const wfRel of ['.github/workflows/deploy.yml', '.github/workflows/pilot-ludy-cutover.yml']) {
-      const wfText = readFileSync(join(repo, wfRel), 'utf8');
-      expect(wfText, wfRel).toContain('both_distinct');
-      expect(wfText, wfRel).toContain('cd -P /opt/ludy');
-      expect(wfText, wfRel).toContain('cd -P /opt/crove');
-    }
+    // 3) Deploy workflow rejects ambiguous dual /opt/ludy + /opt/crove hosts when DEPLOY_DIR is unset.
+    const wfText = readFileSync(join(repo, '.github/workflows/deploy.yml'), 'utf8');
+    expect(wfText).toContain('both_distinct');
+    expect(wfText).toContain('cd -P /opt/ludy');
+    expect(wfText).toContain('cd -P /opt/crove');
 
     writeFileSync(`${dir}/.env`, 'POSTGRES_PASSWORD=x\n');
 

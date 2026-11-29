@@ -26,12 +26,12 @@ Until an environment has its secrets, a run still builds and pushes the release 
 
 The workflow builds `ghcr.io/<owner>/<repo>` (the kernel image, `Dockerfile`, with the release commit as its `LUDY_BUILD`) and `ghcr.io/<owner>/<repo>-extract` (`apps/extract/Dockerfile`) and `ghcr.io/<owner>/<repo>-media` (`apps/media/Dockerfile`, the sandbox that measures meeting recordings, #2988) from the release commit, tags them with the release name and passes them on **by digest**, so the host runs exactly what was built. It uploads `deploy.sh` and the release's `docker-compose.yml` to the host and runs, in this order:
 
-1. Pull the three images by digest (a rollback to a release staged before `crove-media` was published has no media image to pull and pins none). The registry login uses the run's read-only token, sent over stdin into a throwaway Docker config that is deleted right after the pull: no credential stays on the host.
+1. Pull the three images by digest (a rollback to a release staged before `ludy-media` was published has no media image to pull and pins none). The registry login uses the run's read-only token, sent over stdin into a throwaway Docker config that is deleted right after the pull: no credential stays on the host.
 2. Check that the compose files load with the env file (`docker compose config`). Nothing has changed yet.
 3. Start the database, then two production steps on the host ([below](#production-steps-in-the-deploy-the-context-token-key-and-the-plain-idempotency-rows)): make the context token key when the env file has none, and print the count of plain idempotency rows. Then run `migrate` with the new image (the migrations, the context token key, then the DDL watch's event triggers, [alerts.md](alerts.md)). If it fails, the services are left as they were and the run exits 1: the old release keeps running.
 4. Start Supabase Auth (it applies its own migrations before it is healthy) and run `auth-grants`.
-5. Start the other services (`crove-extract`, `crove-media`, Mailpit, anything from `compose.host.yml`).
-6. Roll the app. With separate `worker` and `api` services, the **worker first**: it must still be running after `LUDY_WORKER_SETTLE` seconds (15), then the API. With the all-in-one `crove` service (the default `docker-compose.yml`, for a laptop), that one container; the pilot runs the separate services ([The pilot layout](#the-pilot-layout)). Toward an older build (usually a rollback, or the recovery after a failed deploy; also a deploy of an older tag), the **API first**, then the worker, still checked the same way, so a newer API does not serve beside an older worker (plan §3.5; its `/readyz` waits while a live worker runs an older build, #1952, #1965). Older is by the build time the image carries (`LUDY_BUILD_TIME`, recorded as `BUILD_EPOCH` in the release's `release.env`); between releases without one (images from before #1952), by when each was deployed. So a second rollback, back to the newer build, rolls the worker first again.
+5. Start the other services (`ludy-extract`, `ludy-media`, Mailpit, anything from `compose.host.yml`).
+6. Roll the app. With separate `worker` and `api` services, the **worker first**: it must still be running after `LUDY_WORKER_SETTLE` seconds (15), then the API. With the all-in-one `ludy` service (the default `docker-compose.yml`, for a laptop), that one container; the pilot runs the separate services ([The pilot layout](#the-pilot-layout)). Toward an older build (usually a rollback, or the recovery after a failed deploy; also a deploy of an older tag), the **API first**, then the worker, still checked the same way, so a newer API does not serve beside an older worker (plan §3.5; its `/readyz` waits while a live worker runs an older build, #1952, #1965). Older is by the build time the image carries (`LUDY_BUILD_TIME`, recorded as `BUILD_EPOCH` in the release's `release.env`); between releases without one (images from before #1952), by when each was deployed. So a second rollback, back to the newer build, rolls the worker first again.
 7. Wait for `/readyz` (`LUDY_READY_TIMEOUT`, 300 seconds): it answers 200 only when every migration in the image is in the ledger and the session check can read Supabase Auth's tables.
 8. Start the prober (when its profile is on), then run the smoke test on the loopback port.
 9. On success, record the release as current. On a failure in steps 4 to 8, deploy the release that ran before again (same steps without the migration), run the smoke test on it, and exit 1.
@@ -134,7 +134,7 @@ With the smoke account set up (below), the workflow's smoke test through the pub
 
 | Check | Why |
 |---|---|
-| signs in with the smoke account's password, uploads one synthetic e-invoice XML into the smoke org, waits up to 2 minutes for the worker to turn it into a proposal, then rejects that proposal | sign-in, upload, the worker and `crove-extract` work end to end on the new release |
+| signs in with the smoke account's password, uploads one synthetic e-invoice XML into the smoke org, waits up to 2 minutes for the worker to turn it into a proposal, then rejects that proposal | sign-in, upload, the worker and `ludy-extract` work end to end on the new release |
 
 Without the account's secrets this check is skipped and the log says `smoke skipped: sign-in and upload`. It needs `jq` (GitHub's runners have it). The deploy's own smoke test on the host never runs it: a rollback must not depend on the smoke account, or a broken account would fail the rollback too. So it runs only through `DEPLOY_PUBLIC_URL`, and when it fails, the workflow rolls back like for any failed public check. The full flow (sign up, upload, approve, export) is still the Playwright suite, which must be green on the commit before the deploy starts.
 
@@ -172,11 +172,11 @@ The first deploy creates `releases/`, `.deploy/` and the active compose files. A
 
 ## The pilot layout
 
-`docker-compose.yml` on its own is the laptop layout: one `crove` container runs the API and the worker together (`command: all`), with every module on. Its API process then holds the worker's database login (`WORKER_DATABASE_URL`, which enters the system context of every org) and every secret, and Social's public routes answer on the public address. A deployment other people reach (a pilot) runs this instead (#2118, from the outside review of 2026-10-29):
+`docker-compose.yml` on its own is the laptop layout: one `ludy` container runs the API and the worker together (`command: all`), with every module on. Its API process then holds the worker's database login (`WORKER_DATABASE_URL`, which enters the system context of every org) and every secret, and Social's public routes answer on the public address. A deployment other people reach (a pilot) runs this instead (#2118, from the outside review of 2026-10-29):
 
 | | Laptop (`docker compose up`) | Pilot |
 |---|---|---|
-| Processes | one `crove` container, role `all` | `api` (HTTP edge) and `worker` (outbox, jobs, archive, extraction), same image |
+| Processes | one `ludy` container, role `all` | `api` (HTTP edge) and `worker` (outbox, jobs, archive, extraction), same image |
 | Database login of the API | `ludy_app` and `ludy_worker` | `ludy_app` only: no `WORKER_DATABASE_URL`, no `EXTRACT_URL`, not on the `extract` network |
 | Modules | every module | `LUDY_MODULES=finance` (kernel is always on) |
 | Prober | asks `ludy` | asks `api` |

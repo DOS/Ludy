@@ -4,7 +4,7 @@
 // roles and schemas: the other system's roles keep TEMPORARY, its schema, ACLs and roles are left as they were, its DDL
 // raises no alert, and none of its roles can reach what Ludy built.
 //
-// Set CROVE_TEST_SUPABASE_URL to the `postgres` role on a throwaway supabase/postgres container (as for supabase.db.test.ts).
+// Set LUDY_TEST_SUPABASE_URL (or CROVE_TEST_SUPABASE_URL) to the `postgres` role on a throwaway supabase/postgres container (as for supabase.db.test.ts).
 // The test makes, uses and drops its own database in that container, and refuses any host but this machine.
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const REVOKE_TEMP = '20261015120000_crove_kernel_revoke_temp.sql';
 const DB = 'ludy_shared_test';
 const VARIANTS = fileURLToPath(new URL('../../../supabase/shared-variants', import.meta.url));
-// The CI job sets CROVE_REQUIRE_SUPABASE_TEST, so losing the URL there fails the job instead of skipping the suite.
+// The CI job sets LUDY_REQUIRE_SUPABASE_TEST, so losing the URL there fails the job instead of skipping the suite.
 if (REQUIRE_SUPABASE && !URL_ENV) {
   throw new Error('LUDY_REQUIRE_SUPABASE_TEST / CROVE_REQUIRE_SUPABASE_TEST is set but LUDY_TEST_SUPABASE_URL / CROVE_TEST_SUPABASE_URL is not');
 }
@@ -36,7 +36,7 @@ function as(url: string, user: string, password: string, database: string): stri
 }
 
 suite('shared-database mode beside a foreign schema and role (Supabase Postgres image)', () => {
-  // The suite body also runs when it is skipped (vitest collects it), so the URLs below must build without CROVE_TEST_SUPABASE_URL:
+  // The suite body also runs when it is skipped (vitest collects it), so the URLs below must build without LUDY_TEST_SUPABASE_URL:
   // a placeholder stands in, and no hook or test runs against it.
   const adminUrl = URL_ENV ?? 'postgres://postgres:unused@127.0.0.1:1/postgres';
   const sharedUrl = as(adminUrl, decodeURIComponent(new URL(adminUrl).username), decodeURIComponent(new URL(adminUrl).password), DB);
@@ -81,7 +81,7 @@ suite('shared-database mode beside a foreign schema and role (Supabase Postgres 
 
   beforeAll(async () => {
     admin = new pg.Client({ connectionString: adminUrl });
-    if (!['127.0.0.1', 'localhost', '::1'].includes(admin.host)) throw new Error(`CROVE_TEST_SUPABASE_URL must point at a throwaway local container, not ${admin.host}`);
+    if (!['127.0.0.1', 'localhost', '::1'].includes(admin.host)) throw new Error(`LUDY_TEST_SUPABASE_URL must point at a throwaway local container, not ${admin.host}`);
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
     await admin.query(`CREATE DATABASE ${DB}`);

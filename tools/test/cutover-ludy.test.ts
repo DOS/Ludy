@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const repo = resolve(import.meta.dirname, '../..');
 const scriptPath = resolve(repo, 'tools/deploy/cutover-ludy.sh');
-const workflowPath = resolve(repo, '.github/workflows/pilot-ludy-cutover.yml');
 const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
 
 const tempDirs: string[] = [];
@@ -108,28 +107,16 @@ describe.skipIf(!hasBash)('cutover-ludy.sh', () => {
   });
 });
 
-describe('pilot-ludy-cutover workflow and pinned copy image', () => {
-  it('shares the pinned postgres:17 digest with docker-compose.yml and enforces safe dispatch guards', () => {
+describe('cutover-ludy.sh pinned copy image and deploy.yml guards', () => {
+  it('shares the pinned postgres:17 digest with docker-compose.yml and enforces cutover safety gates', () => {
     const compose = readFileSync(resolve(repo, 'docker-compose.yml'), 'utf8');
     const script = readFileSync(scriptPath, 'utf8');
-    const workflow = readFileSync(workflowPath, 'utf8');
 
     const composeDigest = /postgres:17@(sha256:[0-9a-f]{64})/.exec(compose)?.[1];
     const scriptDigest = /postgres:17@(sha256:[0-9a-f]{64})/.exec(script)?.[1];
     expect(composeDigest).toBeDefined();
     expect(scriptDigest).toBe(composeDigest);
 
-    // Must share deploy-pilot concurrency lock, require pilot environment, main branch, and explicit confirm phrases.
-    expect(workflow).toContain('group: deploy-pilot');
-    expect(workflow).toContain('environment: pilot');
-    expect(workflow).toContain('refs/heads/main');
-    expect(workflow).toContain('cutover-pilot-to-ludy');
-    expect(workflow).toContain('switch-wal-to-ludy');
-    expect(workflow).toContain('prune-crove-volumes');
-    expect(workflow).toMatch(/inspect \| cutover-stack \| switch-wal \| prune-old-volumes[\s\S]*--overlay-dir '\$REMOTE'/);
-    expect(workflow).toContain('timeout-minutes: 60');
-    expect(workflow).toContain('lock active: preserving remote staging');
-    expect(workflow).toContain('SMOKE_EXPECT_MODULES=');
     // Avoid stdout-polluting command substitution on wait_local_ready, enforce pipefail during volume copies,
     // replace overlay files atomically, guard LUDY_VOLUMES_COMMITTED on rollback, and stage overlays locally.
     expect(script).toContain('READY_URL=');
@@ -141,16 +128,10 @@ describe('pilot-ludy-cutover workflow and pinned copy image', () => {
     expect(script).toContain('copy_into_deploy_dir');
     expect(script).not.toMatch(/^\s*(?:\w+\s+)*cp(?:\s+-\w+)?\s+[^#\n]+\s"\$DEPLOY_DIR\/(?:Caddyfile|compose\.)/m);
     const deployWorkflow = readFileSync(resolve(repo, '.github/workflows/deploy.yml'), 'utf8');
-    for (const wf of [workflow, deployWorkflow]) {
-      expect(wf).toContain('dir="${DEPLOY_DIR:-/opt/ludy}"');
-      expect(wf).not.toContain('dir="${DEPLOY_DIR:-/opt/crove}"');
-      expect(wf).toContain('host_dir_state=');
-      expect(wf).toContain('legacy_crove');
-    }
-    // CodeQL Actions safety: never interpolate inputs directly inside run scripts.
-    for (const runBlock of workflow.matchAll(/run:\s*\|\n([\s\S]*?)(?=\n\s*(?:- |env:|if:|name:|uses:|with:|$))/g)) {
-      expect(runBlock[1]).not.toMatch(/\$\{\{\s*inputs\./);
-    }
+    expect(deployWorkflow).toContain('dir="${DEPLOY_DIR:-/opt/ludy}"');
+    expect(deployWorkflow).not.toContain('dir="${DEPLOY_DIR:-/opt/crove}"');
+    expect(deployWorkflow).toContain('host_dir_state=');
+    expect(deployWorkflow).toContain('legacy_crove');
   });
 });
 
@@ -1621,5 +1602,51 @@ describe.skipIf(!hasBash)('cutover-ludy.sh lifecycle & safety gates', { timeout:
     expect(customCaddyRes.status).toBe(1);
     expect(customCaddyRes.stderr).toContain('refusing to overwrite customized');
     expect(readFileSync(fCustomCaddy.stubLog, 'utf8')).not.toContain(' stop');
+
+    // 14d) All-in-one `ludy` starts in the app bucket (after infra sandboxes and before prober), never inside `infra` (#5113).
+    const fAllInOne = createCutoverFixture();
+    const allInOneRes = runWithStubs(
+      fAllInOne,
+      ['cutover-stack', '--dir', fAllInOne.deployDir, '--overlay-dir', fAllInOne.overlayDir],
+      { STUB_SERVICES: 'db migrate auth auth-grants ludy-extract ludy-media ludy caddy prober' },
+    );
+    expect(allInOneRes.status, allInOneRes.stderr).toBe(0);
+    const aioLines = readFileSync(fAllInOne.stubLog, 'utf8').split('\n').filter(Boolean);
+    const infraIdx = aioLines.findIndex((l) => l.includes('dc ludy up ') && l.endsWith(' ludy-extract ludy-media'));
+    const ludyIdx = aioLines.findIndex((l) => l.includes('dc ludy up ') && l.endsWith(' ludy'));
+    const proberIdx = aioLines.findIndex((l) => l.includes('dc ludy up ') && l.endsWith(' prober'));
+    expect(infraIdx).toBeGreaterThan(-1);
+    expect(ludyIdx).toBeGreaterThan(infraIdx);
+    expect(proberIdx).toBeGreaterThan(ludyIdx);
+
+    // 14e) Non-loopback `--smoke-url` runs after deferred `caddy` startup while loopback readiness/smoke still gates `caddy`;
+    // loopback `--smoke-url` runs once before `caddy` (#5113).
+    const fPublicSmoke = createCutoverFixture();
+    const pubSmokeRes = runWithStubs(
+      fPublicSmoke,
+      ['cutover-stack', '--dir', fPublicSmoke.deployDir, '--overlay-dir', fPublicSmoke.overlayDir, '--smoke-url', 'https://api.example.com'],
+    );
+    expect(pubSmokeRes.status, pubSmokeRes.stderr).toBe(0);
+    const pubLines = readFileSync(fPublicSmoke.stubLog, 'utf8').split('\n').filter(Boolean);
+    const pubLoopSmokeIdx = pubLines.findIndex((l) => l === 'overlay-deploy smoke http://127.0.0.1:18080');
+    const pubCaddyIdx = pubLines.findIndex((l) => l.includes('dc ludy up ') && l.endsWith(' caddy'));
+    const pubUrlCurlIdx = pubLines.findIndex((l) => l === 'curl https://api.example.com/readyz');
+    const pubUrlSmokeIdx = pubLines.findIndex((l) => l === 'overlay-deploy smoke https://api.example.com');
+    expect(pubLoopSmokeIdx).toBeGreaterThan(-1);
+    expect(pubCaddyIdx).toBeGreaterThan(pubLoopSmokeIdx);
+    expect(pubUrlCurlIdx).toBeGreaterThan(pubCaddyIdx);
+    expect(pubUrlSmokeIdx).toBeGreaterThan(pubUrlCurlIdx);
+
+    const fLoopSmoke = createCutoverFixture();
+    const loopSmokeRes = runWithStubs(
+      fLoopSmoke,
+      ['cutover-stack', '--dir', fLoopSmoke.deployDir, '--overlay-dir', fLoopSmoke.overlayDir, '--smoke-url', 'http://127.0.0.1:19090'],
+    );
+    expect(loopSmokeRes.status, loopSmokeRes.stderr).toBe(0);
+    const loopLines = readFileSync(fLoopSmoke.stubLog, 'utf8').split('\n').filter(Boolean);
+    const loopSmokeIndices = loopLines.flatMap((l, idx) => (l === 'overlay-deploy smoke http://127.0.0.1:19090' ? [idx] : []));
+    const loopCaddyIdx = loopLines.findIndex((l) => l.includes('dc ludy up ') && l.endsWith(' caddy'));
+    expect(loopSmokeIndices).toHaveLength(1);
+    expect(loopCaddyIdx).toBeGreaterThan(loopSmokeIndices[0]!);
   });
 });

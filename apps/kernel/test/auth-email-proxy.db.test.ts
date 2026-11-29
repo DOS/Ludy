@@ -1,7 +1,7 @@
 // The email budget end to end through the kernel's /auth/v1 proxy (#190), on a real PostgreSQL 17, in front of a
 // fake Supabase Auth that, like the real one, sends every email from one deployment-wide bucket. One client address
-// signing up with many new addresses gets its own cap and leaves the bucket for everyone else. Set
-// CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
+// signing up with many new addresses gets its own cap and leaves the bucket for everyone else. Set LUDY_TEST_ADMIN_URL
+// (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';

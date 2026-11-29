@@ -3,7 +3,7 @@
 // and the supautils hooks. Hosted Supabase runs migrations as `postgres`, which is not a superuser there, so the
 // runner here is `postgres` too (issue #179).
 //
-// Set CROVE_TEST_SUPABASE_URL to the `postgres` role on the `postgres` database of a throwaway supabase/postgres
+// Set LUDY_TEST_SUPABASE_URL (or CROVE_TEST_SUPABASE_URL) to the `postgres` role on the `postgres` database of a throwaway supabase/postgres
 // container, e.g. postgres://postgres:<password>@127.0.0.1:<port>/postgres. The test migrates that database in place
 // and cannot be undone, so it refuses any host but this machine. CI runs it in the `supabase-stack` job.
 import { fileURLToPath } from 'node:url';
@@ -41,7 +41,7 @@ const EXTENSIONS: ReadonlyArray<readonly [string, string | null]> = [
   ['wrappers', 'extensions'],
 ];
 
-// The CI job sets CROVE_REQUIRE_SUPABASE_TEST, so losing the URL there fails the job instead of skipping the suite.
+// The CI job sets LUDY_REQUIRE_SUPABASE_TEST, so losing the URL there fails the job instead of skipping the suite.
 if ((process.env.LUDY_REQUIRE_SUPABASE_TEST ?? process.env.CROVE_REQUIRE_SUPABASE_TEST) && !URL_ENV) {
   throw new Error('LUDY_REQUIRE_SUPABASE_TEST / CROVE_REQUIRE_SUPABASE_TEST is set but LUDY_TEST_SUPABASE_URL / CROVE_TEST_SUPABASE_URL is not');
 }
@@ -56,7 +56,7 @@ suite('migrations and the hardening guard on the Supabase Postgres image', () =>
     // The host pg will connect to, after the URL is parsed the way migrate() parses it (a `host=` query parameter
     // overrides the URL's host name, so checking the URL alone is not enough).
     if (!['127.0.0.1', 'localhost', '::1'].includes(client.host)) {
-      throw new Error(`CROVE_TEST_SUPABASE_URL must point at a throwaway local container, not ${client.host}`);
+      throw new Error(`LUDY_TEST_SUPABASE_URL must point at a throwaway local container, not ${client.host}`);
     }
     await client.connect();
   });

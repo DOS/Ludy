@@ -1,6 +1,6 @@
 // Staged presigned uploads and generation-pinned downloads (plan §7.6, ADR-0013, issue #109) through the HTTP API,
 // against a real PostgreSQL 17. Every case runs on an in-memory versioned store with presigned transfers, and on an
-// S3-compatible server when CROVE_TEST_S3_URL is set (http://<access key>:<secret>@<host>:<port>/<bucket>; CI:
+// S3-compatible server when LUDY_TEST_S3_URL (or CROVE_TEST_S3_URL) is set (http://<access key>:<secret>@<host>:<port>/<bucket>; CI:
 // MinIO), where the browser's POST and GET go to the server itself. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
