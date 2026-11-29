@@ -256,12 +256,19 @@ describe('listing the accounts', () => {
       accounts: [account(), account({ id: 'b0000000-0000-4000-8000-000000000002', account_number: '0011223355', bank_short_name: 'MBBank', va_only: true }), account({ id: 'c0000000-0000-4000-8000-000000000003', active: 0 })],
     });
     const listed = await adapter.accounts(credential());
+    // The number the account reports travels apart from its opaque id, so the books never read digits out of the id (#2183).
     expect(listed).toEqual([
-      { externalAccountId: ACCOUNT_ID, displayName: 'BIDV 0011223344 - CONG TY ABC' },
-      { externalAccountId: 'b0000000-0000-4000-8000-000000000002', displayName: 'MBBank 0011223355 - CONG TY ABC (VA only)' },
+      { externalAccountId: ACCOUNT_ID, displayName: 'BIDV 0011223344 - CONG TY ABC', accountNumber: '0011223344' },
+      { externalAccountId: 'b0000000-0000-4000-8000-000000000002', displayName: 'MBBank 0011223355 - CONG TY ABC (VA only)', accountNumber: '0011223355' },
     ]);
     expect(fake.requests.map((r) => r.path)).toEqual(['/v2/bank-accounts']);
     expect(fake.requests[0]?.query).toMatchObject({ active: '1', per_page: '100', page: '1' });
+  });
+
+  it('passes the account number on with its grouping removed, and an empty one when SePay gives none', async () => {
+    const { adapter } = setup({ accounts: [account({ account_number: '0011 223-344.55' }), account({ id: 'e0000000-0000-4000-8000-000000000005', account_number: '' })] });
+    const listed = await adapter.accounts(credential());
+    expect(listed.map((a) => a.accountNumber)).toEqual(['001122334455', '']);
   });
 
   it('skips an account that is off even when the answer holds it, and follows the pages', async () => {

@@ -441,6 +441,8 @@ export interface RpcChannels {
   sandbox: boolean;
   // Tests only: how the wake-up receiver's name is looked up before it is accepted (the system resolver by default; the egress guard checks every send again).
   wakeResolve?: WakeResolve;
+  // Tests only: the clock of the bank feed connect limits (Tingee, SePay), so a test that spends the whole budget does not depend on how fast the machine is. Left out: the real clock.
+  connectClock?: () => number;
   // The offline sandbox bank feed is enabled (BANK_FEED_SANDBOX, ADR-0039).
   bankFeedSandbox?: boolean;
   // The real bank feed adapters this deployment offers, by provider id (BANK_FEED_TINGEE, #2045): the connect call tests a credential once through the adapter, then seals it; the worker alone opens it.
@@ -603,11 +605,12 @@ export function createRpcHandler(
   const os = implement(contract).$context<RpcContext>();
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
-  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5 });
-  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
+  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
-  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5 });
-  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = new DraftBudget();
