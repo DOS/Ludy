@@ -9248,7 +9248,7 @@ export const vi = {
     shopeeCancel: 'Hủy',
     shopeeConsentFailed: 'Không ký được địa chỉ của Shopee. Hãy bấm Hủy, rồi bấm Cấp quyền và thử lại; nếu vẫn lỗi, hãy báo quản trị hệ thống.',
     shopeeNoCrypto: 'Trình duyệt này không ký được địa chỉ vì trang không mở bằng kết nối an toàn (https). Hãy mở Ludy bằng địa chỉ https rồi thử lại.',
-    // Kết nối làm trên ứng dụng của Ludy, khi ứng dụng đó không còn là ứng dụng hệ thống này đang dùng (#5500): người bán không có khóa nào của mình để sửa.
+    // A connection made on Ludy's own app, when that app is no longer the one this deployment uses (#5500): there is no key of the seller's to fix.
     partnerAppChanged: {
       test: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên kết nối này không còn dùng được. Hãy ngắt kết nối rồi kết nối lại.',
       poll: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên chưa đọc được đơn hàng. Hãy ngắt kết nối này rồi kết nối lại.',
