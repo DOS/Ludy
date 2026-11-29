@@ -141,7 +141,7 @@ async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds
     await sql<{ id: string; period_end: string }>`
       SELECT s.id, s.period_end::text AS period_end FROM ludy_finance.channel_settlement s
       WHERE ${standing}
-        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher v WHERE v.org_id = s.org_id AND v.settlement_id = s.id)
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher v WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)})
         AND ${pending(MARKETPLACE_SETTLEMENT_COMMAND)}`.execute(ctx.trx)
   ).rows;
   let toPost = 0;
@@ -172,8 +172,15 @@ async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds
       FROM ludy_finance.channel_settlement s
       JOIN ludy_finance.channel_settlement_line l ON l.org_id = s.org_id AND l.settlement_id = s.id
       WHERE ${standing}
-        AND EXISTS (SELECT 1 FROM ludy_finance.journal_voucher v WHERE v.org_id = s.org_id AND v.settlement_id = s.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher j WHERE j.org_id = s.org_id AND j.settlement_id = s.id AND ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)})
+        AND EXISTS (SELECT 1 FROM ludy_finance.journal_voucher v WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)})
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_voucher j
+          WHERE j.org_id = s.org_id AND j.settlement_id = s.id AND j.settlement_month IS NOT NULL
+            AND ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.journal_voucher v2
+              WHERE v2.org_id = j.org_id AND v2.settlement_id = j.settlement_id AND v2.settlement_month = j.settlement_month
+                AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}))
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
         AND ${pending(MARKETPLACE_PAYOUT_COMMAND)}
       GROUP BY s.id

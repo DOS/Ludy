@@ -436,4 +436,55 @@ suite('the month-close checklist', () => {
     await voucherOf(whole);
     expect(count(await close('2026-07'), 'marketplace')).toBe(1);
   });
+
+  it('counts a reversed settlement back as to-post and a re-posted settlement as awaiting payout (#3106)', async () => {
+    const postAndReverse = async (settlementId: string, month: string | null, reverseAfter: boolean) =>
+      admin(async (a) => {
+        await a.query('BEGIN');
+        const v = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+             VALUES ($1, '2026-11-10', 'Ghi so ky doi soat', $2, $3, $4, $5) RETURNING id`,
+            [o.orgId, randomUUID(), settlementId, month, defaultEntity],
+          )
+        ).rows[0]?.id as string;
+        const e = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, '2026-11-10', 'Sàn', 'finance.journal_voucher', $2, $3) RETURNING id`,
+            [o.orgId, v, defaultEntity],
+          )
+        ).rows[0]?.id as string;
+        await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 10000, 0), ($1, $2, 2, '511', 0, 10000)`, [o.orgId, e]);
+        if (reverseAfter) {
+          const rev = (
+            await a.query<{ id: string }>(
+              `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+               VALUES ($1, '2026-11-11', 'Dao', 'kernel.proposal', $2, $3, $4) RETURNING id`,
+              [o.orgId, randomUUID(), e, defaultEntity],
+            )
+          ).rows[0]?.id as string;
+          await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 0, 10000), ($1, $2, 2, '511', 10000, 0)`, [o.orgId, rev]);
+        }
+        await a.query('COMMIT');
+      });
+
+    // Unpayable (net 0) settlement leaves awaiting-payout at 0 so close count isolates to-post: 1 unposted -> 0 posted -> 1 reversed -> 0 re-posted.
+    const noCash = await deliveredSettlement('shopee', '2026-04-01', '2026-04-10', { sales: 10000, commission: 10000 });
+    expect(count(await close('2026-04'), 'marketplace')).toBe(1);
+    await postAndReverse(noCash, '2026-04-01', true);
+    expect(count(await close('2026-04'), 'marketplace')).toBe(1);
+    await postAndReverse(noCash, '2026-04-01', false);
+    expect(count(await close('2026-04'), 'marketplace')).toBe(0);
+
+    // Payable settlement moves from to-post (1 on reverse) to awaiting-payout (1 on re-post, clearing to 0 once payout is recorded).
+    const payable = await deliveredSettlement('lazada', '2026-04-11', '2026-04-20', { sales: 10000, commission: 1000 });
+    await postAndReverse(payable, '2026-04-01', true);
+    expect(count(await close('2026-04'), 'marketplace')).toBe(1);
+    await postAndReverse(payable, '2026-04-01', false);
+    expect(count(await close('2026-04'), 'marketplace')).toBe(1);
+    const line = await bankLineId('2026-04-25');
+    await voucherOf(payable, { bankLineId: line });
+    expect(count(await close('2026-04'), 'marketplace')).toBe(0);
+  });
 });

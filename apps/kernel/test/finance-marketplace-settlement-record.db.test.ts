@@ -3,8 +3,8 @@
 // - a member asks (kernel.proposal.request, `finance.marketplace_settlement.record`) with the settlement alone, finance builds ONE journal voucher from the stored lines (Dr 131 / Cr 511, the
 //   reverse when the net is negative), an owner or an admin approves it, and approving records one voucher that names the settlement, with its entry;
 // - the platform's party and its link are created on the platform's first posting, once even when two first postings run together, and reused by the next;
-// - the entry is built again at approval: a stored proposal that differs from the settlement is refused; a settlement posts once; a reversal or a reversed settlement, a closed period and a chart
-//   with no map are refused;
+// - the entry is built again at approval: a settlement posts once per live slot (whole or monthly) and can be re-posted after its posting voucher(s) are reversed (#3106); a reversal or a reversed settlement, a closed period and a chart
+//   with no map are refused (the proposal-tampering, four-eyes, and DB live-slot trigger invariants live in apps/kernel/test/invariant/finance-marketplace-settlement.db.test.ts);
 // - the shipped set of commands (the map and the rows of the sales, payout and fee paths are `commentary`) refuses both the request and the approval with 409 until the accountant confirms the map (#2520).
 // The tests that post use a command set made with a confirmed copy of the map; the shipped map is never changed. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
@@ -249,34 +249,6 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     await expect(rows(`INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month) VALUES ($1, '2026-10-15', 'x', $2, $3, '2026-10-01')`, [o.orgId, first.proposalId, settlement])).rejects.toMatchObject({ code: '23505' });
   });
 
-  it('refuses a stored proposal that differs from the settlement, however it got there', async () => {
-    const o = await org();
-    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', TWO);
-    const tamper = async (sql: string, ...extra: unknown[]) => {
-      const { proposalId } = await ask(o, settlement);
-      await rows(sql, [o.orgId, proposalId, ...extra]);
-      await expect(approve(o, proposalId), sql).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_MISMATCH', status: 422 });
-      await rt.execute('kernel.proposal.reject', { id: proposalId }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
-    };
-    // Larger amounts (balanced, so only the rebuild catches it), other accounts, another settlement's id, another entity, a party the link does not hold.
-    await tamper(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(jsonb_set(jsonb_set(payload, '{lines,0,debit}', '"999000"'), '{lines,1,credit}', '"999000"'), '{total}', '"999000"') WHERE org_id = $1 AND id = $2`);
-    await tamper(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{lines,1,account}', '"511"') WHERE org_id = $1 AND id = $2`);
-    await tamper(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{legalEntityId}', to_jsonb($3::text)) WHERE org_id = $1 AND id = $2`, randomUUID());
-    await tamper(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{lines,0,party}', jsonb_build_object('id', $3::text, 'name', 'Shopee', 'taxCode', null)) WHERE org_id = $1 AND id = $2`, randomUUID());
-    await tamper(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{lines,1,memo}', '"khác"') WHERE org_id = $1 AND id = $2`);
-    expect(await vouchersOf(o, settlement)).toHaveLength(0);
-    expect(await parties(o, 'Shopee')).toHaveLength(0);
-    // Lines the settlement does not hold: a line added to the stored settlement after the proposal changes the rebuilt amount (the table is append-only for tenants, so a superuser adds it).
-    const { proposalId } = await ask(o, settlement);
-    await withAdmin(async (c) => {
-      const orderId = randomUUID();
-      await c.query('INSERT INTO ludy_finance.channel_order (org_id, id, platform, order_no) VALUES ($1, $2, $3, $4)', [o.orgId, orderId, 'shopee', `MK${randomUUID().slice(0, 12)}`]);
-      await c.query("INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at) VALUES ($1, $2, 'L1', 1, 'completed', $3)", [o.orgId, orderId, '2026-10-02']);
-      await c.query('INSERT INTO ludy_finance.channel_settlement_line (org_id, id, settlement_id, order_id, line_key, sales, net) VALUES ($1, $2, $3, $4, $5, 1000, 1000)', [o.orgId, randomUUID(), settlement, orderId, 'KX']);
-    });
-    await expect(approve(o, proposalId)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_MISMATCH' });
-  });
-
   it('refuses a closed period, at the request and at the approval of a proposal made before the lock', async () => {
     const o = await org();
     const early = await seed(o, 'shopee', '2026-09-01', '2026-09-15', TWO);
@@ -308,15 +280,6 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     const there = await seed(tt99, 'shopee', '2026-10-01', '2026-10-15', TWO);
     await expect(ask(tt99, there)).rejects.toMatchObject({ code: 'MARKETPLACE_POSTING_REGIME_UNKNOWN', status: 422 });
     expect(await rows('SELECT 1 FROM ludy_finance.journal_voucher WHERE org_id = $1 AND settlement_id IS NOT NULL', [o.orgId])).toHaveLength(0);
-  });
-
-  it('takes the four-eyes rule of every ledger command: the requester does not approve while another may, a member cannot approve', async () => {
-    const o = await org();
-    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', TWO);
-    const { proposalId } = await ask(o, settlement, o.admin);
-    await expect(approve(o, proposalId, o.admin)).rejects.toMatchObject({ status: 403 });
-    await expect(approve(o, proposalId, o.member)).rejects.toMatchObject({ status: 403 });
-    await expect(approve(o, proposalId, o.owner)).resolves.toMatchObject({ voucherId: expect.any(String) });
   });
 
   it('posts the sales path on the shipped map (#4303 S3b) and still refuses, at the request and the approval, a settlement that carries a household\'s withheld tax (that path is unconfirmed), writing nothing', async () => {
@@ -695,5 +658,125 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     await withAdmin((c) => c.query(`UPDATE ludy_finance.legal_entity_books SET effective_from = '2027-01-01' WHERE org_id = $1`, [o.orgId]));
     await expect(approve(o, proposalId, o.owner, rtShipped)).rejects.toMatchObject({ code: 'BOOKS_REGIME_CHANGED', status: 409 });
     expect(await vouchersOf(o, cross)).toHaveLength(0);
+  });
+
+  const reverseEntry = async (o: Org, entryId: string, entryDate = '2026-10-21') => {
+    const rev = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.journal.reverse', input: { entryId, entryDate, reason: 'Dao de hach toan lai' } },
+      { actor: asUser(o.admin), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    return approve(o, rev.proposalId);
+  };
+  const settlementEntries = async (o: Org, settlementId: string) =>
+    (
+      await rows<{ id: string }>(
+        `SELECT e.id FROM ludy_finance.journal_voucher v
+         JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id AND e.reverses_entry_id IS NULL
+         WHERE v.org_id = $1 AND v.settlement_id = $2 ORDER BY v.settlement_month NULLS FIRST, v.created_at`,
+        [o.orgId, settlementId],
+      )
+    ).map((r) => r.id);
+
+  it('allows preparing and re-posting a multi-month settlement once all its posting vouchers are reversed, keeping half-reversed blocked and updating worklist and facts (#3106)', async () => {
+    const o = await org();
+    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [
+      { sales: '100000', discount: '10000', delivered: '2026-09-28' },
+      { sales: '200000', delivered: '2026-10-02' },
+    ]);
+    const firstAsk = await ask(o, settlement);
+    const secondPending = await ask(o, settlement, o.member);
+    await approve(o, firstAsk.proposalId);
+    expect(await vouchersOf(o, settlement)).toHaveLength(2);
+
+    // While live: prepare and pending approval both fail MARKETPLACE_SETTLEMENT_POSTED, and direct SQL duplicate fails 23505.
+    await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    await expect(approve(o, secondPending.proposalId)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    await expect(
+      rows(`INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month) VALUES ($1, '2026-10-15', 'x', $2, $3, '2026-10-01')`, [o.orgId, firstAsk.proposalId, settlement]),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    const [sepEntry, octEntry] = await settlementEntries(o, settlement);
+    // Reverse only September (half-reversed): re-posting stays blocked by MARKETPLACE_SETTLEMENT_POSTED while October stands.
+    await reverseEntry(o, sepEntry as string);
+    await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    await expect(approve(o, secondPending.proposalId)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    const halfWork = await rt.query<{ settlements: unknown[]; halfReversed: Array<{ settlementId: string; standingMonths: number; reversedMonths: number }> }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(halfWork.settlements).toEqual([]);
+    expect(halfWork.halfReversed).toEqual([expect.objectContaining({ settlementId: settlement, standingMonths: 1, reversedMonths: 1 })]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({ settlementsToPost: 0, payoutsToMatch: 0, settlementsHalfReversed: 1 });
+
+    // Reverse October too: the settlement is free again, appears in worklist/facts to post, and is no longer half-reversed.
+    await reverseEntry(o, octEntry as string);
+    const openWork = await rt.query<{ settlements: Array<{ id: string }>; halfReversed: unknown[] }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(openWork.halfReversed).toEqual([]);
+    expect(openWork.settlements.map((s) => s.id)).toEqual([settlement]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({ settlementsToPost: 1, payoutsToMatch: 0, settlementsHalfReversed: 0 });
+
+    // Re-post cleanly (reusing the platform party); both months get new vouchers and the settlement becomes ready for payout without appearing as half-reversed.
+    const repostAsk = await ask(o, settlement);
+    const repostDone = await approve(o, repostAsk.proposalId);
+    expect(repostDone.voucherId).toBeTruthy();
+    expect(await vouchersOf(o, settlement)).toHaveLength(4);
+    expect(await parties(o, 'Shopee')).toHaveLength(1);
+    expect(await links(o, 'shopee')).toHaveLength(1);
+    const afterWork = await rt.query<{ settlements: unknown[]; payouts: Array<{ settlementId: string }>; halfReversed: unknown[] }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterWork.settlements).toEqual([]);
+    expect(afterWork.halfReversed).toEqual([]);
+    expect(afterWork.payouts.map((p) => p.settlementId)).toEqual([settlement]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({ settlementsToPost: 0, payoutsToMatch: 1, settlementsHalfReversed: 0 });
+
+    // Once re-posted, trying again while live still fails MARKETPLACE_SETTLEMENT_POSTED and 23505.
+    await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    await expect(
+      rows(`INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month) VALUES ($1, '2026-10-15', 'x', $2, $3, '2026-09-01')`, [o.orgId, repostAsk.proposalId, settlement]),
+    ).rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('allows preparing and re-posting a settlement whose legacy whole-settlement voucher (settlement_month IS NULL) was reversed (#3106)', async () => {
+    const o = await org();
+    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', TWO);
+    const wholeProposalId = randomUUID();
+    const wholeEntryId = await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      const v = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           VALUES ($1, '2026-10-15', 'Doi soat cu', $2, $3, NULL, $4) RETURNING id`,
+          [o.orgId, wholeProposalId, settlement, o.entity],
+        )
+      ).rows[0]?.id as string;
+      const e = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-10-15', 'Doi soat cu', 'finance.journal_voucher', $2, $3) RETURNING id`,
+          [o.orgId, v, o.entity],
+        )
+      ).rows[0]?.id as string;
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 335000, 0), ($1, $2, 2, '5111', 0, 335000)`,
+        [o.orgId, e],
+      );
+      await c.query('COMMIT');
+      return e;
+    });
+
+    // While live: prepare fails MARKETPLACE_SETTLEMENT_POSTED and duplicate whole or monthly insert fails 23505.
+    await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    await expect(
+      rows(`INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month) VALUES ($1, '2026-10-15', 'x', $2, $3, NULL)`, [o.orgId, wholeProposalId, settlement]),
+    ).rejects.toMatchObject({ code: '23505' });
+    await expect(
+      rows(`INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month) VALUES ($1, '2026-10-15', 'x', $2, $3, '2026-10-01')`, [o.orgId, wholeProposalId, settlement]),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Reverse the whole-settlement entry, then prepare and re-post in monthly mode cleanly.
+    await reverseEntry(o, wholeEntryId);
+    const repost = await ask(o, settlement);
+    const done = await approve(o, repost.proposalId);
+    expect(done.voucherId).toBeTruthy();
+    expect(await vouchersOf(o, settlement)).toHaveLength(2);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({ settlementsToPost: 0, payoutsToMatch: 1, settlementsHalfReversed: 0 });
+    await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
   });
 });

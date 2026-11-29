@@ -12,6 +12,7 @@
 //   day is known (rule 8: a refund takes the rate of the sale it reverses, exactly where the rate changes); a piece with no usable delivery day takes the date of the entry;
 // - a month whose net is zero is KEPT while it holds pieces: pieces at different VAT rates, or a refund at the rate of an earlier sale, can net to zero while 33311 is not, so whether a month has an entry is
 //   known only with the rates (entryIsEmpty, offeredMonths in marketplace-settlement-vat.ts); a month with a negative net runs the entry the other way (the platform owing less).
+import { sql } from 'kysely';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { regimeLabel, type BooksOn } from './books.ts';
@@ -177,11 +178,17 @@ export async function postingsOf(ctx: Ctx, settlementIds: readonly string[]): Pr
   return out;
 }
 
-// Whether the settlement's posting stands. All the months of a settlement are posted together by one proposal in one transaction, so a settlement either has all its vouchers or none: it is posted when
-// it has vouchers and none is reversed. (One month reversed, with the others standing, is not posted: the payout is refused until the accountant has put the settlement right.)
-export const settlementPosted = (postings: readonly SettlementPostings[]): boolean => postings.length > 0 && postings.every((p) => !p.reversed);
+// Whether the settlement's posting stands. All the months of a settlement are posted together by one proposal in one transaction. When an earlier posting was reversed in full and the settlement was
+// re-posted (#3106), the older reversed vouchers remain in the append-only table alongside the new live vouchers: it is posted when at least one voucher stands and no reversed month lacks a live
+// replacement (a whole-settlement voucher has `month === null` and only one voucher; one month reversed without a live replacement means the settlement is half reversed and the payout waits).
+export const settlementPosted = (postings: readonly SettlementPostings[]): boolean => {
+  const live = postings.filter((p) => !p.reversed);
+  if (live.length === 0) return false;
+  const liveMonths = new Set(live.map((p) => p.month));
+  return postings.every((p) => !p.reversed || p.month === null || liveMonths.has(p.month));
+};
 
-// The VAT and the PIT the settlement's vouchers credited to the two tax accounts (slice C2), exactly as posted: the sums of the credits of their entries' lines on the accounts the map names (a
+// The VAT and the PIT the settlement's live (unreversed) vouchers credited to the two tax accounts (slice C2; #3106 ignores reversed vouchers), exactly as posted: the sums of the credits of their entries' lines on the accounts the map names (a
 // sub-account counts with its parent). The payout debits these amounts, so the accounts net to zero whatever rounding each month's split did. Zero when the settlement credited none.
 export async function postedSettlementTax(ctx: Ctx, settlementId: string, vatCode: string, pitCode: string, outputVatCode?: string): Promise<{ vat: string; pit: string }> {
   const rows = await ctx.trx
@@ -194,6 +201,7 @@ export async function postedSettlementTax(ctx: Ctx, settlementId: string, vatCod
     .select((eb) => eb.fn.sum<string>('l.credit').as('credit'))
     .where('j.org_id', '=', ctx.orgId)
     .where('j.settlement_id', '=', settlementId)
+    .where(sql<boolean>`NOT ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}`)
     .where((eb) => eb.or([eb('l.account_code', 'like', `${vatCode}%`), eb('l.account_code', 'like', `${pitCode}%`)]))
     .groupBy('l.account_code')
     .execute();

@@ -18,6 +18,7 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { bankLineStates } from './bank-match.ts';
+import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { balanceOf, resolveInvoiceClearingState, standingInvoiceEntry } from './marketplace-fee-clearing-record.ts';
 import { payoutOfBankLine } from './marketplace-payout-line.ts';
 import { suggestCompensationCosts } from './marketplace-payout-cost.ts';
@@ -31,6 +32,7 @@ import { platformPartyName } from './marketplace-settlement-record.ts';
 import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
 import { booksOn } from './payroll-posting.ts';
 import { databaseToday } from './period-lock.ts';
+import { reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 type Maps = Readonly<Record<string, MarketplacePostingMap>>;
@@ -100,7 +102,7 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const maps = options.maps ?? MARKETPLACE_POSTING_MAPS;
       const today = typeof options.today === 'function' ? options.today() : (options.today ?? (await databaseToday(ctx.trx)));
 
-      // Settlements that stand and have no posting voucher: the platform paid for them and the books do not say so yet. A settlement posts as one voucher per month of delivery, all by ONE proposal
+      // Settlements that stand and have no live posting voucher (including settlements whose earlier posting was reversed in full, #3106): the platform paid for them and the books do not say so yet. A settlement posts as one voucher per month of delivery, all by ONE proposal
       // (#2516 rework, slice C1), so it is one row with its months and the net of their entries (a settlement of zero net posts nothing and is not offered). A settlement with a sale that has no
       // delivery day yet is one row that waits ("chờ ngày giao"), with no month and nothing to ask for.
       const standingRows = (
@@ -108,7 +110,10 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
           SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text
           FROM ludy_finance.channel_settlement s
           WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND ${standing}
-            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher v WHERE v.org_id = s.org_id AND v.settlement_id = s.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.journal_voucher v
+              WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
+            )
           ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS}`.execute(ctx.trx)
       ).rows;
       const monthsOf = await settlementMonthsFor(ctx, standingRows.map((s) => ({ id: s.id, periodEnd: s.period_end })));
@@ -146,12 +151,15 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
           FROM ludy_finance.channel_settlement s
           JOIN ludy_finance.channel_settlement_line l ON l.org_id = s.org_id AND l.settlement_id = s.id
           WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND ${standing}
-            AND EXISTS (SELECT 1 FROM ludy_finance.journal_voucher v WHERE v.org_id = s.org_id AND v.settlement_id = s.id)
+            AND EXISTS (
+              SELECT 1 FROM ludy_finance.journal_voucher v
+              WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
+            )
             AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
           GROUP BY s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
           ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
       ).rows;
-      // Posted: the settlement has its vouchers and none is reversed, the rule the payout command asks for too.
+      // Posted: the settlement stands posted (live vouchers with no unreplaced reversed month), matching the payout command.
       const postedPostings = await postingsOf(ctx, posted.map((p) => p.id));
       const standingPosted = posted.filter((p) => settlementPosted(postedPostings.get(p.id) ?? [])).slice(0, MAX_SETTLEMENTS);
       // Only a settlement the payout command could post: a receivable to clear, money received, and nothing unexplained that a person cannot classify: the lines' `other` add up to zero (as before), or none is

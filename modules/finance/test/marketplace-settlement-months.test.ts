@@ -66,6 +66,11 @@ describe('whether the posting stands', () => {
     expect(settlementPosted([{ month: '2026-09', reversed: false }, { month: '2026-10', reversed: true }])).toBe(false);
     expect(settlementPosted([{ month: null, reversed: false }])).toBe(true);
     expect(settlementPosted([{ month: null, reversed: true }])).toBe(false);
+    // Re-posted after full reversal (#3106): old reversed vouchers alongside live replacements still count as posted, unless a month was reversed again without replacement.
+    expect(settlementPosted([{ month: null, reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: true }])).toBe(false);
   });
 
   it('keeps a month whose net is zero whether or not tax was withheld on its lines: the entry built with the rates says what it posts', () => {
