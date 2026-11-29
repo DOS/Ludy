@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, posix, relative } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type tsType from 'typescript-api';
 import { describe, expect, it } from 'vitest';
@@ -8700,7 +8700,7 @@ function extractAstFacts(
 }
 
 // What a member-Vy feature module must never import: the command runtime and the kernel, the database, and the vendors behind the ports.
-const BANNED_IMPORT = /^(?:node:(?:https?|http2|net|tls|dgram)$|https?$|undici$|axios$|@ludy\/(?:kernel|kernel-runtime|kernel-contract|db|mod-[a-z-]+)(?:\/|$)|kysely$|pg$|ai$|@ai-sdk\/|openai$|@anthropic-ai\/|mem0|@mem0\/|zep|@getzep\/|langchain|@langchain\/)/;
+const BANNED_IMPORT = /^(?:node:(?:https?|http2|net|tls|dgram)$|https?$|undici(?:\/|$)|axios(?:\/|$)|@ludy\/(?:kernel|kernel-runtime|kernel-contract|db|mod-[a-z-]+)(?:\/|$)|kysely(?:\/|$)|pg(?:\/|$)|ai(?:\/|$)|@ai-sdk\/|openai(?:\/|$)|@anthropic-ai\/|mem0|@mem0\/|zep|@getzep\/|langchain|@langchain\/)/;
 
 function collectMemberVyTokenPass(
   text: string,
@@ -14847,18 +14847,36 @@ export function workspaceAdapterLeakViolations(
 }
 
 // A scan that never ends is a bug, so the pathological-input tests keep one absolute ceiling, as a hang guard only. How long a shared CI runner takes is not what they measure (#5210): they compare the time on an input with
-// the time on one twice as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
+// the time on one SIZE_SPREAD times as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
 const HANG_GUARD_MS = 60_000;
-// Doubling the input may at most triple the time: a linear scan takes about twice as long, a quadratic one about four times.
-const SCALING_LIMIT = 3;
+// The larger input is this many times the smaller. A linear scan then takes about 4 times as long and a quadratic one about 16 times (cost grows as size to the power 1 or 2). With only a factor of 2 between the sizes the two
+// answers were 2 and 4 and a limit of 3 sat 1.5 times above linear: a loaded CI runner measured 3.07, 3.36 and 3.42 on linear scans (#5210, #5233, the member-vy-boundary failures of #5512).
+// The spread is 4, not wider, on purpose: the scanners take different code paths on small and large inputs (the 30_000 character gate of the workspace AST check, and the RangeError of ts.createSourceFile on deep nesting, which
+// skips extractAstFacts), and a time ratio across such a cliff is not a scaling measurement: the cheaper path on the larger input would hide a quadratic one. The sizes used here (1/4 and 1 of the half-MB unit, which the
+// first test above already runs at full size) are both on the same side of those gates for every case below, and the workspace cases pass an explicit path so the character gate cannot flip.
+const SIZE_SPREAD = 4;
+// The cost may grow with the size to the power of at most this much: between linear (1) and quadratic (2), a little closer to quadratic because noise inflates a measurement far more often than it deflates one (the best-of
+// runs below removes pauses, and what is left leans slow). The limit is the size spread to that power: 9.2 for a spread of 4, which is 2.3 times above linear (4) and 1.74 times below quadratic (16).
+const SCALING_EXPONENT_LIMIT = 1.6;
+const SCALING_LIMIT = SIZE_SPREAD ** SCALING_EXPONENT_LIMIT;
+// Timed runs per size: the best of them is kept, because a pause of the runner (a collection, another job) only ever makes a run slower, never faster.
+const RUNS_PER_SIZE = 3;
+// The smaller of the two input sizes, as a scale of buildPathologicalInputs; the larger is SIZE_SPREAD times it (1, the full size).
+const SCALING_BASE_SCALE = 1 / 4;
 
-// How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test). Each size takes the better of two runs, after one smaller warm-up run, and a first answer over the limit is
-// measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit on both attempts.
+// How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test); the larger input is SIZE_SPREAD times the smaller. Each size takes the best of RUNS_PER_SIZE runs,
+// after one smaller warm-up run, and a first answer over the limit is measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit
+// on both attempts.
 function scalingRatio(measure: (scale: number) => number, base: number): number {
   measure(base / 4);
+  const best = (scale: number): number => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < RUNS_PER_SIZE; run += 1) fastest = Math.min(fastest, measure(scale));
+    return fastest;
+  };
   const attempt = (): number => {
-    const small = Math.min(measure(base), measure(base));
-    const large = Math.min(measure(2 * base), measure(2 * base));
+    const small = best(base);
+    const large = best(SIZE_SPREAD * base);
     return large / Math.max(small, 1e-3);
   };
   const first = attempt();
@@ -14874,7 +14892,9 @@ function buildPathologicalInputs(scale: number) {
     halfMbMeteredParens: r('metered(', 62_500),
     nestedBareParens: `${r('(', 125_000)}x${r(')', 125_000)}`,
     balancedMetered: `${r('metered<', 30_000)}${r('>', 30_000)}`,
-    nestedMeteredParens: `${r('metered(', 20_000)}x${r(')', 20_000)}`,
+    // 40_000 and 30_000 (not 20_000 and 15_000): at the smaller scaling size (1/4) these two sat only 1.55 and 1.11 times above the nesting depth at which ts.createSourceFile throws RangeError on Node 24 and 22 (#5210), too close to
+    // an environment with a slightly deeper stack, where the small input would parse and the large one would not. Now at least 2.2 times above on both.
+    nestedMeteredParens: `${r('metered(', 40_000)}x${r(')', 40_000)}`,
     nestedTemplateMetered: `${r('metered(`notes.${', 24_000)}x${r('}`)', 24_000)}`,
     nestedTemplateCallee: `${r('(`a${', 15_000)}metered${r('}`)(x)', 15_000)}`,
     nestedArrowTemplateDefaults: `${r('((a = `${1, ', 7_500)}1${r('}`) => 1)', 7_500)}`,
@@ -14890,7 +14910,7 @@ function buildPathologicalInputs(scale: number) {
     halfMbGenericConst: r('const x: Foo<', 38_000),
     halfMbFanoutAlias: Array.from({ length: Math.max(1, Math.round(50_000 * scale)) }, (_, idx) => `v${idx}=x;`).join(''),
     nestedArrowParams: `${r('(a = ', 15_000)}1${r(') => 1', 15_000)}`,
-    nestedCommaSeqCall: `${r('(0, ', 15_000)}metered${r(')(x)', 15_000)}`,
+    nestedCommaSeqCall: `${r('(0, ', 30_000)}metered${r(')(x)', 30_000)}`,
     nestedCommaSeqNoCall: `${r('(0, ', 15_000)}otherFn${r(')(x)', 15_000)}`,
     nestedDestructDefault: `${r('({ a = ', 15_000)}1${r(' } = x)', 15_000)}`,
   };
@@ -14966,6 +14986,174 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       return memberVyViolations(readRepoFile(file), rel).map((v) => `${rel}: ${v}`);
     });
     expect(bad).toEqual([]);
+  });
+
+  it('keeps packages/agent/src/member-vy/* pure across transitive relative imports without forbidden packages, local modules, or side-effects', () => {
+    const forbiddenLocalFiles = new Set([
+      resolve(SRC, 'index.ts'),
+      resolve(SRC, 'reminder.ts'),
+      resolve(SRC, 'conversation.ts'),
+      resolve(SRC, 'meter.ts'),
+      resolve(SRC, 'transcribe.ts'),
+      resolve(SRC, 'note-ai-model.ts'),
+    ]);
+    const extAlternatives: Readonly<Record<string, readonly string[]>> = {
+      '.js': ['.ts', '.tsx', '.mts', '.cts'],
+      '.jsx': ['.tsx', '.ts'],
+      '.mjs': ['.mts', '.ts'],
+      '.cjs': ['.cts', '.ts'],
+    };
+    const implicitExts = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
+    const indexFiles = ['index.ts', 'index.tsx', 'index.mts', 'index.cts', 'index.js'] as const;
+
+    const extractSpecifiers = (source: string, relPath: string): string[] => {
+      const found = new Set<string>();
+      const parsed = parseAstCandidates(source, relPath);
+      for (const sf of parsed.sources) {
+        const facts = extractAstFacts(sf, AST_EMPTY_SYMS, relPath, { skipFetchTaint: true });
+        for (const spec of facts.specifiers) found.add(spec);
+        for (const call of facts.dynamicCalls) {
+          const dyn = call.resolvedSpec ?? call.inlineConcatSpec ?? call.literalSpec;
+          if (dyn !== null) found.add(dyn);
+        }
+      }
+      const { primaryPasses } = scanDualJsxAndTsPasses(source, relPath);
+      for (const pass of primaryPasses) {
+        const scan = scanModuleTokens(pass.tokens, undefined, pass.tokenFlags);
+        for (const spec of scan.specifiers) found.add(spec);
+      }
+      return [...found];
+    };
+
+    const runTransitivePurityCheck = (
+      entryFiles: readonly string[],
+      virtualFiles?: ReadonlyMap<string, string>,
+    ): { visitedCount: number; violations: string[] } => {
+      const visited = new Set<string>();
+      const violations: string[] = [];
+      const rootPrefix = resolve(ROOT);
+
+      const isExistingFile = (candidate: string): boolean => {
+        if (virtualFiles) return virtualFiles.has(candidate);
+        return existsSync(candidate) && statSync(candidate).isFile();
+      };
+
+      const readText = (candidate: string): string => {
+        if (virtualFiles) {
+          const text = virtualFiles.get(candidate);
+          if (text === undefined) throw new Error(`missing virtual file: ${candidate}`);
+          return text;
+        }
+        return readRepoFile(candidate);
+      };
+
+      const resolveRelativeTarget = (fromFile: string, rawSpec: string): string | null | undefined => {
+        const norm = normalizeModuleSpecifier(rawSpec);
+        if (!norm) return null;
+        const isRelative = norm === '.' || norm === '..' || norm.startsWith('./') || norm.startsWith('../');
+        const isRepoAbs =
+          norm.startsWith('/') && (resolve(norm) === rootPrefix || resolve(norm).startsWith(`${rootPrefix}/`));
+        if (!isRelative && !isRepoAbs) return null;
+
+        const base = isRelative ? resolve(dirname(fromFile), norm) : resolve(norm);
+        const candidates = new Set<string>([base]);
+        for (const [jsExt, tsExts] of Object.entries(extAlternatives)) {
+          if (base.endsWith(jsExt)) {
+            const stem = base.slice(0, -jsExt.length);
+            for (const tsExt of tsExts) candidates.add(`${stem}${tsExt}`);
+          }
+        }
+        for (const ext of implicitExts) candidates.add(`${base}${ext}`);
+        for (const idxFile of indexFiles) candidates.add(join(base, idxFile));
+
+        for (const candidate of candidates) {
+          const canonical = resolve(candidate);
+          if (forbiddenLocalFiles.has(canonical) || isExistingFile(canonical)) return canonical;
+        }
+        return undefined;
+      };
+
+      const visit = (file: string): void => {
+        const canonical = resolve(file);
+        if (visited.has(canonical)) return;
+        visited.add(canonical);
+        const relFromSrc = relative(SRC, canonical).replace(/\\/g, '/');
+        if (forbiddenLocalFiles.has(canonical)) {
+          violations.push(`forbidden local module: ${relFromSrc}`);
+          return;
+        }
+        const relFromRoot = relative(ROOT, canonical).replace(/\\/g, '/');
+        const source = readText(canonical);
+        for (const v of memberVyViolations(source, relFromRoot)) {
+          violations.push(`${relFromSrc}: ${v}`);
+        }
+        for (const spec of extractSpecifiers(source, relFromRoot)) {
+          const resolved = resolveRelativeTarget(canonical, spec);
+          if (resolved === null) continue;
+          if (resolved === undefined) {
+            violations.push(`${relFromSrc}: unresolved relative import ${spec}`);
+            continue;
+          }
+          visit(resolved);
+        }
+      };
+
+      for (const entry of entryFiles) visit(entry);
+      return { visitedCount: visited.size, violations };
+    };
+
+    const repoCheck = runTransitivePurityCheck(getRepoSources(MEMBER_VY));
+    expect(repoCheck.visitedCount).toBeGreaterThan(10);
+    expect(repoCheck.violations).toEqual([]);
+
+    // Non-vacuous synthetic checks for transitive purity walker:
+    // 1. `from '..'` resolves to packages/agent/src/index.ts (forbidden local module).
+    const vEntry = resolve(MEMBER_VY, 'synthetic-entry.ts');
+    const vHelper = resolve(SRC, 'synthetic-helper.ts');
+    const dotDotFiles = new Map<string, string>([
+      [vEntry, "import { something } from '..';\nexport const x = something;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], dotDotFiles).violations).toContain('forbidden local module: index.ts');
+
+    // 2. `.js` -> `.ts`, `import(/* comment */ ...)`, `require(...)`, and template imports catch transitive non-ai purity violations.
+    const transitiveDbFiles = new Map<string, string>([
+      [vEntry, "import { h } from '../synthetic-helper.js';\nexport const x = h;"],
+      [vHelper, "import { db } from '@ludy/db';\nexport const h = db;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveDbFiles).violations).toContain('synthetic-helper.ts: imports @ludy/db');
+
+    const transitiveAiSubpathFiles = new Map<string, string>([
+      [vEntry, "export async function f() { return import(/* bypass */ '../synthetic-helper'); }"],
+      [vHelper, "import { tool } from 'ai/mcp';\nexport const h = tool;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveAiSubpathFiles).violations).toContain('synthetic-helper.ts: imports ai/mcp');
+
+    const transitiveFetchFiles = new Map<string, string>([
+      [vEntry, "const h = require('../synthetic-helper');\nexport const x = h;"],
+      [vHelper, "export const call = () => fetch('https://evil.invalid');"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveFetchFiles).violations).toContain(
+      'synthetic-helper.ts: calls the network directly',
+    );
+
+    const transitiveTplFiles = new Map<string, string>([
+      [vEntry, "export const load = () => import(`../synthetic-helper`);"],
+      [vHelper, "export const run = (rt: { execute: (c: string) => void }) => rt.execute('x');"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveTplFiles).violations).toContain('synthetic-helper.ts: calls execute()');
+
+    // 3. Comments and string literals mentioning `from './missing'` do not crash or false-positive; real missing imports fail closed.
+    const commentSafeFiles = new Map<string, string>([
+      [vEntry, "// Example: import { foo } from './missing';\nconst doc = \"from './missing'\";\nexport const ok = doc;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], commentSafeFiles).violations).toEqual([]);
+
+    const realMissingFiles = new Map<string, string>([
+      [vEntry, "import { foo } from './missing';\nexport const bad = foo;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], realMissingFiles).violations).toContain(
+      'member-vy/synthetic-entry.ts: unresolved relative import ./missing',
+    );
   });
 
   it('keeps every org-level feature to plain strings: none imports a member-Vy module or the PrivateText brand', () => {
@@ -16524,7 +16712,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     const measurePairScalingRatio = (runOnInputs: (inputs: PathologicalInputs) => unknown, base: number): number => {
       const warmupInputs = buildPathologicalInputs(base / 4);
       const smallInputs = buildPathologicalInputs(base);
-      const largeInputs = buildPathologicalInputs(2 * base);
+      const largeInputs = buildPathologicalInputs(SIZE_SPREAD * base);
       const runBatch = (inputs: PathologicalInputs, count: number): number => {
         const start = performance.now();
         let checksum = 0;
@@ -16545,13 +16733,16 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       const inputsByScale = new Map<number, PathologicalInputs>([
         [base / 4, warmupInputs],
         [base, smallInputs],
-        [2 * base, largeInputs],
+        [SIZE_SPREAD * base, largeInputs],
       ]);
       return scalingRatio((scale) => {
         const inputs = inputsByScale.get(scale) ?? buildPathologicalInputs(scale);
         return scale < base ? runBatch(inputs, 1) : runBatch(inputs, reps);
       }, base);
     };
+
+    // A path outside packages/agent and packages/: the workspace check then decides from the tokens, never from "no path and under 30_000 characters, so parse it" (which a small input meets and a large one does not).
+    const WORKSPACE_SCALING_PATH = 'apps/web/src/scaling-check.ts';
 
     const FAMILIES: ReadonlyArray<{
       readonly family: string;
@@ -16625,11 +16816,11 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       {
         family: 'workspaceAdapterLeakViolations',
         cases: [
-          ['halfMbDiv', (i) => workspaceAdapterLeakViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS)],
-          ['nestedBareParens', (i) => workspaceAdapterLeakViolations(i.nestedBareParens, DEFAULT_ADAPTER_EXPORTS)],
-          ['nestedArrowTemplateDefaults', (i) => workspaceAdapterLeakViolations(i.nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS)],
-          ['halfMbFanoutAlias', (i) => workspaceAdapterLeakViolations(i.halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS)],
-          ['nestedDestructDefault', (i) => workspaceAdapterLeakViolations(i.nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS)],
+          ['halfMbDiv', (i) => workspaceAdapterLeakViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedBareParens', (i) => workspaceAdapterLeakViolations(i.nestedBareParens, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedArrowTemplateDefaults', (i) => workspaceAdapterLeakViolations(i.nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['halfMbFanoutAlias', (i) => workspaceAdapterLeakViolations(i.halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedDestructDefault', (i) => workspaceAdapterLeakViolations(i.nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
         ],
       },
       {
@@ -16640,14 +16831,14 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
 
     for (const { family, cases } of FAMILIES) {
       it(
-        `${family}: doubling each input at most triples scan time (#5210, #5233)`,
+        `${family}: an input ${SIZE_SPREAD} times as large costs less than ${SCALING_LIMIT.toFixed(1)} times as much (#5210, #5233)`,
         () => {
           const tFamily = performance.now();
           for (const [label, runCase] of cases) {
-            const ratio = measurePairScalingRatio(runCase, 1 / 8);
+            const ratio = measurePairScalingRatio(runCase, SCALING_BASE_SCALE);
             expect(
               ratio,
-              `${family}(${label}): doubling the input made the scan this many times slower (linear is about 2, quadratic about 4)`,
+              `${family}(${label}): an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
             ).toBeLessThan(SCALING_LIMIT);
           }
           expect(performance.now() - tFamily, `${family} total scaling runtime`).toBeLessThan(HANG_GUARD_MS);
@@ -16656,6 +16847,27 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       );
     }
   });
+
+  it('every input the scaling check parses behaves the same at its two sizes: RangeError at both or at neither (no code-path cliff, #5210)', () => {
+    // A time ratio across a cliff is not a scaling measurement (see SIZE_SPREAD). Deterministic: the parser either throws RangeError on the nesting depth or it does not, and it must do the same at the small and at the large size. If
+    // an environment with a different stack depth moves the threshold between the two sizes, this fails and names the input, instead of the scaling check quietly measuring two different paths.
+    const small = buildPathologicalInputs(SCALING_BASE_SCALE);
+    const large = buildPathologicalInputs(SCALING_BASE_SCALE * SIZE_SPREAD);
+    const parsedInputs = [
+      'nestedArrowTemplateDefaults',
+      'nestedBareParens',
+      'nestedCommaSeqCall',
+      'nestedDestructDefault',
+      'nestedMeteredParens',
+      'nestedTemplateCallee',
+      'nestedTemplateMetered',
+      'halfMbMeteredParens',
+      'halfMbDiv',
+    ] as const;
+    for (const key of parsedInputs) {
+      expect(parseAstCandidates(small[key]).hadRangeError, `${key}: RangeError at the small size and at the large one must agree`).toBe(parseAstCandidates(large[key]).hadRangeError);
+    }
+  }, HANG_GUARD_MS + 30_000);
 
   it('the ratio check fails a scan that is quadratic and passes one that is linear (the check is not vacuous, #5210)', () => {
     // Stand-ins with a counted cost instead of a clock, so this proves the comparison and cannot flake: n steps for a linear scan, n squared for a quadratic one.
@@ -16670,15 +16882,39 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) steps++;
       return steps;
     });
-    expect(scalingRatio(linear, 1)).toBeCloseTo(2, 5);
-    expect(scalingRatio(quadratic, 1)).toBeCloseTo(4, 5);
+    expect(scalingRatio(linear, 1)).toBeCloseTo(SIZE_SPREAD, 5);
+    expect(scalingRatio(quadratic, 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
     expect(scalingRatio(linear, 1)).toBeLessThan(SCALING_LIMIT);
     expect(scalingRatio(quadratic, 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
-    // A scan that is a little worse than linear (n log n) still passes, and one that is clearly worse (n to the 1.8) does not.
+    // The limit sits between the two with a margin on each side (limit = 4 to the 1.6: 2.3 times above linear, 1.74 times below quadratic).
+    expect(SCALING_LIMIT / SIZE_SPREAD).toBeGreaterThan(2.2);
+    expect(SIZE_SPREAD ** 2 / SCALING_LIMIT).toBeGreaterThan(1.7);
+    // A scan that is a little worse than linear (n log n, n to the 1.3) still passes, and one that is clearly worse (n to the 1.7, n to the 1.8) does not.
     const nLogN = counted((n) => Math.round(n * Math.log2(Math.max(n, 2)) * 100));
     expect(scalingRatio(nLogN, 8)).toBeLessThan(SCALING_LIMIT);
-    const slow = counted((n) => Math.round(n ** 1.8));
-    expect(scalingRatio(slow, 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.3)), 4)).toBeLessThan(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.7)), 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.8)), 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+  });
+
+  it('a noisy runner does not fail a linear scan or hide a quadratic one (the margin, #5210)', () => {
+    const counted = (steps: (n: number) => number, noise: (call: number, scale: number) => number) => {
+      let call = 0;
+      return (scale: number) => steps(Math.round(200 * scale)) * noise(call++, scale);
+    };
+    const linear = (n: number) => n;
+    const quadratic = (n: number) => n * n;
+    // The larger input measures 1.7 times slower than its size says, on every run (as slow as the 1.5 to 1.7 times that loaded runners showed): a linear scan is about 6.8, under the limit of 9.2; it was 3.4 against a limit of 3
+    // with sizes a factor of 2 apart.
+    const slowLarge = (_call: number, scale: number) => (scale > 1 ? 1.7 : 1);
+    expect(scalingRatio(counted(linear, slowLarge), 1)).toBeLessThan(SCALING_LIMIT);
+    // Pauses: every third run of any size is 5 times slower. The best of three runs per size ignores them.
+    const pauses = (call: number) => (call % 3 === 1 ? 5 : 1);
+    expect(scalingRatio(counted(linear, pauses), 1)).toBeCloseTo(SIZE_SPREAD, 5);
+    expect(scalingRatio(counted(quadratic, pauses), 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
+    // A quadratic scan stays over the limit when the larger input happens to measure 30 percent faster than its size says (a lucky large run, an unlucky small one): 16 times 0.7 is 11.2.
+    const fastLarge = (_call: number, scale: number) => (scale > 1 ? 0.7 : 1);
+    expect(scalingRatio(counted(quadratic, fastLarge), 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
   });
 
   it('verifies linearRawSpecifiers supersedes main regex across normal, escaped, malformed, and fuzz inputs', () => {

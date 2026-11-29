@@ -166,6 +166,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage7e_payslip_policy.sql',
       // #4570 (contract step of #3736): org_purge restates the full table list with ludy_social.push_subscription removed.
       'ludy_social_drop_push_subscription.sql',
+      // #5437 (eSign Slice 7a-2): org_purge restates the full table list with ludy_sign.template_document added.
+      'ludy_kernel_org_purge_template_document.sql',
+      // #5427 (Step 1): org_purge restates the full table list with ludy_finance.bank_account_rule added.
+      'ludy_finance_bank_account_rule.sql',
       // #540 (Email E3): the purge restatement that adds crove_email.sender_domain and dkim_key restates the whole list, the translation table included; its body is the previous one.
       'ludy_kernel_org_purge_email.sql',
     ]);

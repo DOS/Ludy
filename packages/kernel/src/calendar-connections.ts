@@ -14,7 +14,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { CALENDAR_LINK_MAX_ATTEMPTS, CALENDAR_PROVIDERS, GOOGLE_CALENDAR_EVENTS_SCOPE, canReadEventsWith, zCalendarOAuthProvider, zId, type CalendarConnectionView } from '@ludy/kernel-contract';
+import { CALENDAR_LINK_MAX_ATTEMPTS, CALENDAR_PROVIDERS, GOOGLE_CALENDAR_EVENTS_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, canReadEventsWith, canWriteBackWith, zCalendarOAuthProvider, zId, type CalendarConnectionView } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 
@@ -656,7 +656,7 @@ export const calendarConnectionState = defineQuery({
       expiresAt: row.expires_at ? row.expires_at.toISOString() : null,
       updatedAt: row.updated_at.toISOString(),
       // Bookings are written to this calendar: the member turned it on and the grant carries the events scope.
-      writeBack: row.write_back && row.scopes.includes(GOOGLE_CALENDAR_EVENTS_SCOPE),
+      writeBack: row.write_back && canWriteBackWith(row.provider, row.scopes),
       // The member's meetings are read through this connection (B1): the member turned it on and the grant carries the events-read scope.
       readEvents: row.read_events && canReadEventsWith(row.provider, row.scopes),
     };
@@ -687,7 +687,7 @@ export const calendarConnections = defineQuery({
       statusReason: r.status_reason,
       lastSyncedAt: r.last_synced_at ? r.last_synced_at.toISOString() : null,
       writeBack: r.write_back,
-      canWriteBack: r.scopes.includes(GOOGLE_CALENDAR_EVENTS_SCOPE),
+      canWriteBack: canWriteBackWith(r.provider, r.scopes),
       readEvents: r.read_events && canReadEventsWith(r.provider, r.scopes),
       canReadEvents: canReadEventsWith(r.provider, r.scopes),
       connectedAt: r.connected_at.toISOString(),
@@ -755,7 +755,7 @@ export const calendarWriteBackSet = defineCommand({
     if (input.enabled) {
       if (row.status !== 'active') throw new DomainError('CALENDAR_NOT_ACTIVE', 409, 'Lịch này không còn hoạt động, hãy kết nối lại');
       // The grant must carry the events scope: the member connects again, asking for it.
-      if (!row.scopes.includes(GOOGLE_CALENDAR_EVENTS_SCOPE)) throw new DomainError('CALENDAR_SCOPE_MISSING', 409, 'Hãy kết nối lại lịch này và cho phép ghi lịch hẹn');
+      if (!canWriteBackWith(row.provider, row.scopes)) throw new DomainError('CALENDAR_SCOPE_MISSING', 409, 'Hãy kết nối lại lịch này và cho phép ghi lịch hẹn');
     }
     await ctx.trx.updateTable('ludy_kernel.calendar_connection').set({ write_back: input.enabled }).where('org_id', '=', ctx.orgId).where('id', '=', input.connectionId).execute();
     ctx.audit({ connection_id: input.connectionId, provider: row.provider, write_back: input.enabled });
@@ -819,11 +819,11 @@ export const calendarWriteBackPlan = defineQuery({
   handler: async (ctx, input): Promise<{ actions: WriteBackAction[] }> => {
     const conn = await ctx.trx
       .selectFrom('ludy_kernel.calendar_connection')
-      .select(['user_id', 'status', 'write_back', 'scopes'])
+      .select(['user_id', 'status', 'write_back', 'scopes', 'provider'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
-    if (!conn || conn.status !== 'active' || !conn.write_back || !conn.scopes.includes(GOOGLE_CALENDAR_EVENTS_SCOPE)) return { actions: [] };
+    if (!conn || conn.status !== 'active' || !conn.write_back || !canWriteBackWith(conn.provider, conn.scopes)) return { actions: [] };
     const since = new Date(Date.now() - WRITE_BACK_BACK_MS);
     // A host with two Google connections that write back has the event written to both, but only one asks for the Meet (C7, #1375): the one connected first, so a
     // booking has one join link and the one the booking records is the one its event holds.
@@ -1020,7 +1020,9 @@ export const calendarWriteBackConnections = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'active')
       .where('write_back', '=', true)
-      .where(sql<boolean>`scopes @> ARRAY[${GOOGLE_CALENDAR_EVENTS_SCOPE}]::text[]`)
+      .where(
+        sql<boolean>`((provider = 'google' AND scopes @> ARRAY[${GOOGLE_CALENDAR_EVENTS_SCOPE}]::text[]) OR (provider = 'microsoft' AND scopes @> ARRAY[${MICROSOFT_CALENDAR_WRITE_SCOPE}]::text[]))`,
+      )
       .orderBy('id')
       // Far more than an org has; a connection beyond it is covered by the 15 minute sweep alone.
       .limit(200)

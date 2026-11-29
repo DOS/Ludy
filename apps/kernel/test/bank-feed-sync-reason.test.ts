@@ -2,7 +2,7 @@
 // Why a bank feed pull stopped (#4244): a failure becomes a closed kind and, for a page with a line it cannot store, that
 // line's position. The error's own text never leaves the classifier.
 import { describe, expect, it } from 'vitest';
-import { TingeeError } from '@ludy/bank-feed';
+import { SepayError, TingeeError } from '@ludy/bank-feed';
 import { DomainError } from '@ludy/kernel-runtime';
 import { classifyBankFeedFailure } from '../src/bank-feed-sync.ts';
 
@@ -14,6 +14,15 @@ describe('classifyBankFeedFailure', () => {
   it('keeps the position of a line the adapter could not read', () => {
     expect(classifyBankFeedFailure(new TingeeError('bad_page', 'x', null, 4))).toEqual({ kind: 'bad_page', item: 4 });
     expect(classifyBankFeedFailure(new TingeeError('bad_page', 'x'))).toEqual({ kind: 'bad_page' });
+  });
+
+  it.each(['credentials', 'rate_limited', 'upstream', 'config', 'too_many_lines'] as const)('keeps the SePay adapter kind %s and nothing else', (kind) => {
+    expect(classifyBankFeedFailure(new SepayError(kind, 'text that must not travel'))).toEqual({ kind });
+  });
+
+  it('keeps the position of a line the SePay adapter could not read', () => {
+    expect(classifyBankFeedFailure(new SepayError('bad_page', 'x', 4))).toEqual({ kind: 'bad_page', item: 4 });
+    expect(classifyBankFeedFailure(new SepayError('bad_page', 'x'))).toEqual({ kind: 'bad_page' });
   });
 
   it('takes the runtime refusing the page input as a page it cannot store', () => {

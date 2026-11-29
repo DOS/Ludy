@@ -5,7 +5,7 @@
 // moves money, and this file names no path of any other Tingee product (a test reads this source to keep it so; it is a guard rail, and review is what holds the line).
 // Every call goes through the fetch it is given, which the caller binds to the hosts below (allowlistedFetch(TINGEE_HOSTS)).
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { BankFeedAccount, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
+import type { BankFeedAccount, BankFeedHookAck, BankFeedHookHeaders, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 
 export const TINGEE_PRODUCTION_HOST = 'open-api.tingee.vn';
 const PRODUCTION_HOST = TINGEE_PRODUCTION_HOST;
@@ -103,6 +103,9 @@ export function signTingeeRequest(secretToken: string, timestamp: string, body: 
   const mac = createHmac('sha512', secretToken).update(`${timestamp}:`, 'utf8');
   return (typeof body === 'string' ? mac.update(body, 'utf8') : mac.update(body)).digest('hex');
 }
+
+// The answer Tingee reads as a delivered webhook.
+const TINGEE_HOOK_ACK: BankFeedHookAck = { status: 200, body: { code: '00', message: 'Success' } };
 
 // A webhook's timestamp is yyyyMMddHHmmssSSS in Vietnam time, as for a request. Fresh: at most 90 seconds ahead of this clock and at most 10 minutes behind it (the stricter of the two readings of Tingee's pages).
 const HOOK_AHEAD_MS = 90_000;
@@ -291,6 +294,16 @@ export function tingeeBankFeed(options: TingeeOptions): BankFeedProvider {
       const data = await call(parseTingeeSecret(secret), ACCOUNTS_PATH, { skipCount: 0, maxResultCount: 1 });
       if (!Array.isArray(data.items)) throw new TingeeError('upstream', 'tingee: the account list has an unexpected shape');
     },
+
+    // Where a Tingee notice carries its request id, timestamp and signature (headers x-request-id, x-request-timestamp, x-signature), what its portal's address check looks like (webhook-type: url-validation) and the answer
+    // it reads as success ({"code":"00","message":"Success"} with 200). These are what the route assumed for every provider before S0 of #5492; they are declared here so another provider can declare its own.
+    hookHeaders(headers: Readonly<Record<string, string | undefined>>): BankFeedHookHeaders {
+      return { requestId: headers['x-request-id'], timestamp: headers['x-request-timestamp'], signature: headers['x-signature'] };
+    },
+    hookIsValidation(headers: Readonly<Record<string, string | undefined>>): boolean {
+      return (headers['webhook-type'] ?? '').toLowerCase() === 'url-validation';
+    },
+    hookAck: TINGEE_HOOK_ACK,
 
     // The timestamp of a webhook, checked by the API before it stores anything (no secret needed).
     hookTimestampFresh(timestamp: string, nowMs: number): boolean {

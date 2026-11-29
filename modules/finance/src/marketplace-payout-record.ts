@@ -251,6 +251,45 @@ export function payoutProposalMismatch(stored: MarketplacePayoutProposal, built:
   return null;
 }
 
+// One pending payout proposal per settlement at a time (#3214 note 5): serialized per org and settlement so concurrent requests with different bank lines of the same amount cannot both pass.
+// Reads posted voucher and pending proposal in one statement snapshot so a concurrent approval committing between checks cannot slip through under READ COMMITTED.
+async function refusePendingSettlementPayout(ctx: QueryContext, settlementId: string): Promise<void> {
+  const id = settlementId.toLowerCase();
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${MARKETPLACE_PAYOUT_COMMAND}:prepare:${ctx.orgId}:${id}`}, 0))`.execute(ctx.trx);
+  const { rows } = await sql<{ kind: 'posted' | 'pending'; id: string }>`
+    (
+      SELECT 'posted'::text AS kind, j.id::text AS id
+      FROM ludy_finance.journal_voucher j
+      WHERE j.org_id = ${ctx.orgId}::uuid AND j.payout_settlement_id = ${id}::uuid
+      LIMIT 1
+    )
+    UNION ALL
+    (
+      SELECT 'pending'::text AS kind, p.id::text AS id
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.command = ${MARKETPLACE_PAYOUT_COMMAND}
+        AND p.status = 'pending'
+        AND pg_catalog.lower(p.payload->>'settlementId') = ${id}
+      ORDER BY p.created_at, p.id
+      LIMIT 1
+    )
+    LIMIT 1
+  `.execute(ctx.trx);
+  const hit = rows[0];
+  if (hit?.kind === 'posted') {
+    throw new DomainError('MARKETPLACE_PAYOUT_POSTED', 409, 'Khoản sàn trả của kỳ đối soát này đã được ghi sổ');
+  }
+  if (hit?.kind === 'pending') {
+    throw new DomainError(
+      'MARKETPLACE_PAYOUT_PENDING',
+      409,
+      'Khoản sàn trả của kỳ đối soát này đã có đề xuất đang chờ duyệt; hãy duyệt hoặc từ chối đề xuất đó',
+      { proposalId: hit.id },
+    );
+  }
+}
+
 // The commands over a set of account maps. A test passes its own with a confirmed map; the shipped set is made from MARKETPLACE_POSTING_MAPS.
 export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
   const maps = options.maps ?? MARKETPLACE_POSTING_MAPS;
@@ -265,6 +304,7 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
     handler: async (ctx, input) => {
       const built = await buildPayout(ctx, maps, input.settlementId, input.bankLineId, false, input.adjustments ?? []);
       await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account));
+      await refusePendingSettlementPayout(ctx, built.settlementId);
       const payload = proposalPayload(built);
       return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_PAYOUT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
     },

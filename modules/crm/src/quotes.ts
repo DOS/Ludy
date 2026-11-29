@@ -39,6 +39,7 @@ import {
   type QuoteDeleted,
   type QuoteHint,
   type QuoteLinkCreated,
+  type QuoteLinkLive,
   type QuoteLinkRevoked,
   type QuoteLinkSummary,
   type QuoteLine,
@@ -939,8 +940,35 @@ export async function dealHasQuotes(ctx: Pick<CommandContext, 'trx' | 'orgId'>, 
   return row !== undefined;
 }
 
+// Live public quote links (ids and state only) for owners and admins to revoke even while CRM is switched off (#3361).
+export const quoteLiveLinks = defineQuery({
+  name: 'crm.quote.live_links',
+  runsWhenOff: 'lists live public quote links (ids and state only) for owners and admins to revoke while CRM is off',
+  input: z.strictObject({}),
+  access: MANAGERS,
+  handler: async (ctx): Promise<QuoteLinkLive[]> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_crm.quote_link')
+      .select(['id', 'quote_id', 'created_at', 'expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('revoked_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      quoteId: r.quote_id,
+      state: 'live',
+      createdAt: iso(r.created_at),
+      expiresAt: iso(r.expires_at),
+    }));
+  },
+});
+
 export const quoteCommands = [quoteSave, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
-export const quoteQueries = [quoteGet, quoteList, dealQuotes, quoteDefaults, quoteSettingGet];
+export const quoteQueries = [quoteGet, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
 
 // The quote reads' own rows for the MCP projection (crm.mcp.quotes, crm.mcp.quote), under names that do not clash with the deal reads'.
 export { base as quoteBase, summary as quoteSummaryView };

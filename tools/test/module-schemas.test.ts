@@ -103,6 +103,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the personal-data registry, find and erase: an erasure reaches data an earlier install of the module left, whatever is installed now; private notes and to-dos are counted through crove_notes.private_matches (#1678); the payroll people (#2530) are registered here and their sealed columns listed; the meeting columns (#2579) are registered, and erased by deleting the meeting; project names and descriptions (#2591) are redacted in place; unsealed crove_sign.signer rows are deleted on erasure via crove_sign.personal_erase_unsealed_signers (#3427), eSign OTP emails via crove_sign.personal_erase_otp (#3323), and matching crove_sign.kyc_check findings via crove_sign.personal_data_erase_kyc_check (#4443)',
   },
+  'packages/kernel/src/push.ts': {
+    modules: ['meetings'],
+    why: 'kernel.push.targets calls the worker-only definer ludy_meetings.can_read_meeting_for_push (#4589) for meeting-scoped push kinds (meetings.summary_ready, meetings.tracker_alert) so revoked readers, demoted members, or deleted/expired meetings are not pushed; the definer also returns false when meetings is off (org_app_on)',
+  },
   'packages/kernel/src/queries.ts': {
     modules: ['sign'],
     why: 'kernel.file.get checks crove_sign.can_read_sign_file for sign_document, sign_sealed, sign_certificate, sign_attachment and sign_deposit_qr rows (#3553, #3818, #4723) whatever is installed now, so a confidential HR contract PDF, certificate, signer attachment or org deposit QR stored by an earlier install of sign stays restricted to its allowed roles even when sign is off',

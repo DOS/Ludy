@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The mail tables are closed to the sealed contexts of an MCP grant (#3956, review follow-up N2 of #3941; ADR-0051 decision 12 opens conversations and CRM to a grant and says "nothing else new"):
-// - a sealed MCP context reads no row of mail_event, mail_suppression, inbound_message or today_mail and no non-reply row of mail_message, whatever its kind starts as `mcp_`: the company, member, draft,
-//   proposal and Engage kinds and a kind that does not exist yet, whole-org scope or entity scope, and writes none (insert, update and delete are refused or touch nothing);
+// The mail tables are closed to the sealed contexts of an MCP grant (#3956, review follow-up N2 of #3941, widened in #4571; ADR-0051 decision 12 opens conversations and CRM to a grant and says "nothing else new"):
+// - a sealed MCP context reads no row of mail_event, mail_suppression, inbound_message, today_mail or crove_social.notification_mail_off and no non-reply row of mail_message, whatever its kind starts as `mcp_`:
+//   the company, member, draft, proposal and Engage kinds and a kind that does not exist yet, whole-org scope or entity scope, and writes none (insert, update and delete are refused with 42501 or filter to 0 rows);
 // - the one exception is the reply row of a conversation thread (`kernel.conversation.reply`), which #3941 lets a grant read exactly as far as it may read the thread (PO decision on #3956, option C): a company grant
 //   reads the reply rows of every thread, a member grant those of the threads its member may read, and no grant reads the reply row of a thread it may not;
-// - nothing moves for anyone else: a person reads the org's rows (their own on today_mail), an org-chart agent context with no sealed kind keeps its read, and no context reads another org;
-// - the real entries (enter_mcp_company_context, enter_mcp_member_context) are closed too, so the test is not only about a hand-sealed shape;
-// - the closure is a ratchet: every table of crove_kernel that holds mail (a name with `mail`, and inbound_message) and that the tenant role can read carries exactly one restrictive FOR ALL policy `mcp_sealed_closed`
-//   that compares the sealed kind by its `mcp_` prefix and names no kind, so a mail table added later fails here until it is closed or the decision to open it is written.
+// - nothing moves for anyone else: a person reads the org's rows (their own on today_mail and notification_mail_off), an org-chart agent context with no sealed kind keeps its read on org mail tables and reads none of the per-user tables, and no context reads another org;
+// - the sealed kind `member_vy` (ADR-0049, not covered by the `mcp_` prefix): reads none of today_mail, crove_social.notification_mail_off (closed by their per-user restrictive policies requiring ctx_user_id() or system ctx_agent_id() IS NULL) or mail_message reply rows (conversation_access admits user/system only), and writes none of any mail table (refused with 42501 by agent_write_guard or 0 rows filtered by RLS); on origin/dev, non-reply mail_message, mail_event, mail_suppression and inbound_message remain readable to member_vy (pinned in rls-matrix.db.test.ts);
+// - the real entries (enter_mcp_company_context, enter_mcp_member_context, enter_member_vy_context) match the sealed expectations above;
+// - the closure is a ratchet across all non-system schemas (`crove_*` / `ludy_*`) for mail-like tables (`mail`, `inbound`, `digest`): every tenant-readable table must appear with an explicit MCP + member_vy closure decision (`mcp_sealed_closed`, `own_user_policy`, or `open_non_pii`), and every internal table must remain inaccessible to crove_tenant and PUBLIC with RLS enabled.
 // The sealed contexts are written by the superuser (ctx_write) in the exact shape the entries write, then read as crove_tenant.
 // Part of the invariant suite: its fixtures are its own, and it imports package code under test, never helpers from outside test/invariant/.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
@@ -20,12 +20,82 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const MAIL_TABLES = ['crove_kernel.mail_message', 'crove_kernel.mail_event', 'crove_kernel.mail_suppression', 'crove_kernel.inbound_message', 'crove_kernel.today_mail'] as const;
+const KERNEL_MAIL_TABLES = [
+  'crove_kernel.mail_message',
+  'crove_kernel.mail_event',
+  'crove_kernel.mail_suppression',
+  'crove_kernel.inbound_message',
+  'crove_kernel.today_mail',
+] as const;
+const MAIL_TABLES = [...KERNEL_MAIL_TABLES, 'crove_social.notification_mail_off'] as const;
+
+type TenantMailRatchetEntry = {
+  readonly mcp: 'mcp_sealed_closed' | 'mcp_sealed_closed_split' | 'own_user_policy' | 'open_non_pii';
+  readonly memberVy: 'own_user_policy' | 'org_read_writes_blocked' | 'open_non_pii';
+  readonly ownPolicyName?: string;
+  readonly allowedColumns?: readonly string[];
+  readonly reason: string;
+};
+
+// Explicit closure decisions for every tenant-readable mail/inbound/digest table across all non-system schemas.
+const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
+  'crove_kernel.inbound_message': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'org_read_writes_blocked',
+    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; member_vy reads org rows (pinned in rls-matrix) with all writes blocked by agent_write_guard.',
+  },
+  'crove_kernel.mail_event': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'org_read_writes_blocked',
+    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; member_vy reads org rows (pinned in rls-matrix) with writes blocked by agent_write_guard and revoked UPDATE/DELETE.',
+  },
+  'crove_kernel.mail_message': {
+    mcp: 'mcp_sealed_closed_split',
+    memberVy: 'org_read_writes_blocked',
+    reason: 'Closed to all mcp_* kinds except SELECT on kernel.conversation.reply (delegated to mail_message_conversation_reply); closed to member_briefing by briefing_sealed_closed; member_vy reads 0 reply rows and org non-reply rows (pinned in rls-matrix) with writes blocked by agent_write_guard and revoked DELETE.',
+  },
+  'crove_kernel.mail_suppression': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'org_read_writes_blocked',
+    reason: 'Closed to all mcp_* kinds by mcp_sealed_closed; closed to member_briefing by briefing_sealed_closed; member_vy reads org rows (pinned in rls-matrix) with writes blocked by agent_write_guard and revoked DELETE.',
+  },
+  'crove_kernel.today_mail': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'own_user_policy',
+    ownPolicyName: 'today_mail_own',
+    reason: 'Per-user daily brief opt-in: closed to mcp_* by mcp_sealed_closed, to member_briefing by briefing_sealed_closed, and to all agent/sealed contexts (including member_vy) by today_mail_own.',
+  },
+  'crove_social.digest_week': {
+    mcp: 'open_non_pii',
+    memberVy: 'open_non_pii',
+    allowedColumns: ['id', 'iso_week', 'org_id', 'sent_at'],
+    reason: 'Non-PII org-level ISO-week send marker (org_id, id, iso_week, sent_at only; zero addresses, subjects, bodies or user ids); UPDATE/DELETE revoked from crove_tenant and writes blocked by agent_write_guard.',
+  },
+  'crove_social.notification_mail_off': {
+    mcp: 'own_user_policy',
+    memberVy: 'own_user_policy',
+    ownPolicyName: 'own_notification_mail_off',
+    reason: 'Per-user email preference: closed to all agent and sealed contexts (mcp_*, member_vy, member_briefing, org_chart) by own_notification_mail_off (requires ctx_user_id() or system ctx_agent_id() IS NULL), with UPDATE revoked and writes blocked by agent_write_guard.',
+  },
+};
+
+// Definer-only mail/inbound machinery tables where crove_tenant and PUBLIC must hold zero table privileges.
+const INTERNAL_MAIL_RATCHET: Record<string, string> = {
+  'crove_kernel.auth_email_send': 'Global Auth email SHA-256 rate-limit bucket; RLS enabled with no policies, definer-only.',
+  'crove_kernel.conversation_inbound_first_seen': 'Webhook replay deduplication keys; RLS enabled with no policies, definer-only.',
+  'crove_kernel.conversation_inbound_pending': 'Pending inbound conversation webhook queue; RLS enabled with no policies, definer-only.',
+  'crove_kernel.inbound_address': 'Append-only inbound token ledger; crove_tenant revoked, definer-only (crove_definer_tenant).',
+  'crove_kernel.inbound_drop': 'Retired-token drop counters; RLS enabled with no policies, definer-only.',
+  'crove_kernel.inbound_pending': 'Pending inbound raw email queue; RLS enabled with no policies, definer-only.',
+  'crove_kernel.mail_event_pending': 'Pending mail provider event queue; RLS enabled with no policies, definer-only.',
+  'crove_kernel.mail_hash_key': 'HMAC key material for mail_address_hash; RLS enabled with no policies, definer-only.',
+};
 
 suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)', () => {
   const dbName = `crove_test_mcp_mail_closed_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -50,12 +120,24 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   type Sealed = Record<string, unknown>;
+  const roleOf = (who: string): string => (who === 'viewer' ? 'viewer' : who === 'plain' ? 'member' : who === 'admin' ? 'admin' : 'owner');
   const sealedBase = (org: string): Sealed => ({ v: 1, org, actor: 'agent', user: null, role: 'admin', agent: randomUUID(), run: null, position: null, module: 'kernel', max_risk: 'R0', tainted: true, le_scope: ['*'], flags: [] });
   const company = (org: string, leScope: string[] = ['*']): Sealed => ({ ...sealedBase(org), le_scope: leScope, kind: 'mcp_company', grantor: users.admin });
   const member = (org: string, who: string): Sealed => ({ ...sealedBase(org), role: 'member', kind: 'mcp_member', member: users[who] });
   // The write kinds of the other MCP entries, and a kind that does not exist yet: all of them are of the `mcp_` family.
   const family = (org: string, kind: string): Sealed => ({ ...sealedBase(org), kind, grantor: users.admin });
-  const person = (org: string, who: string): Sealed => ({ v: 1, org, actor: 'user', user: users[who], role: who === 'viewer' ? 'viewer' : 'owner', le_scope: ['*'], flags: [] });
+  // Member Vy background context (ADR-0049): sealed kind 'member_vy' (not covered by the 'mcp_' prefix).
+  const memberVy = (org: string, who: string): Sealed => ({
+    ...sealedBase(org),
+    role: roleOf(who),
+    run: randomUUID(),
+    module: 'notes',
+    max_risk: 'R1',
+    tainted: true,
+    kind: 'member_vy',
+    member: users[who],
+  });
+  const person = (org: string, who: string): Sealed => ({ v: 1, org, actor: 'user', user: users[who], role: roleOf(who), le_scope: ['*'], flags: [] });
   // An org-chart agent: an agent actor with a run and no sealed kind.
   const orgChartAgent = (org: string): Sealed => ({ v: 1, org, actor: 'agent', user: null, role: 'member', agent: randomUUID(), run: randomUUID(), position: null, module: 'kernel', max_risk: 'R0', tainted: false, le_scope: ['*'], flags: [] });
 
@@ -148,6 +230,9 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
       const today = randomUUID();
       await sqlAdmin(`INSERT INTO crove_kernel.today_mail (org_id, id, user_id) VALUES ($1, $2, $3)`, [org, today, owner]);
       keep('crove_kernel.today_mail', key, today);
+      const mailOff = randomUUID();
+      await sqlAdmin(`INSERT INTO crove_social.notification_mail_off (org_id, id, user_id) VALUES ($1, $2, $3)`, [org, mailOff, owner]);
+      keep('crove_social.notification_mail_off', key, mailOff);
     }
   }, 300_000);
 
@@ -224,52 +309,209 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     }
   });
 
-  it('writes no mail row: an insert, an update and a delete from a sealed MCP context are refused or touch nothing', async () => {
-    const before = await sqlAdmin<{ status: string }>(`SELECT status FROM crove_kernel.mail_message ORDER BY id`);
-    for (const ctx of [company(orgA), member(orgA, 'owner'), family(orgA, 'mcp_engage_write')]) {
-      const attempts: Array<[string, unknown[]]> = [
-        [`INSERT INTO crove_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, message_id_header) VALUES ($1, 'transactional', 'kernel.invite', 'kernel.invite', 'x@y.test', '${'d'.repeat(64)}', '<x@y.test>')`, [orgA]],
-        [`UPDATE crove_kernel.mail_message SET status = 'failed' WHERE org_id = $1`, [orgA]],
-        [`DELETE FROM crove_kernel.mail_message WHERE org_id = $1`, [orgA]],
-        // The reply row of a thread the grant reads is readable, but never writable: the exception is for the read alone.
-        [`UPDATE crove_kernel.mail_message SET status = 'failed' WHERE org_id = $1 AND source = 'kernel.conversation.reply'`, [orgA]],
-        [`INSERT INTO crove_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, message_id_header) SELECT $1, 'transactional', 'kernel.conversation.reply', m.id, 'kernel.conversation_reply', 'x@y.test', '${'d'.repeat(64)}', '<r@y.test>' FROM crove_kernel.conversation_message m WHERE m.org_id = $1 LIMIT 1`, [orgA]],
-        [`INSERT INTO crove_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, '${'e'.repeat(64)}', 'all', 'manual')`, [orgA]],
-        [`UPDATE crove_kernel.mail_suppression SET lifted_at = now(), lifted_by = '${users.owner}', lift_reason = 'x' WHERE org_id = $1`, [orgA]],
-        [`INSERT INTO crove_kernel.inbound_message (org_id, message_id) VALUES ($1, '<x@y.test>')`, [orgA]],
-        [`DELETE FROM crove_kernel.inbound_message WHERE org_id = $1`, [orgA]],
-      ];
-      for (const [text, params] of attempts) {
-        const touched = await asSealed(ctx, async (c) => {
-          await c.query('SAVEPOINT w');
-          return c.query(text, params).then((r) => r.rowCount ?? 0, () => 0);
-        });
-        expect(touched, `${String(ctx.kind)}: ${text.slice(0, 60)}`).toBe(0);
-      }
+  it('applies the exact member_vy read closure rules (not covered by the mcp_ prefix): per-user tables and reply rows are closed, while non-reply org mail rows match rls-matrix', async () => {
+    const nonReplyMail = want('crove_kernel.mail_message', 'a').filter((id) => !replyOf('a:email', 'a:comment').includes(id));
+    for (const who of ['owner', 'admin', 'plain', 'viewer']) {
+      const ctx = memberVy(orgA, who);
+      expect(await idsOf(ctx, 'crove_kernel.today_mail'), `today_mail (member_vy ${who})`).toEqual([]);
+      expect(await idsOf(ctx, 'crove_social.notification_mail_off'), `notification_mail_off (member_vy ${who})`).toEqual([]);
+      expect(await idsOf(ctx, 'crove_kernel.mail_message'), `mail_message (member_vy ${who})`).toEqual(nonReplyMail);
+      expect(await asSealed(ctx, async (c) => (await c.query(`SELECT 1 FROM crove_kernel.mail_message WHERE source = 'kernel.conversation.reply'`)).rowCount), `mail_message reply (member_vy ${who})`).toBe(0);
+      expect(await idsOf(ctx, 'crove_kernel.mail_event'), `mail_event (member_vy ${who})`).toEqual(want('crove_kernel.mail_event', 'a'));
+      expect(await idsOf(ctx, 'crove_kernel.mail_suppression'), `mail_suppression (member_vy ${who})`).toEqual(want('crove_kernel.mail_suppression', 'a'));
+      expect(await idsOf(ctx, 'crove_kernel.inbound_message'), `inbound_message (member_vy ${who})`).toEqual(want('crove_kernel.inbound_message', 'a'));
     }
-    // Controls: the same statements work for a person of the org, so a refusal above is the grant's and not a statement that fails for its own reasons.
-    const control = async (text: string, params: unknown[]) => asSealed(person(orgA, 'owner'), async (c) => (await c.query(text, params)).rowCount ?? 0);
-    expect(await control(`UPDATE crove_kernel.mail_message SET status = 'failed' WHERE org_id = $1 AND source = 'kernel.conversation.reply'`, [orgA])).toBeGreaterThan(0);
-    expect(await control(`UPDATE crove_kernel.mail_suppression SET lifted_at = now(), lifted_by = '${users.owner}', lift_reason = 'x' WHERE org_id = $1`, [orgA])).toBeGreaterThan(0);
-    expect(await control(`INSERT INTO crove_kernel.inbound_message (org_id, message_id) VALUES ($1, '<x@y.test>')`, [orgA])).toBe(1);
-    expect((await sqlAdmin<{ status: string }>(`SELECT status FROM crove_kernel.mail_message ORDER BY id`)).rows).toEqual(before.rows);
-    expect(await sqlAdmin<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.mail_suppression WHERE lifted_at IS NOT NULL`).then((r) => r.rows[0]?.n)).toBe(0);
   });
 
-  it('changes nothing for anyone else: a person reads the org\'s mail rows (their own on today_mail) and no other org\'s, and an org-chart agent keeps its read', async () => {
+  it('writes no mail row: sealed MCP and member_vy contexts are refused with 42501 or filter to 0 rows, while every valid statement succeeds for a person of the org', async () => {
+    const before = await sqlAdmin<{ status: string }>(`SELECT status FROM crove_kernel.mail_message ORDER BY id`);
+    type WriteOutcome = { ok: true; rowCount: number } | { ok: false; code: string; message: string };
+    const runAttempt = (ctx: Sealed, text: string, params: unknown[]): Promise<WriteOutcome> =>
+      asSealed(ctx, async (c) => {
+        try {
+          const r = await c.query(text, params);
+          return { ok: true as const, rowCount: r.rowCount ?? 0 };
+        } catch (err) {
+          const pgErr = err as { code?: string; message?: string };
+          return { ok: false as const, code: pgErr.code ?? '', message: pgErr.message ?? '' };
+        }
+      });
+
+    type WriteProbe = {
+      readonly label: string;
+      readonly sql: string;
+      readonly params: unknown[];
+      readonly personWho: 'owner' | 'admin';
+      readonly personMinRows: number;
+      readonly mcpOutcome: '42501' | 'zero';
+      readonly memberVyOutcome: '42501' | 'zero';
+    };
+
+    const probes: readonly WriteProbe[] = [
+      {
+        label: 'insert mail_message (invite)',
+        sql: `INSERT INTO crove_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, message_id_header) VALUES ($1, 'transactional', 'kernel.invite', 'kernel.invite', 'x@y.test', '${'d'.repeat(64)}', '<x@y.test>')`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: '42501',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'update mail_message (org rows)',
+        sql: `UPDATE crove_kernel.mail_message SET status = 'failed' WHERE org_id = $1`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: 'zero',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'delete today_mail (own row)',
+        sql: `DELETE FROM crove_kernel.today_mail WHERE org_id = $1`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: 'zero',
+        memberVyOutcome: 'zero',
+      },
+      {
+        // The reply row of a thread the grant reads is readable, but never writable: the exception is for the read alone.
+        label: 'update mail_message (conversation reply rows)',
+        sql: `UPDATE crove_kernel.mail_message SET status = 'failed' WHERE org_id = $1 AND source = 'kernel.conversation.reply'`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: 'zero',
+        memberVyOutcome: 'zero',
+      },
+      {
+        label: 'insert mail_message (conversation reply via conversation_message)',
+        sql: `INSERT INTO crove_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, message_id_header) SELECT $1, 'transactional', 'kernel.conversation.reply', m.id, 'kernel.conversation_reply', 'x@y.test', '${'d'.repeat(64)}', '<r@y.test>' FROM crove_kernel.conversation_message m WHERE m.org_id = $1 LIMIT 1`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: '42501',
+        memberVyOutcome: 'zero',
+      },
+      {
+        label: 'insert mail_suppression',
+        sql: `INSERT INTO crove_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, '${'e'.repeat(64)}', 'all', 'manual')`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: '42501',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'update mail_suppression (lift)',
+        sql: `UPDATE crove_kernel.mail_suppression SET lifted_at = now(), lifted_by = '${users.owner}', lift_reason = 'x' WHERE org_id = $1`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: 'zero',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'insert inbound_message',
+        sql: `INSERT INTO crove_kernel.inbound_message (org_id, message_id) VALUES ($1, '<x@y.test>')`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: '42501',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'delete inbound_message',
+        sql: `DELETE FROM crove_kernel.inbound_message WHERE org_id = $1`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: 'zero',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'insert today_mail',
+        sql: `INSERT INTO crove_kernel.today_mail (org_id, user_id) VALUES ($1, $2)`,
+        params: [orgA, users.admin],
+        personWho: 'admin',
+        personMinRows: 1,
+        mcpOutcome: '42501',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'insert notification_mail_off',
+        sql: `INSERT INTO crove_social.notification_mail_off (org_id, user_id) VALUES ($1, $2)`,
+        params: [orgA, users.admin],
+        personWho: 'admin',
+        personMinRows: 1,
+        mcpOutcome: '42501',
+        memberVyOutcome: '42501',
+      },
+      {
+        label: 'delete notification_mail_off (own row)',
+        sql: `DELETE FROM crove_social.notification_mail_off WHERE org_id = $1`,
+        params: [orgA],
+        personWho: 'owner',
+        personMinRows: 1,
+        mcpOutcome: 'zero',
+        memberVyOutcome: 'zero',
+      },
+    ];
+
+    const assertBlocked = (res: WriteOutcome, expected: '42501' | 'zero', tag: string) => {
+      if (expected === '42501') {
+        expect(res, tag).toMatchObject({ ok: false, code: '42501', message: /AGENT_FORBIDDEN/ });
+      } else {
+        expect(res, tag).toEqual({ ok: true, rowCount: 0 });
+      }
+    };
+
+    for (const probe of probes) {
+      for (const ctx of [company(orgA), member(orgA, probe.personWho), family(orgA, 'mcp_engage_write')]) {
+        assertBlocked(await runAttempt(ctx, probe.sql, probe.params), probe.mcpOutcome, `${String(ctx.kind)}: ${probe.label}`);
+      }
+      assertBlocked(await runAttempt(memberVy(orgA, probe.personWho), probe.sql, probe.params), probe.memberVyOutcome, `member_vy: ${probe.label}`);
+      // Positive person control: the exact same statement succeeds when executed by an org person in crove_tenant.
+      const ctrl = await runAttempt(person(orgA, probe.personWho), probe.sql, probe.params);
+      expect(ctrl.ok, `person (${probe.personWho}) control: ${probe.label}: ${ctrl.ok ? '' : ctrl.message}`).toBe(true);
+      if (ctrl.ok) {
+        expect(ctrl.rowCount, `person (${probe.personWho}) rowCount: ${probe.label}`).toBeGreaterThanOrEqual(probe.personMinRows);
+      }
+    }
+
+    // DELETE on crove_kernel.mail_message is revoked from crove_tenant at the privilege level (person gets 42501 permission denied too),
+    // while mcp_sealed_closed_delete still sits on mail_message as defense-in-depth (verified in the ratchet below).
+    for (const ctx of [company(orgA), member(orgA, 'owner'), family(orgA, 'mcp_engage_write'), memberVy(orgA, 'owner'), person(orgA, 'owner')]) {
+      const delMail = await runAttempt(ctx, `DELETE FROM crove_kernel.mail_message WHERE org_id = $1`, [orgA]);
+      expect(delMail, `${String(ctx.kind ?? ctx.actor)}: delete mail_message`).toMatchObject({ ok: false, code: '42501', message: /permission denied/ });
+    }
+
+    expect((await sqlAdmin<{ status: string }>(`SELECT status FROM crove_kernel.mail_message ORDER BY id`)).rows).toEqual(before.rows);
+    expect(await sqlAdmin<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.mail_suppression WHERE lifted_at IS NOT NULL`).then((r) => r.rows[0]?.n)).toBe(0);
+    expect(await sqlAdmin<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.today_mail`).then((r) => r.rows[0]?.n)).toBe(2);
+    expect(await sqlAdmin<{ n: number }>(`SELECT count(*)::int AS n FROM crove_social.notification_mail_off`).then((r) => r.rows[0]?.n)).toBe(2);
+  });
+
+  it('changes nothing for anyone else: a person reads the org\'s mail rows (their own on today_mail and notification_mail_off) and no other org\'s, and an org-chart agent keeps its read', async () => {
     for (const table of MAIL_TABLES) {
-      // today_mail has its own rule for a person (own row) and for an agent actor (none): the other four follow the org.
-      const own = table === 'crove_kernel.today_mail';
+      // today_mail and notification_mail_off have their own rules for a person (own row) and for an agent actor (none): the other four follow the org.
+      const own = table === 'crove_kernel.today_mail' || table === 'crove_social.notification_mail_off';
       expect(await idsOf(person(orgA, 'owner'), table), `${table} (owner of A)`).toEqual(want(table, 'a'));
       expect(await idsOf(person(orgB, 'foreign'), table), `${table} (owner of B)`).toEqual(want(table, 'b'));
-      // The reply row of a thread follows the thread's message (mail_message_conversation_reply), which an org-chart agent does not read: that is the rule from before this migration, not a new one.
-      if (!own) expect(await idsOf(orgChartAgent(orgA), table), `${table} (org-chart agent)`).toEqual(want(table, 'a').filter((id) => !replyOf('a:email', 'a:comment').includes(id)));
+      if (own) {
+        expect(await idsOf(person(orgA, 'admin'), table), `${table} (admin of A reads none of owner row)`).toEqual([]);
+        expect(await idsOf(orgChartAgent(orgA), table), `${table} (org-chart agent)`).toEqual([]);
+      } else {
+        // The reply row of a thread follows the thread's message (mail_message_conversation_reply), which an org-chart agent does not read: that is the rule from before this migration, not a new one.
+        expect(await idsOf(orgChartAgent(orgA), table), `${table} (org-chart agent)`).toEqual(want(table, 'a').filter((id) => !replyOf('a:email', 'a:comment').includes(id)));
+      }
     }
     // The reply row follows its thread for a person, as before (mail_message_conversation_reply).
     expect(await asSealed(person(orgA, 'owner'), async (c) => (await c.query(`SELECT 1 FROM crove_kernel.mail_message WHERE source = 'kernel.conversation.reply'`)).rowCount)).toBe(2);
   });
 
-  it('closes the real entries as the API login: the company and the member context read no mail but the reply rows of the threads they read', async () => {
+  it('closes the real entries as the API and worker logins: MCP entries read only reply rows, and enter_member_vy_context follows the member_vy closure', async () => {
     await sqlAdmin(`UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
     const grant = async (who: string, kind: 'company' | 'member') => {
       const id = randomUUID();
@@ -283,12 +525,15 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     const app = new URL(adminUrl);
     app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
     app.password = 'test-app-pw';
-    const through = async (entry: string, grantId: string) => {
-      const c = createDbClient({ connectionString: app.toString() }, dbIds);
+    const worker = new URL(adminUrl);
+    worker.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    worker.password = 'test-worker-pw';
+    const through = async (connUrl: URL, fnSql: string, params: unknown[]) => {
+      const c = createDbClient({ connectionString: connUrl.toString() }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
-        await c.query(`SELECT crove_kernel.${entry}($1::uuid, $2::uuid)`, [orgA, grantId]);
+        await c.query(fnSql, params);
         await c.query('SET LOCAL ROLE crove_tenant');
         const counts: Record<string, number> = {};
         for (const table of MAIL_TABLES) counts[table] = (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table}`)).rows[0]?.n ?? -1;
@@ -301,52 +546,159 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     };
     // The two reply rows of org A's threads (the email and the comment thread) are the only mail a company grant, or the member grant of its owner, reads.
     const none = Object.fromEntries(MAIL_TABLES.map((t) => [t, t === 'crove_kernel.mail_message' ? 2 : 0]));
-    const companyRun = await through('enter_mcp_company_context', await grant('admin', 'company'));
+    const companyRun = await through(app, `SELECT crove_kernel.enter_mcp_company_context($1::uuid, $2::uuid)`, [orgA, await grant('admin', 'company')]);
     expect(companyRun.counts).toEqual(none);
     expect(companyRun.conversations, 'the conversation read of #3941 is untouched').toBeGreaterThan(0);
-    const memberRun = await through('enter_mcp_member_context', await grant('owner', 'member'));
+    const memberRun = await through(app, `SELECT crove_kernel.enter_mcp_member_context($1::uuid, $2::uuid)`, [orgA, await grant('owner', 'member')]);
     expect(memberRun.counts).toEqual(none);
     expect(memberRun.conversations, 'the conversation read of #3941 is untouched').toBeGreaterThan(0);
+
+    // Real member_vy entry as crove_worker: closed on today_mail, notification_mail_off and mail_message reply rows; non-reply org mail rows match rls-matrix.
+    const vyAgent = randomUUID();
+    const vyRun = randomUUID();
+    await admin(async (c) => {
+      const feat = await aiRunFeature(c);
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+         VALUES ($1, $2, 'kernel.member_vy', 'Vy owner', 'member_vy', $3, $3)`,
+        [orgA, vyAgent, users.owner],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
+         VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '1 hour'${feat.vals})`,
+        [orgA, vyRun, vyAgent],
+      );
+      await c.query('COMMIT');
+    });
+    const memberVyRun = await through(worker, `SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)`, [orgA, vyAgent, vyRun]);
+    expect(memberVyRun.counts).toEqual({
+      'crove_kernel.mail_message': 1,
+      'crove_kernel.mail_event': 1,
+      'crove_kernel.mail_suppression': 1,
+      'crove_kernel.inbound_message': 1,
+      'crove_kernel.today_mail': 0,
+      'crove_social.notification_mail_off': 0,
+    });
+    expect(memberVyRun.conversations, 'member_vy reads zero conversations').toBe(0);
   });
 
-  it('is a ratchet: every mail table the tenant role reads carries exactly the restrictive `mcp_sealed_closed` policy, a prefix test that names no kind', async () => {
-    const tables = await sqlAdmin<{ n: string }>(
-      `SELECT c.relname::text AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
-       WHERE s.nspname = 'crove_kernel' AND c.relkind IN ('r', 'p') AND (c.relname ~ 'mail' OR c.relname = 'inbound_message') AND has_table_privilege('crove_tenant', c.oid, 'SELECT')
+  it('is a ratchet across all non-system schemas: every mail-like table has an explicit MCP and member_vy closure decision', async () => {
+    const discovered = await sqlAdmin<{ t: string; canSelect: boolean; rls: boolean }>(
+      `SELECT format('%I.%I', s.nspname, c.relname)::text AS t,
+              has_table_privilege('crove_tenant', c.oid, 'SELECT') AS "canSelect",
+              c.relrowsecurity AS rls
+       FROM pg_class c
+       JOIN pg_namespace s ON s.oid = c.relnamespace
+       WHERE s.nspname NOT IN ('pg_catalog', 'information_schema', 'auth', 'public', 'extensions', 'supabase_migrations')
+         AND s.nspname NOT LIKE 'pg\\_%'
+         AND c.relkind IN ('r', 'p')
+         AND c.relname ~ '(mail|inbound|digest)'
        ORDER BY 1`,
     );
-    expect(tables.rows.map((r) => r.n), 'a mail table the tenant role reads: close it with mcp_sealed_closed, or write the decision that opens it to a grant').toEqual(
-      MAIL_TABLES.map((t) => t.replace('crove_kernel.', '')).sort(),
+
+    const tenantReadable = discovered.rows.filter((r) => r.canSelect).map((r) => r.t).sort();
+    const internalOnly = discovered.rows.filter((r) => !r.canSelect).map((r) => r.t).sort();
+
+    expect(
+      tenantReadable,
+      'a tenant-readable mail-like table in any schema: close it with mcp_sealed_closed or a per-user policy, or write its explicit decision in TENANT_READABLE_MAIL_RATCHET',
+    ).toEqual(Object.keys(TENANT_READABLE_MAIL_RATCHET).sort());
+
+    expect(
+      internalOnly,
+      'an internal mail-like table: confirm it stays unreachable to crove_tenant and PUBLIC in INTERNAL_MAIL_RATCHET',
+    ).toEqual(Object.keys(INTERNAL_MAIL_RATCHET).sort());
+
+    // No mail-like table may appear in member_vy_table (read or write), and every tenant-readable one must carry agent_write_guard.
+    const vyCatalog = (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM crove_kernel.member_vy_table`)).rows.map((r) =>
+      dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name,
     );
-    for (const table of MAIL_TABLES) {
-      const { rows } = await sqlAdmin<{ n: string; permissive: boolean; cmd: string; roles: string[]; qual: string; check: string }>(
-        `SELECT p.polname::text AS n, p.polpermissive AS permissive, p.polcmd::text AS cmd,
-                ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_get_userbyid(o) END FROM unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
-                coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS qual, coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check
-         FROM pg_policy p WHERE p.polrelid = $1::regclass AND p.polname = 'mcp_sealed_closed'`,
+    for (const table of [...tenantReadable, ...internalOnly]) {
+      expect(vyCatalog, `${table} must not opt into member_vy_table`).not.toContain(table);
+    }
+
+    for (const [table, decision] of Object.entries(TENANT_READABLE_MAIL_RATCHET)) {
+      const guardCount = await sqlAdmin<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_trigger t WHERE t.tgrelid = $1::regclass AND t.tgname = 'agent_write_guard' AND NOT t.tgisinternal`,
         [table],
-      );
-      expect(rows.length, `${table}: one mcp_sealed_closed policy`).toBe(1);
-      const p = rows[0];
-      // mail_message is closed to reading except the reply row of a thread (which the reply restriction ties to the thread), and to every write: its write commands have their own policies below.
-      expect([p?.permissive, p?.cmd, p?.roles], `${table}: restrictive, the tenant role`).toEqual([false, table === 'crove_kernel.mail_message' ? 'r' : '*', ['crove_tenant']]);
-      expect(p?.qual, `${table}: a read condition`).not.toBe('');
-      for (const text of [p?.qual ?? '', ...(p?.check ? [p.check] : [])]) {
-        expect(text, `${table}: reads the sealed kind by its prefix`).toMatch(/ctx_verified/);
-        expect(text, `${table}: a prefix test`).toMatch(/'mcp_'/);
-        expect(text, `${table}: names no kind of its own`).not.toMatch(/mcp_company|mcp_member|mcp_engage|mcp_ads|ctx_mcp_member_id|'member'/);
-      }
-      if (table === 'crove_kernel.mail_message') {
-        expect(p?.qual, 'the one exception of the read').toMatch(/source = 'kernel\.conversation\.reply'::text\)? OR/);
-        const writes = await sqlAdmin<{ n: string; cmd: string; qual: string; check: string }>(
-          `SELECT p.polname::text AS n, p.polcmd::text AS cmd, coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS qual, coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check
-           FROM pg_policy p WHERE p.polrelid = $1::regclass AND p.polname ~ '^mcp_sealed_closed_' AND NOT p.polpermissive ORDER BY 1`,
+      ).then((r) => r.rows[0]?.n ?? 0);
+      expect(guardCount, `${table}: agent_write_guard trigger`).toBe(1);
+
+      if (decision.mcp === 'mcp_sealed_closed' || decision.mcp === 'mcp_sealed_closed_split') {
+        const { rows } = await sqlAdmin<{ n: string; permissive: boolean; cmd: string; roles: string[]; qual: string; check: string }>(
+          `SELECT p.polname::text AS n, p.polpermissive AS permissive, p.polcmd::text AS cmd,
+                  ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_get_userbyid(o) END FROM unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
+                  coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS qual, coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check
+           FROM pg_policy p WHERE p.polrelid = $1::regclass AND p.polname = 'mcp_sealed_closed'`,
           [table],
         );
-        expect(writes.rows.map((r) => [r.n, r.cmd]), 'one restrictive policy per write command, with no exception').toEqual([['mcp_sealed_closed_delete', 'd'], ['mcp_sealed_closed_insert', 'a'], ['mcp_sealed_closed_update', 'w']]);
-        for (const w of writes.rows) {
-          expect(`${w.qual} ${w.check}`, w.n).toMatch(/'mcp_'/);
-          expect(`${w.qual} ${w.check}`, `${w.n}: no exception`).not.toMatch(/conversation\.reply/);
+        expect(rows.length, `${table}: one mcp_sealed_closed policy`).toBe(1);
+        const p = rows[0];
+        // mail_message is closed to reading except the reply row of a thread (which the reply restriction ties to the thread), and to every write: its write commands have their own policies below.
+        expect([p?.permissive, p?.cmd, p?.roles], `${table}: restrictive, the tenant role`).toEqual([false, decision.mcp === 'mcp_sealed_closed_split' ? 'r' : '*', ['crove_tenant']]);
+        expect(p?.qual, `${table}: a read condition`).not.toBe('');
+        for (const text of [p?.qual ?? '', ...(p?.check ? [p.check] : [])]) {
+          expect(text, `${table}: reads the sealed kind by its prefix`).toMatch(/ctx_verified/);
+          expect(text, `${table}: a prefix test`).toMatch(/'mcp_'/);
+          expect(text, `${table}: names no kind of its own`).not.toMatch(/mcp_company|mcp_member|mcp_engage|mcp_ads|ctx_mcp_member_id|'member'/);
+        }
+        if (decision.mcp === 'mcp_sealed_closed_split') {
+          expect(p?.qual, 'the one exception of the read').toMatch(/source = 'kernel\.conversation\.reply'::text\)? OR/);
+          const writes = await sqlAdmin<{ n: string; cmd: string; qual: string; check: string }>(
+            `SELECT p.polname::text AS n, p.polcmd::text AS cmd, coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS qual, coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check
+             FROM pg_policy p WHERE p.polrelid = $1::regclass AND p.polname ~ '^mcp_sealed_closed_' AND NOT p.polpermissive ORDER BY 1`,
+            [table],
+          );
+          expect(writes.rows.map((r) => [r.n, r.cmd]), 'one restrictive policy per write command, with no exception').toEqual([['mcp_sealed_closed_delete', 'd'], ['mcp_sealed_closed_insert', 'a'], ['mcp_sealed_closed_update', 'w']]);
+          for (const w of writes.rows) {
+            expect(`${w.qual} ${w.check}`, w.n).toMatch(/'mcp_'/);
+            expect(`${w.qual} ${w.check}`, `${w.n}: no exception`).not.toMatch(/conversation\.reply/);
+          }
+        }
+      }
+
+      if (decision.memberVy === 'own_user_policy') {
+        expect(decision.ownPolicyName, `${table}: ownPolicyName required`).toBeTruthy();
+        const { rows } = await sqlAdmin<{ permissive: boolean; cmd: string; roles: string[]; qual: string; check: string }>(
+          `SELECT p.polpermissive AS permissive, p.polcmd::text AS cmd,
+                  ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_get_userbyid(o) END FROM unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
+                  coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS qual, coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check
+           FROM pg_policy p WHERE p.polrelid = $1::regclass AND p.polname = $2`,
+          [table, decision.ownPolicyName],
+        );
+        expect(rows.length, `${table}: per-user policy ${decision.ownPolicyName}`).toBe(1);
+        const own = rows[0];
+        expect([own?.permissive, own?.cmd, own?.roles], `${table}: restrictive FOR ALL TO crove_tenant`).toEqual([false, '*', ['crove_tenant']]);
+        for (const text of [own?.qual ?? '', own?.check ?? '']) {
+          expect(text, `${table}: must bind user_id to ctx_user_id() and admit system only with ctx_agent_id() IS NULL`).toMatch(/ctx_user_id\(\)/);
+          expect(text, `${table}: must exclude agent contexts via ctx_agent_id() IS NULL`).toMatch(/ctx_agent_id\(\)[^)]*\)\s*IS NULL/);
+          expect(text, `${table}: must not admit ctx_acting_user_id()`).not.toMatch(/ctx_acting_user_id/);
+        }
+      }
+
+      if (decision.mcp === 'open_non_pii') {
+        const cols = await sqlAdmin<{ attname: string }>(
+          `SELECT a.attname::text AS attname FROM pg_attribute a
+           WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1`,
+          [table],
+        );
+        expect(cols.rows.map((r) => r.attname), `${table}: columns must match non-PII allowlist`).toEqual(decision.allowedColumns);
+        for (const priv of ['UPDATE', 'DELETE', 'TRUNCATE']) {
+          const ok = await sqlAdmin<{ ok: boolean }>(`SELECT has_table_privilege('crove_tenant', $1::regclass, $2) AS ok`, [table, priv]).then((r) => r.rows[0]?.ok);
+          expect(ok, `${table}: crove_tenant ${priv} must stay revoked`).toBe(false);
+        }
+      }
+    }
+
+    for (const table of Object.keys(INTERNAL_MAIL_RATCHET)) {
+      const row = discovered.rows.find((r) => r.t === table);
+      expect(row?.rls, `${table}: RLS must be enabled`).toBe(true);
+      for (const role of ['crove_tenant', 'public']) {
+        for (const priv of ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
+          const ok = await sqlAdmin<{ ok: boolean }>(`SELECT has_table_privilege($1, $2::regclass, $3) AS ok`, [role, table, priv]).then((r) => r.rows[0]?.ok);
+          expect(ok, `${table}: ${role} must have zero ${priv} privilege`).toBe(false);
         }
       }
     }

@@ -13,12 +13,13 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { Decimal, bankLineAccountCodes, bankLineKeywordAccount, type BankLineRegime } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { learnedAccount } from './bank-account-rules.ts';
 import { bankLineStates, findBankLine, lineMatchFor, readParties } from './bank-match.ts';
 import { booksOn, isTt133Books } from './books.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
-const NOTHING: BankAccountSuggestRead = { eligible: false, direction: 'out', description: '', options: [], keyword: null };
+const NOTHING: BankAccountSuggestRead = { eligible: false, direction: 'out', description: '', options: [], learned: null, keyword: null };
 
 export const bankAccountSuggestion = defineQuery({
   name: 'finance.bank.account_suggestion',
@@ -47,8 +48,9 @@ export const bankAccountSuggestion = defineQuery({
       if (account && account.active && !account.custom) options.push({ code, name: account.name });
     }
     if (options.length === 0) return NOTHING;
+    const learned = await learnedAccount(ctx, line, options);
     const word = bankLineKeywordAccount(line.description, direction, regime);
     const keyword = word ? (options.find((o) => o.code === word.code) ?? null) : null;
-    return { eligible: true, direction, description: line.description, options, keyword };
+    return { eligible: true, direction, description: line.description, options, learned, keyword };
   },
 });

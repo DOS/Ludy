@@ -504,6 +504,7 @@ const UNIONS = unions({
   'ludy_sign.template.status': SIGN_TEMPLATE_STATUSES,
   'ludy_sign.template.routing_mode': SIGN_ROUTING_MODES,
   'ludy_sign.template.inspect_status': SIGN_INSPECT_STATUSES,
+  'ludy_sign.template_document.inspect_status': SIGN_INSPECT_STATUSES,
   'ludy_sign.template_role.signer_role': SIGN_SIGNER_ROLES,
   'ludy_sign.template_role.delivery_mode': SIGN_DELIVERY_MODES,
   'ludy_sign.template_field.field_type': SIGN_FIELD_TYPES,

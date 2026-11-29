@@ -119,6 +119,14 @@ export const lockBankLine = (ctx: QueryContext, id: string) =>
 export async function bankLineStates(ctx: QueryContext, ids: readonly string[]): Promise<Map<string, BankLineState>> {
   const states = new Map<string, BankLineState>(ids.map((id) => [id, { status: 'open' }]));
   if (ids.length === 0) return states;
+  const byLower = new Map<string, string[]>();
+  for (const id of ids) {
+    const lower = id.toLowerCase();
+    const list = byLower.get(lower);
+    if (list) list.push(id);
+    else byLower.set(lower, [id]);
+  }
+  const lowerIds = [...byLower.keys()];
   const settled = await ctx.trx
     .selectFrom('ludy_finance.cash_voucher as v')
     .innerJoin('ludy_finance.journal_entry as e', (join) =>
@@ -127,26 +135,35 @@ export async function bankLineStates(ctx: QueryContext, ids: readonly string[]):
     .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'e.org_id').onRef('r.reverses_entry_id', '=', 'e.id'))
     .select(['v.id', 'v.bank_line_id', 'v.voucher_type', 'v.number'])
     .where('v.org_id', '=', ctx.orgId)
-    .where('v.bank_line_id', 'in', ids)
+    .where('v.bank_line_id', 'in', lowerIds)
     .where('r.id', 'is', null)
     .execute();
   const proposed = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
-    .select(['id', sql<string>`payload->>'bankLineId'`.as('line_id')])
+    // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively and map back to every matching caller key.
+    .select(['id', sql<string>`pg_catalog.lower(payload->>'bankLineId')`.as('line_id')])
     .where('org_id', '=', ctx.orgId)
     // A payment voucher of a pay run (#2532) settles a bank line too, so its pending proposal counts as proposed.
     // A supplier payment's settlement (#3700 S3c) holds its line too: a second voucher for the same line cannot be requested while it waits, so the one approved first cannot starve the other.
     .where('command', 'in', [VOUCHER_COMMAND, PAYROLL_PAYMENT_COMMAND, MARKETPLACE_PAYOUT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND])
     .where('status', '=', 'pending')
-    .where(sql<string>`payload->>'bankLineId'`, 'in', ids)
+    .where(sql<string>`pg_catalog.lower(payload->>'bankLineId')`, 'in', lowerIds)
     .orderBy('created_at')
     .execute();
-  for (const p of proposed) states.set(p.line_id, { status: 'proposed', proposalId: p.id });
+  for (const p of proposed) {
+    const state: BankLineState = { status: 'proposed', proposalId: p.id };
+    for (const id of byLower.get(p.line_id) ?? []) states.set(id, state);
+  }
   for (const v of settled) {
-    if (v.bank_line_id) states.set(v.bank_line_id, { status: 'matched', voucherId: v.id, code: voucherCode(v.voucher_type as VoucherType, v.number) });
+    if (!v.bank_line_id) continue;
+    const state: BankLineState = { status: 'matched', voucherId: v.id, code: voucherCode(v.voucher_type as VoucherType, v.number) };
+    for (const id of byLower.get(v.bank_line_id.toLowerCase()) ?? []) states.set(id, state);
   }
   // A platform's payout (#2516) settles a line too: the general voucher that names it, shown as matched with its own code (NVK).
-  for (const v of await payoutVouchersOfLines(ctx, ids)) states.set(v.bankLineId, { status: 'matched', voucherId: v.id, code: journalVoucherCode(v.number) });
+  for (const v of await payoutVouchersOfLines(ctx, lowerIds)) {
+    const state: BankLineState = { status: 'matched', voucherId: v.id, code: journalVoucherCode(v.number) };
+    for (const id of byLower.get(v.bankLineId.toLowerCase()) ?? []) states.set(id, state);
+  }
   return states;
 }
 

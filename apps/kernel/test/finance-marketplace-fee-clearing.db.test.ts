@@ -275,6 +275,33 @@ suite("the clearing of a platform's waiting fees on PostgreSQL (#2516)", () => {
     expect(await fees1388(o)).toBe('8000');
   });
 
+  it('serializes concurrent approvals of two pending clearing proposals for the same invoice so only one posts and there is no double clearing (#3214 note 12)', async () => {
+    const { o, party } = await paid();
+    const doc = await invoice(o, party, { total: 20000, vat: 0 });
+    const a = await askFee(o, doc);
+    const b = await askFee(o, doc, o.member);
+    type ApproveOutcome = { ok: true; id: string; value: { voucherId: string; journalEntryId: string; code: string } } | { ok: false; id: string; err: unknown };
+    const results: ApproveOutcome[] = await Promise.all(
+      [a.proposalId, b.proposalId].map((id) =>
+        rt.execute<{ voucherId: string; journalEntryId: string; code: string }>('kernel.proposal.approve', { id, revision: 1 }, { actor: asMfa(o.owner), orgId: o.orgId }).then(
+          (value): ApproveOutcome => ({ ok: true, id, value }),
+          (err: unknown): ApproveOutcome => ({ ok: false, id, err }),
+        ),
+      ),
+    );
+    const succeeded = results.filter((r): r is Extract<ApproveOutcome, { ok: true }> => r.ok);
+    const failed = results.filter((r): r is Extract<ApproveOutcome, { ok: false }> => !r.ok);
+    expect(succeeded).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.err).toMatchObject({ code: 'MARKETPLACE_FEE_NOTHING_TO_CLEAR', status: 409 });
+    expect(await clearingsOf(o, doc)).toHaveLength(1);
+    expect(await fees1388(o)).toBe('8000');
+    const statuses = await rows<{ id: string; status: string }>('SELECT id, status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id', [o.orgId, [a.proposalId, b.proposalId]]);
+    const byId = new Map(statuses.map((s) => [s.id, s.status]));
+    expect(byId.get(succeeded[0]!.id)).toBe('executed');
+    expect(byId.get(failed[0]!.id)).toBe('pending');
+  });
+
   it('works in either order of arrival: an invoice posted before the payout clears nothing until the payout stands', async () => {
     const { o, settlement, line } = await posted();
     const party = (await partyOf(o, 'shopee')) as string;

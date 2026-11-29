@@ -1079,6 +1079,32 @@ describe('WORM verification marker (#2082)', () => {
     // A marker of a full pass (as every one before #2121) is its own full pass; a lastFullAt that is no date does not read.
     expect(await check(marker(recent))).toBeNull();
     expect(await check({ ...incremental(null), lastFullAt: 'last tuesday' })).toMatchObject({ message: expect.stringContaining('cannot be trusted') });
+
+    // #2171: a forward-skewed lastFullAt (later than the marker's store write time, or in the future) is never clamped
+    // to 0: it is rejected as untrusted.
+    expect(await check(incremental(new Date(recent.getTime() + 60_000)))).toMatchObject({
+      check: 'archive_marker',
+      value: null,
+      message: expect.stringContaining('cannot be trusted: it records a full pass later than its own write time'),
+    });
+    expect(await check(incremental(new Date(now.getTime() + 10 * DAY)))).toMatchObject({
+      check: 'archive_marker',
+      value: null,
+      message: expect.stringContaining('cannot be trusted: it records a full pass later than its own write time'),
+    });
+    // Even if the store's write time itself sat ahead of the prober's clock, a future fullPassAt (> 1h) is rejected.
+    const futureWrite = new Date(now.getTime() + 2 * 3_600_000);
+    expect(
+      await checkVerifyMarker(
+        settings,
+        { archiveStore: storeOf({ 'verify/v1/20261030T140000Z.json': { body: { ...marker(futureWrite), incremental: true, lastFullAt: futureWrite.toISOString() }, at: futureWrite } }) },
+        now,
+      ),
+    ).toMatchObject({
+      check: 'archive_marker',
+      value: null,
+      message: expect.stringContaining('records a full pass in the future'),
+    });
   });
 
   it('is quiet while the newest marker is recent by the store, and alerts once when it grows old, through a gate outside the database', async () => {

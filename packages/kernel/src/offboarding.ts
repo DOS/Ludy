@@ -120,9 +120,10 @@ export const EXPORT_TABLES = {
   'finance.journal_entry': { from: 'ludy_finance.journal_entry', omit: ['search'] },
   'finance.journal_line': { from: 'ludy_finance.journal_line', omit: [] },
   'finance.vendor_account_rule': { from: 'ludy_finance.vendor_account_rule', omit: [] },
-  // Learned bank-line rules (#2402): which party a statement line's words point at. The keyed hash is org-bound and of no use outside
+  // Learned bank-line rules (#2402, #5427): which party or chart account a statement line's words point at. The keyed hash is org-bound and of no use outside
   // the deployment, so the export leaves it out.
   'finance.bank_party_rule': { from: 'ludy_finance.bank_party_rule', omit: ['key_hash'] },
+  'finance.bank_account_rule': { from: 'ludy_finance.bank_account_rule', omit: ['key_hash'] },
   // Learned account rules with their provenance (#1399).
   'finance.categorization_rule': { from: 'ludy_finance.categorization_rule', omit: [] },
   // The org's sub-accounts (#319): journal lines name them by code.
@@ -379,6 +380,7 @@ export const EXPORT_TABLES = {
     omit: [],
   },
   'sign.template': { from: 'ludy_sign.template', omit: [] },
+  'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
   'sign.ca_signing_request': {

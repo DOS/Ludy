@@ -25,6 +25,7 @@ const SETTINGS_NAMESPACES = [
   'misaGoods',
   'accountRules',
   'bankRules',
+  'bankAccountRules',
   'integrations',
   'bankFeeds',
   'einvoiceConnections',
