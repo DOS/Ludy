@@ -75,7 +75,7 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/http\.ts$/, 'HTTP edge (authentication, inbound secret)'],
   [/^apps\/kernel\/src\/oauth-(server|adapter)\.ts$/, 'OAuth 2.1 authorization server'],
   [/^apps\/kernel\/src\/mcp-(endpoint|protocol|wake[^/]*)\.ts$/, 'MCP edge and wake-up webhook'],
-  [/^apps\/kernel\/src\/(sign-link|sign-direct-link|review-link|quote-link|report-link|booking-page)\.ts$/, 'public-link capability resolver'],
+  [/^apps\/kernel\/src\/(sign-link|sign-direct-link|review-link|quote-link|report-link|minutes-link|booking-page)\.ts$/, 'public-link capability resolver'],
   [/^apps\/kernel\/src\/(media-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
   [/^apps\/kernel\/src\/credentials\.ts$/, 'credential broker'],
   [/^apps\/kernel\/src\/export-seal\.ts$/, 'export sealing'],
