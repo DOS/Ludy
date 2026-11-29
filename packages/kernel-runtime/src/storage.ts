@@ -60,9 +60,9 @@ export interface BlobStore {
   // `limit` keys per call. For stores without a lifecycle rule on staging/; the worker's daily retention job calls
   // it. Absent where no staging objects exist (local disk).
   sweepStaging?(before: Date, limit: number): Promise<StagingSweep>;
-  // One page of the blobs under inbound/, export/ or tmp/, in key order, starting after the key `after` (null: from the
+  // One page of the blobs under inbound/, export/, tmp/ or org/, in key order, starting after the key `after` (null: from the
   // start) and looking at no more than `limit` keys. For the daily retention job, which decides what to delete (issue
-  // #212); keys outside the prefix's pattern (temporary files, foreign objects) are never returned. Absent on a store
+  // #212, #5009); keys outside the prefix's pattern (temporary files, foreign objects) are never returned. Absent on a store
   // that cannot list.
   list?(prefix: ListPrefix, after: string | null, limit: number): Promise<BlobListing>;
   // Per-object retention holds on evidence files (issue #1009). Absent on a store without per-object retention (local
@@ -83,9 +83,9 @@ export interface EvidenceHolds {
   hold(ref: BlobRef, retainUntil: Date): Promise<Date>;
 }
 
-// The prefixes the retention job sweeps: raw inbound mail, org exports and the temporary sealed videos. Never org/ (evidence) or staging/ (its own
-// sweep).
-export type ListPrefix = 'inbound/' | 'export/' | 'tmp/';
+// The prefixes the retention job sweeps: raw inbound mail, org exports, temporary sealed videos, and unreferenced
+// org/ blobs past the orphan grace window (#5009). Never staging/ (its own sweep).
+export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/';
 
 export interface ListedBlob {
   key: string;
@@ -353,6 +353,7 @@ const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'inbound/': /^inbound\/[0-9a-f]{64}$/,
   'export/': /^export\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'tmp/': /^tmp\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
+  'org/': /^org\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
 };
 
 // Every store accepts the same keys: org/<org_id>/<sha256> (plan §7.6), export/<org_id>/<sha256>,
@@ -719,7 +720,7 @@ export class LocalDiskStore implements BlobStore {
     await rm(this.path(key), { force: true });
   }
 
-  // Lists inbound/<id>, export/<org_id>/<sha256> or tmp/<org_id>/<sha256> files in key order. The directories are walked once per call and
+  // Lists inbound/<id>, export/<org_id>/<sha256>, tmp/<org_id>/<sha256> or org/<org_id>/<sha256> files in key order. The directories are walked once per call and
   // only the smallest keys after `after` are kept (one more than the limit, to know whether more remain), so memory
   // stays bounded by the page however many files there are. Temporary files of put are skipped.
   async list(prefix: ListPrefix, after: string | null, limit: number): Promise<BlobListing> {
@@ -734,7 +735,7 @@ export class LocalDiskStore implements BlobStore {
     if (prefix === 'inbound/') {
       for await (const entry of walk(join(this.root, 'inbound'))) if (entry.isFile()) consider(`inbound/${entry.name}`);
     } else {
-      // export/ and tmp/ are laid out the same way: one directory per org.
+      // export/, tmp/ and org/ are laid out the same way: one directory per org.
       const top = prefix.slice(0, -1);
       for await (const org of walk(join(this.root, top))) {
         if (!org.isDirectory() || !UUID_DIR.test(org.name)) continue;

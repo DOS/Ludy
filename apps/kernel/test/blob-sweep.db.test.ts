@@ -10,8 +10,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { BlobNotFoundError, LocalDiskStore, inboundKey, newInboundBlobId, sha256Hex } from '@ludy/kernel-runtime';
-import { INBOUND_BLOB_MAX_AGE_DAYS, sweepInboundBlobs } from '../src/retention.ts';
+import { BlobNotFoundError, LocalDiskStore, fileKey, inboundKey, newInboundBlobId, sha256Hex } from '@ludy/kernel-runtime';
+import { INBOUND_BLOB_MAX_AGE_DAYS, ORG_ORPHAN_MAX_AGE_HOURS, sweepInboundBlobs, sweepOrgOrphanBlobs } from '../src/retention.ts';
 import { QUEUES } from '../src/jobs-schema.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -147,5 +147,60 @@ suite('inbound blob sweep on PostgreSQL (#212)', () => {
     expect(rows.map((r) => r.role)).toEqual(['ludy_worker']);
     await expect(sql`SELECT ludy_kernel.inbound_pending_blobs(ARRAY['x'])`.execute(appDb)).rejects.toThrow(/permission denied/);
     await expect(sql`SELECT ludy_kernel.inbound_pending_blobs(array_fill('x'::text, ARRAY[10001]))`.execute(workerDb)).rejects.toThrow(/TOO_MANY_BLOB_IDS/);
+  });
+
+  it('sweeps only old unreferenced org/ blobs and restricts org_referenced_blobs to ludy_worker (#5009)', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ role: string }>(
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_worker']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.org_referenced_blobs(text[])', 'EXECUTE')`,
+      ),
+    );
+    expect(rows.map((r) => r.role)).toEqual(['ludy_worker']);
+    await expect(sql`SELECT ludy_kernel.org_referenced_blobs(ARRAY['x'])`.execute(appDb)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT ludy_kernel.org_referenced_blobs(array_fill('x'::text, ARRAY[10001]))`.execute(workerDb)).rejects.toThrow(/TOO_MANY_BLOB_KEYS/);
+
+    const orgId = '00000000-0000-4000-8000-0000000000aa';
+    const liveBytes = new TextEncoder().encode('live-referenced-org-blob');
+    const orphanBytes = new TextEncoder().encode('old-unreferenced-org-orphan');
+    const youngBytes = new TextEncoder().encode('young-inflight-org-blob');
+    const liveSha = sha256Hex(liveBytes);
+    const orphanSha = sha256Hex(orphanBytes);
+    const youngSha = sha256Hex(youngBytes);
+    const liveKey = fileKey(orgId, liveSha);
+    const orphanKey = fileKey(orgId, orphanSha);
+    const youngKey = fileKey(orgId, youngSha);
+
+    await store.put(liveKey, liveBytes);
+    await store.put(orphanKey, orphanBytes);
+    await store.put(youngKey, youngBytes);
+
+    const oldWhen = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS + 2) * 3_600_000);
+    await utimes(join(root, liveKey), oldWhen, oldWhen);
+    await utimes(join(root, orphanKey), oldWhen, oldWhen);
+    const youngWhen = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS - 1) * 3_600_000);
+    await utimes(join(root, youngKey), youngWhen, youngWhen);
+
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.tenant (org_id, slug, name) VALUES ($1, 'org-sweep-test', 'Org Sweep Test')`, [orgId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
+         VALUES ($1, $2, $3, $4, 'live.txt', 'text/plain', $5, 'upload')`,
+        [orgId, liveSha, liveKey, `content:${liveSha}`, liveBytes.byteLength],
+      );
+    });
+
+    const first = await sweepOrgOrphanBlobs(store, workerDb, new Date(), silent, { pageSize: 2 });
+    expect(first).toEqual({ deleted: 1, kept: 1, more: false });
+    expect(await exists(liveKey)).toBe(true);
+    expect(await exists(youngKey)).toBe(true);
+    expect(await exists(orphanKey)).toBe(false);
+
+    // Once the young blob ages past the grace window without a DB reference, the next sweep deletes it while still keeping liveKey.
+    await utimes(join(root, youngKey), oldWhen, oldWhen);
+    const second = await sweepOrgOrphanBlobs(store, workerDb, new Date(), silent);
+    expect(second).toEqual({ deleted: 1, kept: 1, more: false });
+    expect(await exists(liveKey)).toBe(true);
+    expect(await exists(youngKey)).toBe(false);
   });
 });

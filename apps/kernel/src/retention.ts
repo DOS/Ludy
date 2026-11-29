@@ -112,6 +112,13 @@ const EXPORT_UNRECORDED_MAX_AGE_MS = 2 * 86_400_000;
 // The temporary sealed video of an upload read only for its audio (tmp/<org_id>/<sha256>, #3341) is deleted by the request that made it, in its `finally`. One left by a crash is swept once it is this old: the
 // longest request that can own one (an upload up to the video cap, then crove-media's extraction) is far shorter, so a younger object may still be in use. Nothing references a tmp/ object, so none is kept.
 export const TMP_BLOB_MAX_AGE_HOURS = 6;
+// Unreferenced org/<org_id>/<sha256> blobs left behind by failed or rejected uploads (#5009) are never deleted
+// immediately in HTTP error handlers because concurrent duplicate-hash requests across routes or pods may reference
+// the same content-addressed key. The nightly GC sweep keeps everything younger than this grace window and verifies
+// Postgres holds no matching row in ludy_kernel.file before deleting older unreferenced blobs.
+export const ORG_ORPHAN_MAX_AGE_HOURS = 6;
+// Maximum keys accepted per ludy_kernel.org_referenced_blobs(text[]) call.
+const ORG_REFERENCED_BATCH = 10_000;
 // The pg-boss queue of inbound mail (worker.ts QUEUES.inbound).
 const INBOUND_QUEUE = 'kernel-inbound-email';
 
@@ -218,6 +225,45 @@ export async function sweepTmpBlobs(
     label: 'temporary video blobs',
     cutoff: new Date(now.getTime() - (limits.maxAgeHours ?? TMP_BLOB_MAX_AGE_HOURS) * 3_600_000),
     referenced: async () => new Set<string>(),
+    log,
+    pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
+    maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
+  });
+}
+
+/**
+ * Of the given content-addressed org/<org_id>/<sha256> blobs, the keys still referenced by a row in ludy_kernel.file
+ * (read through the worker-only definer ludy_kernel.org_referenced_blobs). Unparseable keys are also returned so the
+ * sweep fails closed.
+ */
+export async function referencedOrgBlobs(workerDb: Db, keys: readonly string[]): Promise<Set<string>> {
+  const keep = new Set<string>();
+  for (let i = 0; i < keys.length; i += ORG_REFERENCED_BATCH) {
+    const batch = keys.slice(i, i + ORG_REFERENCED_BATCH);
+    const { rows } = await sql<{ key: string }>`
+      SELECT ludy_kernel.org_referenced_blobs(${batch}::text[]) AS key
+    `.execute(workerDb);
+    for (const row of rows) keep.add(row.key);
+  }
+  return keep;
+}
+
+/**
+ * Deletes unreferenced content-addressed org/<org_id>/<sha256> orphan blobs older than ORG_ORPHAN_MAX_AGE_HOURS
+ * (#5009). Keeps every blob younger than the grace window and every blob with a matching row in ludy_kernel.file.
+ */
+export async function sweepOrgOrphanBlobs(
+  store: BlobStore,
+  workerDb: Db,
+  now: Date = new Date(),
+  log: Pick<Console, 'log' | 'error'> = console,
+  limits: { pageSize?: number; maxPages?: number; maxAgeHours?: number } = {},
+): Promise<BlobSweep | null> {
+  return sweepPrefix(store, {
+    prefix: 'org/',
+    label: 'orphan org blobs',
+    cutoff: new Date(now.getTime() - (limits.maxAgeHours ?? ORG_ORPHAN_MAX_AGE_HOURS) * 3_600_000),
+    referenced: (blobs) => referencedOrgBlobs(workerDb, blobs.map((b) => b.key)),
     log,
     pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
     maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,

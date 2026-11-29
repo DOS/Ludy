@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Db } from '@ludy/db';
 import { exportKey, fileKey, inboundKey, newInboundBlobId, tmpKey, type BlobListing, type BlobStore, type ListPrefix } from '@ludy/kernel-runtime';
-import { BLOB_SWEEP_PAGE, TMP_BLOB_MAX_AGE_HOURS, expireExports, sweepInboundBlobs, sweepTmpBlobs } from '../src/retention.ts';
+import { BLOB_SWEEP_PAGE, ORG_ORPHAN_MAX_AGE_HOURS, TMP_BLOB_MAX_AGE_HOURS, expireExports, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepTmpBlobs } from '../src/retention.ts';
 
 const DAY = 86_400_000;
 const now = new Date('2026-12-01T02:30:00Z');
@@ -223,5 +223,73 @@ describe('sweepTmpBlobs (#3341)', () => {
     const noList: BlobStore = { put: async () => 'content:x', get: async () => new Uint8Array(), delete: async () => undefined };
     expect(await sweepTmpBlobs(noList, now, quiet.log)).toBeNull();
     expect(quiet.lines.join('\n')).toContain('the blob store cannot list');
+  });
+});
+
+describe('sweepOrgOrphanBlobs (#5009)', () => {
+  const ORG = '00000000-0000-4000-8000-000000000001';
+  const OTHER_ORG = '00000000-0000-4000-8000-000000000002';
+  const HOUR = 3_600_000;
+  const sha = (c: string) => c.repeat(64);
+
+  function fakeOrgDb(referencedKeys: string[]) {
+    const calls: string[][] = [];
+    const db = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [], query: node }),
+        executeQuery: async (compiled: { parameters: readonly unknown[] }) => {
+          const keys = (compiled.parameters[0] as string[] | undefined) ?? [];
+          calls.push([...keys]);
+          const keep = new Set(referencedKeys);
+          return { rows: keys.filter((k) => keep.has(k)).map((key) => ({ key })) };
+        },
+        withPlugins: () => db.getExecutor(),
+      }),
+    };
+    return { db: db as unknown as Db, calls };
+  }
+
+  it('deletes only unreferenced org/ blobs past the grace window and keeps live or young ones', async () => {
+    expect(ORG_ORPHAN_MAX_AGE_HOURS).toBe(6);
+    const oldOrphan = fileKey(ORG, sha('a'));
+    const oldReferenced = fileKey(ORG, sha('b'));
+    const youngUnreferenced = fileKey(OTHER_ORG, sha('c'));
+    const { store, deleted, lists } = fakeStore({
+      [oldOrphan]: new Date(now.getTime() - 7 * HOUR),
+      [oldReferenced]: new Date(now.getTime() - 30 * DAY),
+      [youngUnreferenced]: new Date(now.getTime() - 5 * HOUR),
+      [tmpKey(ORG, sha('d'))]: new Date(0),
+      [exportKey(ORG, sha('e'))]: new Date(0),
+      [inboundKey(newInboundBlobId())]: new Date(0),
+    });
+    const { db, calls } = fakeOrgDb([oldReferenced]);
+    const r = recorder();
+    expect(await sweepOrgOrphanBlobs(store, db, now, r.log)).toEqual({ deleted: 1, kept: 1, more: false });
+    expect(deleted).toEqual([oldOrphan]);
+    expect(lists.every((l) => l.prefix === 'org/')).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.sort()).toEqual([oldOrphan, oldReferenced].sort());
+    expect(r.lines.join('\n')).toContain('orphan org blobs deleted=1 kept=1');
+    expect(r.errors).toEqual([]);
+  });
+
+  it('fails closed without deleting when the database lookup errors, and respects page budget', async () => {
+    const oldOrphan = fileKey(ORG, sha('a'));
+    const { store, deleted } = fakeStore({ [oldOrphan]: new Date(0) });
+    const broken = { getExecutor: () => { throw new Error('db down'); } } as unknown as Db;
+    const r = recorder();
+    expect(await sweepOrgOrphanBlobs(store, broken, now, r.log)).toBeNull();
+    expect(deleted).toEqual([]);
+    expect(r.errors.join('\n')).toContain('ALERT orphan org blobs sweep failed');
+
+    const blobs: Record<string, Date> = {};
+    for (let i = 0; i < 5; i++) blobs[fileKey(ORG, i.toString(16).padStart(64, '0'))] = new Date(0);
+    const paged = fakeStore(blobs);
+    const r2 = recorder();
+    expect(await sweepOrgOrphanBlobs(paged.store, fakeOrgDb([]).db, now, r2.log, { pageSize: 2, maxPages: 1 })).toEqual({ deleted: 2, kept: 0, more: true });
+    expect(r2.errors.join('\n')).toContain('ALERT orphan org blobs');
+    expect(await sweepOrgOrphanBlobs(paged.store, fakeOrgDb([]).db, now, recorder().log, { pageSize: 2, maxPages: 10 })).toMatchObject({ deleted: 3, more: false });
+    expect(paged.deleted).toHaveLength(5);
   });
 });
