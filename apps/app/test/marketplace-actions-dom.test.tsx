@@ -4,12 +4,11 @@
 // - Rotating the idempotency key whenever the selected bank line changes (especially after a failed request), while keeping the same key on retries of the same line.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
-import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MarketplacePayoutToMatch } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const settlementId = '00000000-0000-4000-8000-0000000000a1';
@@ -103,6 +102,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { PayoutRow } = await import('../src/components/marketplace-actions.tsx');
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
@@ -148,13 +148,13 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     domHarness.setMountedRoot(root);
     const node: ReactNode = (
       <QueryClientProvider client={testState.queryClient}>
-        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+        <I18nProvider>
           <table>
             <tbody>
               <PayoutRow p={PAYOUT} open />
             </tbody>
           </table>
-        </IntlProvider>
+        </I18nProvider>
       </QueryClientProvider>
     );
     await act(async () => {
@@ -254,6 +254,6 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     expect(key3).not.toBe(key2);
     expect(testState.requests[3]!.input.bankLineId).toBe(lineA);
     expect(select.disabled).toBe(true);
-    expect(root.querySelector('[data-testid="marketplace-record-done"] a')?.getAttribute('href')).toBe(`/o/acme/inbox/${proposalId}`);
+    expect(root.querySelector('[data-testid="marketplace-record-done"]')?.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${proposalId}`);
   });
 });
