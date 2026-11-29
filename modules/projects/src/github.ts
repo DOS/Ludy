@@ -1673,6 +1673,9 @@ export const projectGithubRecordOutbound = defineCommand({
       input.remoteUpdatedAt && !Number.isNaN(Date.parse(input.remoteUpdatedAt))
         ? new Date(input.remoteUpdatedAt)
         : null;
+    if (remoteTs !== null && prevTs !== null && !Number.isNaN(prevTs.getTime()) && remoteTs.getTime() < prevTs.getTime()) {
+      return { updated: false, link: toLinkView(existing) };
+    }
     const nextRemoteTs =
       remoteTs && prevTs && !Number.isNaN(prevTs.getTime())
         ? remoteTs.getTime() > prevTs.getTime()

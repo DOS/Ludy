@@ -14697,6 +14697,7 @@ export const en = {
       aiIssueMatchBtn: 'Suggest open issues',
       aiIssueMatchConfirmBtn: 'Confirm Link',
       aiIssueMatchEmpty: 'No open candidate issues found in bound repositories.',
+      aiIssueMatchCachedOnlyHint: 'PAT connections rank up to 40 cached linked issues stored in this project without opening the PAT in the web API. Connect the GitHub App to fetch live repo issues, or paste an issue URL below.',
       aiFallbackNotice: 'Showing deterministic status summary because Vy AI is off, paused, or out of monthly budget.',
       aiMatchFallbackNotice: 'Showing deterministic keyword matches because Vy AI is off, paused, or out of monthly budget.',
       aiBusyNotice: 'Vy is processing another request. Showing deterministic fallback instead.',

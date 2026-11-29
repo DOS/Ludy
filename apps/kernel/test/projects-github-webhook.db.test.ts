@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { InboxReader } from '@ludy/agent';
-import { createGithubClient, type GithubTransport } from '@ludy/github';
+import { createGithubClient, type GithubClient, type GithubTransport } from '@ludy/github';
 import { EXPORT_TABLE_NAMES, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   GithubBindingGetResult,
@@ -46,6 +46,7 @@ import {
   githubHookKeyHash,
 } from '../src/projects-github-webhook.ts';
 import {
+  OUTBOUND_SWEEP_MAX_PASSES,
   hasGithubOutboundWork,
   hasGithubWebhookWork,
   processGithubWebhookBatch,
@@ -58,6 +59,7 @@ import {
 } from '../src/projects-github-worker.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
+import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -2353,6 +2355,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     expect(matchOff.status).toBe(200);
     const matchOffBody = matchOff.body as unknown as GithubIssueMatchRpcResult;
     expect(matchOffBody.ai).toBe('off');
+    expect(matchOffBody.cachedOnly).toBe(false);
     expect(matchOffBody.candidates.some((c) => c.externalNumber === 210 && c.deterministic)).toBe(true);
     expect(matchOffBody.candidates.some((c) => c.externalNumber === 211)).toBe(false);
 
@@ -2375,7 +2378,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       s2Org.slug,
     );
     expect(matchUsed.status).toBe(200);
-    expect(matchUsed.body).toMatchObject({ ai: 'used' });
+    expect(matchUsed.body).toMatchObject({ ai: 'used', cachedOnly: false });
     expect((matchUsed.body as unknown as GithubIssueMatchRpcResult).candidates[0]).toMatchObject({
       candidateId: 'octo-org/core-api#210',
       deterministic: false,
@@ -2399,8 +2402,8 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     expect((summaryBudget.body as unknown as GithubPrSummaryRpcResult).ai).toBe('budget');
     expect((summaryBudget.body as unknown as GithubPrSummaryRpcResult).fallbackSummary).not.toBeNull();
     expect(patchedRequests.every((r) => !r.path.includes('/pulls/'))).toBe(true);
-    const slice2FnRows = await rows<{ proname: string; prosecdef: boolean; proconfig: string[] | null }>(
-      `SELECT p.proname, p.prosecdef, p.proconfig
+    const slice2FnRows = await rows<{ proname: string; prosecdef: boolean; provolatile: string; proconfig: string[] | null }>(
+      `SELECT p.proname, p.prosecdef, p.provolatile::text AS provolatile, p.proconfig
          FROM pg_catalog.pg_proc p
          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'ludy_projects'
@@ -2409,14 +2412,19 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
             'github_outbound_has_work',
             'github_outbound_sweep',
             'github_outbound_defer',
-            'github_outbound_delivery_claim'
+            'github_outbound_delivery_claim',
+            'github_outbound_delivery_is_active',
+            'github_outbound_delivery_finalize'
           )
         ORDER BY p.proname`,
     );
-    expect(slice2FnRows).toHaveLength(5);
+    expect(slice2FnRows).toHaveLength(7);
     for (const fnRow of slice2FnRows) {
       expect(fnRow.prosecdef).toBe(true);
       expect(fnRow.proconfig).toContain('search_path=pg_catalog, pg_temp');
+      if (fnRow.proname === 'github_outbound_has_work') {
+        expect(fnRow.provolatile).toBe('v');
+      }
     }
   });
 
@@ -3089,5 +3097,591 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       [patOffOrg.orgId],
     );
     expect(offDeliveries[0]?.n).toBe('0');
+  });
+
+  it('hardens #5223 Slice 2 items: in-flight done -> todo race, PAT cachedOnly aiIssueMatch, >10 org sweep deferral, and enqueue SQL role/volatility guards', async () => {
+    const raceOwner: Person = {
+      subject: `gh-5223-owner-${randomUUID()}`,
+      email: 'gh-5223-owner@ludy.test',
+      session: randomUUID(),
+      userId: '',
+    };
+    const raceMember: Person = {
+      subject: `gh-5223-member-${randomUUID()}`,
+      email: 'gh-5223-member@ludy.test',
+      session: randomUUID(),
+      userId: '',
+    };
+    const raceViewer: Person = {
+      subject: `gh-5223-viewer-${randomUUID()}`,
+      email: 'gh-5223-viewer@ludy.test',
+      session: randomUUID(),
+      userId: '',
+    };
+    raceOwner.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: raceOwner.subject, email: raceOwner.email, name: 'GH 5223 Owner' });
+    raceMember.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: raceMember.subject, email: raceMember.email, name: 'GH 5223 Member' });
+    raceViewer.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: raceViewer.subject, email: raceViewer.email, name: 'GH 5223 Viewer' });
+
+    const raceOrg = await createOrg(runtime, asUser(raceOwner.userId), 'Cong ty 5223 Hardening');
+    await rows(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+      [raceOrg.orgId, raceMember.userId, raceViewer.userId],
+    );
+
+    const { projectId: appProjId } = await runtime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: '5223 App Race Project', visibility: 'org' },
+      { actor: asUser(raceOwner.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const oauthStart = await rpc(app, 'projects/github/appOAuthStart', raceOwner, { projectId: appProjId }, raceOrg.slug);
+    expect(oauthStart.status).toBe(200);
+    const connectedApp = await rpc(
+      app,
+      'projects/github/connectApp',
+      raceOwner,
+      {
+        projectId: appProjId,
+        state: String(oauthStart.body?.state ?? ''),
+        code: 'code-install-888',
+        installationId: '888',
+        taskKeyPrefix: 'RH',
+        backfillTaskNumbers: true,
+        idempotencyKey: randomUUID(),
+      },
+      raceOrg.slug,
+    );
+    expect(connectedApp.status).toBe(200);
+    const appConnId = String((connectedApp.body as { connectionId: string }).connectionId);
+    expect(
+      (
+        await rpc(
+          app,
+          'projects/github/repoBind',
+          raceOwner,
+          {
+            projectId: appProjId,
+            githubRepoId: '1001',
+            repoFullName: 'octo-org/core-api',
+            defaultBranch: 'main',
+            webhookConfigured: true,
+            idempotencyKey: randomUUID(),
+          },
+          raceOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await rpc(
+          app,
+          'projects/github/bindingSave',
+          raceOwner,
+          {
+            projectId: appProjId,
+            channelConnectionId: appConnId,
+            githubEnabled: true,
+            outboundCloseIssueOnDone: true,
+            idempotencyKey: randomUUID(),
+          },
+          raceOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+
+    const { taskId: tRace } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId: appProjId, title: 'In-flight done -> todo toggle race task', assigneePositionId: null },
+      { actor: asUser(raceOwner.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    remoteItems.set('/repos/octo-org/core-api/issues/501', {
+      number: 501,
+      html_url: 'https://github.com/octo-org/core-api/issues/501',
+      title: 'Race condition target issue',
+      state: 'open',
+      user: { login: 'octo-author' },
+      updated_at: '2027-02-02T08:00:00Z',
+    });
+    const raceLink = await rpc(
+      app,
+      'projects/github/taskLinkAdd',
+      raceMember,
+      { projectId: appProjId, taskId: tRace, url: 'https://github.com/octo-org/core-api/issues/501', idempotencyKey: randomUUID() },
+      raceOrg.slug,
+    );
+    expect(raceLink.status).toBe(200);
+    const raceLinkId = String((raceLink.body?.link as { id: string } | undefined)?.id ?? '');
+
+    // 1) Item 1: Reproduce exact mid-flight done -> todo race:
+    //    closed PATCH runs -> while mid-flight before record_outbound/finishOutboundDelivery, task moves done -> todo ->
+    //    closed delivery completes -> compensating open delivery executes and leaves GitHub issue open.
+    await rows(
+      `UPDATE ludy_projects.github_sync_delivery
+          SET status = 'skipped', summary = 'Reset before #5223 tests', processed_at = now()
+        WHERE direction = 'outbound' AND status = 'queued'`,
+    );
+
+    patchUpdatedAtOverride = '2027-02-02T09:00:00Z';
+    await runtime.execute(
+      'kernel.task.set_status',
+      { id: tRace, status: 'done' },
+      { actor: asUser(raceMember.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const sweptClosed: Array<{ orgId: string; deliveryId: string }> = [];
+    await runGithubOutboundSweep({
+      workerDb,
+      runtime: workerRuntime,
+      sendOutbound: async (j) => {
+        sweptClosed.push(j);
+      },
+    });
+    expect(sweptClosed).toHaveLength(1);
+    const closedDeliveryId = sweptClosed[0]!.deliveryId;
+
+    let observedInFlightDuringPatch = false;
+    let openDeliveryEnqueuedMidFlight = '';
+    const midFlightGithub: GithubClient = {
+      ...githubClient,
+      setIssueState: async (input) => {
+        const res = await githubClient.setIssueState(input);
+        if (input.issueNumber === 501 && input.state === 'closed') {
+          const inFlightRows = await rows<{ status: string; attempt_count: number; error_code: string | null }>(
+            `SELECT status, attempt_count, error_code FROM ludy_projects.github_sync_delivery WHERE org_id = $1 AND id = $2`,
+            [raceOrg.orgId, closedDeliveryId],
+          );
+          expect(inFlightRows[0]).toEqual({ status: 'queued', attempt_count: 1, error_code: 'IN_FLIGHT' });
+          observedInFlightDuringPatch = true;
+
+          // Reopen task done -> todo while closed PATCH is mid-flight before record_outbound / finishOutboundDelivery.
+          await runtime.execute(
+            'kernel.task.set_status',
+            { id: tRace, status: 'todo' },
+            { actor: asUser(raceMember.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+          );
+
+          const midRows = await rows<{ id: string; target_remote_state: string | null; status: string; error_code: string | null; summary: string | null }>(
+            `SELECT id, target_remote_state, status, error_code, summary
+               FROM ludy_projects.github_sync_delivery
+              WHERE org_id = $1 AND link_id = $2 AND direction = 'outbound'
+              ORDER BY received_at ASC, id ASC`,
+            [raceOrg.orgId, raceLinkId],
+          );
+          expect(midRows).toHaveLength(2);
+          expect(midRows[0]).toMatchObject({
+            id: closedDeliveryId,
+            target_remote_state: 'closed',
+            status: 'skipped',
+            error_code: 'SUPERSEDED_IN_FLIGHT',
+            summary: 'Superseded by newer task status transition',
+          });
+          expect(midRows[1]).toMatchObject({
+            target_remote_state: 'open',
+            status: 'queued',
+          });
+          openDeliveryEnqueuedMidFlight = midRows[1]!.id;
+
+          // While closed delivery is still SUPERSEDED_IN_FLIGHT, sweep must hold the compensating open delivery.
+          expect(await hasGithubOutboundWork(workerDb)).toBe(false);
+          const prematureJobs: unknown[] = [];
+          await runGithubOutboundSweep({
+            workerDb,
+            runtime: workerRuntime,
+            sendOutbound: async (j) => {
+              prematureJobs.push(j);
+            },
+          });
+          expect(prematureJobs).toEqual([]);
+        }
+        return res;
+      },
+    };
+
+    const closedOutcome = await runGithubOutboundJob(
+      { runtime: workerRuntime, workerDb, broker: vault, github: midFlightGithub },
+      { orgId: raceOrg.orgId, deliveryId: closedDeliveryId },
+    );
+    expect(observedInFlightDuringPatch).toBe(true);
+    expect(closedOutcome).toBe('skipped');
+
+    // finishOutboundDelivery must preserve 'skipped' and clear SUPERSEDED_IN_FLIGHT -> SUPERSEDED (never overwrite to 'applied').
+    const closedAfterFinish = await rows<{ status: string; error_code: string | null; summary: string | null }>(
+      `SELECT status, error_code, summary FROM ludy_projects.github_sync_delivery WHERE org_id = $1 AND id = $2`,
+      [raceOrg.orgId, closedDeliveryId],
+    );
+    expect(closedAfterFinish[0]).toEqual({
+      status: 'skipped',
+      error_code: 'SUPERSEDED',
+      summary: 'Superseded by newer task status transition',
+    });
+    expect(await hasGithubOutboundWork(workerDb)).toBe(true);
+
+    // Compensating 'open' delivery now sweeps and reopens GitHub issue #501.
+    patchUpdatedAtOverride = '2027-02-02T09:05:00Z';
+    const sweptOpen: Array<{ orgId: string; deliveryId: string }> = [];
+    await runGithubOutboundSweep({
+      workerDb,
+      runtime: workerRuntime,
+      sendOutbound: async (j) => {
+        sweptOpen.push(j);
+      },
+    });
+    expect(sweptOpen).toEqual([{ orgId: raceOrg.orgId, deliveryId: openDeliveryEnqueuedMidFlight }]);
+
+    const openOutcome = await runGithubOutboundJob(
+      { runtime: workerRuntime, workerDb, broker: vault, github: githubClient },
+      sweptOpen[0]!,
+    );
+    expect(openOutcome).toBe('applied');
+    expect(remoteItems.get('/repos/octo-org/core-api/issues/501')?.state).toBe('open');
+    const linkAfterReopen = await rows<{ external_state: string; last_outbound_state: string | null }>(
+      `SELECT external_state, last_outbound_state FROM ludy_projects.github_task_link WHERE org_id = $1 AND id = $2`,
+      [raceOrg.orgId, raceLinkId],
+    );
+    expect(linkAfterReopen[0]).toEqual({ external_state: 'open', last_outbound_state: 'open' });
+    expect(await hasGithubOutboundWork(workerDb)).toBe(false);
+
+    // Stale record_outbound timestamp cannot regress external_state from open back to closed.
+    const staleRecord = await workerRuntime.execute<{ updated: boolean }>(
+      'projects.github.record_outbound',
+      {
+        projectId: appProjId,
+        taskId: tRace,
+        linkId: raceLinkId,
+        externalState: 'closed',
+        remoteUpdatedAt: '2027-02-02T08:30:00Z',
+      },
+      { actor: { type: 'system', component: 'projects.github' }, orgId: raceOrg.orgId },
+    );
+    expect(staleRecord.updated).toBe(false);
+    const linkAfterStaleRecord = await rows<{ external_state: string }>(
+      `SELECT external_state FROM ludy_projects.github_task_link WHERE org_id = $1 AND id = $2`,
+      [raceOrg.orgId, raceLinkId],
+    );
+    expect(linkAfterStaleRecord[0]?.external_state).toBe('open');
+
+    // Pre-PATCH supersede: if superseded after claim/context and before setIssueState, abort with 0 PATCH calls.
+    await runtime.execute(
+      'kernel.task.set_status',
+      { id: tRace, status: 'done' },
+      { actor: asUser(raceMember.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const sweptPrePatch: Array<{ orgId: string; deliveryId: string }> = [];
+    await runGithubOutboundSweep({
+      workerDb,
+      runtime: workerRuntime,
+      sendOutbound: async (j) => {
+        sweptPrePatch.push(j);
+      },
+    });
+    expect(sweptPrePatch).toHaveLength(1);
+    const prePatchDeliveryId = sweptPrePatch[0]!.deliveryId;
+    let prePatchSetCalls = 0;
+    const prePatchGithub: GithubClient = {
+      ...githubClient,
+      setIssueState: async (input) => {
+        prePatchSetCalls += 1;
+        return githubClient.setIssueState(input);
+      },
+    };
+    const prePatchRuntime = {
+      appOn: workerRuntime.appOn.bind(workerRuntime),
+      query: async (name: string, input: unknown, opts: unknown) => {
+        const res = await workerRuntime.query(name as never, input as never, opts as never);
+        if (name === 'projects.github.outbound_context') {
+          await runtime.execute(
+            'kernel.task.set_status',
+            { id: tRace, status: 'todo' },
+            { actor: asUser(raceMember.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+          );
+        }
+        return res;
+      },
+      execute: workerRuntime.execute.bind(workerRuntime),
+    } as unknown as Runtime;
+    const prePatchOutcome = await runGithubOutboundJob(
+      { runtime: prePatchRuntime, workerDb, broker: vault, github: prePatchGithub },
+      { orgId: raceOrg.orgId, deliveryId: prePatchDeliveryId },
+    );
+    expect(prePatchOutcome).toBe('skipped');
+    expect(prePatchSetCalls).toBe(0);
+    // Clean up any queued compensating delivery whose link external_state is already open.
+    const postPrePatchSwept: Array<{ orgId: string; deliveryId: string }> = [];
+    await runGithubOutboundSweep({
+      workerDb,
+      runtime: workerRuntime,
+      sendOutbound: async (j) => {
+        postPrePatchSwept.push(j);
+      },
+    });
+    for (const j of postPrePatchSwept) {
+      expect(await runGithubOutboundJob({ runtime: workerRuntime, workerDb, broker: vault, github: prePatchGithub }, j)).toBe('skipped');
+    }
+    expect(prePatchSetCalls).toBe(0);
+
+    // 2) Item 2: PAT-bound aiIssueMatch returns cachedOnly: true without opening PAT or hitting live GitHub issues API.
+    const { projectId: patProjId } = await runtime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: '5223 PAT Cached Match Project', visibility: 'org' },
+      { actor: asUser(raceOwner.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const patConn = await rpc(
+      app,
+      'projects/github/connectPat',
+      raceOwner,
+      {
+        projectId: patProjId,
+        accessToken: 'github_pat_fake_5223_match',
+        webhookSecret: PAT_WEBHOOK_SECRET,
+        taskKeyPrefix: 'PM',
+        backfillTaskNumbers: true,
+        idempotencyKey: randomUUID(),
+      },
+      raceOrg.slug,
+    );
+    expect(patConn.status).toBe(200);
+    expect(
+      (
+        await rpc(
+          app,
+          'projects/github/repoBind',
+          raceOwner,
+          {
+            projectId: patProjId,
+            githubRepoId: '1001',
+            repoFullName: 'octo-org/core-api',
+            defaultBranch: 'main',
+            webhookConfigured: true,
+            idempotencyKey: randomUUID(),
+          },
+          raceOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+    const { taskId: tPatSeed } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId: patProjId, title: 'Seed cached open issue', assigneePositionId: null },
+      { actor: asUser(raceOwner.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const { taskId: tPatQuery } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId: patProjId, title: 'Payroll invoice export latency fix', assigneePositionId: null },
+      { actor: asUser(raceOwner.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    remoteItems.set('/repos/octo-org/core-api/issues/502', {
+      number: 502,
+      html_url: 'https://github.com/octo-org/core-api/issues/502',
+      title: 'Fix payroll invoice export latency timeout',
+      state: 'open',
+      user: { login: 'octo-pat' },
+      updated_at: '2027-02-02T09:10:00Z',
+    });
+    const patSeedLink = await rpc(
+      app,
+      'projects/github/taskLinkAdd',
+      raceMember,
+      { projectId: patProjId, taskId: tPatSeed, url: 'https://github.com/octo-org/core-api/issues/502', idempotencyKey: randomUUID() },
+      raceOrg.slug,
+    );
+    expect(patSeedLink.status).toBe(200);
+    expect(
+      await runGithubHydrateJob(
+        { runtime: workerRuntime, workerDb, broker: vault, github: githubClient },
+        {
+          mode: 'link_refresh',
+          orgId: raceOrg.orgId,
+          projectId: patProjId,
+          taskId: tPatSeed,
+          linkId: String((patSeedLink.body?.link as { id: string } | undefined)?.id ?? ''),
+          kind: 'issue',
+          externalNumber: 502,
+        },
+      ),
+    ).toBe('hydrated');
+
+    const callsBeforePatMatch = githubCalls.length;
+    const patMatchRes = await rpc(
+      appWithAi,
+      'projects/github/aiIssueMatch',
+      raceMember,
+      { projectId: patProjId, taskId: tPatQuery, language: 'vi' },
+      raceOrg.slug,
+    );
+    expect(patMatchRes.status).toBe(200);
+    const patMatchBody = patMatchRes.body as unknown as GithubIssueMatchRpcResult;
+    expect(patMatchBody.cachedOnly).toBe(true);
+    expect(patMatchBody.candidates.some((c) => c.externalNumber === 502)).toBe(true);
+    expect(githubCalls.slice(callsBeforePatMatch)).toEqual([]);
+
+    // 3) Item 3: OUTBOUND_SWEEP_MAX_PASSES = 10 bounded multi-tick deferral across >10 unentitled orgs.
+    expect(OUTBOUND_SWEEP_MAX_PASSES).toBe(10);
+    const sweepEntitledOrgs = new Set<string>([raceOrg.orgId]);
+    const sweepTestRuntime = new Runtime(workerDb, {
+      manifests: TEST_MANIFESTS,
+      entitlements: async (orgId) => (sweepEntitledOrgs.has(orgId) ? ['full'] : ['notes']),
+    }).register({
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+    });
+    const unentOrgCount = OUTBOUND_SWEEP_MAX_PASSES + 1;
+    for (let i = 0; i < unentOrgCount; i++) {
+      const uOrg = await createOrg(runtime, asUser(raceOwner.userId), `Unentitled Sweep Org ${i}`);
+      const { projectId: uProjId } = await runtime.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: `Unentitled Project ${i}`, visibility: 'org' },
+        { actor: asUser(raceOwner.userId), orgId: uOrg.orgId, idempotencyKey: randomUUID() },
+      );
+      await rows(
+        `INSERT INTO ludy_projects.github_sync_delivery (
+           org_id, project_id, direction, delivery_id, event_type,
+           repo_full_name, external_number, target_remote_state, status, received_at, next_attempt_at
+         )
+         SELECT $1::uuid, $2::uuid, 'outbound', 'outbound:multi-' || $3 || '-' || g::text, 'issues.state',
+                'octo-org/core-api', 600 + g, 'closed', 'queued',
+                now() - interval '3 hours' + make_interval(secs => $4 * 10 + g),
+                now() - interval '3 hours' + make_interval(secs => $4 * 10 + g)
+           FROM pg_catalog.generate_series(1, 2) AS g`,
+        [uOrg.orgId, uProjId, randomUUID(), i],
+      );
+    }
+    const activeBehindDeliveryId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_projects.github_sync_delivery (
+         id, org_id, project_id, direction, delivery_id, event_type,
+         repo_full_name, external_number, target_remote_state, status, received_at, next_attempt_at
+       )
+       VALUES (
+         $1::uuid, $2::uuid, $3::uuid, 'outbound', 'outbound:active-' || $1::text, 'issues.state',
+         'octo-org/core-api', 501, 'closed', 'queued',
+         now() - interval '1 hour', now() - interval '1 hour'
+       )`,
+      [activeBehindDeliveryId, raceOrg.orgId, appProjId],
+    );
+
+    const tick1Handed: Array<{ orgId: string; deliveryId: string }> = [];
+    const tick1 = await runGithubOutboundSweep({
+      workerDb,
+      runtime: sweepTestRuntime,
+      limit: 2,
+      sendOutbound: async (j) => {
+        tick1Handed.push(j);
+      },
+    });
+    expect(tick1).toEqual({ handedOver: 0, skippedOff: 20 });
+    expect(tick1Handed).toEqual([]);
+    expect(await hasGithubOutboundWork(workerDb)).toBe(true);
+
+    const tick2Handed: Array<{ orgId: string; deliveryId: string }> = [];
+    const tick2 = await runGithubOutboundSweep({
+      workerDb,
+      runtime: sweepTestRuntime,
+      limit: 2,
+      sendOutbound: async (j) => {
+        tick2Handed.push(j);
+      },
+    });
+    expect(tick2).toEqual({ handedOver: 1, skippedOff: 2 });
+    expect(tick2Handed).toEqual([{ orgId: raceOrg.orgId, deliveryId: activeBehindDeliveryId }]);
+    await rows(
+      `UPDATE ludy_projects.github_sync_delivery
+          SET status = 'skipped', summary = 'Clean up synthetic active sweep row', processed_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [raceOrg.orgId, activeBehindDeliveryId],
+    );
+    expect(await hasGithubOutboundWork(workerDb)).toBe(false);
+
+    // 4) Item 4 & 5: Inline SQL role-check symmetry on github_outbound_enqueue_for_task and worker-only helpers.
+    const appSqlClient = await appPool.connect();
+    try {
+      await appSqlClient.query('BEGIN');
+      await appSqlClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        raceOrg.orgId,
+        contextToken(raceViewer.userId, raceOrg.orgId),
+      ]);
+      await expect(
+        appSqlClient.query(`SELECT ludy_projects.github_outbound_enqueue_for_task($1::uuid, 'todo', 'done', now())`, [tRace]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/GITHUB_SYNC_FORBIDDEN/) });
+      await appSqlClient.query('ROLLBACK');
+
+      await appSqlClient.query('BEGIN');
+      await appSqlClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        raceOrg.orgId,
+        contextToken(raceMember.userId, raceOrg.orgId),
+      ]);
+      const memberSqlEnqueue = await appSqlClient.query<{ n: number }>(
+        `SELECT ludy_projects.github_outbound_enqueue_for_task($1::uuid, 'todo', 'done', now()) AS n`,
+        [tRace],
+      );
+      expect(memberSqlEnqueue.rows[0]?.n).toBe(1);
+      await appSqlClient.query('ROLLBACK');
+    } finally {
+      await appSqlClient.query('ROLLBACK').catch(() => {});
+      appSqlClient.release();
+    }
+
+    await expect(
+      appDb.executeQuery(sql`SELECT ludy_projects.github_outbound_delivery_is_active(${raceOrg.orgId}::uuid, ${closedDeliveryId}::uuid)`.compile(appDb)),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      appDb.executeQuery(
+        sql`SELECT ludy_projects.github_outbound_delivery_finalize(${raceOrg.orgId}::uuid, ${closedDeliveryId}::uuid, 'skipped', NULL::uuid, NULL::text, 'x')`.compile(appDb),
+      ),
+    ).rejects.toThrow(/permission denied/);
+
+    // Reject member_briefing with AGENT_FORBIDDEN (42501) and return 0 for agent contexts.
+    const briefingMailId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.morning_notice (org_id, user_id, send_minute, time_zone, language, enabled, content)
+       VALUES ($1::uuid, $2::uuid, 420, 'Asia/Ho_Chi_Minh', 'vi', true, 'full')
+       ON CONFLICT (org_id, user_id) DO UPDATE SET enabled = true, content = 'full'`,
+      [raceOrg.orgId, raceOwner.userId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.mail_message
+         (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by)
+       VALUES
+         ($1::uuid, $2::uuid, 'transactional', 'meetings.morning', $3::uuid, 'meetings.morning', $4, ludy_kernel.mail_address_hash($4),
+          'Morning briefing', '{}'::jsonb, $5, 'queued', $3::uuid)`,
+      [raceOrg.orgId, briefingMailId, raceOwner.userId, raceOwner.email, `<${briefingMailId}@ludy.test>`],
+    );
+    const raceAgentInstall = await runtime.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant' },
+      { actor: asMfa(raceOwner.userId), orgId: raceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const raceAgentRun = await rows<{ id: string }>(
+      `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, started_at, expires_at)
+       VALUES ($1::uuid, $2::uuid, 'finance', 'running', now(), now() + interval '15 minutes')
+       RETURNING id`,
+      [raceOrg.orgId, raceAgentInstall.agentId],
+    );
+    const workerSqlClient = await workerPool.connect();
+    try {
+      await workerSqlClient.query('BEGIN');
+      await workerSqlClient.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [
+        raceOrg.orgId,
+        raceOwner.userId,
+        briefingMailId,
+      ]);
+      await expect(
+        workerSqlClient.query(`SELECT ludy_projects.github_outbound_enqueue_for_task($1::uuid, 'todo', 'done', now())`, [tRace]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/AGENT_FORBIDDEN/) });
+      await workerSqlClient.query('ROLLBACK');
+
+      await workerSqlClient.query('BEGIN');
+      await workerSqlClient.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+        raceOrg.orgId,
+        raceAgentInstall.agentId,
+        raceAgentRun[0]!.id,
+      ]);
+      const agentEnqueue = await workerSqlClient.query<{ n: number }>(
+        `SELECT ludy_projects.github_outbound_enqueue_for_task($1::uuid, 'todo', 'done', now()) AS n`,
+        [tRace],
+      );
+      expect(agentEnqueue.rows[0]?.n).toBe(0);
+      await workerSqlClient.query('ROLLBACK');
+    } finally {
+      await workerSqlClient.query('ROLLBACK').catch(() => {});
+      workerSqlClient.release();
+    }
   });
 });
