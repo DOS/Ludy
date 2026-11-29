@@ -519,8 +519,10 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     expect(container.querySelector(triggerSelector)).toBeNull();
     expect(container.querySelector(`section[aria-label="${viMessages.bankFeeds.hook.title}"]`)).toBeNull();
     expect(container.textContent).not.toContain('TK BIDV chưa gắn');
+    expect(container.textContent).not.toContain('88880002');
     expect(container.textContent).toContain(viMessages.bankFeeds.revokedHint);
-    expect(container.textContent).toContain('TK BIDV đã gắn');
+    expect(container.textContent).toContain('88880001');
+    expect(container.querySelector(`button[aria-label="${viMessages.bankFeeds.unmapOf.replace('{name}', '88880001')}"]`)).not.toBeNull();
   });
 
   it('removes an unmapped disconnected connection from the list once confirmed (#4382)', async () => {
