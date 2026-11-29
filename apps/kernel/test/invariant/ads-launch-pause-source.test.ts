@@ -137,6 +137,9 @@ describe('what the pause job may reach of the platform\'s writer (#2296, W2-4a)'
       { label: 'destructured constructor', src: `${baseImport}\nconst { constructor: C } = (() => {});\nexport const load = C('p', 'return import(p)');` },
       { label: 'aliased globalThis container', src: `${baseImport}\nconst g = globalThis;\nconst k = 'require';\nexport const m = g[k]('${AD_PLATFORM_PKG}');` },
       { label: 'Reflect.get globalThis eval', src: `${baseImport}\nexport const e = Reflect.get(globalThis, 'eval');` },
+      { label: 'aliased global container', src: `${baseImport}\nconst g = global;\nconst k = 'require';\nexport const m = (g as any)[k]('${AD_PLATFORM_PKG}');` },
+      { label: 'cast global computed eval', src: `${baseImport}\nexport const load = (global as any)['ev' + 'al']("import('${AD_PLATFORM_PKG}')");` },
+      { label: 'Reflect.get global eval', src: `${baseImport}\nexport const e = Reflect.get(global, 'eval');` },
     ];
     for (const { label, src } of dynamicCases) {
       expect(collectDynamicModuleLoads(src).length, label).toBeGreaterThan(0);

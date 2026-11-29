@@ -13,7 +13,7 @@ export interface ModuleImportRecord {
 }
 
 const DYNAMIC_LOAD_IDENTIFIERS = new Set(['require', 'createRequire', 'getBuiltinModule', 'eval', 'Function']);
-const GLOBAL_OR_MODULE_CONTAINERS = new Set(['globalThis', 'window', 'self', 'module', 'process']);
+const GLOBAL_OR_MODULE_CONTAINERS = new Set(['globalThis', 'global', 'window', 'self', 'module', 'process']);
 const BANNED_VALUE_IDENTIFIERS = new Set([...DYNAMIC_LOAD_IDENTIFIERS, ...GLOBAL_OR_MODULE_CONTAINERS]);
 const BANNED_MEMBER_PROPS = new Set([...DYNAMIC_LOAD_IDENTIFIERS, 'constructor']);
 const MODULE_PKG_SPECIFIERS = new Set(['module', 'node:module', 'process', 'node:process', 'vm', 'node:vm']);
