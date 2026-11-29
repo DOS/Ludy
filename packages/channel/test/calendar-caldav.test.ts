@@ -3,7 +3,7 @@
 // and the calendar-query fallback that reads times only), the write-back (PUT and DELETE under a derived name), and what the adapter refuses: a non-https address, an address off the server's own
 // origin, a redirect. The server's own transport is the egress guard in production (its refusals are scripted here as an error with the guard's code).
 import { describe, expect, it } from 'vitest';
-import { CALDAV_SCOPE, CALDAV_WRITE_SCOPE, CalDavAdapter, ConnectorError, blocksOfCalendar, blocksOfFreeBusy, calDavSecretOf, eventCalendar, icsTime, parseXml, type Fetch } from '../src/index.ts';
+import { CALDAV_SCOPE, CALDAV_WRITE_SCOPE, CalDavAdapter, ConnectorError, IcsError, blocksOfCalendar, blocksOfFreeBusy, calDavSecretOf, eventCalendar, icsTime, parseXml, type Fetch } from '../src/index.ts';
 
 const HOST = 'cal.example.com';
 const CAL = `https://${HOST}/dav/calendars/lan/personal/`;
@@ -232,7 +232,8 @@ describe('CalDavAdapter, busy times', () => {
       vevent('UID:local', 'DTSTART;TZID=Asia/Ho_Chi_Minh:20261115T110000', 'DTEND;TZID=Asia/Ho_Chi_Minh:20261115T120000'),
       vevent('UID:duration', 'DTSTART:20261116T030000Z', 'DURATION:PT1H30M'),
       vevent('UID:allday', 'DTSTART;VALUE=DATE:20261117', 'DTEND;VALUE=DATE:20261118'),
-      vevent('UID:allday-opaque', 'DTSTART;VALUE=DATE:20261118', 'DTEND;VALUE=DATE:20261119', 'TRANSP:OPAQUE'),
+      vevent('UID:allday-free', 'DTSTART;VALUE=DATE:20261118', 'DTEND;VALUE=DATE:20261119', 'TRANSP:TRANSPARENT'),
+      vevent('UID:alarm', 'DTSTART:20261120T020000Z', 'DTEND:20261120T030000Z', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DURATION:PT5M', 'TRIGGER:-PT10M', 'END:VALARM'),
       vevent('UID:nodur', 'DTSTART:20261119T030000Z'),
     );
     const s = server([
@@ -245,15 +246,17 @@ describe('CalDavAdapter, busy times', () => {
         // 11:00 in Vietnam is 04:00 UTC.
         { start: '2026-11-15T04:00:00.000Z', end: '2026-11-15T05:00:00.000Z' },
         { start: '2026-11-16T03:00:00.000Z', end: '2026-11-16T04:30:00.000Z' },
-        // An all-day event blocks only when it says it is opaque, and then as UTC days.
-        { start: '2026-11-18T00:00:00.000Z', end: '2026-11-19T00:00:00.000Z' },
+        // An all-day event with no TRANSP is opaque (RFC 5545), read as UTC days; a transparent one does not block.
+        { start: '2026-11-17T00:00:00.000Z', end: '2026-11-18T00:00:00.000Z' },
+        // An alarm's own DURATION is not the event's: the event keeps its DTEND.
+        { start: '2026-11-20T02:00:00.000Z', end: '2026-11-20T03:00:00.000Z' },
       ],
     });
     expect(s.calls.map((c) => (c.body?.includes('free-busy-query') ? 'free-busy-query' : 'calendar-query'))).toEqual(['free-busy-query', 'calendar-query']);
     const query = s.calls[1]?.body ?? '';
     // Recurrences are expanded by the server; only these properties are named: never a title, attendee, location or description.
     expect(query).toContain('<c:expand start="20261114T000000Z" end="20261121T000000Z"/>');
-    expect([...query.matchAll(/<c:prop name="([A-Z-]+)"\/>/g)].map((m) => m[1])).toEqual(['DTSTART', 'DTEND', 'DURATION', 'TRANSP', 'STATUS']);
+    expect([...query.matchAll(/<c:prop name="([A-Z-]+)"\/>/g)].map((m) => m[1])).toEqual(['DTSTART', 'DTEND', 'DURATION', 'TRANSP', 'STATUS', 'RRULE', 'RDATE']);
     expect(query).not.toMatch(/SUMMARY|ATTENDEE|LOCATION|DESCRIPTION|ORGANIZER|ATTACH/i);
     expect(query).toContain('time-range start="20261114T000000Z" end="20261121T000000Z"');
   });
@@ -277,9 +280,34 @@ describe('CalDavAdapter, busy times', () => {
     expect(await run(404)).toEqual({ failed: '404' });
     expect(await run(200, 'not json')).toEqual({ refused: 'NO_CREDENTIAL' });
     const down = Object.assign(new Error('x'), { code: 'timeout' });
-    expect(await new CalDavAdapter(server([], { throwWith: down }).fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'NETWORK' });
+    expect(await new CalDavAdapter(server([], { throwWith: down }).fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'timeout' });
+    expect(await new CalDavAdapter(server([], { throwWith: new Error('plain') }).fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'NETWORK' });
     // A redirect is a failure to try again, never followed.
     expect(await new CalDavAdapter(server([{ method: 'REPORT', path: '/dav/calendars/lan/personal/', reply: { status: 302, headers: { location: 'https://evil.example.net/' } } }]).fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'REDIRECT' });
+  });
+
+  it('fails, rather than lose or shift a block, for a recurring event the server did not expand, a zone it does not know and a time it cannot read', async () => {
+    const run = async (event: string) => {
+      const s = server([
+        { method: 'REPORT', path: '/dav/calendars/lan/personal/', reply: (call) => (call.body?.includes('free-busy-query') ? { status: 501 } : { status: 207, body: multistatus(found('/x.ics', `<c:calendar-data>${ics(event)}</c:calendar-data>`)) }) },
+      ]);
+      return new CalDavAdapter(s.fetchImpl).busy(SECRET, FROM, TO);
+    };
+    // A server that ignored `expand` returns the master with its rule (and the first start, which may be before the range).
+    expect(await run(vevent('UID:w', 'DTSTART:20261001T040000Z', 'DTEND:20261001T050000Z', 'RRULE:FREQ=WEEKLY'))).toEqual({ failed: 'UNEXPANDED_RECURRENCE' });
+    expect(await run(vevent('UID:r', 'DTSTART:20261001T040000Z', 'DTEND:20261001T050000Z', 'RDATE:20261115T040000Z'))).toEqual({ failed: 'UNEXPANDED_RECURRENCE' });
+    // A cancelled or transparent master with a rule blocks nothing, so it is not a failure.
+    expect(await run(vevent('UID:c', 'DTSTART:20261001T040000Z', 'DTEND:20261001T050000Z', 'RRULE:FREQ=WEEKLY', 'STATUS:CANCELLED'))).toEqual({ busy: [] });
+    expect(await run(vevent('UID:z', 'DTSTART;TZID=Not/AZone:20261115T110000', 'DTEND;TZID=Not/AZone:20261115T120000'))).toEqual({ failed: 'UNKNOWN_TZID' });
+    expect(await run(vevent('UID:b', 'DTSTART:garbage', 'DTEND:20261115T120000Z'))).toEqual({ failed: 'BAD_TIME' });
+    expect(await run(vevent('UID:d', 'DTSTART:20261115T110000Z', 'DURATION:nonsense'))).toEqual({ failed: 'BAD_TIME' });
+  });
+
+  it('names the egress guard\'s own reason when it refuses an answer (too large, timeout), instead of calling it the network', async () => {
+    const tooLarge = Object.assign(new Error('too big'), { code: 'too_large' });
+    expect(await new CalDavAdapter(server([], { throwWith: tooLarge }).fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'too_large' });
+    const odd = Object.assign(new Error('x'), { code: 'ECONNRESET at 10.0.0.5' });
+    expect(await new CalDavAdapter(server([], { throwWith: odd }).fetchImpl).busy(SECRET, FROM, TO)).toEqual({ failed: 'NETWORK' });
   });
 
   it('fails, rather than answer a shorter list, when the calendar holds more events than it keeps', async () => {
@@ -323,6 +351,21 @@ describe('CalDavAdapter, write-back of bookings', () => {
     // Unfolded, the summary is whole.
     expect(long.replace(/\r\n /g, '')).toContain(`SUMMARY:${'Ư'.repeat(80)}`);
     expect(text).toContain('DTSTAMP:20261113T000000Z');
+  });
+
+  it('keeps a visitor\'s name on one line: a bare CR, a line break, NUL and other control characters cannot start a new property in the member\'s calendar', () => {
+    const text = eventCalendar({ ...BOOKING, summary: 'Tư vấn: Lan\rATTENDEE:mailto:x@evil.example\nBEGIN:VALARM\u0000\u2028URL:https://evil.example' }, new Date('2026-11-13T00:00:00Z'));
+    const lines = text.split('\r\n');
+    expect(lines.filter((l) => /^(ATTENDEE|BEGIN:VALARM|URL):/.test(l))).toEqual([]);
+    expect([...text].some((ch) => (ch.charCodeAt(0) < 32 && ch !== '\r' && ch !== '\n') || ch === '\u2028' || ch === '\u2029')).toBe(false);
+    // The only line breaks are the format's own (CRLF, and a fold's CRLF plus a space).
+    expect(text.replace(/\r\n/g, '').includes('\r')).toBe(false);
+    expect(text.replace(/\r\n/g, '').includes('\n')).toBe(false);
+    expect(text.split('\r\n').filter((l) => l.startsWith('SUMMARY:'))).toHaveLength(1);
+    expect(text.replace(/\r\n /g, '')).toContain('SUMMARY:Tư vấn: Lan ATTENDEE:mailto:x@evil.example BEGIN:VALARM URL:https://evil.example');
+    // BEGIN:VEVENT appears once, and the calendar is still well formed.
+    expect(lines.filter((l) => l === 'BEGIN:VEVENT')).toHaveLength(1);
+    expect(blocksOfCalendar(text)).toEqual([{ start: '2026-11-14T04:00:00.000Z', end: '2026-11-14T04:30:00.000Z' }]);
   });
 
   it('answers in the words the worker acts on: refused for a bad password, scope for a calendar it may not write, transient for an outage, a plain failure for the rest', async () => {
@@ -399,7 +442,8 @@ describe('the readers', () => {
     expect(t('20261114T040000Z')).toEqual({ ms: Date.parse('2026-11-14T04:00:00Z'), date: false });
     expect(t('20261114T110000', { TZID: 'Asia/Ho_Chi_Minh' })).toEqual({ ms: Date.parse('2026-11-14T04:00:00Z'), date: false });
     expect(t('20261114T040000')).toEqual({ ms: Date.parse('2026-11-14T04:00:00Z'), date: false });
-    expect(t('20261114T040000', { TZID: 'Not/AZone' })).toEqual({ ms: Date.parse('2026-11-14T04:00:00Z'), date: false });
+    // A zone the platform does not know is never guessed at: the busy read fails and tries again.
+    expect(() => t('20261114T040000', { TZID: 'Not/AZone' })).toThrow(IcsError);
     expect(t('20261114', { VALUE: 'DATE' })).toEqual({ ms: Date.parse('2026-11-14T00:00:00Z'), date: true });
     expect(t('garbage')).toBeNull();
   });

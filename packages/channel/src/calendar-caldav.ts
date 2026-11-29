@@ -230,14 +230,25 @@ function propertyOf(line: string): IcsProperty | null {
   return { name, params, value: line.slice(colon + 1) };
 }
 
-// The instant of a local time in a zone: the UTC time whose wall clock in `zone` is the given one (two passes settle a zone's offset at that moment). An unknown zone reads as UTC.
+// A calendar text the reader will not guess at (a zone it does not know, a time it cannot read, a recurrence the server did not expand): the busy read fails with this code, and the next sweep
+// tries again, rather than lose or shift a block and let a booking land on a busy time.
+export class IcsError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(`iCalendar: ${code}`);
+    this.name = 'IcsError';
+    this.code = code;
+  }
+}
+
+// The instant of a local time in a zone: the UTC time whose wall clock in `zone` is the given one (two passes settle a zone's offset at that moment). An unknown zone is an IcsError.
 function zonedInstant(zone: string, y: number, mo: number, d: number, h: number, mi: number, s: number): number {
   const wall = Date.UTC(y, mo - 1, d, h, mi, s);
   let format: Intl.DateTimeFormat;
   try {
     format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
   } catch {
-    return wall;
+    throw new IcsError('UNKNOWN_TZID');
   }
   const offsetAt = (instant: number): number => {
     const parts = Object.fromEntries(format.formatToParts(new Date(instant)).map((p) => [p.type, Number(p.value)]));
@@ -273,15 +284,18 @@ function icsDuration(value: string): number | null {
   return m[1] === '-' ? -ms : ms;
 }
 
-// The blocks of the VEVENTs in a calendar text: not a cancelled one, not one that says it is transparent. An all-day event (a DATE value) is ignored unless it says OPAQUE itself, because
-// its day is the member's local one, which is not known here (most clients write them as transparent); when kept it is read as UTC days.
+// The blocks of the VEVENTs in a calendar text: not a cancelled one, not one that says it is transparent (a missing TRANSP is opaque, as RFC 5545 says). An all-day event (a DATE value) is read as
+// UTC days, because the member's own zone is not known here. Components inside an event (an alarm) are not the event's properties. A recurring event the server did not expand, and a time the
+// reader cannot read, are an IcsError.
 export function blocksOfCalendar(text: string): BusyInterval[] {
   const out: BusyInterval[] = [];
   let event: IcsProperty[] | null = null;
+  let nested = 0;
   for (const line of unfold(text)) {
     const upper = line.trim().toUpperCase();
     if (upper === 'BEGIN:VEVENT') {
       event = [];
+      nested = 0;
       continue;
     }
     if (upper === 'END:VEVENT') {
@@ -293,8 +307,13 @@ export function blocksOfCalendar(text: string): BusyInterval[] {
       continue;
     }
     if (event) {
-      const p = propertyOf(line);
-      if (p) event.push(p);
+      // A component inside the event (a VALARM): its own properties (DURATION, TRIGGER...) are not the event's.
+      if (upper.startsWith('BEGIN:')) nested += 1;
+      else if (upper.startsWith('END:')) nested = Math.max(0, nested - 1);
+      else if (nested === 0) {
+        const p = propertyOf(line);
+        if (p) event.push(p);
+      }
     }
   }
   return out;
@@ -304,22 +323,27 @@ function blockOfEvent(props: IcsProperty[]): BusyInterval | null {
   const get = (name: string) => props.find((p) => p.name === name);
   if (get('STATUS')?.value.trim().toUpperCase() === 'CANCELLED') return null;
   const transp = get('TRANSP')?.value.trim().toUpperCase();
+  if (transp === 'TRANSPARENT') return null;
+  // The query asked the server to expand recurrences: an event that still carries its rule came from a server that did not, and its later occurrences are missing.
+  if (get('RRULE') || get('RDATE')) throw new IcsError('UNEXPANDED_RECURRENCE');
   const startProp = get('DTSTART');
   if (!startProp) return null;
   const start = icsTime(startProp);
-  if (!start) return null;
-  if (start.date && transp !== 'OPAQUE') return null;
-  if (!start.date && transp === 'TRANSPARENT') return null;
+  if (!start) throw new IcsError('BAD_TIME');
   const endProp = get('DTEND');
   const durationProp = get('DURATION');
-  let end: number | null = null;
-  if (endProp) end = icsTime(endProp)?.ms ?? null;
-  else if (durationProp) {
+  let end: number;
+  if (endProp) {
+    const e = icsTime(endProp);
+    if (!e) throw new IcsError('BAD_TIME');
+    end = e.ms;
+  } else if (durationProp) {
     const d = icsDuration(durationProp.value);
-    end = d === null ? null : start.ms + d;
+    if (d === null) throw new IcsError('BAD_TIME');
+    end = start.ms + d;
   } else if (start.date) end = start.ms + 86_400_000;
-  if (end === null || !(end > start.ms) || end - start.ms > 366 * 86_400_000) return null;
-  return { start: new Date(start.ms).toISOString(), end: new Date(end).toISOString() };
+  else return null;
+  return end > start.ms ? { start: new Date(start.ms).toISOString(), end: new Date(end).toISOString() } : null;
 }
 
 // The busy periods of a VFREEBUSY: FREEBUSY lines of start/end or start/duration, in UTC, except the ones typed FREE.
@@ -343,7 +367,10 @@ export function blocksOfFreeBusy(text: string): BusyInterval[] | null {
 }
 
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-const escapeText = (text: string) => text.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+// A booking's title carries a name a visitor typed on a public page: control characters (a bare CR or a line break would start a new property in the member's calendar) become spaces before the
+// text is escaped, so the summary is always one line.
+const oneLine = (text: string) => text.replace(/\p{Cc}|[\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim();
+const escapeText = (text: string) => oneLine(text).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,');
 // A content line folded at 75 octets (a fold never splits a character).
 function fold(line: string): string {
   const out: string[] = [];
@@ -401,7 +428,7 @@ function calendarQueryBody(from: Date, to: Date): string {
   const range = `start="${davStamp(from)}" end="${davStamp(to)}"`;
   return (
     '<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data>' +
-    `<c:expand ${range}/><c:comp name="VCALENDAR"><c:comp name="VEVENT"><c:prop name="DTSTART"/><c:prop name="DTEND"/><c:prop name="DURATION"/><c:prop name="TRANSP"/><c:prop name="STATUS"/></c:comp></c:comp>` +
+    `<c:expand ${range}/><c:comp name="VCALENDAR"><c:comp name="VEVENT"><c:prop name="DTSTART"/><c:prop name="DTEND"/><c:prop name="DURATION"/><c:prop name="TRANSP"/><c:prop name="STATUS"/><c:prop name="RRULE"/><c:prop name="RDATE"/></c:comp></c:comp>` +
     `</c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range ${range}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`
   );
 }
@@ -579,9 +606,11 @@ export class CalDavAdapter implements CalendarAdapter {
       // Only what overlaps the range asked for (a server may answer more).
       return { busy: busy.filter((b) => Date.parse(b.end) > from.getTime() && Date.parse(b.start) < to.getTime()) };
     } catch (error) {
-      if (error instanceof CalDavRefusal) return { failed: error.code };
+      if (error instanceof CalDavRefusal || error instanceof IcsError) return { failed: error.code };
       if (error instanceof CalDavError) return error.status === 401 ? { refused: 'unauthorized' } : { failed: String(error.status) };
-      return { failed: 'NETWORK' };
+      // The egress guard's own code (too_large, timeout, dns, blocked...) says why; anything else is the network.
+      const code = (error as { code?: unknown } | null)?.code;
+      return { failed: typeof code === 'string' && /^[a-z_]{3,20}$/.test(code) ? code : 'NETWORK' };
     }
   }
 
