@@ -1,6 +1,7 @@
 // The inbound blob sweep (issue #212) on a real PostgreSQL 17 with the pg-boss schema and local disk: an old raw
 // message is deleted only when no inbound_pending row and no live job of the inbound queue references it. Set
 // LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +11,12 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { BlobNotFoundError, LocalDiskStore, inboundKey, newInboundBlobId, sha256Hex } from '@ludy/kernel-runtime';
-import { INBOUND_BLOB_MAX_AGE_DAYS, sweepInboundBlobs } from '../src/retention.ts';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { BlobNotFoundError, LocalDiskStore, Runtime, contentGeneration, fileKey, inboundKey, newInboundBlobId, sha256Hex } from '@ludy/kernel-runtime';
+import { INBOUND_BLOB_MAX_AGE_DAYS, ORG_ORPHAN_MAX_AGE_HOURS, sweepInboundBlobs, sweepOrgOrphanBlobs } from '../src/retention.ts';
 import { QUEUES } from '../src/jobs-schema.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -147,5 +151,121 @@ suite('inbound blob sweep on PostgreSQL (#212)', () => {
     expect(rows.map((r) => r.role)).toEqual(['ludy_worker']);
     await expect(sql`SELECT ludy_kernel.inbound_pending_blobs(ARRAY['x'])`.execute(appDb)).rejects.toThrow(/permission denied/);
     await expect(sql`SELECT ludy_kernel.inbound_pending_blobs(array_fill('x'::text, ARRAY[10001]))`.execute(workerDb)).rejects.toThrow(/TOO_MANY_BLOB_IDS/);
+  });
+
+  it('sweeps only old unreferenced org/ blobs and restricts org_referenced_blobs and cursor helpers to ludy_worker (#5009)', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ role: string }>(
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_worker']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.org_referenced_blobs(text[])', 'EXECUTE')`,
+      ),
+    );
+    expect(rows.map((r) => r.role)).toEqual(['ludy_worker']);
+    const { rows: cursorGetRoles } = await admin((c) =>
+      c.query<{ role: string }>(
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_worker']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.storage_gc_cursor_get(text)', 'EXECUTE')`,
+      ),
+    );
+    expect(cursorGetRoles.map((r) => r.role)).toEqual(['ludy_worker']);
+    const { rows: cursorSetRoles } = await admin((c) =>
+      c.query<{ role: string }>(
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_worker']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.storage_gc_cursor_set(text, text)', 'EXECUTE')`,
+      ),
+    );
+    expect(cursorSetRoles.map((r) => r.role)).toEqual(['ludy_worker']);
+
+    await expect(sql`SELECT ludy_kernel.org_referenced_blobs(ARRAY['x'])`.execute(appDb)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT ludy_kernel.storage_gc_cursor_get('org/')`.execute(appDb)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT ludy_kernel.storage_gc_cursor_set('org/', NULL)`.execute(appDb)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT prefix FROM ludy_kernel.storage_gc_cursor`.execute(workerDb)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT ludy_kernel.org_referenced_blobs(array_fill('x'::text, ARRAY[10001]))`.execute(workerDb)).rejects.toThrow(/TOO_MANY_BLOB_KEYS/);
+
+    // NULL elements in p_keys never leak NULL back out of SETOF text.
+    const { rows: nullSafeRows } = await sql<{ key: string | null }>`
+      SELECT ludy_kernel.org_referenced_blobs(ARRAY[NULL::text, 'bad-key']) AS key
+    `.execute(workerDb);
+    expect(nullSafeRows.map((r) => r.key)).toEqual(['bad-key']);
+
+    const runtime = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: null }),
+    });
+    const userId = await upsertIdentity(appDb, {
+      issuer: 'blob-sweep',
+      subject: 'owner',
+      email: 'sweep@example.com',
+      name: 'Sweep Owner',
+    });
+    const actor = { type: 'user' as const, userId, sessionId: randomUUID(), aal: 'aal1' as const };
+    const { orgId } = await createOrg(runtime, actor, 'Org Sweep Test');
+
+    const liveBytes = new TextEncoder().encode('live-referenced-org-blob');
+    const orphanBytes = new TextEncoder().encode('old-unreferenced-org-orphan');
+    const youngBytes = new TextEncoder().encode('young-inflight-org-blob');
+    const extraOrphanBytes = new TextEncoder().encode('second-old-unreferenced-org-orphan');
+    const liveSha = sha256Hex(liveBytes);
+    const orphanSha = sha256Hex(orphanBytes);
+    const youngSha = sha256Hex(youngBytes);
+    const extraSha = sha256Hex(extraOrphanBytes);
+    const liveKey = fileKey(orgId, liveSha);
+    const orphanKey = fileKey(orgId, orphanSha);
+    const youngKey = fileKey(orgId, youngSha);
+    const extraKey = fileKey(orgId, extraSha);
+
+    await store.put(liveKey, liveBytes);
+    await store.put(orphanKey, orphanBytes);
+    await store.put(youngKey, youngBytes);
+    await store.put(extraKey, extraOrphanBytes);
+
+    await runtime.execute(
+      'kernel.file.ingest',
+      {
+        filename: 'live.txt',
+        contentType: 'text/plain',
+        sizeBytes: liveBytes.byteLength,
+        sha256: liveSha,
+        storageKey: liveKey,
+        generation: contentGeneration(liveSha),
+        source: 'upload',
+      },
+      { actor, orgId },
+    );
+
+    const oldWhen = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS + 2) * 3_600_000);
+    await utimes(join(root, liveKey), oldWhen, oldWhen);
+    await utimes(join(root, orphanKey), oldWhen, oldWhen);
+    await utimes(join(root, extraKey), oldWhen, oldWhen);
+    const youngWhen = new Date(Date.now() - (ORG_ORPHAN_MAX_AGE_HOURS - 1) * 3_600_000);
+    await utimes(join(root, youngKey), youngWhen, youngWhen);
+
+    // Paged sweep stops at maxPages=1, saves its resumable cursor in Postgres, and resumes until next === null.
+    const pagedFirst = await sweepOrgOrphanBlobs(store, workerDb, new Date(), silent, { pageSize: 2, maxPages: 1 });
+    expect(pagedFirst?.more).toBe(true);
+    const { rows: midCursor } = await sql<{ c: string | null }>`SELECT ludy_kernel.storage_gc_cursor_get('org/') AS c`.execute(workerDb);
+    expect(midCursor[0]?.c).toEqual(expect.stringMatching(/^org\//));
+
+    const pagedRest = await sweepOrgOrphanBlobs(store, workerDb, new Date(), silent, { pageSize: 2, maxPages: 10 });
+    expect(pagedRest?.more).toBe(false);
+    expect((pagedFirst?.deleted ?? 0) + (pagedRest?.deleted ?? 0)).toBe(2);
+    expect((pagedFirst?.kept ?? 0) + (pagedRest?.kept ?? 0)).toBe(1);
+    const { rows: endCursor } = await sql<{ c: string | null }>`SELECT ludy_kernel.storage_gc_cursor_get('org/') AS c`.execute(workerDb);
+    expect(endCursor[0]?.c ?? null).toBeNull();
+    expect(await exists(liveKey)).toBe(true);
+    expect(await exists(youngKey)).toBe(true);
+    expect(await exists(orphanKey)).toBe(false);
+    expect(await exists(extraKey)).toBe(false);
+
+    // Once the young blob ages past the grace window without a DB reference, the next sweep deletes it while still keeping liveKey.
+    await utimes(join(root, youngKey), oldWhen, oldWhen);
+    const second = await sweepOrgOrphanBlobs(store, workerDb, new Date(), silent);
+    expect(second).toEqual({ deleted: 1, kept: 1, more: false });
+    expect(await exists(liveKey)).toBe(true);
+    expect(await exists(youngKey)).toBe(false);
   });
 });
