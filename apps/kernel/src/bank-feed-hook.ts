@@ -42,7 +42,7 @@ export type BankFeedHookOutcome =
 export interface BankFeedHookRequest {
   key: string;
   headers: Readonly<Record<string, string | undefined>>;
-  body: string;
+  body: Uint8Array | string;
 }
 
 export interface BankFeedHookBudget {
@@ -68,7 +68,24 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
   const timestamp = request.headers['x-request-timestamp'];
   const signature = request.headers['x-signature'];
   const fine = (v: string | undefined, max: number): v is string => typeof v === 'string' && v.length >= 1 && v.length <= max && !hasControlCharacter(v);
-  if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256) || request.body.length === 0 || request.body.includes('\u0000')) return { status: 400, code: 'WEBHOOK_MALFORMED' };
+  if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256)) return { status: 400, code: 'WEBHOOK_MALFORMED' };
+  let bodyText: string;
+  if (typeof request.body === 'string') {
+    if (request.body.length === 0 || request.body.includes('\u0000') || Buffer.byteLength(request.body, 'utf8') > MAX_BANK_FEED_HOOK_BYTES) {
+      return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    }
+    bodyText = request.body;
+  } else {
+    if (request.body.byteLength === 0 || request.body.byteLength > MAX_BANK_FEED_HOOK_BYTES || request.body.includes(0)) {
+      return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    }
+    try {
+      // Preserve any leading UTF-8 BOM (ignoreBOM: true) so the worker verifies HMAC over the exact wire bytes.
+      bodyText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(request.body);
+    } catch {
+      return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    }
+  }
   if (!provider.hookTimestampFresh(timestamp, now)) return { status: 400, code: 'WEBHOOK_STALE' };
   const hook = await lookup();
   if (!hook) return { status: 404 };
@@ -79,7 +96,7 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
   const put = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ put: string }>`
-        SELECT ludy_finance.bank_feed_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${requestId}, ${timestamp}, ${signature}, ${request.body}) AS put`.execute(db);
+        SELECT ludy_finance.bank_feed_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${requestId}, ${timestamp}, ${signature}, ${bodyText}) AS put`.execute(db);
       return rows[0]?.put ?? 'gone';
     } catch (error) {
       // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000 into an INTERNAL DomainError.
@@ -227,7 +244,7 @@ export async function verifyBankFeedHookNotices(deps: BankFeedHookDeps, rows: re
     }
     let verdict: ReturnType<NonNullable<BankFeedProvider['verifyHook']>>;
     try {
-      verdict = provider.verifyHook(secret, { timestamp: row.timestamp, signature: row.signature, body: row.body });
+      verdict = provider.verifyHook(secret, { timestamp: row.timestamp, signature: row.signature, body: new TextEncoder().encode(row.body) });
     } catch {
       // A stored credential the adapter cannot read: not the notice's fault, so it is not counted against the hook.
       verdicts.push('dropped');
