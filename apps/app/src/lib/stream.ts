@@ -35,7 +35,8 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     case 'proposal':
       // files.batch: the intake list's files whose proposal still waits (#2009), so their chips follow its decision.
       // financeCashForecast: approving a supplier payment (a proposal) moves what the cash forecast counts as going out; financeMonthClose counts the proposals that still wait. A cancelled one is read again by the cards' own 60-second reads.
-      return path === 'inbox.list' || path === 'today.list' || path === 'files.recent' || path === 'files.batch' || (path === 'inbox.get' && inputId(query) === id) || (path === 'financeCashForecast.get' || path === 'financeCashForecast.explain') || path === 'financeMonthClose.get' || path === 'financeMonthClose.explain';
+      // today.contactAttention: Home's contact attention block (#5264) is read again with Home's own list, so it never lags the list it sits beside.
+      return path === 'inbox.list' || path === 'today.list' || path === 'today.contactAttention' || path === 'files.recent' || path === 'files.batch' || (path === 'inbox.get' && inputId(query) === id) || (path === 'financeCashForecast.get' || path === 'financeCashForecast.explain') || path === 'financeMonthClose.get' || path === 'financeMonthClose.explain';
     case 'file':
     case 'extraction':
       // extraction carries the id of the file whose reading changed. files.batch: a re-read of a file the intake list
@@ -103,14 +104,16 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     // A deal created, changed, moved or deleted by anyone in the org (#3293): the deal board and list, the deal of that id, a contact's deals and timeline (the hint does not name
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
-      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
+      // today.contactAttention: Home's contact attention block (#5264) reads the deals' quotes and next steps, and names no contact in its key.
+      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
       const options = query.queryKey[1] as { input?: { dealId?: unknown } } | undefined;
       return path === 'crm.deals.get' && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
     }
     // A party's contact details changed (#3293): the contacts list and the contact pickers, the deal cards, list and details, which show the contact's name, and that contact's own panels.
     // crm.contacts alone is the key of the people of a company and of a person's company suggestions, which sit under the contacts' own key (company-link.tsx).
     case 'crm_party': {
-      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get') return true;
+      // today.contactAttention: Home's contact attention block (#5264) names no contact in its key, so a change to any contact (a merge included) reads it again.
+      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'today.contactAttention') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
       return (path === 'crm.deals.byParty' || path === 'crm.contacts.attention' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
     }

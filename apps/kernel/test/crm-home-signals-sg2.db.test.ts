@@ -8,6 +8,7 @@
 // 3. kernel.signals.contact_attention + kernel.mcp.signals: joins CRM + Sign + Finance overdue receivables, caps at 5
 //    newest-first (cut drops oldest), fails closed per line in browser Home vs unchecked in ludy_signals.
 // 4. crm.contact.get: loads person or organization by partyId (through duplicate merge) for /contacts?c=<partyId>.
+// 5. crm.signals.open_deals answers a deal's kept party (#5264), so a merged duplicate never gives a second Home item.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
@@ -22,10 +23,12 @@ import {
   SIGN_OPENED_SIGNALS_READ,
   vietnamToday,
   zCrmAttentionSignals,
+  zCrmOpenDealSignals,
   zSignOpenedSignals,
   zTodayItems,
   type Contact,
   type CrmAttentionSignal,
+  type CrmOpenDealSignal,
   type Deal,
   type PartyAttentionItem,
   type PipelineStage,
@@ -838,5 +841,61 @@ suite('SG2 Home contact attention signals and sign.signals.opened on PostgreSQL 
     const homeAfterSeen = await rt.query<TodayItem[]>('kernel.signals.contact_attention', {}, { actor: asUser(o.member), orgId: o.orgId });
     expect(homeAfterSeen.some((i) => i.href === `/contacts?c=${pKeptDup}`)).toBe(false);
     expect(homeAfterSeen.map((i) => i.href)).toEqual([`/contacts?c=${pTarget}`]);
+  });
+
+  it('answers the kept party in crm.signals.open_deals, so a merged duplicate with an open deal and an overdue receivable gives one Home item (#5264)', async () => {
+    const o = await setupOrg();
+    const kept = (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, kind, name) VALUES ($1, 'organization', 'Kept Owing Co') RETURNING id", [o.orgId]))[0]!.id;
+    const dup = (
+      await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, kind, name, duplicate_of) VALUES ($1, 'organization', 'Duplicate Owing Co', $2) RETURNING id", [o.orgId, kept])
+    )[0]!.id;
+    const other = (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, kind, name) VALUES ($1, 'organization', 'Other Co') RETURNING id", [o.orgId]))[0]!.id;
+    const onDup = await rt.execute<Deal>('crm.deal.create', { partyId: dup, title: 'Open on duplicate', amount: '1000000', expectedClose: null }, { actor: asUser(o.member), orgId: o.orgId });
+    const onKept = await rt.execute<Deal>('crm.deal.create', { partyId: kept, title: 'Open on kept', amount: '1000000', expectedClose: null }, { actor: asUser(o.member), orgId: o.orgId });
+    const onOther = await rt.execute<Deal>('crm.deal.create', { partyId: other, title: 'Open on other', amount: '1000000', expectedClose: null }, { actor: asUser(o.member), orgId: o.orgId });
+
+    // Every deal is still listed, the duplicate's under the party it was merged into.
+    const open = await rt.query<CrmOpenDealSignal[]>('crm.signals.open_deals', {}, { actor: asUser(o.member), orgId: o.orgId });
+    expect(zCrmOpenDealSignals.safeParse(open).success).toBe(true);
+    expect(new Map(open.map((r) => [r.dealId, r.partyId]))).toEqual(
+      new Map([
+        [onDup.id, kept],
+        [onKept.id, kept],
+        [onOther.id, other],
+      ]),
+    );
+    // Another org never sees them.
+    const elsewhere = await setupOrg();
+    expect(await rt.query<CrmOpenDealSignal[]>('crm.signals.open_deals', {}, { actor: asUser(elsewhere.owner), orgId: elsewhere.orgId })).toEqual([]);
+
+    // An overdue sales invoice booked on the duplicate: one invoice_overdue item, on the kept contact, never a second one on the duplicate.
+    const doc = randomUUID();
+    const entry = randomUUID();
+    const invoiceDate = addDays(TODAY, -40);
+    await admin(async (cl) => {
+      await cl.query('BEGIN');
+      await cl.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', 'SG2-DUP-INV', $4, 'VND', 1000000, 0, 1000000, 'sale', $5)`,
+        [o.orgId, doc, dup, invoiceDate, o.entity],
+      );
+      await cl.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, 'HD', 'finance.purchase_document', $4, $5)`,
+        [o.orgId, entry, invoiceDate, doc, o.entity],
+      );
+      await cl.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 1000000, 0, $3, $4), ($1, $2, 2, '511', 0, 1000000, NULL, $4)`,
+        [o.orgId, entry, dup, o.entity],
+      );
+      await cl.query('COMMIT');
+    });
+
+    const home = await rt.query<TodayItem[]>('kernel.signals.contact_attention', {}, { actor: asUser(o.member), orgId: o.orgId });
+    expect(zTodayItems.safeParse(home).success).toBe(true);
+    expect(home.map((i) => i.id)).toEqual([`signal:contact-attention:invoice_overdue:${kept}`]);
+    expect(home[0]).toMatchObject({ href: `/contacts?c=${kept}`, title: { key: 'signals.contactAttention.invoiceOverdue', params: { days: 10 } } });
+    expect(home.some((i) => i.href === `/contacts?c=${dup}`)).toBe(false);
   });
 });

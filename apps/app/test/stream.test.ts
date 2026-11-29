@@ -225,6 +225,26 @@ describe('invalidateHint', () => {
     expect(stale()).not.toContain('org');
     expect(stale()).not.toContain('detail1');
   });
+
+  it('Home\'s contact attention block is read again with Home\'s list and on every crm hint, and not on an unrelated one (#5264)', async () => {
+    const cases = [
+      { hint: { type: 'proposal', id: P1 }, list: true, attention: true },
+      { hint: { type: 'crm_deal', id: DEAL }, list: false, attention: true },
+      { hint: { type: 'crm_party', id: CONTACT }, list: false, attention: true },
+      { hint: { type: 'social_post', id: SOCIAL }, list: false, attention: false },
+    ] as const;
+    for (const { hint, list, attention } of cases) {
+      const qc = new QueryClient();
+      const todayList = orpc.today.list.queryKey();
+      const contactAttention = orpc.today.contactAttention.queryKey();
+      const me = orpc.me.get.queryKey();
+      for (const key of [todayList, contactAttention, me]) qc.setQueryData(key, {});
+      await invalidateHint(qc, hint);
+      expect(qc.getQueryState(todayList)?.isInvalidated, `${hint.type} today.list`).toBe(list);
+      expect(qc.getQueryState(contactAttention)?.isInvalidated, `${hint.type} today.contactAttention`).toBe(attention);
+      expect(qc.getQueryState(me)?.isInvalidated, `${hint.type} me`).toBe(false);
+    }
+  });
 });
 
 describe('event parsing', () => {

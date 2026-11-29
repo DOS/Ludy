@@ -167,6 +167,15 @@ export function ContactAttentionView({
   );
 }
 
+// After an item is marked seen: the contact's own card, and Home's contact attention block (#5264), which shows the same item, so going back to Home shows it
+// gone instead of waiting out its staleTime.
+export function invalidateAfterSeen(partyId: string): Promise<unknown> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.attention.queryKey({ input: { partyId } }) }),
+    queryClient.invalidateQueries({ queryKey: orpc.today.contactAttention.key() }),
+  ]);
+}
+
 export function ContactAttention({ partyId, canEdit }: { partyId: string; canEdit: boolean }) {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [pendingKey, setPendingKey] = useState<string | null>(null);
@@ -178,7 +187,7 @@ export function ContactAttention({ partyId, canEdit }: { partyId: string; canEdi
         setPendingKey(`${variables.kind}:${variables.targetId}`);
       },
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.attention.queryKey({ input: { partyId } }) });
+        void invalidateAfterSeen(partyId);
       },
       onSettled: () => {
         setPendingKey(null);

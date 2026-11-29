@@ -27,6 +27,7 @@ vi.mock('../src/lib/api.ts', async () => {
             queryFn: () => Promise.reject(new Error('not fetched in unit test')),
           });
         }
+        if (prop === 'queryKey') return (args?: { input?: unknown }) => [...path, args?.input ?? {}];
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
         if (prop === 'call') return () => Promise.resolve({});
         if (prop === 'key') return () => path;
@@ -66,7 +67,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { ContactAttentionView } = await import('../src/components/contact-attention.tsx');
+const { ContactAttentionView, invalidateAfterSeen } = await import('../src/components/contact-attention.tsx');
 
 const wrap = (locale: 'vi' | 'en', node: ReactNode) => {
   setActiveLocale(locale);
@@ -224,5 +225,23 @@ describe('ContactAttention card (#4993)', () => {
       expect(copy.markSeen.trim().length).toBeGreaterThan(0);
       expect(copy.suggestNextStep.trim().length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('marking an attention item seen (#5264)', () => {
+  it('marks stale the contact\'s own card and Home\'s contact attention block, and no other contact\'s card', async () => {
+    const qc = queryClientState.current;
+    const partyId = '0190a000-0000-7000-8000-0000000000a5';
+    const card = ['crm', 'contacts', 'attention', { partyId }];
+    const otherCard = ['crm', 'contacts', 'attention', { partyId: '0190a000-0000-7000-8000-0000000000a6' }];
+    // The key Home's block uses (today-list.tsx: orpc.today.contactAttention.queryOptions()).
+    const home = ['today', 'contactAttention', {}];
+    const homeList = ['today', 'list', {}];
+    for (const key of [card, otherCard, home, homeList]) qc.setQueryData(key, {});
+    await invalidateAfterSeen(partyId);
+    expect(qc.getQueryState(card)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(home)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherCard)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(homeList)?.isInvalidated).toBe(false);
   });
 });
