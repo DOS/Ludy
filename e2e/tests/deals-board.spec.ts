@@ -191,6 +191,24 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await expect(page.getByRole('table').getByText('Tư vấn thuế')).toHaveCount(0);
   });
 
+  await test.step('"Xem tất cả" with a saved view picked leaves the view unselected, so one click cannot overwrite it (#3489)', async () => {
+    // Save the won filter as a view: its tab is the picked one.
+    await page.getByRole('button', { name: 'Lưu thành chế độ xem' }).click();
+    const form = page.getByRole('form', { name: 'Lưu thành chế độ xem' });
+    await form.getByLabel('Tên chế độ xem').fill('Cơ hội thắng');
+    await form.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Cơ hội thắng', selected: true })).toBeVisible();
+    // Back on the board, Thua's "Xem tất cả" replaces the filter: "Tất cả" is selected and nothing offers to save into the view.
+    await page.getByRole('tab', { name: 'Bảng' }).click();
+    await board.getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thua trong danh sách' }).click();
+    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue('lost');
+    await expect(page.getByRole('tab', { name: 'Tất cả', exact: true, selected: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Lưu thay đổi vào/ })).toHaveCount(0);
+    // Picking the view still works.
+    await page.getByRole('tab', { name: 'Cơ hội thắng' }).click();
+    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue('won');
+  });
+
   await test.step('on a phone the board is one tab away and its Thua column opens the list of lost deals', async () => {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(`/o/${slug}/deals`);
