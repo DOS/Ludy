@@ -104,6 +104,8 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
   const deadJobData = job.data !== null && typeof job.data === 'object' ? (job.data as Record<string, unknown>) : null;
   const deadJobId = deadJobData && typeof deadJobData.jobId === 'string' && UUID.test(deadJobData.jobId) ? deadJobData.jobId : null;
   const deadEnvelopeId = deadJobData && typeof deadJobData.envelopeId === 'string' && UUID.test(deadJobData.envelopeId) ? deadJobData.envelopeId : null;
+  const deadTemplateId = deadJobData && typeof deadJobData.templateId === 'string' && UUID.test(deadJobData.templateId) ? deadJobData.templateId : null;
+  const deadDocumentId = deadJobData && typeof deadJobData.documentId === 'string' && UUID.test(deadJobData.documentId) ? deadJobData.documentId : null;
   const deadDocxSha256 =
     deadJobData && typeof deadJobData.sourceDocxSha256 === 'string' && /^[0-9a-f]{64}$/.test(deadJobData.sourceDocxSha256)
       ? deadJobData.sourceDocxSha256
@@ -130,15 +132,29 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
               command: 'sign.docx_merge.complete',
               input: {
                 envelopeId: deadEnvelopeId,
+                ...(deadDocumentId ? { documentId: deadDocumentId } : {}),
                 sourceDocxSha256: deadDocxSha256,
                 outcome: 'failed',
                 error: 'Không thể trộn biến tệp Word (.docx) sang PDF',
               },
               component: 'sign.docx_merge',
               label: 'Sign DOCX Merge',
-              idemKey: `dead-letter-extract:${queue}:${deadEnvelopeId}`,
+              idemKey: `dead-letter-extract:${queue}:${deadEnvelopeId}${deadDocumentId ? `:${deadDocumentId}` : ''}`,
             }
-          : null;
+          : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'template_document' && deadTemplateId && deadDocumentId
+            ? {
+                command: 'sign.template.inspect_complete',
+                input: {
+                  templateId: deadTemplateId,
+                  documentId: deadDocumentId,
+                  outcome: 'failed',
+                  error: 'Không thể kiểm tra tệp PDF trong bộ mẫu',
+                },
+                component: 'sign.inspect',
+                label: 'Sign Template Document Inspect',
+                idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
+              }
+            : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {

@@ -6618,6 +6618,11 @@ export function createRpcHandler(
         ),
         direct_link_set: os.sign.template.direct_link_set.handler(signNoIdempotencyCommand('sign.template.direct_link_set')),
         direct_link_rotate: os.sign.template.direct_link_rotate.handler(signNoIdempotencyCommand('sign.template.direct_link_rotate')),
+        document: {
+          add: os.sign.template.document.add.handler(signCommand('sign.template.document.add')),
+          remove: os.sign.template.document.remove.handler(signCommand('sign.template.document.remove')),
+          reorder: os.sign.template.document.reorder.handler(signCommand('sign.template.document.reorder')),
+        },
       },
       ca: {
         settings: os.sign.ca.settings.handler(({ context }) =>
