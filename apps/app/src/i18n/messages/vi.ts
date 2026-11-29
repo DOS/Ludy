@@ -20375,6 +20375,7 @@ export const vi = {
       misa_amis_connection: {
         can_disconnect: 'Kiểm tra xem có ngắt được kết nối MISA AMIS không',
         connect: 'Kết nối MISA AMIS Kế toán',
+        disconnect: 'Ngắt kết nối MISA AMIS',
         list: 'Xem các kết nối MISA AMIS',
         record_test: 'Ghi kết quả kiểm tra kết nối MISA AMIS',
         request_test: 'Yêu cầu kiểm tra kết nối MISA AMIS',
