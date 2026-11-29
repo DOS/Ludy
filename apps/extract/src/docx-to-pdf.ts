@@ -3,12 +3,17 @@
 // Runs inside the isolated crove-extract sandbox with zero external binaries or network egress.
 import { PDFDocument, PageSizes, rgb, type PDFPage } from 'pdf-lib';
 import {
+  DOCX_MERGE_VAR_KEY_PATTERN,
   EXTRACT_LIMITS,
+  decodeDocxMergeToPdfInput,
+  isReservedSigningTagKey,
+  type DocxMergeToPdfResult,
   type DocxToPdfResult,
   type DocxToPdfWarning,
 } from '@ludy/extract-contract';
 import { DocxError } from './docx-text.ts';
 import { PdfFontContext, type FontWeight } from './fonts.ts';
+import { inspectPdf } from './seal.ts';
 import { ArchiveError, readZipParts, type ZipLimits } from './zip.ts';
 
 const MiB = 1024 * 1024;
@@ -1908,7 +1913,212 @@ function isWantedDocxEntry(
   return (lower.startsWith('word/header') || lower.startsWith('word/footer')) && lower.endsWith('.xml');
 }
 
-export async function convertDocxToPdf(bytes: Uint8Array): Promise<DocxToPdfResult> {
+// Match PdfFontContext.normalizeControlChars plus Unicode Cc/Cf (excluding \t/\n/\r) so zero-width,
+// bidi, or control chars cannot hide `{{` / `}}` during merge neutralization and re-form in PDF rendering.
+const STRIPPED_INVISIBLE_CHAR_SINGLE_RE =
+  /^(?:(?![\t\n\r])\p{Cc}|\p{Cf}|[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF])$/u;
+const STRIPPED_INVISIBLE_CHARS_GLOBAL_RE =
+  /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
+
+export function stripInvisibleMergeChars(raw: string): string {
+  return raw.normalize('NFC').replace(STRIPPED_INVISIBLE_CHARS_GLOBAL_RE, '');
+}
+
+function prevSignificantChar(s: string, beforeIdx: number): string | undefined {
+  for (let i = beforeIdx - 1; i >= 0; i -= 1) {
+    const ch = s[i]!;
+    if (!STRIPPED_INVISIBLE_CHAR_SINGLE_RE.test(ch)) return ch;
+  }
+  return undefined;
+}
+
+function nextSignificantChar(s: string, fromIdx: number): string | undefined {
+  for (let i = fromIdx; i < s.length; i += 1) {
+    const ch = s[i]!;
+    if (!STRIPPED_INVISIBLE_CHAR_SINGLE_RE.test(ch)) return ch;
+  }
+  return undefined;
+}
+
+function lastSignificantCharOfRuns(runs: readonly RawRun[]): string | undefined {
+  for (let r = runs.length - 1; r >= 0; r -= 1) {
+    const found = prevSignificantChar(runs[r]!.text, runs[r]!.text.length);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+export function neutralizeMergeDoubleBraces(raw: string): string {
+  // Strip invisible/control chars before checking `{{` and `}}` so interleaved zero-width or C0/C1
+  // characters cannot survive until PdfFontContext strips them and re-form a signing tag.
+  let out = stripInvisibleMergeChars(raw);
+  while (out.includes('{{')) out = out.replace(/\{\{/g, '{ {');
+  while (out.includes('}}')) out = out.replace(/\}\}/g, '} }');
+  return out;
+}
+
+const MERGE_VAR_SCAN_RE = /\{\{([a-z0-9_]{1,64})\}\}/g;
+
+interface VariableSpan {
+  key: string;
+  start: number;
+  end: number;
+}
+
+function scanParagraphVariableSpans(runs: readonly RawRun[]): VariableSpan[] {
+  if (runs.length === 0) return [];
+  const fullText = runs.map((r) => r.text).join('');
+  if (!fullText.includes('{{')) return [];
+  const spans: VariableSpan[] = [];
+  MERGE_VAR_SCAN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MERGE_VAR_SCAN_RE.exec(fullText)) !== null) {
+    const key = match[1];
+    if (!key || !DOCX_MERGE_VAR_KEY_PATTERN.test(key) || isReservedSigningTagKey(key)) {
+      continue;
+    }
+    spans.push({
+      key,
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return spans;
+}
+
+function collectParagraphVariables(paragraph: DocParagraph, seen: Set<string>): void {
+  for (const span of scanParagraphVariableSpans(paragraph.runs)) {
+    if (!seen.has(span.key)) {
+      if (seen.size >= EXTRACT_LIMITS.maxDocxMergeVars) {
+        throw new DocxError(`Tệp Word chứa quá nhiều biến trộn (tối đa ${EXTRACT_LIMITS.maxDocxMergeVars} biến)`);
+      }
+      seen.add(span.key);
+    }
+  }
+}
+
+function substituteParagraphVariables(
+  paragraph: DocParagraph,
+  variables: Readonly<Record<string, string>>,
+  totalCharsState: { total: number },
+): void {
+  const spans = scanParagraphVariableSpans(paragraph.runs);
+  if (spans.length === 0) return;
+
+  const fullText = paragraph.runs.map((r) => r.text).join('');
+  const replacements = spans.map((span) => {
+    const rawVal = Object.hasOwn(variables, span.key) ? (variables[span.key] ?? '') : '';
+    let safeVal = neutralizeMergeDoubleBraces(rawVal);
+    if (prevSignificantChar(fullText, span.start) === '{' && safeVal.startsWith('{')) {
+      safeVal = ` ${safeVal}`;
+    }
+    if (nextSignificantChar(fullText, span.end) === '}' && safeVal.endsWith('}')) {
+      safeVal = `${safeVal} `;
+    }
+    return { start: span.start, end: span.end, value: safeVal };
+  });
+
+  const nextRuns: RawRun[] = [];
+  const pushRun = (text: string, bold: boolean, fontSizePt: number): void => {
+    if (!text) return;
+    let safeText = text;
+    const prevTail = lastSignificantCharOfRuns(nextRuns);
+    const nextHead = nextSignificantChar(safeText, 0);
+    if ((prevTail === '{' && nextHead === '{') || (prevTail === '}' && nextHead === '}')) {
+      safeText = ` ${safeText}`;
+    }
+    const prev = nextRuns[nextRuns.length - 1];
+    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
+      prev.text += safeText;
+      return;
+    }
+    nextRuns.push({ text: safeText, bold, fontSizePt });
+  };
+
+  let cursor = 0;
+  let repIdx = 0;
+  let runStart = 0;
+  for (const run of paragraph.runs) {
+    const runEnd = runStart + run.text.length;
+    while (cursor < runEnd) {
+      const rep = replacements[repIdx];
+      if (!rep || rep.start >= runEnd) {
+        const sliceStart = cursor - runStart;
+        pushRun(run.text.slice(sliceStart), run.bold, run.fontSizePt);
+        cursor = runEnd;
+        break;
+      }
+      if (rep.start > cursor) {
+        const sliceStart = cursor - runStart;
+        const sliceEnd = rep.start - runStart;
+        pushRun(run.text.slice(sliceStart, sliceEnd), run.bold, run.fontSizePt);
+        cursor = rep.start;
+      }
+      if (rep.start === cursor && rep.start >= runStart && rep.start < runEnd) {
+        pushRun(rep.value, run.bold, run.fontSizePt);
+        cursor = rep.end;
+        repIdx += 1;
+      } else {
+        cursor = runEnd;
+      }
+    }
+    runStart = runEnd;
+  }
+
+  let paragraphChars = 0;
+  const oldChars = fullText.length;
+  for (const run of nextRuns) {
+    paragraphChars += run.text.length;
+  }
+  if (paragraphChars > MAX_DOCX_PARAGRAPH_CHARS) {
+    throw new DocxError('Đoạn văn bản sau khi trộn biến vượt quá giới hạn độ dài cho phép (100.000 ký tự)');
+  }
+  totalCharsState.total = totalCharsState.total - oldChars + paragraphChars;
+  if (totalCharsState.total > MAX_DOCX_TOTAL_CHARS) {
+    throw new DocxError('Tổng độ dài văn bản sau khi trộn biến vượt quá giới hạn cho phép (500.000 ký tự)');
+  }
+
+  paragraph.runs = nextRuns;
+}
+
+function collectAndApplyBlockVariables(
+  blocks: DocBlock[],
+  variables?: Readonly<Record<string, string>>,
+  totalCharsState?: { total: number },
+): string[] {
+  const detected = new Set<string>();
+  const visitParagraph = (p: DocParagraph): void => {
+    collectParagraphVariables(p, detected);
+    if (variables && totalCharsState) {
+      substituteParagraphVariables(p, variables, totalCharsState);
+    }
+  };
+  for (const block of blocks) {
+    if (block.kind === 'paragraph') {
+      visitParagraph(block);
+    } else if (block.kind === 'table') {
+      for (const row of block.rows) {
+        for (const cell of row) {
+          for (const p of cell.paragraphs) {
+            visitParagraph(p);
+          }
+        }
+      }
+    }
+  }
+  return [...detected];
+}
+
+async function renderDocxToPdfInternal(
+  bytes: Uint8Array,
+  variables?: Readonly<Record<string, string>>,
+): Promise<{
+  pdfBytes: Uint8Array;
+  pdfBase64: string;
+  pageCount: number;
+  warnings: DocxToPdfWarning[];
+  detectedVariables: string[];
+}> {
   if (bytes.byteLength === 0) {
     throw new DocxError('Tệp Word (.docx) rỗng');
   }
@@ -2007,6 +2217,9 @@ export async function convertDocxToPdf(bytes: Uint8Array): Promise<DocxToPdfResu
   };
   collectBodyBlocks(bodyElem);
 
+  const totalCharsState = { total: ctx.totalTextChars };
+  const detectedVariables = collectAndApplyBlockVariables(blocks, variables, totalCharsState);
+
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle('Converted Word Contract');
   pdfDoc.setProducer('Ludy crove-extract');
@@ -2042,10 +2255,44 @@ export async function convertDocxToPdf(bytes: Uint8Array): Promise<DocxToPdfResu
   const pdfBase64 = Buffer.from(pdfBytes.buffer, pdfBytes.byteOffset, pdfBytes.byteLength).toString('base64');
 
   return {
-    ok: true,
-    kind: 'docx_to_pdf',
+    pdfBytes,
     pdfBase64,
     pageCount: pdfDoc.getPageCount(),
     warnings: [...warnings],
+    detectedVariables,
+  };
+}
+
+export async function convertDocxToPdf(bytes: Uint8Array): Promise<DocxToPdfResult> {
+  const rendered = await renderDocxToPdfInternal(bytes);
+  return {
+    ok: true,
+    kind: 'docx_to_pdf',
+    pdfBase64: rendered.pdfBase64,
+    pageCount: rendered.pageCount,
+    warnings: rendered.warnings,
+    detectedVariables: rendered.detectedVariables,
+  };
+}
+
+export async function mergeDocxToPdf(bytes: Uint8Array): Promise<DocxMergeToPdfResult> {
+  const input = decodeDocxMergeToPdfInput(bytes);
+  const docxBytes = Buffer.from(input.docxBase64, 'base64');
+  const rendered = await renderDocxToPdfInternal(docxBytes, input.variables);
+  const inspected = await inspectPdf(rendered.pdfBytes);
+  return {
+    ok: true,
+    kind: 'docx_merge_to_pdf',
+    pdfBase64: rendered.pdfBase64,
+    pageCount: inspected.pageCount,
+    pageDimensions: inspected.pages.map((p) => ({
+      page: p.page,
+      widthPt: p.widthPt,
+      heightPt: p.heightPt,
+      rotation: p.rotation,
+    })),
+    warnings: rendered.warnings,
+    detectedVariables: rendered.detectedVariables,
+    detectedTags: inspected.detectedTags ?? [],
   };
 }

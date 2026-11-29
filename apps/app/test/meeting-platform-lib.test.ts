@@ -120,12 +120,18 @@ describe('rowsToClaim', () => {
 });
 
 describe('canSubmitImport and lengthParts', () => {
-  it('needs the consent tick and a title, refuses a strict org, and waits while sending', () => {
-    const ok = { consentTicked: true, title: 'Họp', strict: false, pending: false };
+  it('needs a policy-allowed consent method, the consent tick and a title, and waits while sending', () => {
+    const ok = { consentMethod: 'platform_notice' as const, consentTicked: true, title: 'Họp', policy: 'standard' as const, pending: false };
     expect(canSubmitImport(ok)).toBe(true);
+    expect(canSubmitImport({ ...ok, consentMethod: 'in_writing' })).toBe(true);
+    expect(canSubmitImport({ ...ok, consentMethod: 'in_invite' })).toBe(true);
+    expect(canSubmitImport({ ...ok, consentMethod: '' })).toBe(false);
     expect(canSubmitImport({ ...ok, consentTicked: false })).toBe(false);
     expect(canSubmitImport({ ...ok, title: '   ' })).toBe(false);
-    expect(canSubmitImport({ ...ok, strict: true })).toBe(false);
+    expect(canSubmitImport({ ...ok, policy: 'strict' })).toBe(false);
+    expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: '' })).toBe(false);
+    expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: 'in_writing' })).toBe(true);
+    expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: 'in_invite' })).toBe(true);
     expect(canSubmitImport({ ...ok, pending: true })).toBe(false);
   });
 

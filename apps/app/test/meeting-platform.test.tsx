@@ -581,13 +581,22 @@ describe('ImportForm (the "Nhập" dialog)', () => {
     expect(form()).not.toContain('meeting-import-cost');
   });
 
-  it('shows the import notice of the active language, what Ludy does and does not copy, the one consent box, and a submit that waits for the tick', () => {
+  it('shows the import notice of the active language, what Ludy does and does not copy, the consent method select defaulting to platform_notice, the one consent box, and a submit that waits for the tick', () => {
     reset();
     const html = form();
     expect(html).toContain('value="Họp khách A"');
     expect(html).toContain(esc(IMPORT_NOTICE.text.en));
     expect(html).not.toContain(esc(IMPORT_NOTICE.text.vi));
     for (const line of [en.meetings.platform.dialog.copyAudio, en.meetings.platform.dialog.keepOriginal, en.meetings.platform.dialog.noParticipants, en.meetings.platform.dialog.ownTranscript]) expect(html).toContain(esc(line));
+    const select = /<select[^>]*id="import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
+    expect(select).toContain('value="platform_notice"');
+    expect(select).toContain('value="in_invite"');
+    expect(select).toContain('value="in_writing"');
+    expect(select).not.toContain('told_at_start');
+    expect(select).not.toContain('in_call_chat');
+    expect(select).toContain(esc(en.meetings.platform.dialog.consentMethodPlatform));
+    expect(select).toContain(esc(en.meetings.form.inInvite));
+    expect(select).toContain(esc(en.meetings.form.inWriting));
     expect(html).toContain(en.meetings.platform.dialog.consent);
     expect(count(html, 'id="import-consent"')).toBe(1);
     expect(disabledSubmit(html)).toMatch(/ disabled=/);
@@ -601,15 +610,24 @@ describe('ImportForm (the "Nhập" dialog)', () => {
     expect(vn).toContain(viMessages.meetings.platform.dialog.noticeDraft);
   });
 
-  it('says before the click that a strict org cannot import, and disables the box and the submit', () => {
+  it('under strict policy, hides platform_notice, offers in_invite and in_writing with the written confirmation box enabled and submit disabled until chosen and ticked (#3289)', () => {
     reset();
     client.current.setQueryData(KEYS.policy, { policy: 'strict' });
-    const html = form('vi');
-    expect(html).toContain('data-testid="meeting-import-strict"');
-    expect(html).toContain(esc(viMessages.meetings.platform.dialog.strict));
-    expect(html).toContain('chưa nhập được bản ghi từ nền tảng');
-    expect(disabledSubmit(html)).toMatch(/ disabled=/);
-    expect(/<[^>]*data-slot="checkbox"[^>]*>/.exec(html)?.[0]).toMatch(/ data-disabled| disabled=/);
+    for (const locale of ['vi', 'en'] as const) {
+      const messages = locale === 'vi' ? viMessages : en;
+      const html = form(locale);
+      expect(html, locale).toContain('data-testid="meeting-import-strict"');
+      expect(html, locale).toContain(esc(messages.meetings.platform.dialog.strict));
+      const select = /<select[^>]*id="import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
+      expect(select, locale).not.toContain('platform_notice');
+      expect(select, locale).toContain('value="in_invite"');
+      expect(select, locale).toContain('value="in_writing"');
+      expect(select, locale).toContain(esc(messages.meetings.form.selectConsentMethod));
+      expect(html, locale).toContain(esc(messages.meetings.platform.dialog.consentWritten));
+      expect(disabledSubmit(html), locale).toMatch(/ disabled=/);
+      expect(/<[^>]*data-slot="checkbox"[^>]*>/.exec(html)?.[0], locale).not.toMatch(/ data-disabled| disabled=/);
+      expect(html, locale).toContain('max-md:min-h-11');
+    }
   });
 });
 

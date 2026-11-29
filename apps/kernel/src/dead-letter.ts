@@ -103,6 +103,11 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
   // Mark permanently failed extract jobs so HTTP poll routes return 422 instead of staying pending forever.
   const deadJobData = job.data !== null && typeof job.data === 'object' ? (job.data as Record<string, unknown>) : null;
   const deadJobId = deadJobData && typeof deadJobData.jobId === 'string' && UUID.test(deadJobData.jobId) ? deadJobData.jobId : null;
+  const deadEnvelopeId = deadJobData && typeof deadJobData.envelopeId === 'string' && UUID.test(deadJobData.envelopeId) ? deadJobData.envelopeId : null;
+  const deadDocxSha256 =
+    deadJobData && typeof deadJobData.sourceDocxSha256 === 'string' && /^[0-9a-f]{64}$/.test(deadJobData.sourceDocxSha256)
+      ? deadJobData.sourceDocxSha256
+      : null;
   const deadExtractCommand =
     queue === 'hr-cv-extract' && deadJobId
       ? {
@@ -110,6 +115,7 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
           input: { jobId: deadJobId, ok: false, resultSha256: null, errorCode: 'HR_CV_EXTRACT_FAILED' },
           component: 'hr.cv_extract',
           label: 'CV',
+          idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
         }
       : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'docx_convert' && deadJobId
         ? {
@@ -117,14 +123,28 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
             input: { jobId: deadJobId, ok: false, pdfSha256: null, errorCode: 'SIGN_DOCX_CONVERT_FAILED' },
             component: 'sign.docx_convert',
             label: 'Sign DOCX',
+            idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
           }
-        : null;
+        : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'docx_merge' && deadEnvelopeId && deadDocxSha256
+          ? {
+              command: 'sign.docx_merge.complete',
+              input: {
+                envelopeId: deadEnvelopeId,
+                sourceDocxSha256: deadDocxSha256,
+                outcome: 'failed',
+                error: 'Không thể trộn biến tệp Word (.docx) sang PDF',
+              },
+              component: 'sign.docx_merge',
+              label: 'Sign DOCX Merge',
+              idemKey: `dead-letter-extract:${queue}:${deadEnvelopeId}`,
+            }
+          : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {
         actor: { type: 'system', component: deadExtractCommand.component },
         orgId: owner.orgId,
-        idempotencyKey: `dead-letter-extract:${queue}:${deadJobId}`,
+        idempotencyKey: deadExtractCommand.idemKey,
       });
     } catch (error) {
       if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN' || error.status === 404)) {

@@ -678,6 +678,49 @@ describe('eSign templates UI components (#3526)', () => {
       expect(rotateBusy).toContain('data-loading=""');
       expect(rotateBusy).toContain('aria-busy="true"');
       expect(rotateBusy).toMatch(/<button[^>]*max-sm:min-h-11[^>]*>/);
+
+      const instMerge = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+          <InstantiateTemplateForm
+            roles={detail.roles}
+            title="Hop dong co bien"
+            recipients={{}}
+            mergeVariables={['company_name', 'tax_code']}
+            mergeValues={{ company_name: 'Cong ty ABC', tax_code: '' }}
+            crmEnabled={true}
+            crmContacts={[{ id: '01900000-0000-7000-8000-0000000000c1', name: 'Cong ty ABC', kind: 'company', taxCode: '0101234567' }]}
+            crmSalesOrders={[{ id: '01900000-0000-7000-8000-0000000000c2', number: 'SO-001', buyerName: 'Cong ty ABC', total: '15000000' }]}
+            selectedContactId="01900000-0000-7000-8000-0000000000c1"
+            selectedSalesOrderId=""
+            prefillNotes=""
+            prefillAiSuggested={true}
+            prefillSummary={null}
+            prefillWarning={null}
+            prefillPending={false}
+            autoSend={false}
+            autoSendAllowed={false}
+            error={null}
+            pending={false}
+            onChangeTitle={() => {}}
+            onChangeRecipient={() => {}}
+            onChangeMergeValue={() => {}}
+            onChangeSelectedContactId={() => {}}
+            onChangeSelectedSalesOrderId={() => {}}
+            onChangePrefillNotes={() => {}}
+            onRunPrefill={() => {}}
+            onChangeAutoSend={() => {}}
+            onSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+      assertPairedLabels(instMerge);
+      expect(instMerge).toContain('data-testid="sign-tpl-inst-merge-section"');
+      expect(instMerge).toContain('data-testid="sign-tpl-crm-contact-select"');
+      expect(instMerge).toContain('data-testid="sign-tpl-crm-order-select"');
+      expect(instMerge).toContain('data-testid="sign-tpl-prefill-btn"');
+      expect(instMerge).toContain('data-testid="sign-tpl-prefill-ai-badge"');
+      expect(instMerge).toContain('data-testid="sign-tpl-merge-var-input-company_name"');
+      expect(instMerge).toContain('data-testid="sign-tpl-merge-var-input-tax_code"');
     }
   });
 });
