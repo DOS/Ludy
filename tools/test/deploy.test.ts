@@ -262,12 +262,14 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
     });
     expect(back.status, back.out).toBe(0);
     const c = calls();
+    const upLudyIdx = c.findIndex((l) => l.endsWith('compose up --detach --no-build --no-deps --wait --wait-timeout 600 ludy'));
+    expect(upLudyIdx).toBeGreaterThanOrEqual(0);
     expect(indexOf(c, 'docker stop --time 30 cid-api')).toBeGreaterThanOrEqual(0);
     expect(indexOf(c, 'docker stop --time 30 cid-api')).toBeLessThan(indexOf(c, 'docker rm cid-api'));
-    expect(indexOf(c, 'docker rm cid-api')).toBeLessThan(indexOf(c, 'compose up --detach --no-build --no-deps --wait --wait-timeout 600 ludy'));
+    expect(indexOf(c, 'docker rm cid-api')).toBeLessThan(upLudyIdx);
     expect(indexOf(c, 'docker stop --time 30 cid-worker')).toBeGreaterThanOrEqual(0);
     expect(indexOf(c, 'docker stop --time 30 cid-worker')).toBeLessThan(indexOf(c, 'docker rm cid-worker'));
-    expect(indexOf(c, 'docker rm cid-worker')).toBeLessThan(indexOf(c, 'compose up --detach --no-build --no-deps --wait --wait-timeout 600 ludy'));
+    expect(indexOf(c, 'docker rm cid-worker')).toBeLessThan(upLudyIdx);
     expect(c.some((l) => l.includes('cid-api-oneoff'))).toBe(false);
     expect(c.some((l) => l.includes('cid-other-api'))).toBe(false);
   });
