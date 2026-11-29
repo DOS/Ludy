@@ -63,6 +63,7 @@ import { MEETING_PLATFORM_VIDEO_MAX_BYTES, type ModuleManifest } from '@ludy/ker
 import { assertRlsEnforced, assertSystemContextAccess, createDb, createPool, singleCell, type CellResolver, type Db } from '@ludy/db';
 import {
   buildKernelCommands,
+  createEntitlementsReader,
   kernelManifest,
   kernelQueries,
   offTaxLookupProvider,
@@ -347,23 +348,36 @@ export function moduleDefinitions(
     slug: config.GITHUB_APP_SLUG ?? null,
   });
   const all: Record<ModuleId, () => ModuleDefinitions> = {
-    kernel: () => ({
-      commands: buildKernelCommands({
-        orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
-        inboundRotateLimits: { perDay: config.INBOUND_ROTATE_LIMIT_PER_DAY, total: config.INBOUND_ROTATE_LIMIT_TOTAL },
-        uploadBeginLimits: { perMinute: config.UPLOAD_BEGIN_LIMIT_PER_MINUTE },
-        inviteLimits: { perRecipientPerDay: config.INVITE_LIMIT_PER_RECIPIENT_PER_DAY },
-        messageIdDomain: messageIdDomain(config),
-        shippedModules: AVAILABLE_MODULES,
-        appBusy: { meetings: meetingsBusy, ads: adsBusy },
-        apps: { deployment: config.LUDY_MODULES, entitlements: (orgId) => billing.entitlements(orgId) },
-      }),
-      queries: kernelQueries({
-        inboundDomain: config.INBOUND_DOMAIN ?? null,
-        overview: overviewContributions(config),
-        apps: { shipped: AVAILABLE_MODULES, deployment: config.LUDY_MODULES, entitlements: (orgId) => billing.entitlements(orgId) },
-      }),
-    }),
+    kernel: () => {
+      // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
+      const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
+      return {
+        commands: buildKernelCommands({
+          orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
+          inboundRotateLimits: { perDay: config.INBOUND_ROTATE_LIMIT_PER_DAY, total: config.INBOUND_ROTATE_LIMIT_TOTAL },
+          uploadBeginLimits: { perMinute: config.UPLOAD_BEGIN_LIMIT_PER_MINUTE },
+          inviteLimits: { perRecipientPerDay: config.INVITE_LIMIT_PER_RECIPIENT_PER_DAY },
+          messageIdDomain: messageIdDomain(config),
+          shippedModules: AVAILABLE_MODULES,
+          appBusy: { meetings: meetingsBusy, ads: adsBusy },
+          apps: {
+            deployment: config.LUDY_MODULES,
+            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlementsReader: homeLayoutEntitlementsReader,
+          },
+        }),
+        queries: kernelQueries({
+          inboundDomain: config.INBOUND_DOMAIN ?? null,
+          overview: overviewContributions(config),
+          apps: {
+            shipped: AVAILABLE_MODULES,
+            deployment: config.LUDY_MODULES,
+            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlementsReader: homeLayoutEntitlementsReader,
+          },
+        }),
+      };
+    },
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
