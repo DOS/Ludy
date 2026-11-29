@@ -379,4 +379,46 @@ suite('the owner compliance list of meetings (#2703)', () => {
     // The other org's meeting is untouched.
     expect(Number(await admin(async (c) => (await c.query('SELECT count(*) FROM ludy_meetings.meeting WHERE id = $1', [otherOrgMeetingId])).rows[0].count))).toBe(1);
   });
+
+  it('runs for the owner while Meetings is switched off for the org, while ordinary Meetings calls are refused and non-owners still fail (#3507)', async () => {
+    const remainingIds = meetingIds.filter((id) => id !== hiddenId);
+    const turnedOff = await rpc('org/setApp', 'owner', { module: 'meetings', enabled: false }, slug, true);
+    expect(turnedOff.status).toBe(200);
+
+    try {
+      // Ordinary gated Meetings calls answer MODULE_OFF while the app is off.
+      const gated = await rpc('meetings/get', 'owner', { meetingId: remainingIds[0] });
+      expect(gated.status).toBe(404);
+      expect(gated.body.code).toBe('MODULE_OFF');
+
+      // Non-owners are still refused with FORBIDDEN and leave no ok audit row.
+      const beforeAudits = (await okAudits()).length;
+      for (const name of ['admin', 'member', 'viewer', 'recorder']) {
+        const refused = await list(name);
+        expect(refused.status, name).toBe(403);
+        expect(refused.body.code, name).toBe('FORBIDDEN');
+      }
+      expect((await okAudits()).length).toBe(beforeAudits);
+
+      // The owner's compliance list still runs and returns the org's remaining meetings, audited.
+      const answer = await list('owner');
+      expect(answer.status).toBe(200);
+      const { items } = answer.body as unknown as ListAnswer;
+      expect(items.map((m) => m.id)).toEqual(remainingIds);
+      expect(JSON.stringify(answer.body)).not.toContain(TITLE);
+      expect((await okAudits()).length).toBe(beforeAudits + 1);
+
+      // Paired compliance delete (runsWhenOff) also succeeds while Meetings is off, and the deleted meeting leaves the list.
+      const targetId = remainingIds[0]!;
+      const deleted = await rpc('meetings/ownerDelete', 'owner', { meetingId: targetId }, slug, true);
+      expect(deleted.status).toBe(200);
+      expect(deleted.body).toEqual({ meetingId: targetId, shredded: true });
+      const after = await list('owner');
+      expect(after.status).toBe(200);
+      expect((after.body as unknown as ListAnswer).items.map((m) => m.id)).toEqual(remainingIds.filter((id) => id !== targetId));
+    } finally {
+      const turnedOn = await rpc('org/setApp', 'owner', { module: 'meetings', enabled: true }, slug, true);
+      expect(turnedOn.status).toBe(200);
+    }
+  });
 });
