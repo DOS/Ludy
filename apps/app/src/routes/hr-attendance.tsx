@@ -504,7 +504,7 @@ export function HrAttendancePage() {
           type="button"
           role="tab"
           aria-selected={activeTab === 'attendance'}
-          aria-controls="hr-attendance-tabpanel-attendance"
+          aria-controls={activeTab === 'attendance' ? 'hr-attendance-tabpanel-attendance' : undefined}
           tabIndex={activeTab === 'attendance' ? 0 : -1}
           variant={activeTab === 'attendance' ? 'default' : 'outline'}
           size="sm"
@@ -521,7 +521,7 @@ export function HrAttendancePage() {
           type="button"
           role="tab"
           aria-selected={activeTab === 'shifts'}
-          aria-controls="hr-attendance-tabpanel-shifts"
+          aria-controls={activeTab === 'shifts' ? 'hr-attendance-tabpanel-shifts' : undefined}
           tabIndex={activeTab === 'shifts' ? 0 : -1}
           variant={activeTab === 'shifts' ? 'default' : 'outline'}
           size="sm"

@@ -70,6 +70,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.media_key.reseal',
       'meetings.meeting.delete',
       'meetings.meeting.owner_delete',
+      'meetings.meeting.owner_list',
       'meetings.retention.shred',
       'meetings.shred.replay',
       'notes.member_items.purge',

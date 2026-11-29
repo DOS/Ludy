@@ -580,6 +580,17 @@ suite('HR Stage 6B salary advance, retro/offset adjustments, and business trips 
       lineId: line.id,
       inputs: { ...line.inputs, advance: '1250000', advanceFromRequests: true },
     });
+    // #4764: manual override on advance clears salary_advance_request.payroll_run_id back to NULL while non-overridden adjustments stay linked.
+    const advAfterOverride = await adminPool.query<{ payroll_run_id: string | null }>(
+      `SELECT payroll_run_id FROM ludy_hr.salary_advance_request WHERE org_id = $1 AND status = 'approved'`,
+      [o.orgId],
+    );
+    expect(advAfterOverride.rows.every((r) => r.payroll_run_id === null)).toBe(true);
+    const adjStillLinked = await adminPool.query<{ payroll_run_id: string | null }>(
+      `SELECT payroll_run_id FROM ludy_hr.payroll_adjustment_item WHERE org_id = $1 AND status = 'approved'`,
+      [o.orgId],
+    );
+    expect(adjStillLinked.rows.every((r) => r.payroll_run_id === runRes.runId)).toBe(true);
     const adv3 = await o.exec<HrSelfAdvanceSubmitResult>(o.staff, 'hr.self.salary_advance.submit', {
       month,
       amount: '100000',
@@ -1252,6 +1263,52 @@ suite('HR Stage 6B salary advance, retro/offset adjustments, and business trips 
         [o.orgId, insertedAdj.rows[0]!.id],
       );
       expect(linkedCheck.rows[0]?.payroll_run_id).toBe(run.runId);
+
+      // #4764: manual override on retroPay clears payroll_adjustment_item.payroll_run_id back to NULL, and re-sync restores it;
+      // pruning a draft pay line in runRecalculate also clears payroll_run_id back to NULL.
+      await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+        lineId: line0.id,
+        inputs: { retroPay: '150000' },
+      });
+      const unlinkedAfterRetroOverride = await adminPool.query<{ payroll_run_id: string | null }>(
+        `SELECT payroll_run_id FROM ludy_hr.payroll_adjustment_item WHERE org_id = $1 AND id = $2`,
+        [o.orgId, insertedAdj.rows[0]!.id],
+      );
+      expect(unlinkedAfterRetroOverride.rows[0]?.payroll_run_id).toBeNull();
+
+      await o.exec(o.owner, 'hr.payroll.run.sync_stage6b', {
+        runId: run.runId,
+        resetManualOverridesForLineId: line0.id,
+      });
+      const relinkedCheck = await adminPool.query<{ payroll_run_id: string | null }>(
+        `SELECT payroll_run_id FROM ludy_hr.payroll_adjustment_item WHERE org_id = $1 AND id = $2`,
+        [o.orgId, insertedAdj.rows[0]!.id],
+      );
+      expect(relinkedCheck.rows[0]?.payroll_run_id).toBe(run.runId);
+
+      await o.exec(o.mgr, 'hr.salary_advance.approve_l1', { requestId: adv.requestId });
+      await o.exec(o.owner, 'hr.salary_advance.approve_final', { requestId: adv.requestId });
+      const advLinkedCheck = await adminPool.query<{ payroll_run_id: string | null }>(
+        `SELECT payroll_run_id FROM ludy_hr.salary_advance_request WHERE org_id = $1 AND id = $2`,
+        [o.orgId, adv.requestId],
+      );
+      expect(advLinkedCheck.rows[0]?.payroll_run_id).toBe(run.runId);
+
+      await o.exec(o.owner, 'hr.payroll.employee.end', {
+        employeeId: o.staffEmployeeId,
+        endedOn: '2026-07-31',
+      });
+      await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: run.runId });
+      const unlinkedAfterPrune = await adminPool.query<{ payroll_run_id: string | null }>(
+        `SELECT payroll_run_id FROM ludy_hr.payroll_adjustment_item WHERE org_id = $1 AND id = $2`,
+        [o.orgId, insertedAdj.rows[0]!.id],
+      );
+      expect(unlinkedAfterPrune.rows[0]?.payroll_run_id).toBeNull();
+      const unlinkedAdvAfterPrune = await adminPool.query<{ payroll_run_id: string | null }>(
+        `SELECT payroll_run_id FROM ludy_hr.salary_advance_request WHERE org_id = $1 AND id = $2`,
+        [o.orgId, adv.requestId],
+      );
+      expect(unlinkedAdvAfterPrune.rows[0]?.payroll_run_id).toBeNull();
     } finally {
       appClient.release();
     }

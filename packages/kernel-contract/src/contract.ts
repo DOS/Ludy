@@ -162,7 +162,9 @@ import {
   MAX_BATCH_FILES,
   zBatchFile,
   zFileStatus,
+  zFilesStagedInput,
   zId,
+  zStagedStatementsPage,
   zInboxDetail,
   zInboxItem,
   zInvite,
@@ -238,6 +240,7 @@ import { zMisaCheck, zMisaCheckAsk, zMisaCheckLine, zMisaCheckLineAsk } from './
 import { zMisaAmisPreview, zMisaAmisBlockerNotes, zMisaAmisBlockerNotesAsk, zMisaAmisPreviewAsk } from './misa-amis-preview.ts';
 import { zMarketplaceColumnsCheckAsk, zMarketplaceColumnsCheckQueued, zMarketplaceColumnsFile, zMarketplaceColumnsProposal, zMarketplaceColumnsProposalAsk, zMarketplaceColumnsStatus } from './marketplace-columns.ts';
 import { zMarketplaceColumnProfile, zMarketplaceColumnProfileQuery, zMarketplaceColumnsConfirm, zMarketplaceColumnsConfirmed } from './marketplace-column-profile.ts';
+import { zOriginalExplain, zOriginalExplainAsk, zOriginalRemedy } from './original-difference.ts';
 import { zMarketplaceBalance, zMarketplaceBalanceInput, zMarketplaceFacts, zMarketplaceFeeNotes, zMarketplaceFeeNotesAsk, zMarketplaceProposalNoteAsk, zMarketplaceProposalNote, zMarketplaceLine, zMarketplaceLineAsk, zMarketplaceWorklist } from './marketplace-balance.ts';
 import { zMarketplaceAssign, zMarketplaceConfirmResult, zMarketplaceReturnDecide, zMarketplaceReturnDecided, zMarketplaceFeeClearingRequest, zMarketplaceIncomeConfirmResult, zMarketplaceIncomePreview, zMarketplaceIncomeStaged, zMarketplaceOrder, zMarketplaceOrdersInput, zMarketplacePayoutRequest, zMarketplacePreview, zMarketplaceSettlementRequest, zMarketplaceStaged, zMarketplaceSuggested, zMarketplaceSuggestInput, zMarketplaceUnassign, zMarketplaceUnassignedInput, zMarketplaceUnassignedLine } from './marketplace.ts';
 import { zStockAliasTeach, zStockAssign, zStockCard, zStockCardInput, zStockCloseCheck, zStockCloseEmptyResult, zStockCloseRequest, zStockCount, zStockCountCreate, zStockCountIdInput, zStockCountListInput, zStockCountPreviewInput, zStockCountPreviewRow, zStockItem, zStockItemInput, zStockLowInput, zStockLowItem, zStockMove, zStockMoveReturn, zStockPeriod, zStockPeriodsInput, zStockReorderAsk, zStockReorderDraft, zStockReportInput, zStockReportRow, zStockSetting, zStockSuggested, zStockSuggestInput, zStockSurplusNote, zStockSurplusNoteInput, zStockUnassignedInput, zStockUnassignedLine } from './stock.ts';
@@ -249,6 +252,7 @@ import { zCollectionSetting, zCustomerCollection, zCustomerCollectionList, zCust
 import { zContact, zContactGet, zContactList, zContactPage, zPartyCreate, zPartyKind } from './contacts.ts';
 import { zCompanySuggest, zCompanySuggested } from './contact-company.ts';
 import { zVatLateExplainAsk, zVatLateExplanation } from './vat-late.ts';
+import { zVatWorkingExplainAsk, zVatWorkingExplanation } from './vat-working.ts';
 import { zCashForecast, zCashForecastExplanation, zCashForecastItemRemove, zCashForecastItems, zCashForecastItemSaved, zCashForecastItemSet, zFinanceCashForecastExplainAsk, zFinanceCashForecastInput } from './finance-cash-forecast.ts';
 import { zAskBooksAnswer, zFinanceAskBooksInput } from './finance-ask-books.ts';
 import { zFinanceOverview, zFinanceOverviewExplainAsk, zFinanceOverviewInput, zOverviewExplanation } from './finance-overview.ts';
@@ -380,6 +384,14 @@ import {
 } from './hr.ts';
 import { zPayrollSettlement, zPayrollSettlementRef, zHrCoworkerAsk, zHrCoworkerExplained, zHrCoworkerFlagged, zHrCoworkerPayslipAsk, zHrCoworkerPrepared, zHrLineAdjust, zHrLineInputsSet, zHrPayrollDiffExplainAsk, zHrPayrollDiffExplained, zHrPayrollPreviewDiff, zHrPayrollPreviewDiffAsk, zHrPayslip, zHrPaymentRequest, zHrPostingRequest, zHrPayslipRef, zHrRunApplyThirteenthMonth, zHrRunApprove, zHrRunImportTimekeeping, zHrRunList, zHrRunOpen, zHrRunRecalculate, zHrRunRef, zHrRunSheet, zHrRunSummary, zHrRunSyncStage6b, zHrRunThirteenthMonthPreview, zHrRunWritten, zHrThirteenthMonthPreviewResult } from './hr-payroll.ts';
 import { zHrBankTemplate, zHrBankTemplateCreate, zHrBankTemplateEdit, zHrBankTemplateList, zHrBankTemplateRef, zHrBankTemplateWritten } from './hr-bank-template.ts';
+import {
+  zHrExecutiveDashboardAsk,
+  zHrExecutiveDashboardResult,
+  zHrExecutiveDigestAsk,
+  zHrExecutiveDigestResult,
+  zHrExecutiveExportAsk,
+  zHrExecutiveExportResult,
+} from './hr-executive.ts';
 import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
@@ -1024,7 +1036,7 @@ import { ADS_SANDBOX_CURRENCIES, zAdAccountView, zAdsFlag, zAdsAccountConfigure,
 import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStatesInput, zAdsBoostStateView } from './ads-boost.ts';
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
 import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
-import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
+import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttExplainAsk, zHouseholdQttExplanation, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
 import { zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
 import { zTimeline } from './timeline.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
@@ -1651,6 +1663,11 @@ export const contract = {
     },
     employee: {
       contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+    },
+    executive: {
+      dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
+      exportFile: oc.input(zHrExecutiveExportAsk).output(zHrExecutiveExportResult),
+      digest: oc.input(zHrExecutiveDigestAsk).output(zHrExecutiveDigestResult),
     },
     self: {
       profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
@@ -3143,9 +3160,10 @@ export const contract = {
   },
   files: {
     recent: oc.output(z.array(zFileStatus)),
-    // Every role: the bank statements read from files that wait for a member to import or skip them (#2142), newest first,
-    // however many files came since (recent lists only the newest).
-    staged: oc.output(z.array(zFileStatus)),
+    // Every role: the bank statements read from files that wait for a member to import or skip them (#2142, #2187), newest first,
+    // however many files came since (recent lists only the newest). Callers omitting cursor and limit receive the legacy
+    // newest-100 array; passing cursor or limit returns a keyset page with nextCursor and totalCount.
+    staged: oc.input(zFilesStagedInput.optional()).output(z.union([z.array(zFileStatus), zStagedStatementsPage])),
     // Every role: the status of the given files of the org, in the order asked (ids it cannot see are left out), and
     // for a ZIP archive the entries it was opened into, each with its own file's status (bulk intake, #314).
     batch: oc.input(z.object({ ids: z.array(zId).min(1).max(MAX_BATCH_FILES) })).output(z.array(zBatchFile)),
@@ -3398,6 +3416,7 @@ export const contract = {
     // The 01/CNKD return worksheet of a household that pays by a percentage of revenue, one quarter (#2518); a worksheet, never filed by Ludy.
     cnkd: oc.input(zHouseholdCnkdGet).output(zHouseholdCnkd),
     qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
+    qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
     // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.
     s2a: oc.input(zHouseholdS2aGet).output(zHouseholdS2a),
     // S2b-HKD, the revenue book of a household that pays PIT on income: the S2a split by business line with the VAT per line and no PIT column, labelled provisional while its rows are `commentary` (#2517 slice 2c).
@@ -3528,6 +3547,14 @@ export const contract = {
   // Marketplace order reports (#2515, ADR-0045): a Shopee, TikTok Shop or Lazada report read from a file waits, staged, for a member; nothing is stored as an order until the member confirms.
   // staged lists the reports waiting; preview says how one stands against the org's orders and stock items now; confirm stores the orders once and moves stock for the lines that name an
   // item (MARKETPLACE_NOT_STAGED, 409, when it was already decided or read again); reject skips it, storing nothing. orders lists the confirmed orders. No buyer data of any kind.
+  // The originals (XML) that arrived after a proposal was posted (#2376): what each says differently from the posted document, worked out by code from the stored proposal, and the finance coworker's three sentences on it
+  // when a model is on, within the AI budget. Read only: it stores nothing, posts nothing and has no action. Null for a proposal that is not posted or has no original.
+  originals: {
+    explain: oc.input(zOriginalExplainAsk).output(zOriginalExplain.nullable()),
+    // What a person may do about an original that differs or is not verified (#2376 B2): reverse the posting, then read the original again, each step an existing command a person presses; the answer says which step is open
+    // and, where it is not, why, in codes. Read only. Null for a proposal that is not posted, has no original that needs a look, or whose posting has no document.
+    remedy: oc.input(z.strictObject({ proposalId: zId })).output(zOriginalRemedy.nullable()),
+  },
   marketplace: {
     staged: oc.input(z.object({}).optional()).output(z.array(zMarketplaceStaged)),
     preview: oc.input(z.object({ fileId: zId })).output(zMarketplacePreview),
@@ -3756,6 +3783,9 @@ export const contract = {
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),
+    // workingExplain (#5422; finance roles, read-only): the coworker's plain-words note beside the worksheet (where the lines come from, the carry-forward, the supplementary block, why an invoice is flagged), written from
+    // closed facts derived by code (no amount, count, date or name reaches the model; the note states no figure). AI off, spent or refused: `ai` says so and the screen shows no note. Nothing is declared or posted.
+    workingExplain: oc.input(zVatWorkingExplainAsk).output(zVatWorkingExplanation),
     // salesNumberGaps (every role; #2140): the numbers missing in the org's own sales e-invoice series, per template,
     // series and year. With period, the runs that may fall in it (VAT working); with fromYear, the series of that year on
     // (Overview); alone, every year. Read-only.

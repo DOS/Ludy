@@ -3,6 +3,7 @@
 // accepted status, validated by the seller, whose reverse logistics status is LOGISTICS_DELIVERY_DONE and which names the whole line; LOGISTICS_LOST never brings stock back; a refund only, a warehouse validation, a
 // partial quantity and every open or contested status move nothing; and a page that holds a word the tables do not know is refused with nothing stored. No buyer field is read or kept.
 import { describe, expect, it } from 'vitest';
+import { findOrderColumns, orderLines, type StatementGrid } from '@ludy/l10n-vn';
 import { MarketplaceProviderError, parseMarketplaceOrderPage } from '@ludy/mod-finance';
 import { hostBoundFetch } from '../src/marketplace-adapter-kit.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from '../src/marketplace-shopee.ts';
@@ -136,24 +137,40 @@ describe('the stock rule for returns', () => {
 });
 
 describe('line identity and paging', () => {
-  it('never splits an order whose lines share a SKU (the intake numbers repeats in row order), and asks no detail for it', async () => {
+  it('splits returned lines by their stable item-model key even when siblings share a SKU or collide under the old intake key (#4288)', async () => {
     const twin = order('A1', { items: [item({ modelSku: 'SAME', quantity: 1 }), item({ itemId: 2600144045, modelId: 5074620259, modelSku: 'SAME', quantity: 2 })] });
     const { page, fake } = await poll([twin], [ret('R1', 'A1', { items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }] })]);
-    expect(stagesOf(page, 'A1')).toEqual(['completed:SAME+SAME']);
-    expect(detailCalls(fake)).toHaveLength(0);
-    // The intake's own base key: a SKU `A|` and a line with no SKU named `A` both become `A|`, so that order is not split either.
+    expect(stagesOf(page, 'A1')).toEqual(['returned:SAME', 'completed:SAME']);
+    expect(page.orders.map((o) => o.lines.map((l) => [l.lineKey, l.quantity]))).toEqual([
+      [['2600144045-5074620259', '2']],
+      [['2600144043-5074620257', '1']],
+    ]);
+    expect(detailCalls(fake)).toHaveLength(1);
+    // A SKU `A|` vs a no-SKU line named `A` also splits cleanly.
     const crossed = order('A1', { items: [item({ modelSku: 'A|', itemSku: '', quantity: 1, name: 'Khác', modelName: '' }), item({ itemId: 2600144045, modelId: 5074620259, modelSku: '', itemSku: '', name: 'A', modelName: '', quantity: 2 })] });
     const second = await poll([crossed], [ret('R1', 'A1', { items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }] })]);
-    expect(stagesOf(second.page, 'A1')).toEqual(['completed:A|+']);
-    expect(detailCalls(second.fake)).toHaveLength(0);
-    // The writer puts a `'` in front of a name that starts a formula, so a SKU `'=A|` and a line with no SKU named `=A` make the same base too.
+    expect(stagesOf(second.page, 'A1')).toEqual(['returned:', 'completed:A|']);
+    expect(second.page.orders.map((o) => o.lines.map((l) => l.lineKey))).toEqual([['2600144045-5074620259'], ['2600144043-5074620257']]);
+    expect(detailCalls(second.fake)).toHaveLength(1);
+    // A SKU `'=A|` vs a no-SKU line named `=A` splits cleanly too.
     const formula = order('A1', { items: [item({ modelSku: "'=A|", itemSku: '', quantity: 1, name: 'Khác', modelName: '' }), item({ itemId: 2600144045, modelId: 5074620259, modelSku: '', itemSku: '', name: '=A', modelName: '', quantity: 2 })] });
     const third = await poll([formula], [ret('R1', 'A1', { items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }] })]);
-    expect(stagesOf(third.page, 'A1')).toEqual(["completed:'=A|+"]);
-    expect(detailCalls(third.fake)).toHaveLength(0);
-    // The same two lines under different SKUs are split as usual.
-    const distinct = order('A1', { items: [item({ modelSku: 'ONE', quantity: 1 }), item({ itemId: 2600144045, modelId: 5074620259, modelSku: 'TWO', quantity: 2 })] });
-    expect(stagesOf((await poll([distinct], [ret('R1', 'A1', { items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }] })])).page, 'A1')).toEqual(['returned:TWO', 'completed:ONE']);
+    expect(stagesOf(third.page, 'A1')).toEqual(['returned:', "completed:'=A|"]);
+    expect(third.page.orders.map((o) => o.lines.map((l) => l.lineKey))).toEqual([['2600144045-5074620259'], ['2600144043-5074620257']]);
+    expect(detailCalls(third.fake)).toHaveLength(1);
+    // A SKU equal to the reader's shortened key (`shortKey`) of a 101-character no-SKU name also splits cleanly.
+    const longName = 'A'.repeat(101);
+    const legacyGrid: StatementGrid = new Map([
+      [1, new Map([[0, { kind: 'text', value: 'Mã đơn hàng' }], [1, { kind: 'text', value: 'Tên sản phẩm' }], [2, { kind: 'text', value: 'Số lượng' }], [3, { kind: 'text', value: 'Trạng Thái Đơn Hàng' }]])],
+      [2, new Map([[0, { kind: 'text', value: 'S0' }], [1, { kind: 'text', value: longName }], [2, { kind: 'text', value: '1' }], [3, { kind: 'text', value: 'Hoàn thành' }]])],
+    ]);
+    const legacyMapping = findOrderColumns(legacyGrid)!;
+    const collidingSku = orderLines(legacyGrid, legacyMapping, 10)!.lines[0]!.lineKey;
+    const shortened = order('A1', { items: [item({ modelSku: collidingSku, itemSku: '', quantity: 1, name: 'Khác', modelName: '' }), item({ itemId: 2600144045, modelId: 5074620259, modelSku: '', itemSku: '', name: longName, modelName: '', quantity: 2 })] });
+    const fourth = await poll([shortened], [ret('R1', 'A1', { items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }] })]);
+    expect(stagesOf(fourth.page, 'A1')).toEqual(['returned:', `completed:${collidingSku}`]);
+    expect(fourth.page.orders.map((o) => o.lines.map((l) => l.lineKey))).toEqual([['2600144045-5074620259'], ['2600144043-5074620257']]);
+    expect(detailCalls(fourth.fake)).toHaveLength(1);
   });
 
   it('rejects a list page that says there is more and carries no list, and keeps a valid empty list', async () => {

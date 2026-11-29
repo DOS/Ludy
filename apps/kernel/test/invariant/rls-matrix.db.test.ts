@@ -124,6 +124,12 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.interview_scorecard',
+  'crove_hr.job_offer',
+  // #5382 (Stage 7E): internal payslip publishing receipts and handbook/policy read acknowledgements (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.payslip_receipt',
+  'crove_hr.policy_acknowledgement',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
 ]);
@@ -181,6 +187,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_hr.contract_addendum', () => 'false'], // HR, as above.
   ['crove_hr.department', () => 'false'], // HR, as above.
   ['crove_hr.employee_asset_handover', () => 'false'], // HR, as above.
+  ['crove_hr.interview_scorecard', () => 'false'], // HR, as above.
+  ['crove_hr.job_offer', () => 'false'], // HR, as above.
   ['crove_hr.job_opening', () => 'false'], // HR, as above.
   ['crove_hr.leave_request', () => 'false'], // HR, as above.
   ['crove_hr.okr_key_result', () => 'false'], // HR, as above.
@@ -195,6 +203,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_hr.payroll_leave_entry', () => 'false'], // HR, as above.
   ['crove_hr.payroll_line', () => 'false'], // HR, as above.
   ['crove_hr.payroll_run', () => 'false'], // HR, as above.
+  ['crove_hr.payslip_receipt', () => 'false'], // HR, as above.
+  ['crove_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['crove_hr.probation_review', () => 'false'], // HR, as above.
   ['crove_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['crove_hr.shift_assignment', () => 'false'], // HR, as above.
@@ -328,6 +338,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['crove_hr.contract_addendum', 'false'],
   ['crove_hr.department', 'false'],
   ['crove_hr.employee_asset_handover', 'false'],
+  ['crove_hr.interview_scorecard', 'false'],
+  ['crove_hr.job_offer', 'false'],
   ['crove_hr.job_opening', 'false'],
   ['crove_hr.leave_request', 'false'],
   ['crove_hr.okr_key_result', 'false'],
@@ -344,6 +356,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   // The pay runs and their lines (#2531): owners and admins alone, as the people they pay.
   ['crove_hr.payroll_line', 'false'],
   ['crove_hr.payroll_run', 'false'],
+  ['crove_hr.payslip_receipt', 'false'],
+  ['crove_hr.policy_acknowledgement', 'false'],
   ['crove_hr.probation_review', 'false'],
   ['crove_hr.salary_advance_request', 'false'],
   ['crove_hr.shift_assignment', 'false'],
@@ -2475,6 +2489,36 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecard per candidate (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.interview_scorecard': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const candidate = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        row: { org_id: o.id, id: randomUUID(), candidate_id: candidate, recommendation: 'yes' },
+      };
+    },
+  },
+  // #5383 (Stage 7F): Offer Letter PDF record per candidate (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.job_offer': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const candidate = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          candidate_id: candidate,
+          job_title: 'RLS matrix engineer',
+          offered_base_wage: '15000000',
+          start_on: '2026-12-01',
+          status: 'draft',
+        },
+      };
+    },
+  },
   'crove_hr.job_opening': {
     update: { set: 'title = title' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix opening' } }),
@@ -2683,6 +2727,39 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'crove_hr.payroll_run': {
     update: { set: 'working_days = working_days' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), month: payrollMonth(), working_days: '26' } }),
+  },
+  // #5382 (Stage 7E): internal payslip publishing receipt per finalized pay run and employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
+  'crove_hr.payslip_receipt': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const run = randomUUID();
+      return {
+        setup: [
+          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'crove_hr.payroll_run', values: { org_id: o.id, id: run, month: payrollMonth(), working_days: '26' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), run_id: run, employee_id: employee, status: 'published' },
+      };
+    },
+  },
+  // #5382 (Stage 7E): audited handbook/policy read acknowledgement per employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
+  'crove_hr.policy_acknowledgement': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          policy_title: 'RLS matrix handbook',
+          policy_version: 'v1',
+          status: 'pending',
+        },
+      };
+    },
   },
   // #4448: end-of-probation evaluation with Projects evidence snapshot (owners and admins only, AUTHOR_ONLY).
   'crove_hr.probation_review': {

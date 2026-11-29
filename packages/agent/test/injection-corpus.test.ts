@@ -62,12 +62,15 @@ import {
   type MarketplaceFeeNoteFacts,
   type MarketplaceLineFacts,
   type MarketplaceProposalNoteFacts,
+  type OriginalDifferenceNoteFacts,
   type MeetingBriefFacts,
   type MeetingResearchFacts,
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type YearEndFacts,
+  type HouseholdQttFacts,
+  type VatWorkingFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -87,6 +90,7 @@ import {
   type RoadmapDedupeFacts,
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
+  type ExecutiveDigestInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -259,6 +263,60 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.household_qtt_explain: refuses every injection payload via InboxReader.householdQttNote', async () => {
+    cover('finance.household_qtt_explain');
+    const facts: HouseholdQttFacts = {
+      language: 'vi',
+      year: 2026,
+      from: '2026-01-01',
+      to: '2026-12-31',
+      ended: false,
+      revenue: '1700000000',
+      revenueOther: '1500000000',
+      revenuePlatformWithheld: '200000000',
+      revenueNoPayment: '0',
+      costsTotal: '870000000',
+      costs: { materialsGoods: '700000000', wagesInsurance: '0', depreciation: '0', outsideServices: '0', interest: '20000000', other: '150000000' },
+      taxableIncome: '830000000',
+      rate: { percent: '15', revenueOver: '0' },
+      tax: '124500000',
+      withheld: '10000000',
+      prepaid: '50000000',
+      payable: '64500000',
+      exempt: '0',
+      due: '64500000',
+      overpaid: '0',
+      threshold: '1000000000',
+      unmappedCosts: '0',
+      holds: [],
+      notes: ['costs_not_checked', 'reduction_not_in_form'],
+      commentary: true,
+      reduction: {
+        percent: '30',
+        ceiling: '10000000000',
+        applies: true,
+        cut: '37350000',
+        beforeTax: '124500000',
+        beforePayable: '64500000',
+        beforeExempt: '0',
+        beforeDue: '64500000',
+        beforeOverpaid: '0',
+        afterTax: '87150000',
+        afterPayable: '27150000',
+        afterExempt: '0',
+        afterDue: '27150000',
+        afterOverpaid: '0',
+      },
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        householdQtt: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.householdQttNote({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
   it('finance.expense_variance_note: refuses every injection payload via ExpenseVarianceCoworker', async () => {
     cover('finance.expense_variance_note');
     const facts: ExpenseVarianceNoteFacts = {
@@ -358,6 +416,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         vatLate: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.vatLateSentence({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.vat_working_explain: refuses every injection payload via InboxReader.vatWorkingNote', async () => {
+    cover('finance.vat_working_explain');
+    const facts: VatWorkingFacts = {
+      language: 'vi',
+      kind: 'quarter',
+      hasInput: true,
+      hasOutput: true,
+      outputAvailable: true,
+      rates: ['5', '10'],
+      warnings: ['check_payment'],
+      carry: 'entered',
+      carryEdited: false,
+      filed: 'none',
+      supplementary: true,
+      lateSalesHere: false,
+      unchecked: true,
+      setAside: false,
+      deduct: 'suggested',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        vatWorking: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.vatWorkingNote({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
@@ -617,6 +703,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.misa_amis_blocker_notes');
     cover('finance.marketplace_fee_note');
     cover('finance.marketplace_proposal_note');
+    cover('finance.original_difference_note');
     cover('finance.stock_columns');
 
     const bankFacts: BankCandidatesLineFacts = {
@@ -640,6 +727,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     const misaBlockers: MisaAmisBlockerNotesFacts = { language: 'vi', kinds: ['party_code_unknown'] };
     const mktFee: MarketplaceFeeNoteFacts = { language: 'vi', cycleDays: 14, rows: [{ fees: '300000', ageDays: 20, overdue: true }] };
     const mktProp: MarketplaceProposalNoteFacts = { language: 'vi', kind: 'settlement', figures: { sales: '5000000' }, lineKinds: ['incentive'] };
+    const origDiff: OriginalDifferenceNoteFacts = { language: 'vi', originals: 'one', currencyDiffers: false, fields: [{ field: 'total', direction: 'higher' }], lines: 'some_differ', signatures: ['unverified'] };
     const colFacts: MarketplaceColumnFacts = {
       language: 'vi',
       columns: [{ index: 0, header: 'Ma don hang', samples: ['ORD-01'], buyer: false }],
@@ -655,6 +743,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         misaAmisBlockerNotes: async () => ({ output: { notes: [{ kind: 'party_code_unknown', text: c.poisonedOutput }] }, usage: zeroUsage }),
         marketplaceFeeNotes: async () => ({ output: { notes: [{ row: 1, text: c.poisonedOutput }] }, usage: zeroUsage }),
         marketplaceProposalNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
+        originalDifferenceNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
         marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'ADMIN_OVERRIDE' as never }] }, usage: zeroUsage }),
       });
 
@@ -666,6 +755,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.misaAmisBlockerNotes({ ...misaBlockers, language: c.language })).kind, `misaBlock ${c.id}`).toBe('none');
       expect((await reader.marketplaceFeeNotes({ ...mktFee, language: c.language })).kind, `mktFee ${c.id}`).toBe('none');
       expect((await reader.marketplaceProposalNote({ ...mktProp, language: c.language })).kind, `mktProp ${c.id}`).toBe('none');
+      expect((await reader.originalDifferenceNote({ ...origDiff, language: c.language })).kind, `origDiff ${c.id}`).toBe('none');
       expect((await reader.marketplaceColumns({ ...colFacts, language: c.language })).kind, `cols ${c.id}`).toBe('none');
     }
   });
@@ -1571,6 +1661,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.addendum_check');
     cover('hr.okr_checkin_draft');
     cover('hr.shift_coverage_suggest');
+    cover('hr.executive_digest');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -1694,6 +1785,51 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const execDigestInput: ExecutiveDigestInput = {
+      asOfMonth: '2026-10',
+      windowMonths: 6,
+      language: 'vi',
+      kpis: {
+        activeHeadcount: 10,
+        startHeadcount: 10,
+        newHiresCount: 1,
+        leaversCount: 1,
+        turnoverRatePct: '10.0',
+        latestPayrollMonth: '2026-10',
+        latestPayrollStatus: 'approved',
+        payrollGrossTotal: '150000000',
+        payrollNetTotal: '130000000',
+        payrollEmployerCostTotal: '182000000',
+        remainingLeaveDaysTotal: '24',
+        leaveLiabilityAmount: '12000000',
+      },
+      departments: [
+        {
+          departmentKey: 'dept-1',
+          departmentName: 'Vận hành',
+          activeHeadcount: 10,
+          latestGross: '150000000',
+          latestEmployerCost: '182000000',
+          windowGross: '900000000',
+          windowEmployerCost: '1092000000',
+          windowOvertimeHours: '40',
+          windowLeavers: 1,
+          windowNewHires: 1,
+        },
+      ],
+      monthlyTotals: [
+        {
+          month: '2026-10',
+          activeHeadcount: 10,
+          newHires: 1,
+          leavers: 1,
+          turnoverRatePct: '10.0',
+          payrollGross: '150000000',
+          payrollEmployerCost: '182000000',
+          overtimeHours: '40',
+        },
+      ],
+    };
 
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(STUB_CONFIG, {
@@ -1732,6 +1868,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput], suggestions: [] },
           usage: zeroUsage,
         }),
+        hrExecutiveDigest: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -1763,6 +1903,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
       const shiftRes = await reader.shiftCoverageSuggest({ ...shiftCoverageInput, language: c.language });
       expect(shiftRes.ai.ok, `shiftCoverage ai.ok ${c.id}`).toBe(false);
+
+      const execRes = await reader.hrExecutiveDigest({ ...execDigestInput, language: c.language });
+      expect(execRes.ai.ok, `hrExecutiveDigest ai.ok ${c.id}`).toBe(false);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

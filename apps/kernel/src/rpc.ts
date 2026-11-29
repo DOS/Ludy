@@ -27,7 +27,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -71,7 +71,7 @@ import {
   type IntentSource,
   type OrgSummary,
 } from '@ludy/kernel';
-import type { PartyTaxLookupResult } from '@ludy/kernel-contract';
+import type { OriginalRemedy, PartyTaxLookupResult } from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
@@ -105,9 +105,15 @@ import {
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
 } from './hr-shifts-ai.ts';
+import {
+  generateHrExecutiveDigest,
+  type ExecutiveDigestAi,
+  type ExecutiveDigestPorts,
+} from './hr-executive-ai.ts';
 import type { HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
@@ -145,20 +151,23 @@ import {
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
 import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
+import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import type { FinanceQuarterSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
+import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
 import { explainMarketplaceFees, marketplaceFeeNoteAi } from './finance-marketplace-fee-note-ai.ts';
 import { explainMarketplaceProposal, marketplaceProposalNoteAi } from './finance-marketplace-proposal-note-ai.ts';
+import { explainOriginals, originalDifferenceAi } from './finance-original-difference-ai.ts';
 import { explainMarketplaceLine, marketplaceLineAi } from './finance-marketplace-line-ai.ts';
 import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-supplier-payable-line-ai.ts';
 import { misaCheck } from './misa-check.ts';
@@ -610,10 +619,14 @@ export function createRpcHandler(
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
+  const financeHouseholdQttAi = householdQttAi(conversationReader?.householdQttNote ? { householdQttNote: conversationReader.householdQttNote.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): the same reader and model, a budget of its own; told the computed figures and dates only.
   const financeCashForecastAi = cashForecastAi(conversationReader?.cashForecastSentence ? { cashForecastSentence: conversationReader.cashForecastSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker that reads a question about the books (#5181): the same reader and model, a budget of its own; told only the owner's question with its dates and numbers blanked out, and it chooses an entry of a closed catalogue.
   const financeAskBooksAi = askBooksAi(conversationReader?.askBooksPick ? { askBooksPick: conversationReader.askBooksPick.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's plain-words note beside the VAT worksheet (#5422): the same reader and model, a budget of its own; told closed facts only (no amount, count, date or name).
+  const financeVatWorkingAi = vatWorkingAi(conversationReader?.vatWorkingNote ? { vatWorkingNote: conversationReader.vatWorkingNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's sentence naming the late sales invoices of a VAT working (#3540): the same reader and model, a budget of its own; told invoice numbers and periods only.
   const financeVatLateAi = vatLateAi(conversationReader?.vatLateSentence ? { vatLateSentence: conversationReader.vatLateSentence.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's possible reason per flagged expense line (#4392): the same reader and model, a budget of its own; told no figure at all.
@@ -631,6 +644,8 @@ export function createRpcHandler(
   const financeMarketplaceFeeNoteAi = marketplaceFeeNoteAi(conversationReader?.marketplaceFeeNotes ? { marketplaceFeeNotes: conversationReader.marketplaceFeeNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on a pending marketplace settlement or payout proposal (#4389): the same reader and model, a budget of its own; told whole-dong figures, the kinds of classified lines and the entry's account codes, and no platform name.
   const financeMarketplaceProposalNoteAi = marketplaceProposalNoteAi(conversationReader?.marketplaceProposalNote ? { marketplaceProposalNote: conversationReader.marketplaceProposalNote.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's words on the originals (XML) that arrived after an invoice was posted (#2376): the same reader and model, a budget of its own; told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original.
+  const financeOriginalDifferenceAi = originalDifferenceAi(conversationReader?.originalDifferenceNote ? { originalDifferenceNote: conversationReader.originalDifferenceNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's first mapping for the columns of an unrecognised order report (#4036): told the masked sheet the worker recorded (header texts and the shapes of a few values) and nothing else; a budget of its own.
   const financeMarketplaceColumnsAi = marketplaceColumnsAi(conversationReader?.marketplaceColumns ? { marketplaceColumns: conversationReader.marketplaceColumns.bind(conversationReader) } : null, suggestionBudget());
   const financeBankCandidatesLineAi = bankCandidatesLineAi(conversationReader?.bankCandidatesLineSentence ? { bankCandidatesLineSentence: conversationReader.bankCandidatesLineSentence.bind(conversationReader) } : null, suggestionBudget());
@@ -669,6 +684,10 @@ export function createRpcHandler(
   };
   const shiftCoverageAi: ShiftCoverageAi = {
     reader: conversationReader?.shiftCoverageSuggest ? { shiftCoverageSuggest: conversationReader.shiftCoverageSuggest.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
+  const hrExecutiveAi: ExecutiveDigestAi = {
+    reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
   const probationAi = hrProbationAi(
@@ -970,6 +989,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrShiftCoverageSnapshot>('hr.shift.coverage.read', input, { actor, orgId }),
     record: (legalEntityId, weekStart, aiReason, conflictCount) =>
       runtime.execute('hr.shift.coverage.audit', { legalEntityId, weekStart, aiReason, conflictCount }, { actor, orgId }),
+  });
+  const hrExecutivePorts = (orgId: string, actor: UserActor): ExecutiveDigestPorts => ({
+    read: (input) => runtime.query<HrExecutiveDigestSource>('hr.executive.digest.read', input, { actor, orgId }),
+    record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
+      runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
   });
   const hrProbationPorts = (orgId: string, actor: UserActor): HrProbationPorts => ({
     read: (input) => runtime.query<HrProbationBriefSource>('hr.probation.brief.read', input, { actor, orgId }),
@@ -1391,6 +1415,15 @@ export function createRpcHandler(
       },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
+      },
+      executive: {
+        dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
+        exportFile: os.hr.executive.exportFile.handler(hrQuery('hr.executive.export')),
+        digest: os.hr.executive.digest.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrExecutiveDigest(hrExecutiveAi, hrExecutivePorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
       },
       self: {
         profile: { get: os.hr.self.profile.get.handler(hrQuery('hr.self.profile.get')) },
@@ -3722,8 +3755,8 @@ export function createRpcHandler(
       recent: os.inbound.recent.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.inbound.recent', {}, { actor, orgId }))),
     },
     files: {
-      staged: os.files.staged.handler(({ context }) =>
-        inOrg(context, (orgId, actor) => runtime.query('kernel.files.staged', {}, { actor, orgId })),
+      staged: os.files.staged.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.files.staged', input ?? {}, { actor, orgId })),
       ),
       recent: os.files.recent.handler(({ context }) =>
         inOrg(context, (orgId, actor) => runtime.query('kernel.files.recent', {}, { actor, orgId })),
@@ -4281,6 +4314,15 @@ export function createRpcHandler(
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
       qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
+      // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
+      qttExplain: os.household.qttExplain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...ask } = input;
+          if (!financeHouseholdQttAi.reader) return { ai: 'off' as const, text: null };
+          const sheet = await runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId });
+          return explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi');
+        }),
+      ),
       s2a: os.household.s2a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2a', input, { actor, orgId }))),
       s2b: os.household.s2b.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2b', input, { actor, orgId }))),
       s2c: os.household.s2c.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2c', input, { actor, orgId }))),
@@ -4423,6 +4465,17 @@ export function createRpcHandler(
           }),
         ),
       },
+    },
+    originals: {
+      // The stored posted proposal is read again here in the caller's own context (the Inbox's visibility: another org or an entity outside the caller's scope is not found), so the comparison and what the model is told come from the books and the original's own reading, never from the caller; the note is a read and posts nothing.
+      explain: os.originals.explain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const facts = await runtime.query<OriginalsFacts | null>('finance.original.difference', { proposalId: input.proposalId }, { actor, orgId });
+          return facts === null ? null : explainOriginals(financeOriginalDifferenceAi, orgId, actor.userId, facts, input.lang ?? 'vi');
+        }),
+      ),
+      // What a person may do about an original that differs or is not verified (#2376 B2): read again here in the caller's own context, from the stored rows, and only a read: each step it names is a command a person presses.
+      remedy: os.originals.remedy.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<OriginalRemedy | null>('finance.original.remedy', { proposalId: input.proposalId }, { actor, orgId }))),
     },
     marketplace: {
       // What the connect card may offer (#2519): the adapters this deployment enabled with the platforms each serves, and every platform with whether an adapter serves it. A platform with
@@ -4922,6 +4975,15 @@ export function createRpcHandler(
           const { lang, ...ask } = input;
           const report = await runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId });
           return explainVatLate(financeVatLateAi, orgId, actor.userId, report, lang ?? 'vi');
+        }),
+      ),
+      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model answers `off` before any read.
+      workingExplain: os.vat.workingExplain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, deduct, carryEdited, ...ask } = input;
+          if (!financeVatWorkingAi.reader) return { ai: 'off' as const, text: null };
+          const report = await runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId });
+          return explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi');
         }),
       ),
       salesNumberGaps: os.vat.salesNumberGaps.handler(({ context, input }) =>
@@ -5888,7 +5950,7 @@ export function createRpcHandler(
             if (!channels || channels.broker.id === 'none') {
               throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
             }
-            if (!channels.github || !channels.github.hasAppCredentials || !channels.github.hasAppOAuth) {
+            if (!channels.github || !channels.github.hasAppCredentials || !channels.github.hasAppOAuth || !channels.publicUrl) {
               throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
             }
             // Consume single-use state bound to projectId BEFORE making any GitHub OAuth/API calls.
@@ -6194,17 +6256,17 @@ export function createRpcHandler(
               });
             };
 
-            if (
+            const canFetchLiveAppIssues = Boolean(
               source.githubEnabled &&
-              source.provider === 'github_app' &&
-              source.externalAccountId &&
-              channels?.github?.hasAppCredentials
-            ) {
-              const installationId = source.externalAccountId;
+                source.provider === 'github_app' &&
+                source.externalAccountId &&
+                channels?.github?.hasAppCredentials,
+            );
+            if (canFetchLiveAppIssues) {
+              const installationId = source.externalAccountId!;
+              const reposToFetch = source.repos.slice(0, 5);
               const repoBatches = await Promise.allSettled(
-                source.repos
-                  .slice(0, 5)
-                  .map((repo) => channels.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
+                reposToFetch.map((repo) => channels!.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
               );
               const repoLists = repoBatches.map((s) => (s.status === 'fulfilled' ? s.value : []));
               const maxLen = Math.max(0, ...repoLists.map((list) => list.length));
@@ -6247,6 +6309,7 @@ export function createRpcHandler(
                 githubEnabled: source.githubEnabled,
                 aiStopped: source.aiStopped,
                 aiBudgetSpent: source.aiBudgetSpent,
+                cachedOnly: source.githubEnabled && !canFetchLiveAppIssues,
               },
             );
           }),

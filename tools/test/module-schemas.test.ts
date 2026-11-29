@@ -128,6 +128,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/marketplace-retention.ts': { modules: ['finance'], why: "the nightly deletion of the original file and the per-order amounts of a decided marketplace report (#2516, ADR-0045 point 8): the worker-only crove_finance definers, run only when finance is installed (worker.ts)" },
   'apps/kernel/src/meeting-hook-sweep.ts': { modules: ['meetings'], why: "the minute sweep of a member's minutes webhook (A6, #3164): the worker-only crove_meetings definer that lists the deliveries waiting, only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-series-nudge.ts': { modules: ['meetings'], why: "the 5 minute sweep of the series nudge (#3542): the worker-only crove_meetings definer that lists the nudges due, worked and scheduled only when meetings is installed (worker.ts)" },
+  'apps/kernel/src/meetings-summary-sweep.ts': { modules: ['meetings'], why: 'the 5 minute sweep that closes expired meetings.summary runs (#2906): the worker-only ludy_meetings definer that lists due runs, worked and scheduled only when meetings is installed (worker.ts)' },
   'apps/kernel/src/meeting-chat-sweep.ts': { modules: ['meetings'], why: "the minute sweep of the minutes posted to Slack and Teams (B4, #3168): the worker-only crove_meetings definer that lists the posts waiting, only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-weekly.ts': { modules: ['meetings'], why: "the 5 minute sweep of the opt-in weekly notice of the week's meetings (#4967): the worker-only ludy_meetings definer that lists the members due, worked and scheduled only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-brief-daily.ts': { modules: ['meetings'], why: "the 5 minute sweep and nightly expiry purge for daily member-Vy morning briefing prep lines (#5073): the worker-only ludy_meetings definers run only when meetings is installed (worker.ts)" },
@@ -147,8 +148,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
-    modules: ['crm', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed) and ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed)',
+    modules: ['crm', 'meetings', 'social'],
+    why: 'orgless public-page entitlement gate (#3393, #4903, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

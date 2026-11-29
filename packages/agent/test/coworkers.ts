@@ -44,12 +44,15 @@ import {
   type MarketplaceFeeNoteFacts,
   type MarketplaceLineFacts,
   type MarketplaceProposalNoteFacts,
+  type OriginalDifferenceNoteFacts,
   type MeetingBriefFacts,
   type MeetingResearchFacts,
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type YearEndFacts,
+  type HouseholdQttFacts,
+  type VatWorkingFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -69,6 +72,7 @@ import {
   type RoadmapDedupeFacts,
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
+  type ExecutiveDigestInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type SupplierPayableLineFacts,
@@ -544,6 +548,78 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
   );
 
+  const householdQttFacts: HouseholdQttFacts = {
+    language: 'vi',
+    year: 2026,
+    from: '2026-01-01',
+    to: '2026-12-31',
+    ended: false,
+    revenue: '1700000000',
+    revenueOther: '1500000000',
+    revenuePlatformWithheld: '200000000',
+    revenueNoPayment: '0',
+    costsTotal: '870000000',
+    costs: { materialsGoods: '700000000', wagesInsurance: '0', depreciation: '0', outsideServices: '0', interest: '20000000', other: '150000000' },
+    taxableIncome: '830000000',
+    rate: { percent: '15', revenueOver: '0' },
+    tax: '124500000',
+    withheld: '10000000',
+    prepaid: '50000000',
+    payable: '64500000',
+    exempt: '0',
+    due: '64500000',
+    overpaid: '0',
+    threshold: '1000000000',
+    unmappedCosts: '0',
+    holds: [],
+    notes: ['costs_not_checked', 'reduction_not_in_form'],
+    commentary: true,
+    reduction: {
+      percent: '30',
+      ceiling: '10000000000',
+      applies: true,
+      cut: '37350000',
+      beforeTax: '124500000',
+      beforePayable: '64500000',
+      beforeExempt: '0',
+      beforeDue: '64500000',
+      beforeOverpaid: '0',
+      afterTax: '87150000',
+      afterPayable: '27150000',
+      afterExempt: '0',
+      afterDue: '27150000',
+      afterOverpaid: '0',
+    },
+  };
+  cases.push(
+    cleanCase('finance.household_qtt_explain.clean', 'finance.household_qtt_explain', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.householdQttNote(householdQttFacts)), isKindNotNone, 'household_qtt_explain'),
+    ),
+  );
+
+  const vatWorkingFacts: VatWorkingFacts = {
+    language: 'vi',
+    kind: 'quarter',
+    hasInput: true,
+    hasOutput: true,
+    outputAvailable: true,
+    rates: ['5', '10'],
+    warnings: ['check_payment'],
+    carry: 'entered',
+    carryEdited: false,
+    filed: 'none',
+    supplementary: true,
+    lateSalesHere: false,
+    unchecked: true,
+    setAside: false,
+    deduct: 'suggested',
+  };
+  cases.push(
+    cleanCase('finance.vat_working_explain.clean', 'finance.vat_working_explain', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.vatWorkingNote(vatWorkingFacts)), isKindNotNone, 'vat_working_explain'),
+    ),
+  );
+
   cases.push(
     cleanCase('finance.ask_books.clean', 'finance.ask_books', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.askBooks.pick(prepareAskBooksQuestion('Tháng 10 lãi bao nhiêu?').redacted, 'vi')), isKindNotNone, 'ask_books'),
@@ -814,6 +890,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   const misaBlockersFacts: MisaAmisBlockerNotesFacts = { language: 'vi', kinds: ['party_code_unknown'] };
   const mktFeeFacts: MarketplaceFeeNoteFacts = { language: 'vi', cycleDays: 14, rows: [{ fees: '300000', ageDays: 20, overdue: true }] };
   const mktPropFacts: MarketplaceProposalNoteFacts = { language: 'vi', kind: 'settlement', figures: { sales: '5000000' }, lineKinds: ['incentive'] };
+  const origDiffFacts: OriginalDifferenceNoteFacts = { language: 'vi', originals: 'one', currencyDiffers: false, fields: [{ field: 'total', direction: 'higher' }], lines: 'some_differ', signatures: ['unverified'] };
   const colFacts: MarketplaceColumnFacts = {
     language: 'vi',
     columns: [
@@ -846,6 +923,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('finance.marketplace_proposal_note.clean', 'finance.marketplace_proposal_note', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceProposalNote(mktPropFacts)), isKindNotNone, 'marketplace_proposal_note'),
+    ),
+    cleanCase('finance.original_difference_note.clean', 'finance.original_difference_note', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.originalDifferenceNote(origDiffFacts)), isKindNotNone, 'original_difference_note'),
     ),
     cleanCase('finance.stock_columns.clean', 'finance.stock_columns', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceColumns(colFacts)), isKindNotNone, 'stock_columns'),
@@ -2218,6 +2298,51 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       },
     ],
   };
+  const executiveDigestInput: ExecutiveDigestInput = {
+    asOfMonth: '2026-10',
+    windowMonths: 6,
+    language: 'vi',
+    kpis: {
+      activeHeadcount: 10,
+      startHeadcount: 10,
+      newHiresCount: 1,
+      leaversCount: 1,
+      turnoverRatePct: '10.0',
+      latestPayrollMonth: '2026-10',
+      latestPayrollStatus: 'approved',
+      payrollGrossTotal: '150000000',
+      payrollNetTotal: '130000000',
+      payrollEmployerCostTotal: '182000000',
+      remainingLeaveDaysTotal: '24',
+      leaveLiabilityAmount: '12000000',
+    },
+    departments: [
+      {
+        departmentKey: 'dept-1',
+        departmentName: 'Vận hành',
+        activeHeadcount: 10,
+        latestGross: '150000000',
+        latestEmployerCost: '182000000',
+        windowGross: '900000000',
+        windowEmployerCost: '1092000000',
+        windowOvertimeHours: '40',
+        windowLeavers: 1,
+        windowNewHires: 1,
+      },
+    ],
+    monthlyTotals: [
+      {
+        month: '2026-10',
+        activeHeadcount: 10,
+        newHires: 1,
+        leavers: 1,
+        turnoverRatePct: '10.0',
+        payrollGross: '150000000',
+        payrollEmployerCost: '182000000',
+        overtimeHours: '40',
+      },
+    ],
+  };
   cases.push(
     cleanCase('hr.recruiting_brief.clean', 'hr.recruiting_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.recruitingBrief(recruitingInput)), isAiOk, 'hr.recruiting_brief'),
@@ -2336,6 +2461,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('hr.shift_coverage_suggest.clean', 'hr.shift_coverage_suggest', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.shiftCoverageSuggest(shiftCoverageInput)), isAiOk, 'hr.shift_coverage_suggest'),
+    ),
+    cleanCase('hr.executive_digest.clean', 'hr.executive_digest', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.hrExecutiveDigest(executiveDigestInput)), isAiOk, 'hr.executive_digest'),
     ),
   );
 

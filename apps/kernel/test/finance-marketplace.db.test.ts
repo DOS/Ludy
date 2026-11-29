@@ -16,10 +16,13 @@ import { fileURLToPath } from 'node:url';
 import { buildXlsx, type XlsxCell } from '../../extract/test/xlsx-fixture.ts';
 import { hostBoundFetch } from '../src/marketplace-adapter-kit.ts';
 import { LAZADA_HOSTS, lazadaMarketplace } from '../src/marketplace-lazada.ts';
+import { SHOPEE_HOSTS, shopeeCaller } from '../src/marketplace-shopee.ts';
+import { shopeeMarketplace } from '../src/marketplace-shopee-orders.ts';
 import { TIKTOK_HOSTS } from '../src/marketplace-tiktok.ts';
 import { tiktokMarketplace } from '../src/marketplace-tiktok-orders.ts';
 import { inProcessExtract } from './extract-service.ts';
 import { fakeLazada, fakeOrder as fakeLazadaOrder } from './fake-lazada.ts';
+import { fakeShopee, fakeShopeeOrder } from './fake-shopee.ts';
 import { fakeLine as fakeTiktokLine, fakeOrder as fakeTiktokOrder, fakeReturn as fakeTiktokReturn, fakeShop as fakeTiktokShop, fakeTiktok } from './fake-tiktok.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -840,5 +843,96 @@ suite('marketplace order reports (#2515)', () => {
     );
     expect(stored[0]?.t).not.toContain('Nguyễn Văn Thử');
     expect(stored[0]?.t).not.toContain('0912345678');
+  });
+
+  it('keeps both stored quantities and moves 2 units when a Shopee order with two lines of one SKU returns only the quantity-2 line (#4288)', async () => {
+    const o = await org();
+    const sku = 'QC-SAME';
+    const item = await makeItem(o, sku);
+
+    const SHP_KEY = { partnerId: '1000012', partnerKey: 'test-only-partner-key', shopId: '77777', accessToken: 'SHP_access' };
+    const SHP_SECRET = JSON.stringify(SHP_KEY);
+    const SHP_NOW = Date.parse('2026-11-21T08:00:00Z');
+    const SHP_CONN = '0192a000-0000-7000-8000-000000000010';
+    const DAY = 86_400_000;
+    const HOUR = 3_600_000;
+
+    const shopeeOrder = fakeShopeeOrder({
+      sn: '2611A0001',
+      status: 'COMPLETED',
+      createdMs: SHP_NOW - 5 * DAY,
+      updatedMs: SHP_NOW - 2 * HOUR,
+      pickupDoneMs: SHP_NOW - 4 * DAY,
+      items: [
+        { itemId: 2600144043, modelId: 5074620257, name: 'Áo thun mẫu', modelName: 'Size S', itemSku: sku, modelSku: sku, quantity: 1, original: '100000', discounted: '100000' },
+        { itemId: 2600144045, modelId: 5074620259, name: 'Áo thun mẫu', modelName: 'Size L', itemSku: sku, modelSku: sku, quantity: 2, original: '100000', discounted: '100000' },
+      ],
+    });
+
+    // Poll 1: both lines arrive completed (row 1 qty 1, row 2 qty 2).
+    const fake1 = fakeShopee({ ...SHP_KEY, raws: [shopeeOrder], returns: [], now: () => SHP_NOW });
+    const opts1 = { fetch: hostBoundFetch(SHOPEE_HOSTS, fake1.fetch), now: () => new Date(SHP_NOW), spacingMs: 0 };
+    const page1 = parseMarketplaceOrderPage(await shopeeMarketplace(opts1, shopeeCaller(opts1)).listOrders(SHP_SECRET, 'shopee', null));
+    expect(page1).not.toBeNull();
+    const csv1 = marketplaceOrdersCsv('shopee', page1!.orders, SHP_CONN);
+    const read1 = await read(o, new TextEncoder().encode(csv1), 'shopee-poll-1.csv', 'text/csv');
+    expect(read1.handled).toBe(true);
+    expect(await confirm(o, read1.fileId)).toMatchObject({ newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 });
+    expect(await onHand(o, item)).toBe('-3');
+
+    // Poll 2: only the quantity-2 line returns; the adapter writes returned lines first (reversing CSV row order).
+    const fake2 = fakeShopee({
+      ...SHP_KEY,
+      raws: [shopeeOrder],
+      returns: [
+        {
+          returnSn: 'R2611A0001',
+          orderSn: '2611A0001',
+          status: 'CLOSED',
+          updatedMs: SHP_NOW - HOUR,
+          solution: 0,
+          items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }],
+          reverseStatus: 'LOGISTICS_DELIVERY_DONE',
+          validation: 'seller_validation',
+        },
+      ],
+      now: () => SHP_NOW,
+    });
+    const opts2 = { fetch: hostBoundFetch(SHOPEE_HOSTS, fake2.fetch), now: () => new Date(SHP_NOW), spacingMs: 0 };
+    const page2 = parseMarketplaceOrderPage(await shopeeMarketplace(opts2, shopeeCaller(opts2)).listOrders(SHP_SECRET, 'shopee', null));
+    expect(page2).not.toBeNull();
+    expect(page2!.orders.map((ord) => [ord.stage, ord.lines.map((l) => l.lineKey)])).toEqual([
+      ['returned', ['2600144045-5074620259']],
+      ['completed', ['2600144043-5074620257']],
+    ]);
+    const csv2 = marketplaceOrdersCsv('shopee', page2!.orders, SHP_CONN);
+    const read2 = await read(o, new TextEncoder().encode(csv2), 'shopee-poll-2.csv', 'text/csv');
+    expect(read2.handled).toBe(true);
+    expect(await confirm(o, read2.fileId)).toEqual({ newLines: 0, updatedLines: 1, duplicateLines: 1, stockMoves: 0 });
+
+    // Both stored quantities remain 1 and 2, and only the quantity-2 line moved to returned.
+    const listed = await query<Array<{ orderNo: string; lines: Array<{ id: string; lineKey: string; quantity: string; stage: string }> }>>(o, 'finance.marketplace.orders', { platform: 'shopee' }, o.member);
+    const lines = listed.find((ord) => ord.orderNo === '2611A0001')?.lines ?? [];
+    expect(lines.map((l) => [l.lineKey, l.quantity, l.stage])).toEqual([
+      ['2600144043-5074620257', '1', 'completed'],
+      ['2600144045-5074620259', '2', 'returned'],
+    ]);
+
+    // Only the quantity-2 returned line enters the return worklist, and confirming goods back moves 2 units.
+    const worklist = await query<{ returns: Array<{ orderLineId: string; quantity: string; stage: string }> }>(o, 'finance.marketplace.worklist', {}, o.member);
+    const qty2Line = lines.find((l) => l.lineKey === '2600144045-5074620259')!;
+    expect(worklist.returns).toEqual([expect.objectContaining({ orderLineId: qty2Line.id, quantity: '2', stage: 'returned' })]);
+    await execute(o, 'finance.marketplace_return.decide', { orderLineId: qty2Line.id, decision: 'back' }, o.member);
+    expect(await onHand(o, item)).toBe('-1');
+    expect((await moves(o, item)).map((m) => `${m.order_move}:${m.quantity}`).sort()).toEqual(['return:2.000000', 'ship:-1.000000', 'ship:-2.000000']);
+
+    // Zero buyer free text stored anywhere in orders, extractions, or audits.
+    const stored = await rows<{ t: string }>(
+      `SELECT (SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) FROM ludy_finance.channel_order_line l WHERE l.org_id = $1)::text || (SELECT coalesce(jsonb_agg(e.result), '[]'::jsonb) FROM ludy_kernel.extraction e WHERE e.org_id = $1)::text AS t`,
+      [o.orgId],
+    );
+    expect(stored[0]?.t).not.toContain('nguyenvanthu_buyer');
+    expect(stored[0]?.t).not.toContain('Nguyễn Văn Thử');
+    expect(stored[0]?.t).not.toContain('0901234567');
   });
 });

@@ -77,6 +77,7 @@ import { MEETINGS_MORNING_CRON, runMeetingsMorningSweep } from './meetings-morni
 import { MEETINGS_WEEKLY_CRON, runMeetingsWeeklySweep } from './meetings-weekly.ts';
 import { MEETINGS_BRIEF_DAILY_CRON, purgeExpiredMorningBriefLines, runMeetingsBriefDailySweep, type MeetingsBriefWriter } from './meetings-brief-daily.ts';
 import { MEETINGS_SERIES_NUDGE_CRON, runMeetingsSeriesNudgeSweep } from './meetings-series-nudge.ts';
+import { MEETINGS_SUMMARY_SWEEP_CRON, runMeetingsSummarySweep } from './meetings-summary-sweep.ts';
 import { MEETING_HOOK_SWEEP_CRON, MEETING_HOOK_SWEEP_EXPIRE_SECONDS, runMeetingHookSweep } from './meeting-hook-sweep.ts';
 import type { MediaAudioExtractor } from './meetings-extract.ts';
 import { MEETINGS_IMPORT_CONCURRENCY, MEETINGS_IMPORT_EXPIRE_SECONDS, MEETINGS_IMPORT_RETRY_LIMIT, runMeetingsImport, type MeetingsImportJob } from './meetings-import.ts';
@@ -1934,6 +1935,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
   }
+  // Stale meetings.summary sweep (#2906): every 5 minutes, closes expired meetings.summary runs still stuck in running via kernel.member_vy.run.finish.
+  if (deps.runtime.installed('meetings')) {
+    await boss.work(QUEUES.meetingsSummarySweep, { batchSize: 1 }, async () => {
+      const done = await runMeetingsSummarySweep({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (done.closed + done.failures > 0) console.log(`[meetings-summary-sweep] closed ${done.closed}, failures ${done.failures}`);
+    });
+    await boss.schedule(QUEUES.meetingsSummarySweep, MEETINGS_SUMMARY_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
+  } else {
+    await dropCron(QUEUES.meetingsSummarySweep);
+  }
   // A member's minutes webhook (meetings integrations A6, #3164): a sweep every minute hands over the deliveries stored at publish (meeting-hook-sweep.ts), and one job per delivery posts it to the
   // address the member set (meeting-hook.ts, through the signing helper of mcp-wake.ts). The same rule as the wake-up (without a credential key no secret can be opened, so neither runs), and only when the meetings module is installed: its commands are what the sweep and the job run.
   if (deps.runtime.installed('meetings') && wakeBroker && wakeBroker.id !== 'none') {
@@ -2085,7 +2096,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         send: (job: MeetingsImportJob) =>
           boss.send(QUEUES.meetingsImport, job, { singletonKey: jobKey(job.orgId, QUEUES.meetingsImport, job.id), retryLimit: MEETINGS_IMPORT_RETRY_LIMIT, retryDelay: 60, retryBackoff: true, expireInSeconds: MEETINGS_IMPORT_EXPIRE_SECONDS }),
       });
-      if (done.handedOver + done.expired + done.listed + done.failures > 0) console.log(`[meetings-import-sweep] handed over ${done.handedOver}, expired ${done.expired}, listed ${done.listed}, failures ${done.failures}`);
+      if (done.handedOver + done.expired + done.listed + done.failures + done.skippedRows > 0) {
+        console.log(
+          `[meetings-import-sweep] handed over ${done.handedOver}, expired ${done.expired}, listed ${done.listed}, failures ${done.failures}, skippedRows ${done.skippedRows}`,
+          ...(done.skippedRows > 0 ? [done.skippedCodes] : []),
+        );
+      }
     });
     await boss.schedule(QUEUES.meetingsImportSweep, MEETINGS_IMPORT_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS });
   } else {

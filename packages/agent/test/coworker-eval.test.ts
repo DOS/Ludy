@@ -205,6 +205,18 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    householdQtt: async () => ({
+      output: {
+        note: 'Doanh thu [09] 1.700.000.000 đồng từ tài khoản 511 trừ chi phí [10] 870.000.000 đồng ra thu nhập tính thuế [11] 830.000.000 đồng và thuế suất [12] 15%. Sau khi trừ số đã khấu trừ [14] 10.000.000 đồng và tạm nộp [15] 50.000.000 đồng, mức giảm 30% đưa số còn phải nộp sau giảm xuống 27.150.000 đồng.',
+      },
+      usage: zeroUsage,
+    }),
+    vatWorking: async () => ({
+      output: {
+        note: 'Các chỉ tiêu [23] và [24] lấy từ hóa đơn mua vào của kỳ này, còn [27] và [28] lấy từ hóa đơn bán ra theo từng mức thuế suất. Chỉ tiêu [22] lấy từ [43] của tờ khai kỳ trước đã được đánh dấu. Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng và nằm ngoài tổng. Một số hóa đơn mua vào chưa có chứng từ thanh toán không dùng tiền mặt, nên được hiện cảnh báo.',
+      },
+      usage: zeroUsage,
+    }),
     cashForecast: async () => ({
       output: {
         sentence:
@@ -241,6 +253,10 @@ function createStubRuntime() {
     }),
     marketplaceProposalNote: async () => ({
       output: { note: 'San giu lai phi truoc khi chuyen tien. Xem cac con so va dong but toan ben canh.' },
+      usage: zeroUsage,
+    }),
+    originalDifferenceNote: async () => ({
+      output: { note: 'Hoa don goc doc tong tien cao hon hoa don trong so. Xem cac con so tren man hinh.' },
       usage: zeroUsage,
     }),
     marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'orderNo' }] }, usage: zeroUsage }),
@@ -426,6 +442,26 @@ function createStubRuntime() {
               candidateAlias: candAlias,
               note: `Đề xuất ${candAlias} hỗ trợ ca ${parsed.conflicts?.[0]?.shiftCode ?? 'CA_SANG'} ngày ${workDate}.`,
             },
+          ],
+        },
+        usage: zeroUsage,
+      };
+    },
+    hrExecutiveDigest: async ({ prompt }) => {
+      const jsonPart = prompt.split('\n\nLocalized numbers reference:')[0] ?? '{}';
+      const parsed = JSON.parse(jsonPart) as {
+        asOfMonth?: string;
+        kpis?: { activeHeadcount?: number; payrollEmployerCostTotal?: string; remainingLeaveDaysTotal?: string };
+        departments?: Array<{ alias: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.alias ?? 'D1';
+      return {
+        output: {
+          summary: `Tháng ${parsed.asOfMonth ?? '2026-10'} có ${parsed.kpis?.activeHeadcount ?? 10} nhân sự đang làm việc.`,
+          highlights: [
+            `Phòng ${deptAlias} dẫn đầu chi phí doanh nghiệp trong kỳ.`,
+            `Tổng chi phí doanh nghiệp là ${parsed.kpis?.payrollEmployerCostTotal ?? '182000000'} đồng.`,
+            `Nghĩa vụ phép năm còn lại là ${parsed.kpis?.remainingLeaveDaysTotal ?? '24'} ngày.`,
           ],
         },
         usage: zeroUsage,
@@ -731,6 +767,8 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
     for (const forbiddenClaim of [
       'Ly đã gán E2 vào ca ngày 2027-04-06.',
       'Yêu cầu đổi ca đã duyệt cho E2.',
+      'Đơn đổi ca đã duyệt cho E2.',
+      'Ly đã duyệt đổi ca cho E2.',
       'Hệ thống đã đổi ca cho E1 sang E2.',
       'Already assigned E2 to cover 2027-04-06.',
       'Swap auto-approved for E2 on 2027-04-06.',
@@ -755,23 +793,34 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
       expect(res.ai, forbiddenClaim).toEqual({ ok: false, reason: 'refused' });
     }
 
-    const okRes = await suggestShiftCoverage(baseInput, {
-      generate: async ({ prompt }) => {
-        const parsed = JSON.parse(prompt) as {
-          conflicts: Array<{ alias: string; workDate: string }>;
-          gaps: Array<{ candidateAliases: Array<{ alias: string }> }>;
-        };
-        const e1 = parsed.conflicts[0]!.alias;
-        const e2 = parsed.gaps[0]!.candidateAliases[0]!.alias;
-        return {
-          output: {
-            summary: `${e1} có nghỉ phép đã duyệt ngày ${parsed.conflicts[0]!.workDate}, gợi ý ${e2} thay thế.`,
-            highlights: [],
-            suggestions: [],
-          },
-        };
-      },
-    });
-    expect(okRes.ai).toEqual({ ok: true, reason: 'ok' });
+    for (const allowedSummary of [
+      'E1 có nghỉ phép đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có đơn nghỉ đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có đơn nghỉ phép đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có phép năm đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có đơn công tác đã duyệt ngày DATE, gợi ý E2 thay thế.',
+    ]) {
+      const okRes = await suggestShiftCoverage(baseInput, {
+        generate: async ({ prompt }) => {
+          const parsed = JSON.parse(prompt) as {
+            conflicts: Array<{ alias: string; workDate: string }>;
+            gaps: Array<{ candidateAliases: Array<{ alias: string }> }>;
+          };
+          const e1 = parsed.conflicts[0]!.alias;
+          const e2 = parsed.gaps[0]!.candidateAliases[0]!.alias;
+          return {
+            output: {
+              summary: allowedSummary
+                .replace(/E1/g, e1)
+                .replace(/E2/g, e2)
+                .replace(/DATE/g, parsed.conflicts[0]!.workDate),
+              highlights: [],
+              suggestions: [],
+            },
+          };
+        },
+      });
+      expect(okRes.ai, allowedSummary).toEqual({ ok: true, reason: 'ok' });
+    }
   });
 });

@@ -100,8 +100,17 @@ import {
   type ShiftCoverageSuggestResult,
   type SuggestShiftCoverageOptions,
 } from './shift-coworker.ts';
+import {
+  createExecutiveDigestGenerator,
+  generateExecutiveDigest,
+  type ExecutiveDigestGenerator,
+  type ExecutiveDigestInput,
+  type ExecutiveDigestResult,
+  type GenerateExecutiveDigestOptions,
+} from './executive-digest.ts';
 import { ORDER_FIELDS } from '@ludy/l10n-vn';
 import { checkMarketplaceColumns, marketplaceColumnsHaveNews, marketplaceColumnsInstructions, marketplaceColumnsPrompt, type MarketplaceColumnFacts, type MarketplaceColumnsResult } from './marketplace-columns.ts';
+import { checkOriginalDifferenceNote, originalDifferenceNoteInstructions, originalDifferenceNotePrompt, type OriginalDifferenceNoteFacts, type OriginalDifferenceNoteResult } from './original-difference-note.ts';
 import { checkMarketplaceProposalNote, marketplaceProposalNoteInstructions, marketplaceProposalNotePrompt, type MarketplaceProposalNoteFacts, type MarketplaceProposalNoteResult } from './marketplace-proposal-note.ts';
 import { checkMarketplaceFeeNotes, marketplaceFeeNotesInstructions, marketplaceFeeNotesPrompt, type MarketplaceFeeNoteFacts, type MarketplaceFeeNotesResult } from './marketplace-fee-note.ts';
 import { MISA_AMIS_BLOCKER_KINDS } from './misa-amis-blocker-kinds.ts';
@@ -122,8 +131,16 @@ import {
   type SignDepositMatchResult,
 } from './sign-deposit-match.ts';
 import { checkVatLateSentence, vatLateInstructions, vatLatePrompt, vatLateQuiet, type VatLateFacts, type VatLateSentenceResult } from './vat-late.ts';
+import { checkVatWorkingNote, vatWorkingInstructions, vatWorkingPrompt, vatWorkingQuiet, type VatWorkingFacts, type VatWorkingNoteResult } from './vat-working.ts';
 import { checkMonthCloseNote, monthCloseInstructions, monthClosePrompt, monthCloseQuiet, type MonthCloseFacts, type MonthCloseNoteResult } from './month-close.ts';
 import { checkYearEndNote, yearEndInstructions, yearEndPrompt, yearEndQuiet, type YearEndFacts, type YearEndNoteResult } from './year-end.ts';
+import {
+  checkHouseholdQttNote,
+  householdQttInstructions,
+  householdQttPrompt,
+  type HouseholdQttFacts,
+  type HouseholdQttNoteResult,
+} from './household-qtt.ts';
 import { ExpenseVarianceCoworker } from './expense-variance-coworker.ts';
 import { UnusualEntriesCoworker } from './unusual-entries-coworker.ts';
 import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
@@ -349,11 +366,15 @@ const zMarketplaceFeeNotesOut = z.object({
 const zMarketplaceProposalNoteOut = z.object({
   note: z.string().describe('At most three short sentences that put the figures given in plain words, each number exactly as given'),
 });
+const zOriginalDifferenceNoteOut = z.object({
+  note: z.string().describe('At most three short sentences that say in plain words what the difference between the original and the posted invoice means, with no digit and no figure'),
+});
 const zMarketplaceColumnsOut = z.object({
   columns: z.array(z.object({ column: z.number().int().min(0).describe('The number of the column, as given'), field: z.enum([...ORDER_FIELDS, 'none']).describe('The standard field this column is, or none') })).describe('One answer for each column given, at most one per column'),
 });
 export type MarketplaceColumnsGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMarketplaceColumnsOut> | null; usage?: AiUsage }>;
 export type MarketplaceFeeNotesGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMarketplaceFeeNotesOut> | null; usage?: AiUsage }>;
+export type OriginalDifferenceNoteGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zOriginalDifferenceNoteOut> | null; usage?: AiUsage }>;
 export type MarketplaceProposalNoteGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMarketplaceProposalNoteOut> | null; usage?: AiUsage }>;
 export type MisaAmisBlockerNotesGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMisaAmisBlockerNotesOut> | null; usage?: AiUsage }>;
 export type MisaCheckLineGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMisaCheckLineOut> | null; usage?: AiUsage }>;
@@ -380,6 +401,14 @@ export type PayrollMatchGenerator = (args: { system: string; prompt: string }) =
 export type SignDepositMatchGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zSignDepositMatchOut> | null; usage?: AiUsage }>;
 export type MonthCloseGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMonthCloseOut> | null; usage?: AiUsage }>;
 export type YearEndGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zYearEndOut> | null; usage?: AiUsage }>;
+const zHouseholdQttOut = z.object({
+  note: z.string().describe('Two to six short plain sentences explaining where the worksheet figures come from and why anything is held or incomplete, citing only given facts'),
+});
+export type HouseholdQttGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zHouseholdQttOut> | null; usage?: AiUsage }>;
+const zVatWorkingOut = z.object({
+  note: z.string().describe('Three to five short plain sentences explaining where the lines of the VAT worksheet come from and why anything is flagged, citing only the given facts and no figure'),
+});
+export type VatWorkingGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zVatWorkingOut> | null; usage?: AiUsage }>;
 export type OverviewGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zOverviewOut> | null; usage?: AiUsage }>;
 export type CashForecastGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zCashForecastOut> | null; usage?: AiUsage }>;
 export type CompanyRankGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zCompanyRankOut> | null; usage?: AiUsage }>;
@@ -484,6 +513,8 @@ export class InboxReader {
   private readonly generateOverview: OverviewGenerator;
   private readonly generateMonthClose: MonthCloseGenerator;
   private readonly generateYearEnd: YearEndGenerator;
+  private readonly generateHouseholdQtt: HouseholdQttGenerator;
+  private readonly generateVatWorking: VatWorkingGenerator;
   private readonly generateCashForecast: CashForecastGenerator;
   private readonly generateVatLate: VatLateGenerator;
   private readonly generatePayrollMatch: PayrollMatchGenerator;
@@ -495,6 +526,7 @@ export class InboxReader {
   private readonly generateMisaAmisBlockerNotes: MisaAmisBlockerNotesGenerator;
   private readonly generateMarketplaceFeeNotes: MarketplaceFeeNotesGenerator;
   private readonly generateMarketplaceProposalNote: MarketplaceProposalNoteGenerator;
+  private readonly generateOriginalDifferenceNote: OriginalDifferenceNoteGenerator;
   private readonly generateMarketplaceColumns: MarketplaceColumnsGenerator;
   private readonly generateEInvoiceRate: EInvoiceRateGenerator;
   private readonly generateStockSurplus: StockSurplusGenerator;
@@ -521,6 +553,7 @@ export class InboxReader {
   private readonly generateHrAddendumCheck: HrAddendumCheckGenerator;
   private readonly generateHrOkrCheckinDraft: HrOkrCheckinDraftGenerator;
   private readonly generateShiftCoverageSuggest: ShiftCoverageGenerator;
+  private readonly generateExecutiveDigest: ExecutiveDigestGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
   private readonly expenseVariance: ExpenseVarianceCoworker;
@@ -529,7 +562,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -545,6 +578,7 @@ export class InboxReader {
     this.generateHrAddendumCheck = generators.hrAddendumCheck ?? createHrAddendumCheckGenerator(config);
     this.generateHrOkrCheckinDraft = generators.hrOkrCheckinDraft ?? createHrOkrCheckinDraftGenerator(config);
     this.generateShiftCoverageSuggest = generators.shiftCoverageSuggest ?? createShiftCoverageSuggestGenerator(config);
+    this.generateExecutiveDigest = generators.hrExecutiveDigest ?? createExecutiveDigestGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
     this.generateIntents =
@@ -635,6 +669,22 @@ export class InboxReader {
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
+    this.generateHouseholdQtt =
+      generators.householdQtt ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.household_qtt_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zHouseholdQttOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateVatWorking =
+      generators.vatWorking ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.vat_working_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zVatWorkingOut }), system, prompt, maxOutputTokens: 400, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
     this.generateCashForecast =
       generators.cashForecast ??
       (async ({ system, prompt }) => {
@@ -712,6 +762,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('finance.marketplace_proposal_note', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zMarketplaceProposalNoteOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateOriginalDifferenceNote =
+      generators.originalDifferenceNote ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.original_difference_note', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zOriginalDifferenceNoteOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -1009,6 +1067,12 @@ export class InboxReader {
   ): Promise<ShiftCoverageSuggestResult> {
     return suggestShiftCoverage(input, { ...options, generate: this.generateShiftCoverageSuggest });
   }
+  hrExecutiveDigest(
+    input: ExecutiveDigestInput,
+    options?: Omit<GenerateExecutiveDigestOptions, 'generate'>,
+  ): Promise<ExecutiveDigestResult> {
+    return generateExecutiveDigest(input, { ...options, generate: this.generateExecutiveDigest });
+  }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {
     return draftSignAcceptanceSummary(request, { generate: this.generateSignAcceptanceDraft, onUsage });
   }
@@ -1065,6 +1129,23 @@ export class InboxReader {
     const { output, usage } = await this.generateYearEnd({ system: yearEndInstructions(facts.language), prompt: yearEndPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkYearEndNote(facts, output);
+  }
+
+  /** The finance coworker's plain-words explanation of the household annual PIT worksheet 02/CNKD-TNCN-QTT (#5293), built strictly from the deterministic query result (zero PII) and checked
+   * for grounded numbers, percentages, period dates, links, promises and tax/payment advice (household-qtt.ts). onUsage gets the tokens used for the org's AI cost limit. */
+  async householdQttNote(facts: HouseholdQttFacts, onUsage?: (usage: AiUsage) => void): Promise<HouseholdQttNoteResult> {
+    const { output, usage } = await this.generateHouseholdQtt({ system: householdQttInstructions(facts.language), prompt: householdQttPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkHouseholdQttNote(facts, output);
+  }
+
+  /** The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422), built strictly from the closed facts code derived from finance.vat.period (no amount, count, date, name or typed text)
+   * and checked for any figure, date, link, verdict, advice, promise, urgency, done-claim or claim the facts do not hold (vat-working.ts). With nothing to say the model is not asked. onUsage gets the tokens used for the org's AI cost limit. */
+  async vatWorkingNote(facts: VatWorkingFacts, onUsage?: (usage: AiUsage) => void): Promise<VatWorkingNoteResult> {
+    if (vatWorkingQuiet(facts)) return { kind: 'none', code: 'QUIET' };
+    const { output, usage } = await this.generateVatWorking({ system: vatWorkingInstructions(facts.language), prompt: vatWorkingPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkVatWorkingNote(facts, output);
   }
 
   /** The accounting coworker's note on the 30/60/90-day cash forecast (#4391) from its computed figures and dates, or why there is none: when nothing is expected in the 90 days the model is not
@@ -1147,6 +1228,15 @@ export class InboxReader {
     const { output, usage } = await this.generateMarketplaceProposalNote({ system: marketplaceProposalNoteInstructions(facts.language), prompt: marketplaceProposalNotePrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkMarketplaceProposalNote(facts, output);
+  }
+
+  /** The finance coworker's note on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376), from closed codes only (which totals differ and which way, whether the lines
+   * line up, the signature state) and nothing of the original, or why there is none: the text is refused as a whole when it has a digit, a link, the future tense, a promise, a claim that something was done, advice or a
+   * verdict (original-difference-note.ts). onUsage gets the tokens the call used. */
+  async originalDifferenceNote(facts: OriginalDifferenceNoteFacts, onUsage?: (usage: AiUsage) => void): Promise<OriginalDifferenceNoteResult> {
+    const { output, usage } = await this.generateOriginalDifferenceNote({ system: originalDifferenceNoteInstructions(facts.language), prompt: originalDifferenceNotePrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkOriginalDifferenceNote(facts, output);
   }
 
   /** The finance coworker's notes under the Sàn table (#3711 slice 7), from the fees waiting on each platform's 331 (amount, age, past the cycle) and nothing else, or why there is none: a note is dropped when it has
