@@ -838,6 +838,23 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   return refreshers;
 }
 
+/** Share one in-flight shutdown promise across concurrent or repeated callers (e.g. SIGTERM then SIGINT). */
+export function singleShutdown(fn: () => Promise<void>): () => Promise<void> {
+  let shutdownPromise: Promise<void> | undefined;
+  return () => {
+    shutdownPromise ??= fn();
+    return shutdownPromise;
+  };
+}
+
+/** Build the reverse-order shutdown runner for `kernel.start()`, sharing one promise across calls. */
+export function createStopAll(stops: Array<() => Promise<void>>): () => Promise<void> {
+  return singleShutdown(async () => {
+    const pending = stops.splice(0).reverse();
+    for (const stop of pending) await stop().catch((e) => console.error(e));
+  });
+}
+
 export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
   // Typed callers cannot omit a port, but an entrypoint assembled at runtime can: fail at boot, not on first use.
   // ai may be null (explicitly no AI), never undefined.
@@ -945,11 +962,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       await flushOpsAlerts(STOP_FLUSH_MS);
       configureOpsAlerts(null);
     });
-    // Safe to call twice (SIGTERM then SIGINT): the second call finds nothing left to stop.
-    const stopAll = async () => {
-      const pending = stops.splice(0).reverse();
-      for (const stop of pending) await stop().catch((e) => console.error(e));
-    };
+    // One shared shutdown promise: concurrent calls (e.g. SIGTERM then SIGINT) await the same in-flight drain.
+    const stopAll = createStopAll(stops);
 
     try {
       if (api) {
