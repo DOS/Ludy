@@ -207,8 +207,8 @@ export interface FetchUrls {
   // content: generation, a row from before ADR-0013) is first read through sha256 and signed only when the bytes are
   // the recorded ones (BlobIntegrityError otherwise), so an object swapped after approval is never handed out; what
   // remains is the signing window itself. `signal` ends the check early (the caller's own deadline); the store has one
-  // of its own as well.
-  presign(ref: BlobRef, file: { filename: string; contentType: string }, signal?: AbortSignal): Promise<string>;
+  // of its own as well. `orgId`, when given, is the org the caller signs for: a key outside `org/<orgId>/` is refused before any request.
+  presign(ref: BlobRef, file: { filename: string; contentType: string }, signal?: AbortSignal, orgId?: string): Promise<string>;
 }
 
 // Presigned uploads live 5 minutes (plan §7.6); presigned downloads 60 seconds.

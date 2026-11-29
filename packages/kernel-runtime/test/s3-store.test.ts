@@ -823,6 +823,15 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     expect(store.fetchUrls).toBeDefined();
   });
 
+  it('is switched off by the explicit opt-out, whatever the endpoint looks like (#2208)', () => {
+    expect(S3BlobStore.connect(r2).fetchUrls).toBeDefined();
+    expect(S3BlobStore.connect({ ...r2, platformFetchUrls: false }).fetchUrls).toBeUndefined();
+    expect(S3BlobStore.connect({ ...r2, platformFetchUrls: true }).fetchUrls).toBeDefined();
+    // An https endpoint that is an internal host passes the reachability test, so only the opt-out keeps a signed address from a platform; browser transfers are separate.
+    expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).fetchUrls).toBeUndefined();
+    expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).direct).toBeDefined();
+  });
+
   it('exists only where a platform can reach it: https, not plain http, not GCS', () => {
     const minio = { ...r2, endpoint: 'http://minio:9000' };
     expect(S3BlobStore.connect(minio).fetchUrls).toBeUndefined();
@@ -951,6 +960,16 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     const { store } = fakeStore(() => ({ Body: endless }), { versioning: 'off', fetchSigner: signer() });
     await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
   }, 60_000);
+
+  it('signs only for the org the caller names, before any request (#2208)', async () => {
+    const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });
+    const ref = { key, generation: `content:${sha256}`, sha256 };
+    await expect(store.fetchUrls?.presign(ref, file, undefined, randomUUID())).rejects.toThrow(/not this org/);
+    expect(sent).toHaveLength(0);
+    // Prefix lookalikes of the right org id do not pass either.
+    await expect(store.fetchUrls?.presign(ref, file, undefined, `${orgId}0`)).rejects.toThrow(/not this org/);
+    expect(new URL((await store.fetchUrls?.presign(ref, file, undefined, orgId)) ?? '').searchParams.has('X-Amz-Signature')).toBe(true);
+  });
 
   it('signs org files only, before any request', async () => {
     const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });

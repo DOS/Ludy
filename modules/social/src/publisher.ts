@@ -34,7 +34,11 @@ export interface PublishDeps {
   staleSeconds?: number;
   // The deployment's public URL (PUBLIC_URL), where short links (#706) point. Unset: a post goes out with its own link.
   publicUrl?: string;
+  // Raised when a stored file does not match its recorded sha256 on its way to a platform (#2208): the worker passes its ops alert, as the API does for downloads.
+  integrityAlert?: (line: string, error: unknown) => void;
 }
+
+const INTEGRITY_ALERT = '[social-publish] ALERT evidence integrity: a stored file does not match its recorded sha256';
 
 const ACTOR: SystemActor = { type: 'system', component: 'social.publisher' };
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
@@ -134,7 +138,7 @@ function mediaFileOf(deps: PublishDeps, orgId: string, work: Pick<PublishWork, '
 // budgetMs: the time all the reads that check files may take between them in this one provider call, so that a post of
 // many images cannot spend the whole call on them: past it a read is cut short and counts as the store's bad moment. Only
 // the time spent signing counts, not what the adapter does between two URLs (a video's upload and processing).
-function mediaUrlOf(deps: PublishDeps, mediaFile: ReturnType<typeof mediaFileOf>, onOutage?: () => void, budgetMs?: number) {
+function mediaUrlOf(deps: PublishDeps, orgId: string, mediaFile: ReturnType<typeof mediaFileOf>, onOutage?: () => void, budgetMs?: number) {
   let left = budgetMs;
   return async (fileId: string): Promise<string | null> => {
     const urls = deps.store?.fetchUrls;
@@ -144,11 +148,12 @@ function mediaUrlOf(deps: PublishDeps, mediaFile: ReturnType<typeof mediaFileOf>
     const started = Date.now();
     // Reading the file back to check it can fail (a store outage, the 100 MB cap, bytes that are not the approved ones):
     // the adapter takes any throw as "no URL" and says so on the post, so the cause is named here, in the log only.
-    const signed = allowed !== undefined && allowed <= 0 ? Promise.reject(new DOMException('the time for media URLs of this call is used up', 'TimeoutError')) : urls.presign({ key: file.storageKey, generation: file.generation, sha256: file.sha256 }, { filename: file.filename, contentType: file.contentType }, allowed === undefined ? undefined : AbortSignal.timeout(allowed));
+    const signed = allowed !== undefined && allowed <= 0 ? Promise.reject(new DOMException('the time for media URLs of this call is used up', 'TimeoutError')) : urls.presign({ key: file.storageKey, generation: file.generation, sha256: file.sha256 }, { filename: file.filename, contentType: file.contentType }, allowed === undefined ? undefined : AbortSignal.timeout(allowed), orgId);
     return signed.finally(() => {
       if (left !== undefined) left -= Date.now() - started;
     }).catch((error: unknown) => {
       console.warn(`[social-publish] no signed media URL for file ${fileId.slice(0, 8)}: ${error instanceof Error ? error.name : typeof error}`);
+      if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
       // A file that is missing, too big, refused by the store or not the approved bytes will not be different next time;
       // anything else (a 5xx, a network error, the read's deadline) is the store's bad moment.
       if (!(error instanceof BlobNotFoundError || error instanceof BlobTooLargeError || error instanceof BlobIntegrityError || error instanceof BlobStoreAccessError)) onOutage?.();
@@ -165,14 +170,17 @@ async function provide(deps: PublishDeps, orgId: string, publisher: Publisher, w
   // Set when a media URL could not be made because the store failed for the moment (see mediaUrlOf).
   let storeOutage = false;
   // Half the call's time at most goes to checking files before they are signed for; the rest is the platform's.
-  const mediaUrl = mediaUrlOf(deps, mediaFile, () => {
+  const mediaUrl = mediaUrlOf(deps, orgId, mediaFile, () => {
     storeOutage = true;
   }, Math.floor(timeout / 2));
   const readMedia = async (fileId: string): Promise<Uint8Array> => {
     if (!deps.store) throw new Error('media storage not available');
     const file = await mediaFile(fileId);
-    // The exact version the post was approved with, checked against its hash.
-    return readVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 });
+    // The exact version the post was approved with, checked against its hash. Bytes that are not the approved ones are an integrity alert, then the failure.
+    return readVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }).catch((error: unknown) => {
+      if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
+      throw error;
+    });
   };
   // The name a file was uploaded under (a LinkedIn document's default title, #1119).
   const mediaName = async (fileId: string): Promise<string | null> => (await mediaFile(fileId)).filename || null;
@@ -437,7 +445,7 @@ export async function runEditJob(deps: PublishDeps, orgId: string, variantId: st
     // files only, each URL asked for by the adapter right before the call that names it.
     // The reads that check them get a sixth of the call between them: the edit itself (the update, the wait for Zalo to
     // process it and the last check) takes most of the rest, and a read cut short refuses the edit before anything is sent.
-    const mediaUrl = mediaUrlOf(deps, mediaFileOf(deps, orgId, { content, settings }), undefined, Math.floor(timeout / 6));
+    const mediaUrl = mediaUrlOf(deps, orgId, mediaFileOf(deps, orgId, { content, settings }), undefined, Math.floor(timeout / 6));
     try {
       const r = await withTimeout(timeout, () => publisher.edit!({ ...credential, externalId: begun.externalId, content, settings, mediaUrl, scopes: begun.scopes, callKey: begun.callKey }));
       // What the record takes: codes and messages cut to their columns.

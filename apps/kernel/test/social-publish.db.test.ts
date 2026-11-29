@@ -1665,6 +1665,30 @@ suite('social publishing on PostgreSQL (S4)', () => {
     const failed = await variant(o, swapped.postId);
     expect([failed.status, failed.error?.kind, failed.error?.code]).toEqual(['failed', 'bad_request', 'MEDIA_URL_UNAVAILABLE']);
     expect(platform.posts).toHaveLength(0);
+
+    // Bytes that are not the approved ones raise the integrity alert (#2208), on the signing path and on the read path; an ordinary outage does not.
+    const alerts: Array<{ line: string; error: unknown }> = [];
+    const integrityAlert = (line: string, error: unknown) => alerts.push({ line, error });
+    const swappedKey = 'org/x/y';
+    const mismatch = new BlobIntegrityError({ key: swappedKey, generation: null, sha256: 'z' });
+    const signing = await due();
+    const swappedStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(mismatch) } } as unknown as BlobStore;
+    expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: swappedStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, signing.id, 'sandbox')).toEqual({ action: 'call', status: 'failed' });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.line).toContain('ALERT evidence integrity');
+    expect(alerts[0]?.error).toBe(mismatch);
+    const outageStore = { get: async (key: string) => stored.get(key) as Uint8Array, fetchUrls: { presign: async () => Promise.reject(refusedBy('ServiceUnavailable')) } } as unknown as BlobStore;
+    await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: platform }, store: outageStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, (await due()).id, 'sandbox');
+    expect(alerts).toHaveLength(1);
+    const reading = await due();
+    const reader = new FakePlatform();
+    reader.publish = async (input) => {
+      await input.readMedia(input.content.media[0]?.fileId as string);
+      return { kind: 'rejected', error: 'bad_request', code: 'NEVER' };
+    };
+    const tamperedStore = { get: async () => new Uint8Array([1, 2, 3]) } as unknown as BlobStore;
+    await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: reader }, store: tamperedStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, reading.id, 'sandbox').catch(() => undefined);
+    expect(alerts).toHaveLength(2);
   });
 
   it('asks one platform about two variants at a time at most, and totals every published channel in SQL (#397)', async () => {

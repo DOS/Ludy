@@ -99,6 +99,9 @@ describe('storage configuration', () => {
     const store = createBlobStore(loadConfig(r2));
     expect(store.direct).toBeUndefined();
     expect(store.fetchUrls).toBeDefined();
+    // The explicit opt-out never signs a platform address, on the same https endpoint (#2208).
+    expect(createBlobStore(loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'off' })).fetchUrls).toBeUndefined();
+    expect(createBlobStore(loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'auto' })).fetchUrls).toBeDefined();
     // Local disk has no URL to give; a plain http endpoint (an internal MinIO) would hand a platform an address it cannot reach.
     expect(createBlobStore(loadConfig(BASE)).fetchUrls).toBeUndefined();
     expect(createBlobStore(loadConfig({ ...r2, S3_ENDPOINT: 'http://minio:9000' })).fetchUrls).toBeUndefined();
