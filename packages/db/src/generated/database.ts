@@ -5174,7 +5174,6 @@ export interface SignTemplateFieldTable {
   id: Generated<string>;
   template_id: string;
   template_role_id: string;
-  doc_index: Generated<number>;
   field_type: string;
   page_number: number;
   x_norm: string;
@@ -5187,6 +5186,7 @@ export interface SignTemplateFieldTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   options_json: ColumnType<unknown, string | null | undefined, string | null>;
+  doc_index: Generated<number>;
 }
 
 /** ludy_sign.template_role */

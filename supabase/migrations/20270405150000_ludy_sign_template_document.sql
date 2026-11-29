@@ -924,9 +924,6 @@ BEGIN
     IF OLD.doc_index <> 1 OR NEW.doc_index <> 1 THEN
       RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_IMMUTABLE' USING ERRCODE = '42501', DETAIL = 'template document source file columns are immutable';
     END IF;
-    IF NEW.inspect_status = 'failed' OR NEW.inspect_error IS NOT NULL THEN
-      RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY' USING ERRCODE = '42501', DETAIL = 'template document inspection errors are system-managed';
-    END IF;
     IF (NEW.source_docx_file_id, NEW.source_docx_storage_key, NEW.source_docx_generation, NEW.source_docx_sha256)
        IS DISTINCT FROM (OLD.source_docx_file_id, OLD.source_docx_storage_key, OLD.source_docx_generation, OLD.source_docx_sha256)
        AND NEW.source_docx_file_id IS NOT NULL THEN
@@ -945,91 +942,90 @@ BEGIN
         RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_INVALID_FILE' USING ERRCODE = '42501', DETAIL = 'source docx must match an uploaded sign_template_docx file row';
       END IF;
     END IF;
-    IF (NEW.file_id, NEW.storage_key, NEW.generation, NEW.source_sha256)
-       IS DISTINCT FROM (OLD.file_id, OLD.storage_key, OLD.generation, OLD.source_sha256) THEN
-      IF NOT ludy_sign.can_attach_template_source(NEW.org_id, NEW.template_id, NEW.file_id, NEW.storage_key) THEN
-        RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'confidential source files cannot be attached to templates';
-      END IF;
-      IF NOT EXISTS (
-        SELECT 1 FROM ludy_kernel.file f
-        WHERE f.org_id = NEW.org_id
-          AND f.id = NEW.file_id
-          AND f.source = 'sign_document'
-          AND f.content_type = 'application/pdf'
-          AND f.storage_key = NEW.storage_key
-          AND f.generation IS NOT DISTINCT FROM NEW.generation
-          AND f.sha256 = NEW.source_sha256
-      ) THEN
-        RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_INVALID_FILE' USING ERRCODE = '42501', DETAIL = 'template document must match an uploaded PDF sign_document file row';
-      END IF;
+  END IF;
+
+  IF (NEW.file_id, NEW.storage_key, NEW.generation, NEW.source_sha256)
+     IS DISTINCT FROM (OLD.file_id, OLD.storage_key, OLD.generation, OLD.source_sha256) THEN
+    IF NOT ludy_sign.can_attach_template_source(NEW.org_id, NEW.template_id, NEW.file_id, NEW.storage_key) THEN
+      RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'confidential source files cannot be attached to templates';
     END IF;
-    IF (NEW.file_id, NEW.storage_key, NEW.generation, NEW.source_sha256)
-       IS DISTINCT FROM (OLD.file_id, OLD.storage_key, OLD.generation, OLD.source_sha256)
-       OR (NEW.inspect_status, NEW.inspect_error, NEW.page_count, NEW.page_dimensions_json, NEW.detected_tags_json)
-          IS DISTINCT FROM (OLD.inspect_status, OLD.inspect_error, OLD.page_count, OLD.page_dimensions_json, OLD.detected_tags_json) THEN
-      IF NOT (
-        (NEW.inspect_status = 'pending' AND NEW.inspect_error IS NULL AND NEW.page_count IS NULL AND NEW.page_dimensions_json IS NULL AND NEW.detected_tags_json IS NULL)
-        OR (
-          NEW.inspect_status = 'passed'
-          AND NEW.page_count IS NOT NULL
-          AND (
-            EXISTS (
-              SELECT 1 FROM ludy_sign.envelope e
-              WHERE e.org_id = NEW.org_id
-                AND e.inspect_status = 'passed'
-                AND e.page_count IS NOT NULL
-                AND e.page_count IS NOT DISTINCT FROM NEW.page_count
-                AND e.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
-                AND e.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
-                AND e.source_file_id = NEW.file_id
-                AND e.source_storage_key = NEW.storage_key
-                AND e.source_generation = NEW.generation
-                AND e.source_sha256 = NEW.source_sha256
-            )
-            OR EXISTS (
-              SELECT 1 FROM ludy_sign.envelope_document ed
-              WHERE ed.org_id = NEW.org_id
-                AND ed.inspect_status = 'passed'
-                AND ed.page_count IS NOT NULL
-                AND ed.page_count IS NOT DISTINCT FROM NEW.page_count
-                AND ed.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
-                AND ed.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
-                AND ed.file_id = NEW.file_id
-                AND ed.storage_key = NEW.storage_key
-                AND ed.generation = NEW.generation
-                AND ed.source_sha256 = NEW.source_sha256
-            )
-            OR EXISTS (
-              SELECT 1 FROM ludy_sign.template t2
-              WHERE t2.org_id = NEW.org_id
-                AND t2.inspect_status = 'passed'
-                AND t2.page_count IS NOT NULL
-                AND t2.page_count IS NOT DISTINCT FROM NEW.page_count
-                AND t2.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
-                AND t2.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
-                AND t2.source_file_id = NEW.file_id
-                AND t2.source_storage_key = NEW.storage_key
-                AND t2.source_generation = NEW.generation
-                AND t2.source_sha256 = NEW.source_sha256
-            )
-            OR EXISTS (
-              SELECT 1 FROM ludy_sign.template_document td2
-              WHERE td2.org_id = NEW.org_id
-                AND td2.inspect_status = 'passed'
-                AND td2.page_count IS NOT NULL
-                AND td2.page_count IS NOT DISTINCT FROM NEW.page_count
-                AND td2.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
-                AND td2.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
-                AND td2.file_id = NEW.file_id
-                AND td2.storage_key = NEW.storage_key
-                AND td2.generation = NEW.generation
-                AND td2.source_sha256 = NEW.source_sha256
-            )
+    IF NOT EXISTS (
+      SELECT 1 FROM ludy_kernel.file f
+      WHERE f.org_id = NEW.org_id
+        AND f.id = NEW.file_id
+        AND f.source = 'sign_document'
+        AND f.content_type = 'application/pdf'
+        AND f.storage_key = NEW.storage_key
+        AND f.generation IS NOT DISTINCT FROM NEW.generation
+        AND f.sha256 = NEW.source_sha256
+    ) THEN
+      RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_INVALID_FILE' USING ERRCODE = '42501', DETAIL = 'template document must match an uploaded PDF sign_document file row';
+    END IF;
+    IF NEW.inspect_status = 'failed' OR NEW.inspect_error IS NOT NULL THEN
+      RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY' USING ERRCODE = '42501', DETAIL = 'template document inspection errors are system-managed';
+    END IF;
+    IF NOT (
+      (NEW.inspect_status = 'pending' AND NEW.inspect_error IS NULL AND NEW.page_count IS NULL AND NEW.page_dimensions_json IS NULL AND NEW.detected_tags_json IS NULL)
+      OR (
+        NEW.inspect_status = 'passed'
+        AND NEW.page_count IS NOT NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM ludy_sign.envelope e
+            WHERE e.org_id = NEW.org_id
+              AND e.inspect_status = 'passed'
+              AND e.page_count IS NOT NULL
+              AND e.page_count IS NOT DISTINCT FROM NEW.page_count
+              AND e.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
+              AND e.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
+              AND e.source_file_id = NEW.file_id
+              AND e.source_storage_key = NEW.storage_key
+              AND e.source_generation = NEW.generation
+              AND e.source_sha256 = NEW.source_sha256
+          )
+          OR EXISTS (
+            SELECT 1 FROM ludy_sign.envelope_document ed
+            WHERE ed.org_id = NEW.org_id
+              AND ed.inspect_status = 'passed'
+              AND ed.page_count IS NOT NULL
+              AND ed.page_count IS NOT DISTINCT FROM NEW.page_count
+              AND ed.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
+              AND ed.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
+              AND ed.file_id = NEW.file_id
+              AND ed.storage_key = NEW.storage_key
+              AND ed.generation = NEW.generation
+              AND ed.source_sha256 = NEW.source_sha256
+          )
+          OR EXISTS (
+            SELECT 1 FROM ludy_sign.template t2
+            WHERE t2.org_id = NEW.org_id
+              AND t2.inspect_status = 'passed'
+              AND t2.page_count IS NOT NULL
+              AND t2.page_count IS NOT DISTINCT FROM NEW.page_count
+              AND t2.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
+              AND t2.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
+              AND t2.source_file_id = NEW.file_id
+              AND t2.source_storage_key = NEW.storage_key
+              AND t2.source_generation = NEW.generation
+              AND t2.source_sha256 = NEW.source_sha256
+          )
+          OR EXISTS (
+            SELECT 1 FROM ludy_sign.template_document td2
+            WHERE td2.org_id = NEW.org_id
+              AND td2.inspect_status = 'passed'
+              AND td2.page_count IS NOT NULL
+              AND td2.page_count IS NOT DISTINCT FROM NEW.page_count
+              AND td2.page_dimensions_json IS NOT DISTINCT FROM NEW.page_dimensions_json
+              AND td2.detected_tags_json IS NOT DISTINCT FROM NEW.detected_tags_json
+              AND td2.file_id = NEW.file_id
+              AND td2.storage_key = NEW.storage_key
+              AND td2.generation = NEW.generation
+              AND td2.source_sha256 = NEW.source_sha256
           )
         )
-      ) THEN
-        RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY' USING ERRCODE = '42501', DETAIL = 'template document inspection metadata must match an inspected same-org source document';
-      END IF;
+      )
+    ) THEN
+      RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY' USING ERRCODE = '42501', DETAIL = 'template document inspection metadata must match an inspected same-org source document';
     END IF;
   ELSIF (NEW.inspect_status, NEW.inspect_error, NEW.page_count, NEW.page_dimensions_json, NEW.detected_tags_json)
         IS DISTINCT FROM (OLD.inspect_status, OLD.inspect_error, OLD.page_count, OLD.page_dimensions_json, OLD.detected_tags_json) THEN

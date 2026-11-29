@@ -554,6 +554,27 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
         ),
       ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY/);
       await tenantConn.query('ROLLBACK');
+
+      // Piggybacking merge_variables_json on doc_index = 1 without replacing file_id cannot reset inspect_status to pending.
+      await tenantConn.query('BEGIN');
+      await tenantConn.query(`SELECT set_config('ludy.org_id', $1, true), set_config('ludy.actor_type', 'user', true), set_config('ludy.user_id', $2, true)`, [
+        o.orgId,
+        o.member,
+      ]);
+      await expect(
+        tenantConn.query(
+          `UPDATE ludy_sign.template_document
+           SET merge_variables_json = '["tampered"]'::jsonb,
+               inspect_status = 'pending',
+               inspect_error = NULL,
+               page_count = NULL,
+               page_dimensions_json = NULL,
+               detected_tags_json = NULL
+           WHERE org_id = $1 AND template_id = $2 AND doc_index = 1`,
+          [o.orgId, created.templateId],
+        ),
+      ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY/);
+      await tenantConn.query('ROLLBACK');
     } finally {
       tenantConn.release();
     }
