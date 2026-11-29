@@ -440,8 +440,8 @@ async function ludyInvoices(
       .where('org_id', '=', ctx.orgId)
       .where((eb) =>
         eb.or([
-          eb.and([eb(sql`payload ->> 'legalEntityId'`, 'is', null), eb('legal_entity_id', '=', legalEntityId)]),
-          eb(sql`pg_catalog.lower(payload ->> 'legalEntityId')`, '=', legalEntityId.toLowerCase()),
+          eb.and([eb(sql<string | null>`payload ->> 'legalEntityId'`, 'is', null), eb('legal_entity_id', '=', legalEntityId)]),
+          eb(sql<string>`pg_catalog.lower(payload ->> 'legalEntityId')`, '=', legalEntityId.toLowerCase()),
         ]),
       )
       .where('kind', '=', 'finance.purchase')
@@ -686,13 +686,10 @@ export type PortalListOwner = string | null | { entityId: string; own: OwnTaxCod
 // A tax code claimed by another legal entity row of the org (#2568): a branch (<org>-NNN) that has its own
 // legal_entity row belongs to that entity's books rather than the head office's (<org>), while a branch without its own
 // entity row still belongs to its 10-digit parent entity.
-function otherEntityOwner(code: string | null, entityId: string, ownCode: string, own: OwnTaxCodes): string | null {
+function otherEntityOwner(code: string | null, ownCode: string, otherEntities: readonly string[]): string | null {
   const normalized = parseTaxCode(code)?.normalized;
   if (!normalized) return null;
-  for (const e of own.entities) {
-    if (e.id === entityId || !e.taxCode) continue;
-    const other = parseTaxCode(e.taxCode)?.normalized;
-    if (!other) continue;
+  for (const other of otherEntities) {
     if (isOwnTaxCode(normalized, other) && (!isOwnTaxCode(normalized, ownCode) || !isOwnTaxCode(ownCode, other))) {
       return other;
     }
@@ -706,9 +703,10 @@ function readPortalParty(
   entityId: string,
   own: string,
   ownCodes: OwnTaxCodes,
+  otherEntities: readonly string[],
 ): { reading: SellerReading; ownBuyer: boolean } {
-  const sellerOther = otherEntityOwner(seller, entityId, own, ownCodes);
-  const ownBuyer = buyer !== null && isOwnTaxCode(buyer, own) && otherEntityOwner(buyer, entityId, own, ownCodes) === null;
+  const sellerOther = otherEntityOwner(seller, own, otherEntities);
+  const ownBuyer = buyer !== null && isOwnTaxCode(buyer, own) && otherEntityOwner(buyer, own, otherEntities) === null;
   const raw = readSeller({ seller, buyer, entityId }, ownCodes);
   if (raw === 'sale' && sellerOther !== null) {
     return { reading: ownBuyer ? 'purchase' : 'sale_other_entity', ownBuyer };
@@ -732,12 +730,17 @@ export function checkPortalList(
   if (!own) return { ok: false, error: 'Hãy nhập mã số thuế của công ty trong Cài đặt rồi nhập lại danh sách' };
   const ownCodes: OwnTaxCodes =
     typeof ownTaxCode === 'object' && ownTaxCode !== null ? ownTaxCode.own : { tenant: own, entities: [{ id: entityId, taxCode: own }] };
+  const otherEntities = ownCodes.entities.flatMap((e) => {
+    if (e.id === entityId || !e.taxCode) return [];
+    const normalized = parseTaxCode(e.taxCode)?.normalized;
+    return normalized ? [normalized] : [];
+  });
   const preamble = parseTaxCode(list.buyerTaxCode)?.normalized ?? null;
   const otherCompany = (code: string) =>
     `Danh sách này của mã số thuế ${code}, không phải của công ty này (${own}); hãy kiểm tra đã chọn đúng khách hàng chưa`;
   // The line above the header names the buyer (the purchase list's owner); a sales list has the entity as seller, which
   // the rows below tell.
-  if (!sale && preamble && (!isOwnTaxCode(preamble, own) || otherEntityOwner(preamble, entityId, own, ownCodes) !== null)) {
+  if (!sale && preamble && (!isOwnTaxCode(preamble, own) || otherEntityOwner(preamble, own, otherEntities) !== null)) {
     return { ok: false, error: otherCompany(preamble) };
   }
   for (const date of [list.listFrom, list.listTo]) {
@@ -771,7 +774,7 @@ export function checkPortalList(
     const seller = parseTaxCode(r.sellerTaxCode)?.normalized;
     if (!seller) return { ok: false, error: `Dòng ${r.rowNo}: mã số thuế người bán không hợp lệ` };
     const buyer = parseTaxCode(r.buyerTaxCode)?.normalized ?? null;
-    const { reading, ownBuyer } = readPortalParty(seller, buyer, entityId, own, ownCodes);
+    const { reading, ownBuyer } = readPortalParty(seller, buyer, entityId, own, ownCodes, otherEntities);
     if (sale) {
       if (reading !== 'sale') {
         if (reading === 'purchase' && ownBuyer) otherDirection += 1;
