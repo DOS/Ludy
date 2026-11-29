@@ -37,10 +37,11 @@ describe('marketplaceOrdersCsv', () => {
       expect(csv).toContain(`"${lead}SKU"`);
     }
     expect(marketplaceOrdersCsv('shopee', [order({ itemName: 'Áo thun - cổ tròn' })])).toContain('"Áo thun - cổ tròn"');
-    // The order number and the numbers are never touched either.
+    // The order number, the line key and the numbers are never touched either.
     const rows = cellsOf(marketplaceOrdersCsv('shopee', [order({ itemName: '=1+1' })]));
-    expect(rows[1]?.[0]).toBe('9101000009');
-    expect(rows[1]?.slice(6, 9)).toEqual(['100000', '1', '100000']);
+    expect(rows[0]?.slice(0, 2)).toEqual(['Mã đơn hàng', 'Mã dòng đơn hàng']);
+    expect(rows[1]?.slice(0, 2)).toEqual(['9101000009', '9101000009-1']);
+    expect(rows[1]?.slice(7, 10)).toEqual(['100000', '1', '100000']);
   });
 
   it('writes the delivery day in the completion column of each platform, and nothing while the platform gives none', () => {
@@ -91,7 +92,7 @@ describe('marketplaceOrdersCsv', () => {
   // The reader takes one point and exactly three digits for a thousands group (see apps/extract/test/marketplace-orders.test.ts), so a number with three decimals is written with a zero added.
   it('writes a number with three decimals with a fourth digit, so the reader does not take it for a thousands group', () => {
     const shopee = cellsOf(marketplaceOrdersCsv('shopee', [order({ unitPrice: '100.125', quantity: '1.500' }, '1.500', '150.188')])).slice(1)[0];
-    expect(shopee?.slice(6, 9)).toEqual(['100.1250', '1.5000', '150.1880']);
+    expect(shopee?.slice(7, 10)).toEqual(['100.1250', '1.5000', '150.1880']);
     const tiktok = cellsOf(marketplaceOrdersCsv('tiktok_shop', [order({ unitPrice: '100.125' }, '2', '200.250')])).slice(1)[0];
     expect(tiktok?.slice(5, 8)).toEqual(['2', '100.1250', '200.2500']);
     // Lazada: each unit's share of a line that does not divide by its units (1001 over 8 is 125.125), the last carrying the rest.
@@ -103,7 +104,7 @@ describe('marketplaceOrdersCsv', () => {
 
   it('leaves a whole number and a number of one, two or four decimals as it is', () => {
     const row = cellsOf(marketplaceOrdersCsv('shopee', [order({ unitPrice: '1500000' }, '2', '3000000.5')])).slice(1)[0];
-    expect(row?.slice(6, 9)).toEqual(['1500000', '2', '3000000.5']);
+    expect(row?.slice(7, 10)).toEqual(['1500000', '2', '3000000.5']);
   });
 });
 
