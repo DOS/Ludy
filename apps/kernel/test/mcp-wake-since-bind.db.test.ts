@@ -193,8 +193,8 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
         await c.query('SET LOCAL enable_seqscan = off');
         await c.query('SET LOCAL plan_cache_mode = force_generic_plan');
 
-        const explainJson = async (prepareName: string, prepareSql: string, executeArgsSql: string) => {
-          await c.query(`PREPARE ${prepareName} ${prepareSql}`);
+        const explainJson = async (prepareName: string, paramTypes: string, prepareSql: string, executeArgsSql: string) => {
+          await c.query(`PREPARE ${prepareName} ${paramTypes} ${prepareSql}`);
           const { rows } = await c.query<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(
             `EXPLAIN (FORMAT JSON) EXECUTE ${prepareName}${executeArgsSql}`,
           );
@@ -204,7 +204,8 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
         };
 
         const boundEnqueue = await explainJson(
-          'q_enqueue_bound (uuid, uuid, timestamptz)',
+          'q_enqueue_bound',
+          '(uuid, uuid, timestamptz)',
           `AS SELECT pg_catalog.count(*)::integer
            FROM ludy_kernel.agent_wake_delivery d
            WHERE d.org_id = $1 AND d.grant_id = $2 AND d.type = 'meetings.minutes_published' AND d.created_at > $3`,
@@ -216,7 +217,8 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
         for (const n of boundEnqueue) expect(n.Filter ?? '').not.toContain('created_at');
 
         const volatileEnqueue = await explainJson(
-          'q_enqueue_volatile (uuid, uuid)',
+          'q_enqueue_volatile',
+          '(uuid, uuid)',
           `AS SELECT pg_catalog.count(*)::integer
            FROM ludy_kernel.agent_wake_delivery d
            WHERE d.org_id = $1 AND d.grant_id = $2 AND d.type = 'meetings.minutes_published' AND d.created_at > pg_catalog.clock_timestamp() - interval '1 hour'`,
@@ -227,7 +229,8 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
         expect(volatileIdx?.['Index Cond'] ?? '').not.toContain('created_at');
 
         const boundTest = await explainJson(
-          'q_test_bound (uuid, uuid, timestamptz)',
+          'q_test_bound',
+          '(uuid, uuid, timestamptz)',
           `AS SELECT 1
            FROM ludy_kernel.agent_wake_delivery d
            WHERE d.org_id = $1 AND d.grant_id = $2 AND d.type = 'ping' AND d.created_at > $3`,
@@ -239,7 +242,8 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
         for (const n of boundTest) expect(n.Filter ?? '').not.toContain('created_at');
 
         const boundRecord = await explainJson(
-          'q_record_bound (uuid, uuid, timestamptz)',
+          'q_record_bound',
+          '(uuid, uuid, timestamptz)',
           `AS DELETE FROM ludy_kernel.agent_wake_delivery d
            WHERE d.org_id = $1 AND d.grant_id = $2 AND d.status <> 'queued' AND d.created_at < $3`,
           `('${orgId}', '${grantId}', '2026-10-30T00:00:00Z')`,
@@ -354,10 +358,10 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
       c.query(
         `INSERT INTO ludy_kernel.agent_wake_delivery (org_id, id, grant_id, type, body, status, created_at)
          VALUES
-           ($1, $3, $2, 'ping', pg_catalog.jsonb_build_object('id', $3::text, 'type', 'ping', 'created_at', '2026-10-01T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'sent', now() - interval '31 days'),
-           ($1, $4, $2, 'ping', pg_catalog.jsonb_build_object('id', $4::text, 'type', 'ping', 'created_at', '2026-11-01T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'sent', now() - interval '29 days'),
-           ($1, $5, $2, 'ping', pg_catalog.jsonb_build_object('id', $5::text, 'type', 'ping', 'created_at', '2026-10-01T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'queued', now() - interval '31 days'),
-           ($1, $6, $2, 'ping', pg_catalog.jsonb_build_object('id', $6::text, 'type', 'ping', 'created_at', '2026-11-29T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'queued', now())`,
+           ($1::uuid, $3::uuid, $2::uuid, 'ping', pg_catalog.jsonb_build_object('id', $3::text, 'type', 'ping', 'created_at', '2026-10-01T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'sent', now() - interval '31 days'),
+           ($1::uuid, $4::uuid, $2::uuid, 'ping', pg_catalog.jsonb_build_object('id', $4::text, 'type', 'ping', 'created_at', '2026-11-01T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'sent', now() - interval '29 days'),
+           ($1::uuid, $5::uuid, $2::uuid, 'ping', pg_catalog.jsonb_build_object('id', $5::text, 'type', 'ping', 'created_at', '2026-10-01T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'queued', now() - interval '31 days'),
+           ($1::uuid, $6::uuid, $2::uuid, 'ping', pg_catalog.jsonb_build_object('id', $6::text, 'type', 'ping', 'created_at', '2026-11-29T00:00:00.000Z', 'org', $1::text, 'grant', $2::text, 'data', '{}'::jsonb), 'queued', now())`,
         [orgId, recordGrant, oldSettledId, recentSettledId, oldQueuedId, settleNowId],
       ),
     );
