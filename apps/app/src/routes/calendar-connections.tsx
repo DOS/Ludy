@@ -47,8 +47,8 @@ function ConnectionRow({
   const disconnect = useMutation(orpc.calendar.disconnect.mutationOptions({ onSuccess: refresh }));
   const writeBack = useMutation(orpc.calendar.setWriteBack.mutationOptions({ onSuccess: refresh }));
   const readEvents = useMutation(orpc.meetings.agenda.setReadEvents.mutationOptions({ onSuccess: refreshAgenda }));
-  // Writing appointments is Google's for now, for a member who edits, on a connection that works.
-  const offerWriteBack = canEdit && connection.provider === 'google' && connection.status === 'active';
+  // Writing appointments is offered for a Google or Microsoft connection, to a member who edits, on a connection that works.
+  const offerWriteBack = canEdit && oauthProviderOf(connection.provider) !== null && connection.status === 'active';
   // Reading the names and times of the member's own meetings (B1, B3): offered with the meetings module, for a Google or Microsoft connection that works. Off until the member ticks it; Google
   // asks its own consent for it, Microsoft's carries it from the connect.
   const offerReadEvents = canEdit && oauthProviderOf(connection.provider) !== null && connection.status === 'active' && meetingsInstalled();
@@ -92,7 +92,7 @@ function ConnectionRow({
             {/* Outside the label, so opening the words never ticks the box. */}
             <div className="ml-6">
               <More>
-                <p>{t('externalWriteBackHint')}</p>
+                <p>{microsoft ? t('externalWriteBackHintMicrosoft') : t('externalWriteBackHint')}</p>
               </More>
             </div>
           </div>
@@ -100,7 +100,7 @@ function ConnectionRow({
           <div className="mt-1 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">{t('externalWriteBack')}</p>
             <More>
-              <p>{t('externalWriteBackHint')}</p>
+              <p>{microsoft ? t('externalWriteBackHintMicrosoft') : t('externalWriteBackHint')}</p>
             </More>
             <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onAllowWriteBack}>
               {t('externalAllowWriteBack')}
@@ -145,9 +145,9 @@ function ConnectionRow({
 }
 
 // Connecting again grants exactly what is asked, so the plain button asks for the capabilities the member's Google connection already has (it must not drop write-back or the read of meetings).
-function keepOf(rows: readonly CalendarConnectionView[]): { writeBack?: boolean; readEvents?: boolean } {
-  const google = rows.find((c) => c.provider === 'google');
-  return { ...(google?.canWriteBack ? { writeBack: true } : {}), ...(google?.canReadEvents ? { readEvents: true } : {}) };
+function keepOf(rows: readonly CalendarConnectionView[], provider: 'google' | 'microsoft'): { writeBack?: boolean; readEvents?: boolean } {
+  const own = rows.find((c) => c.provider === provider);
+  return { ...(own?.canWriteBack ? { writeBack: true } : {}), ...(own?.canReadEvents ? { readEvents: true } : {}) };
 }
 
 export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
@@ -198,8 +198,8 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
               key={c.id}
               connection={c}
               canEdit={canEdit}
-              onAllowWriteBack={() => start.mutate({ provider: 'google_calendar', writeBack: true, readEvents: c.canReadEvents })}
-              onAllowReadEvents={() => start.mutate({ provider: oauthProviderOf(c.provider) ?? 'google_calendar', readEvents: true, ...(c.provider === 'google' ? { writeBack: c.canWriteBack } : {}) })}
+              onAllowWriteBack={() => start.mutate({ provider: oauthProviderOf(c.provider) ?? 'google_calendar', writeBack: true, readEvents: c.canReadEvents })}
+              onAllowReadEvents={() => start.mutate({ provider: oauthProviderOf(c.provider) ?? 'google_calendar', readEvents: true, writeBack: c.canWriteBack })}
             />
           ))}
         </ul>
@@ -207,7 +207,7 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
       {canEdit && offered.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
           {offered.map((p) => (
-            <Button key={p} loading={start.isPending && start.variables?.provider === p} type="button" variant="outline" size="sm" disabled={start.isPending} onClick={() => start.mutate({ provider: p, ...(p === 'google_calendar' ? keepOf(rows) : {}) })}>
+            <Button key={p} loading={start.isPending && start.variables?.provider === p} type="button" variant="outline" size="sm" disabled={start.isPending} onClick={() => start.mutate({ provider: p, ...keepOf(rows, p === 'google_calendar' ? 'google' : 'microsoft') })}>
               {t('externalConnect', { provider: t(`externalProviders.${p}`) })}
             </Button>
           ))}
