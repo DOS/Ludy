@@ -355,7 +355,7 @@ describe('MarketplaceConnectionsCard', () => {
     const form = card('owner', { providers: partner, connections: [] });
     // No key field at all, and the words that say so.
     expect(form).not.toContain('type="password"');
-    expect(form).toContain(esc(en.marketplaceConnections.partnerAppNote));
+    expect(form).toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
     expect(form).not.toContain(esc(en.marketplaceConnections.fieldsNote));
     const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
     expect(listed).toContain(esc(en.marketplaceConnections.partnerPollNote));
@@ -364,7 +364,7 @@ describe('MarketplaceConnectionsCard', () => {
     expect(card('viewer', { providers: partner, connections: [mine()] })).toContain(esc(en.marketplaceConnections.partnerPollNote));
     const own = card('owner', { providers: ownApp, connections: [mine()] });
     expect(own).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
-    expect(own).not.toContain(esc(en.marketplaceConnections.partnerAppNote));
+    expect(own).not.toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
     expect(own).toContain('type="password"');
     // Vietnamese words exist, in plain words.
     expect(card('owner', { providers: partner, connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
