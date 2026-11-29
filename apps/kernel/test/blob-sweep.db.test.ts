@@ -161,6 +161,7 @@ suite('inbound blob sweep on PostgreSQL (#212)', () => {
     await expect(sql`SELECT ludy_kernel.org_referenced_blobs(array_fill('x'::text, ARRAY[10001]))`.execute(workerDb)).rejects.toThrow(/TOO_MANY_BLOB_KEYS/);
 
     const orgId = '00000000-0000-4000-8000-0000000000aa';
+    const userId = '00000000-0000-4000-8000-0000000000bb';
     const liveBytes = new TextEncoder().encode('live-referenced-org-blob');
     const orphanBytes = new TextEncoder().encode('old-unreferenced-org-orphan');
     const youngBytes = new TextEncoder().encode('young-inflight-org-blob');
@@ -182,7 +183,14 @@ suite('inbound blob sweep on PostgreSQL (#212)', () => {
     await utimes(join(root, youngKey), youngWhen, youngWhen);
 
     await admin(async (c) => {
-      await c.query(`INSERT INTO ludy_kernel.tenant (org_id, slug, name) VALUES ($1, 'org-sweep-test', 'Org Sweep Test')`, [orgId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.user_account (id, issuer, subject, email) VALUES ($1, 'test', 'sweep-user', 'sweep@example.com')`,
+        [userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by) VALUES ($1, 'org-sweep-test', 'Org Sweep Test', $2)`,
+        [orgId, userId],
+      );
       await c.query(
         `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
          VALUES ($1, $2, $3, $4, 'live.txt', 'text/plain', $5, 'upload')`,

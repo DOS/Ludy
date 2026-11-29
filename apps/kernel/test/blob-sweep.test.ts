@@ -1,6 +1,7 @@
 // The retention job's blob sweeps (issue #212) on a fake store: leftover raw inbound mail, expired exports and the temporary sealed videos a crash left (#3341). The
 // references to inbound blobs come from the database (blob-sweep.db.test.ts); here the listing, the age cutoff, the
 // page budget and the ALERT lines.
+import { PostgresQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import type { Db } from '@ludy/db';
 import { exportKey, fileKey, inboundKey, newInboundBlobId, tmpKey, type BlobListing, type BlobStore, type ListPrefix } from '@ludy/kernel-runtime';
@@ -234,10 +235,11 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
 
   function fakeOrgDb(referencedKeys: string[]) {
     const calls: string[][] = [];
+    const compiler = new PostgresQueryCompiler();
     const db = {
       getExecutor: () => ({
         transformQuery: (node: unknown) => node,
-        compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [], query: node }),
+        compileQuery: (node: unknown) => compiler.compileQuery(node as never),
         executeQuery: async (compiled: { parameters: readonly unknown[] }) => {
           const keys = (compiled.parameters[0] as string[] | undefined) ?? [];
           calls.push([...keys]);
