@@ -443,7 +443,7 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     const auditRows = await adminPool.query<{ command: string; detail: Record<string, unknown> }>(
       `SELECT command, detail FROM ludy_kernel.audit_event
        WHERE org_id = $1 AND command IN ('hr.executive.digest.audit', 'hr.executive.dashboard')
-       ORDER BY seq DESC`,
+       ORDER BY occurred_at DESC, id DESC`,
       [o.orgId],
     );
     expect(auditRows.rows.some((r) => r.command === 'hr.executive.digest.audit')).toBe(true);
