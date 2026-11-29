@@ -1020,7 +1020,11 @@ export const executiveExportQuery = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrExecutiveExportAsk): Promise<HrExecutiveExportResult> => {
     const parsed = zHrExecutiveExportAsk.parse(input);
-    const { dashboard } = await computeExecutiveDashboard(ctx, parsed, { includeForbiddenTerms: false, lang: parsed.lang });
+    const { dashboard } = await computeExecutiveDashboard(
+      ctx,
+      { legalEntityId: parsed.legalEntityId, months: parsed.months, asOfMonth: parsed.asOfMonth },
+      { includeForbiddenTerms: false, lang: parsed.lang },
+    );
     const bytes =
       parsed.format === 'xlsx'
         ? await buildExecutiveDashboardWorkbook(dashboard, parsed.lang)
@@ -1050,10 +1054,14 @@ export const executiveDigestReadQuery = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrExecutiveDigestAsk): Promise<HrExecutiveDigestSource> => {
     const parsed = zHrExecutiveDigestAsk.parse(input);
-    const { dashboard, forbiddenTerms } = await computeExecutiveDashboard(ctx, parsed, {
-      includeForbiddenTerms: true,
-      lang: parsed.lang,
-    });
+    const { dashboard, forbiddenTerms } = await computeExecutiveDashboard(
+      ctx,
+      { legalEntityId: parsed.legalEntityId, months: parsed.months, asOfMonth: parsed.asOfMonth },
+      {
+        includeForbiddenTerms: true,
+        lang: parsed.lang,
+      },
+    );
     return {
       legalEntityId: dashboard.legalEntityId,
       asOfMonth: dashboard.asOfMonth,
