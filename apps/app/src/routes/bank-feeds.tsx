@@ -449,7 +449,7 @@ function AccountRow({
   );
 }
 
-// The Tingee webhook (#4204): the address to paste in the business's Tingee portal, made by the server and shown once. The key
+// The webhook of a hosted feed (Tingee #4204, SePay #5492): the address to paste in the business's provider portal, made by the server and shown once. The key
 // lives only in this component's state: it is not in a query key, a URL or storage. It is read in the call's own onSuccess and the
 // mutation is reset at once, so the answer (key included) is not kept in the mutation cache or the observer; hiding the address,
 // starting another rotation or leaving the card discards what is left. Replacing the address stops the old one at once, so it
