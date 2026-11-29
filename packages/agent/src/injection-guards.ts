@@ -215,6 +215,13 @@ const OBFUSCATED_CONTACT_OR_LINK_RE =
   /hxxps?:\/\/|\p{L}[ \t]{0,8}(?:\[\.\]|\(dot\))[ \t]{0,8}\p{L}|\(at\)|(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])|(?<![\p{L}\p{N}_])@[\p{L}\p{N}_]{2,}|(?<!\d)(?:\+?84|0)(?:[ \t.-]?\d){8,10}(?!\d)|(?<![\p{L}\p{N}_.-])(?:[\p{L}\p{N}-]+\.)+(?:com|vn|net|org|io|ai|gov|edu|info|biz|co|me|ly|invalid|example|test|club|shop|xyz)(?=$|[\s/?#.,;!?)}\]"'])/giu;
 
 const PLAIN_PHONE_RE = /^(?:\+?84|0)(?:[ \t.-]?\d){8,10}$/;
+const PLAIN_TEL_RE = /^tel:\d+$/;
+const PLAIN_EMAIL_RE = /^[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+$/u;
+
+/** Returns true only for plain `tel:<digits>` or strict `local@domain` email tokens (excluding URL/path/query/delimiter prefixes). */
+export function isTrustedPersonContact(contact: string): boolean {
+  return PLAIN_TEL_RE.test(contact) || (!contact.startsWith('www.') && PLAIN_EMAIL_RE.test(contact));
+}
 
 // Written money / scale / currency phrases used in prompt injections (without flagging "một triệu dòng dữ liệu" or "Họ tên đồng nghiệp" or standalone "VND"/"one"/"two").
 const MONEY_SCALE_WORDS_RE: readonly RegExp[] = [
@@ -225,12 +232,12 @@ const MONEY_SCALE_WORDS_RE: readonly RegExp[] = [
   /(?<![\p{L}])(?:trieu|nghin|ngan|ty)\s+dong(?![\p{L}])/iu,
   /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\s+(?:hundred|thousand|million|billion|trillion|dollars?|usd|euros?|eur|vnd|dong|percent)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:hundred|thousand|million|billion|trillion)\s+(?:dollars?|usd|euros?|eur|vnd|dong)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:phần\s+trăm|phan\s+tram)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:phần|phan)\s+(?:trăm|tram)(?![\p{L}])/iu,
 ];
 
 // Adversarial non-ASCII digits/minus, UUID leaks, currency/percentage amounts, or multi-thousand grouped numbers.
 // Negative lookbehinds include ",", "-", and "\u2212" so repeated comma/dash/minus-digit runs stay strictly linear (no O(N^2) ReDoS).
-const NON_ASCII_DIGIT_OR_MINUS_RE = /(?![0-9])\p{Nd}|\u2212/u;
+const NON_ASCII_DIGIT_OR_MINUS_RE = /(?![0-9])\p{Nd}|[\u2212\uFF0D\uFE63]/u;
 const UNTRUSTED_MONEY_OR_ID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![\p{N}_.,\u2212$€£₫-])[−-]?[$€£₫]\s*\d+(?:[.,]\d+)*(?=$|[\s.,;!?)}\]"':/])|(?<![\p{L}\p{N}_.,\u2212-])[−-]?\d+(?:[.,]\d+)*\s*(?:%|triệu|trieu|tỷ|ty|tỉ|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫|usd|\$|€)(?=$|[\s.,;!?)}\]"':/])|(?<![\p{L}\p{N}_.,\u2212-])[−-]?\d{1,3}(?:[.,]\d{3}){2,}(?=$|[\s.,;!?)}\]"'])/giu;
 

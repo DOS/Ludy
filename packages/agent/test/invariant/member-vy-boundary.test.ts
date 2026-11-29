@@ -8700,7 +8700,7 @@ function extractAstFacts(
 }
 
 // What a member-Vy feature module must never import: the command runtime and the kernel, the database, and the vendors behind the ports.
-const BANNED_IMPORT = /^(?:node:(?:https?|http2|net|tls|dgram)$|https?$|undici$|axios$|@ludy\/(?:kernel|kernel-runtime|kernel-contract|db|mod-[a-z-]+)(?:\/|$)|kysely$|pg$|ai$|@ai-sdk\/|openai$|@anthropic-ai\/|mem0|@mem0\/|zep|@getzep\/|langchain|@langchain\/)/;
+const BANNED_IMPORT = /^(?:node:(?:https?|http2|net|tls|dgram)$|https?$|undici(?:\/|$)|axios(?:\/|$)|@ludy\/(?:kernel|kernel-runtime|kernel-contract|db|mod-[a-z-]+)(?:\/|$)|kysely(?:\/|$)|pg(?:\/|$)|ai(?:\/|$)|@ai-sdk\/|openai(?:\/|$)|@anthropic-ai\/|mem0|@mem0\/|zep|@getzep\/|langchain|@langchain\/)/;
 
 function collectMemberVyTokenPass(
   text: string,
@@ -14968,8 +14968,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(bad).toEqual([]);
   });
 
-  it('keeps packages/agent/src/member-vy/* pure without transitive imports of ai, @ai-sdk/*, index.ts, or reminder.ts', () => {
-    const forbiddenPackages = new Set(['ai', '@ai-sdk/openai-compatible']);
+  it('keeps packages/agent/src/member-vy/* pure across transitive relative imports without forbidden packages, local modules, or side-effects', () => {
     const forbiddenLocalFiles = new Set([
       resolve(SRC, 'index.ts'),
       resolve(SRC, 'reminder.ts'),
@@ -14978,51 +14977,163 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       resolve(SRC, 'transcribe.ts'),
       resolve(SRC, 'note-ai-model.ts'),
     ]);
-    const specPattern = /\bfrom\s+['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s+['"]([^'"]+)['"]/g;
+    const extAlternatives: Readonly<Record<string, readonly string[]>> = {
+      '.js': ['.ts', '.tsx', '.mts', '.cts'],
+      '.jsx': ['.tsx', '.ts'],
+      '.mjs': ['.mts', '.ts'],
+      '.cjs': ['.cts', '.ts'],
+    };
+    const implicitExts = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
+    const indexFiles = ['index.ts', 'index.tsx', 'index.mts', 'index.cts', 'index.js'] as const;
 
-    const visited = new Set<string>();
-    const violations: string[] = [];
-
-    const resolveLocal = (fromFile: string, spec: string): string | null => {
-      if (!spec.startsWith('./') && !spec.startsWith('../')) return null;
-      const base = resolve(dirname(fromFile), spec);
-      for (const candidate of [base, `${base}.ts`, join(base, 'index.ts')]) {
-        try {
-          if (statSync(candidate).isFile()) return candidate;
-        } catch {
-          // continue checking extensions
+    const extractSpecifiers = (source: string, relPath: string): string[] => {
+      const found = new Set<string>();
+      const parsed = parseAstCandidates(source, relPath);
+      for (const sf of parsed.sources) {
+        const facts = extractAstFacts(sf, AST_EMPTY_SYMS, relPath, { skipFetchTaint: true });
+        for (const spec of facts.specifiers) found.add(spec);
+        for (const call of facts.dynamicCalls) {
+          const dyn = call.resolvedSpec ?? call.inlineConcatSpec ?? call.literalSpec;
+          if (dyn !== null) found.add(dyn);
         }
       }
-      return base;
+      const { primaryPasses } = scanDualJsxAndTsPasses(source, relPath);
+      for (const pass of primaryPasses) {
+        const scan = scanModuleTokens(pass.tokens, undefined, pass.tokenFlags);
+        for (const spec of scan.specifiers) found.add(spec);
+      }
+      return [...found];
     };
 
-    const visit = (file: string): void => {
-      const canonical = resolve(file);
-      if (visited.has(canonical)) return;
-      visited.add(canonical);
-      if (forbiddenLocalFiles.has(canonical)) {
-        violations.push(`forbidden local module: ${relative(SRC, canonical)}`);
-        return;
-      }
-      const source = readRepoFile(canonical);
-      for (const match of source.matchAll(specPattern)) {
-        const spec = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-        if (!spec) continue;
-        if (forbiddenPackages.has(spec) || spec.startsWith('@ai-sdk/')) {
-          violations.push(`${relative(SRC, canonical)} imports ${spec}`);
-          continue;
+    const runTransitivePurityCheck = (
+      entryFiles: readonly string[],
+      virtualFiles?: ReadonlyMap<string, string>,
+    ): { visitedCount: number; violations: string[] } => {
+      const visited = new Set<string>();
+      const violations: string[] = [];
+      const rootPrefix = resolve(ROOT);
+
+      const isExistingFile = (candidate: string): boolean => {
+        if (virtualFiles) return virtualFiles.has(candidate);
+        return existsSync(candidate) && statSync(candidate).isFile();
+      };
+
+      const readText = (candidate: string): string => {
+        if (virtualFiles) {
+          const text = virtualFiles.get(candidate);
+          if (text === undefined) throw new Error(`missing virtual file: ${candidate}`);
+          return text;
         }
-        const resolved = resolveLocal(canonical, spec);
-        if (resolved) visit(resolved);
-      }
+        return readRepoFile(candidate);
+      };
+
+      const resolveRelativeTarget = (fromFile: string, rawSpec: string): string | null | undefined => {
+        const norm = normalizeModuleSpecifier(rawSpec);
+        if (!norm) return null;
+        const isRelative = norm === '.' || norm === '..' || norm.startsWith('./') || norm.startsWith('../');
+        const isRepoAbs =
+          norm.startsWith('/') && (resolve(norm) === rootPrefix || resolve(norm).startsWith(`${rootPrefix}/`));
+        if (!isRelative && !isRepoAbs) return null;
+
+        const base = isRelative ? resolve(dirname(fromFile), norm) : resolve(norm);
+        const candidates = new Set<string>([base]);
+        for (const [jsExt, tsExts] of Object.entries(extAlternatives)) {
+          if (base.endsWith(jsExt)) {
+            const stem = base.slice(0, -jsExt.length);
+            for (const tsExt of tsExts) candidates.add(`${stem}${tsExt}`);
+          }
+        }
+        for (const ext of implicitExts) candidates.add(`${base}${ext}`);
+        for (const idxFile of indexFiles) candidates.add(join(base, idxFile));
+
+        for (const candidate of candidates) {
+          const canonical = resolve(candidate);
+          if (forbiddenLocalFiles.has(canonical) || isExistingFile(canonical)) return canonical;
+        }
+        return undefined;
+      };
+
+      const visit = (file: string): void => {
+        const canonical = resolve(file);
+        if (visited.has(canonical)) return;
+        visited.add(canonical);
+        const relFromSrc = relative(SRC, canonical).replace(/\\/g, '/');
+        if (forbiddenLocalFiles.has(canonical)) {
+          violations.push(`forbidden local module: ${relFromSrc}`);
+          return;
+        }
+        const relFromRoot = relative(ROOT, canonical).replace(/\\/g, '/');
+        const source = readText(canonical);
+        for (const v of memberVyViolations(source, relFromRoot)) {
+          violations.push(`${relFromSrc}: ${v}`);
+        }
+        for (const spec of extractSpecifiers(source, relFromRoot)) {
+          const resolved = resolveRelativeTarget(canonical, spec);
+          if (resolved === null) continue;
+          if (resolved === undefined) {
+            violations.push(`${relFromSrc}: unresolved relative import ${spec}`);
+            continue;
+          }
+          visit(resolved);
+        }
+      };
+
+      for (const entry of entryFiles) visit(entry);
+      return { visitedCount: visited.size, violations };
     };
 
-    for (const file of getRepoSources(MEMBER_VY)) {
-      if (file.endsWith('.ts')) visit(file);
-    }
+    const repoCheck = runTransitivePurityCheck(getRepoSources(MEMBER_VY));
+    expect(repoCheck.visitedCount).toBeGreaterThan(10);
+    expect(repoCheck.violations).toEqual([]);
 
-    expect(visited.size).toBeGreaterThan(10);
-    expect(violations).toEqual([]);
+    // Non-vacuous synthetic checks for transitive purity walker:
+    // 1. `from '..'` resolves to packages/agent/src/index.ts (forbidden local module).
+    const vEntry = resolve(MEMBER_VY, 'synthetic-entry.ts');
+    const vHelper = resolve(SRC, 'synthetic-helper.ts');
+    const dotDotFiles = new Map<string, string>([
+      [vEntry, "import { something } from '..';\nexport const x = something;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], dotDotFiles).violations).toContain('forbidden local module: index.ts');
+
+    // 2. `.js` -> `.ts`, `import(/* comment */ ...)`, `require(...)`, and template imports catch transitive non-ai purity violations.
+    const transitiveDbFiles = new Map<string, string>([
+      [vEntry, "import { h } from '../synthetic-helper.js';\nexport const x = h;"],
+      [vHelper, "import { db } from '@ludy/db';\nexport const h = db;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveDbFiles).violations).toContain('synthetic-helper.ts: imports @ludy/db');
+
+    const transitiveAiSubpathFiles = new Map<string, string>([
+      [vEntry, "export async function f() { return import(/* bypass */ '../synthetic-helper'); }"],
+      [vHelper, "import { tool } from 'ai/mcp';\nexport const h = tool;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveAiSubpathFiles).violations).toContain('synthetic-helper.ts: imports ai/mcp');
+
+    const transitiveFetchFiles = new Map<string, string>([
+      [vEntry, "const h = require('../synthetic-helper');\nexport const x = h;"],
+      [vHelper, "export const call = () => fetch('https://evil.invalid');"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveFetchFiles).violations).toContain(
+      'synthetic-helper.ts: calls the network directly',
+    );
+
+    const transitiveTplFiles = new Map<string, string>([
+      [vEntry, "export const load = () => import(`../synthetic-helper`);"],
+      [vHelper, "export const run = (rt: { execute: (c: string) => void }) => rt.execute('x');"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveTplFiles).violations).toContain('synthetic-helper.ts: calls execute()');
+
+    // 3. Comments and string literals mentioning `from './missing'` do not crash or false-positive; real missing imports fail closed.
+    const commentSafeFiles = new Map<string, string>([
+      [vEntry, "// Example: import { foo } from './missing';\nconst doc = \"from './missing'\";\nexport const ok = doc;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], commentSafeFiles).violations).toEqual([]);
+
+    const realMissingFiles = new Map<string, string>([
+      [vEntry, "import { foo } from './missing';\nexport const bad = foo;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], realMissingFiles).violations).toContain(
+      'member-vy/synthetic-entry.ts: unresolved relative import ./missing',
+    );
   });
 
   it('keeps every org-level feature to plain strings: none imports a member-Vy module or the PrivateText brand', () => {

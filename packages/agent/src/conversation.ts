@@ -139,7 +139,7 @@ const moneyIn = (text: string): string[] =>
     return `${canon(digits)}${unit}`;
   });
 // A number said in words ("một triệu hai trăm nghìn", "hai muoi trieu", "twenty million"): the phrase up to its magnitude word, compared whole.
-const WORDS_VI = /(?<![\p{L}])(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mấy|mươi|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|may)(?:\s+(?:một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi)){0,6}\s+(?:trăm|nghìn|ngàn|triệu|tỷ|chục|phần\s+trăm|tram|nghin|ngan|trieu|ty|chuc|phan\s+tram)(?![\p{L}])/gu;
+const WORDS_VI = /(?<![\p{L}])(?:không|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mấy|mươi|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|may)(?:\s+(?:không|một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi)){0,6}\s+(?:trăm|nghìn|ngàn|triệu|tỷ|tỉ|chục|(?:phần|phan)\s+(?:trăm|tram)|tram|nghin|ngan|trieu|ty|chuc)(?![\p{L}])/gu;
 const WORDS_EN = /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)){0,6}\s+(?:hundred|thousand|million|billion|trillion|dollars?|usd|euros?|eur|vnd|dong|percent)(?![\p{L}])/gu;
 const wordsIn = (text: string): string[] => {
   const folded = read(text);
