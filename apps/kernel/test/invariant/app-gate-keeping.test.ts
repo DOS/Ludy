@@ -81,7 +81,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
+    // Step one of a two step addition (#4153): finance.misa_amis_item_lookup.expire (it empties a list of catalogue item names a person asked for within 10 minutes, so it must run while Finance is off) is accepted
+    // here present or absent, so the pull request that declares its runsWhenOff can pass this file from the base branch; that pull request makes the list exact again.
+    const pending = new Set(['finance.misa_amis_item_lookup.expire']);
+    expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {

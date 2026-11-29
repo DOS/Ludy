@@ -421,12 +421,13 @@ describe('an answer without a total', () => {
 // The webhook a customer's Tingee sends (ADR-0039 as amended by #4203): signed with the customer's own Secret Token, so the worker checks it with the connection's sealed secret. The API only checks the timestamp.
 describe('a signed webhook notice', () => {
   const adapter = tingeeBankFeed({ fetch: allowlistedFetch(TINGEE_HOSTS, (async () => new Response('{}')) as never) });
+  const enc = (text: string) => new TextEncoder().encode(text);
   const stamp = '20261120100000123';
   const body = JSON.stringify({ clientId: CLIENT, transactionId: '1', amount: 100000 });
-  const notice = (over: { timestamp?: string; signature?: string; body?: string; secret?: string } = {}) => {
-    const text = over.body ?? body;
+  const notice = (over: { timestamp?: string; signature?: string; body?: Uint8Array | string; secret?: string } = {}) => {
+    const raw = over.body === undefined ? enc(body) : typeof over.body === 'string' ? enc(over.body) : over.body;
     const timestamp = over.timestamp ?? stamp;
-    return { timestamp, signature: over.signature ?? signTingeeRequest(over.secret ?? SECRET, timestamp, text), body: text };
+    return { timestamp, signature: over.signature ?? signTingeeRequest(over.secret ?? SECRET, timestamp, raw), body: raw };
   };
 
   it('verifies the signature over the raw bytes, and over the minified form when the raw bytes do not match', () => {
@@ -435,12 +436,37 @@ describe('a signed webhook notice', () => {
     const spaced = `{ "clientId": "${CLIENT}",\n  "transactionId": "1", "amount": 100000 }`;
     const minified = minifyJson(spaced);
     expect(minified).toBe(`{"clientId":"${CLIENT}","transactionId":"1","amount":100000}`);
-    expect(adapter.verifyHook?.(credential(), { timestamp: stamp, signature: signTingeeRequest(SECRET, stamp, minified), body: spaced })).toBe('ok');
+    expect(adapter.verifyHook?.(credential(), { timestamp: stamp, signature: signTingeeRequest(SECRET, stamp, minified), body: enc(spaced) })).toBe('ok');
+  });
+
+  it('verifies non-ASCII UTF-8 and BOM-prefixed raw bytes and refuses single-byte edits or unsigned BOM injection', () => {
+    const nonAscii = enc(JSON.stringify({ clientId: CLIENT, transactionId: '1', content: 'Thanh toán Nguyễn Văn Á' }));
+    const signed = notice({ body: nonAscii });
+    expect(adapter.verifyHook?.(credential(), signed)).toBe('ok');
+
+    const flipped = Uint8Array.from(nonAscii);
+    const nonAsciiIdx = flipped.findIndex((b) => b >= 0x80);
+    expect(nonAsciiIdx).toBeGreaterThan(-1);
+    flipped[nonAsciiIdx] = (flipped[nonAsciiIdx] as number) ^ 0x01;
+    expect(adapter.verifyHook?.(credential(), { timestamp: stamp, signature: signed.signature, body: flipped })).toBe('signature');
+
+    // Unsigned BOM prepended to a minified-signed body or raw-signed body is never stripped before signature verification.
+    const rawSigned = notice();
+    const bomPrefixed = Uint8Array.from([0xef, 0xbb, 0xbf, ...enc(body)]);
+    expect(adapter.verifyHook?.(credential(), { timestamp: stamp, signature: rawSigned.signature, body: bomPrefixed })).toBe('signature');
+
+    // Signing the BOM-prefixed wire bytes verifies cleanly.
+    expect(adapter.verifyHook?.(credential(), notice({ body: bomPrefixed }))).toBe('ok');
+
+    // Invalid UTF-8 bytes fail closed: signature on bad signature, malformed on valid signature.
+    const invalidUtf8 = Uint8Array.from([0x7b, 0xff, 0x7d]);
+    expect(adapter.verifyHook?.(credential(), { timestamp: stamp, signature: 'f'.repeat(128), body: invalidUtf8 })).toBe('signature');
+    expect(adapter.verifyHook?.(credential(), notice({ body: invalidUtf8 }))).toBe('malformed');
   });
 
   it('refuses a wrong secret, a changed body, a changed timestamp and a signature that is not 128 hex digits', () => {
     expect(adapter.verifyHook?.(credential(), notice({ secret: 'another-secret-token' }))).toBe('signature');
-    expect(adapter.verifyHook?.(credential(), { ...notice(), body: body.replace('100000', '900000') })).toBe('signature');
+    expect(adapter.verifyHook?.(credential(), { ...notice(), body: enc(body.replace('100000', '900000')) })).toBe('signature');
     expect(adapter.verifyHook?.(credential(), { ...notice(), timestamp: '20261120100001123' })).toBe('signature');
     for (const signature of ['', 'zz', 'a'.repeat(127), 'g'.repeat(128), `${notice().signature}00`]) expect(adapter.verifyHook?.(credential(), { ...notice(), signature })).toBe('signature');
   });
