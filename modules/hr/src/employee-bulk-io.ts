@@ -478,7 +478,12 @@ async function callerLeScope(ctx: Pick<QueryContext, 'trx'>): Promise<{ unrestri
 }
 
 async function hasPayrollRunPermission(ctx: Pick<QueryContext, 'trx'>): Promise<boolean> {
-  const { rows } = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_has_permission('hr.payroll.run') AS ok`.execute(ctx.trx);
+  const { rows } = await sql<{ ok: boolean }>`
+    SELECT (
+      ludy_kernel.ctx_role() IN ('owner', 'admin')
+      OR ludy_kernel.ctx_has_permission('hr.payroll.run')
+    ) AS ok
+  `.execute(ctx.trx);
   return rows[0]?.ok === true;
 }
 

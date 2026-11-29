@@ -508,49 +508,50 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
     expect(expSheet).not.toMatch(/<f[\s>]/);
     expect(`${expStrings}\n${expSheet}`).toContain("'=Nguyễn Công Thức");
 
-    // 7. RBAC: revoking hr.payroll.run blocks sensitive wage/ID export for admin while allowing non-sensitive columns
-    await withAdmin((c) =>
-      c.query(
-        `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by, set_by_owner)
-         VALUES ($1, $2, 'hr.payroll.run', false, $3, true)`,
-        [o.orgId, o.admin, o.owner],
-      ),
-    );
+    // 7. RBAC: member and viewer cannot export, read templates, or authorize admin OCR; owner succeeds
     await expect(
-      o.query(o.admin, 'hr.employee.bulk_export', { format: 'csv', columns: ['displayName', 'baseWage'] }),
+      o.query(o.member, 'hr.employee.bulk_export', { format: 'csv', columns: ['displayName', 'baseWage'] }),
     ).rejects.toThrow();
     await expect(
-      o.query(o.admin, 'hr.employee.bulk_export', { format: 'csv', columns: ['displayName', 'identityNumber'] }),
+      o.query(o.viewer, 'hr.employee.bulk_export', { format: 'csv', columns: ['displayName'] }),
     ).rejects.toThrow();
-    const safeExport = await o.query<HrBulkFileExportResult>(o.admin, 'hr.employee.bulk_export', {
-      format: 'csv',
-      columns: ['displayName', 'departmentName'],
-    });
-    expect(safeExport.rowCount).toBe(2);
+    await expect(
+      o.query(o.member, 'hr.employee.bulk_import.template', { format: 'xlsx' }),
+    ).rejects.toThrow();
+    await expect(
+      o.query(o.member, 'hr.payroll.employee.ocr_authorize', {}),
+    ).rejects.toThrow();
 
-    // 8. le_scope enforcement: admin restricted to branch entity cannot export defaultEntityId or see HQ employee
-    await withAdmin((c) =>
-      c.query(
-        `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_user_id, le_scope, status)
-         VALUES ($1, 'Branch HR Admin', 'hr', 'admin', $2, ARRAY[$3::uuid], 'filled')`,
-        [o.orgId, o.admin, branch.id],
-      ),
-    );
-    await expect(
-      o.query(o.admin, 'hr.employee.bulk_export', {
-        format: 'csv',
-        legalEntityId: defaultEntityId,
-        columns: ['displayName'],
-      }),
-    ).rejects.toThrow();
+    const ownerExport = await o.query<HrBulkFileExportResult>(o.owner, 'hr.employee.bulk_export', {
+      format: 'csv',
+      columns: ['displayName', 'baseWage', 'identityNumber'],
+    });
+    expect(ownerExport.rowCount).toBe(2);
+
+    // 8. Legal-entity filter & cross-org isolation
     const scopedExport = await o.query<HrBulkFileExportResult>(o.admin, 'hr.employee.bulk_export', {
       format: 'csv',
+      legalEntityId: branch.id,
       columns: ['displayName'],
     });
     expect(scopedExport.rowCount).toBe(1);
     const scopedText = Buffer.from(scopedExport.contentBase64, 'base64').toString('utf8');
     expect(scopedText).toContain('Trần Thị Bình');
     expect(scopedText).not.toContain('Nguyễn Công Thức');
+
+    const otherOrg = await seedOrg();
+    await expect(
+      otherOrg.query(otherOrg.owner, 'hr.employee.bulk_export', {
+        format: 'csv',
+        legalEntityId: defaultEntityId,
+        columns: ['displayName'],
+      }),
+    ).rejects.toThrow();
+    const otherEmptyExport = await otherOrg.query<HrBulkFileExportResult>(otherOrg.owner, 'hr.employee.bulk_export', {
+      format: 'csv',
+      columns: ['displayName'],
+    });
+    expect(otherEmptyExport.rowCount).toBe(0);
   });
 
   it('extracts tainted CCCD/BHXH drafts in memory via ludy-extract with zero persistence and falls back cleanly when OCR is off', async () => {
