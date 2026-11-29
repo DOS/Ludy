@@ -3,7 +3,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_LEAVE_REQUEST_KINDS,
   HR_UNPAID_LEAVE_PRECISION_RE,
@@ -13,6 +13,7 @@ import {
   type HrLeaveRequestView,
   type HrPayslip,
   type HrSelfLeaveSubmitResult,
+  type HrSelfPayslipReceiptView,
   type HrSelfPayslipSummary,
 } from '@ludy/kernel-contract';
 import { money, toMoney, type PayrollBreakdown } from '@ludy/l10n-vn';
@@ -30,6 +31,7 @@ import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } 
 import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
 import { HrSelfCoworkerCard, type HrSelfLeavePrefill, type HrSelfOvertimePrefill } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
+import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
@@ -101,20 +103,27 @@ export function SelfPayslipDetail({
   lineId,
   onClose,
   initialExplained = false,
+  receipt = null,
 }: {
   lineId: string;
   onClose: () => void;
   initialExplained?: boolean;
+  receipt?: HrSelfPayslipReceiptView | null;
 }) {
   const t = useTranslations('hrMy');
   const tp = useTranslations('hrPayroll');
   const f = useFormat();
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
   const [explained, setExplained] = useState(initialExplained);
 
   const q = useQuery({
     ...orpc.hr.self.payslips.get.queryOptions({ input: { lineId } }),
     ...ONCE,
     gcTime: 0,
+  });
+
+  const lyExplainMut = useMutation({
+    mutationFn: () => client.hr.self.payslips.explain({ lineId, lang }),
   });
 
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
@@ -140,7 +149,18 @@ export function SelfPayslipDetail({
             variant="outline"
             className={PHONE_TARGET}
             aria-expanded={explained}
-            onClick={() => setExplained((v) => !v)}
+            onClick={() => {
+              const next = !explained;
+              setExplained(next);
+              if (
+                next &&
+                !lyExplainMut.isPending &&
+                !lyExplainMut.data &&
+                typeof client?.hr?.self?.payslips?.explain === 'function'
+              ) {
+                lyExplainMut.mutate();
+              }
+            }}
             data-testid="hr-my-payslip-explain"
           >
             {t('payslips.explainBtn')}
@@ -190,11 +210,31 @@ export function SelfPayslipDetail({
       </table>
 
       {explained && (
-        <div className="mt-4 rounded-md border bg-muted/40 p-3 text-sm print:hidden" data-testid="hr-my-payslip-explanation">
+        <div className="mt-4 space-y-2 rounded-md border bg-muted/40 p-3 text-sm print:hidden" data-testid="hr-my-payslip-explanation">
           <p className="text-xs font-medium text-muted-foreground">{t('payslips.explainTitle')}</p>
           <p className="mt-1">{buildDeterministicPayslipExplanation(p, f.money, t)}</p>
+          {lyExplainMut.isPending && <p className="text-xs text-muted-foreground">{t('payslips.lyAsking')}</p>}
+          {lyExplainMut.error && <ErrorText>{errorMessage(lyExplainMut.error)}</ErrorText>}
+          {lyExplainMut.data?.ai === 'used' && lyExplainMut.data.text && (
+            <div className="mt-2 rounded border bg-background p-2.5" data-testid="hr-my-payslip-ly-explanation">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="proposal">AI Draft</Badge>
+                <p className="text-xs font-medium text-muted-foreground">{t('payslips.lyAnswerTitle')}</p>
+              </div>
+              <p className="mt-1 text-sm">{lyExplainMut.data.text}</p>
+              <p className="mt-1 text-xs text-subtle-foreground">{t('payslips.lyDisclaimer')}</p>
+            </div>
+          )}
+          {lyExplainMut.data &&
+            lyExplainMut.data.ai !== 'used' &&
+            lyExplainMut.data.ai !== 'quiet' && (
+              <p className="text-xs text-subtle-foreground" data-testid="hr-my-payslip-ly-state">
+                {t(`payslips.lyState.${lyExplainMut.data.ai}`)}
+              </p>
+            )}
         </div>
       )}
+      {receipt && <HrSelfPayslipReceiptBar receipt={receipt} />}
     </Card>
   );
 }
@@ -240,6 +280,12 @@ export function HrSelfServicePage() {
   });
   const payslipsQ = useQuery({
     ...orpc.hr.self.payslips.list.queryOptions({ input: { limit: 24 } }),
+    ...ONCE,
+    gcTime: 0,
+    enabled: linked,
+  });
+  const payslipReceiptsQ = useQuery({
+    ...orpc.hr.self.payslips.receipts.queryOptions({ input: {} }),
     ...ONCE,
     gcTime: 0,
     enabled: linked,
@@ -338,6 +384,11 @@ export function HrSelfServicePage() {
     rejectMut.reset?.();
   }, [activeTeamRequest?.id, slug]);
   const payslips: readonly HrSelfPayslipSummary[] = payslipsQ.data ?? [];
+  const receiptsByRunId = new Map<string, HrSelfPayslipReceiptView>(
+    (payslipReceiptsQ.data ?? []).map((r) => [r.runId, r]),
+  );
+  const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
+  const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
   return (
     <>
@@ -764,13 +815,20 @@ export function HrSelfServicePage() {
             <Empty title={t('payslips.empty')} />
           ) : (
             <DataTable head={[t('payslips.month'), t('payslips.gross'), t('payslips.net'), '']} numeric={[1, 2]}>
-              {payslips.map((p) => (
+              {payslips.map((p) => {
+                const receipt = receiptsByRunId.get(p.runId) ?? null;
+                return (
                 <TableRow key={p.lineId} data-testid="hr-my-payslip-row">
                   <TableCell className="font-medium tabular-nums">
                     {p.month}
                     <Badge className="ml-2" variant="secondary">
                       {t(`payslips.status.${p.status}`)}
                     </Badge>
+                    {receipt && (
+                      <Badge className="ml-2" variant={receiptStatusVariant(receipt.status)} data-testid="hr-my-payslip-row-receipt">
+                        {t(`payslips.receiptStatus.${receipt.status}`)}
+                      </Badge>
+                    )}
                   </TableCell>
                   <TableCell className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
                   <TableCell className={NUM}>{f.money(p.net, 'VND')}</TableCell>
@@ -787,12 +845,15 @@ export function HrSelfServicePage() {
                     </Button>
                   </TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
             </DataTable>
           )}
-          {openLineId && <SelfPayslipDetail key={openLineId} lineId={openLineId} onClose={() => setOpenLineId(null)} />}
+          {openLineId && <SelfPayslipDetail key={openLineId} lineId={openLineId} receipt={openReceipt} onClose={() => setOpenLineId(null)} />}
         </Card>
       )}
+
+      {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}

@@ -819,6 +819,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1071,6 +1072,14 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('reason', 'is not', null), eb('decision_note', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedPayslipReceipts = await ctx.trx
+      .updateTable('ludy_hr.payslip_receipt')
+      .set({ dispute_reason: null, resolution_note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1092,6 +1101,7 @@ export const employeeErase = defineCommand({
       erasedOkrObjectives: erasedOkrObjectives.length,
       erasedShiftAssignments: erasedShiftAssignments.length,
       erasedShiftSwaps: erasedShiftSwaps.length,
+      erasedPayslipReceipts: erasedPayslipReceipts.length,
       retentionEnded: until,
     });
     return {
@@ -1118,6 +1128,7 @@ export const employeeErase = defineCommand({
         'asset handover serial numbers and notes',
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',
+        'payslip dispute and resolution notes',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },

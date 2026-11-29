@@ -610,6 +610,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_template': { from: 'ludy_hr.shift_template', omit: [] },
   'hr.shift_assignment': { from: 'ludy_hr.shift_assignment', omit: [] },
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
+  'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
+  'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   // Lightweight recruiting openings and candidates (#3425, #4487), readable by owners and admins only.
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: [] },

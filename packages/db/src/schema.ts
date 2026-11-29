@@ -1467,6 +1467,26 @@ export type HrOkrKeyResultTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_PAYSLIP_RECEIPT_STATUSES = ['published', 'viewed', 'confirmed', 'disputed'] as const;
+export type HrPayslipReceiptStatus = (typeof HR_PAYSLIP_RECEIPT_STATUSES)[number];
+export type HrPayslipReceiptTable = Refine<
+  G.HrPayslipReceiptTable,
+  {
+    status: Generated<HrPayslipReceiptStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_POLICY_ACK_STATUSES = ['pending', 'acknowledged'] as const;
+export type HrPolicyAckStatus = (typeof HR_POLICY_ACK_STATUSES)[number];
+export type HrPolicyAcknowledgementTable = Refine<
+  G.HrPolicyAcknowledgementTable,
+  {
+    status: Generated<HrPolicyAckStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -2024,6 +2044,8 @@ type Refined = Tables<{
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
   'ludy_hr.payroll_line': HrPayrollLineTable;
   'ludy_hr.payroll_run': HrPayrollRunTable;
+  'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;

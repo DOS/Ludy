@@ -167,6 +167,7 @@ export * from './hr-addendum-assets.ts';
 export * from './hr-okr.ts';
 export * from './hr-declarations.ts';
 export * from './hr-recruiting.ts';
+export * from './hr-stage7e.ts';
 export * from './hr-bank-template.ts';
 export * from './notes.ts';
 export * from './notes-import.ts';
