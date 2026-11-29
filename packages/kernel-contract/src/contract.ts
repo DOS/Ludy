@@ -345,7 +345,7 @@ import { zHomeLayoutSaveInput, zHomeLayoutView } from './home-layout.ts';
 import { zBookEntity, zLegalEntity, zLegalEntityInput } from './legal-entity.ts';
 import { zBuiltinRoleKey, zMemberRoles, zRoleAssignInput } from './roles.ts';
 import { zMeetingPlatformConnectProvider, zMeetingPlatformConnectionRef, zMeetingPlatformConnectionView, zMeetingPlatformRecordingPick, zMeetingPlatformRecordingRef, zMeetingPlatformRecordingView } from './meeting-platform.ts';
-import { zCalendarConnectionView, zCalendarEventAdd, zCalendarEventCancel, zCalendarEventView, zCalendarRange, zCalendarSlot, zCalendarSlotsQuery, zCalendarOAuthProvider, zMyCalendar, zWorkingHours } from './calendar.ts';
+import { zCalDavConnect, zCalendarConnectionView, zCalendarEventAdd, zCalendarEventCancel, zCalendarEventView, zCalendarRange, zCalendarSlot, zCalendarSlotsQuery, zCalendarOAuthProvider, zMyCalendar, zWorkingHours } from './calendar.ts';
 import { zEInvoiceDraftFromOrder, zOrderLineInvoiceStates, zOrderLineInvoiceStatesInput, zStockMoveFromOrderLine, zStockMoveFromOrderLineResult } from './finance-orders.ts';
 import { zQuoteAccept, zQuoteDecided, zQuoteDecline, zSalesOrder, zSalesOrderCancel, zSalesOrderDeliver, zSalesOrderDeliveryChanged, zSalesOrderHandoff, zSalesOrderListQuery, zSalesOrderPage, zSalesOrderRef, zSalesOrderSummary, zSalesOrderUndeliver } from './crm-sales-orders.ts';
 import { zPartyAttentionList, zPartyAttentionMarkSeen, zPartyAttentionQuery, zPartyAttentionSeen } from './crm-attention.ts';
@@ -1415,6 +1415,10 @@ export const contract = {
     connectFinish: oc
       .input(z.strictObject({ provider: zCalendarOAuthProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))
       .output(z.strictObject({ connectionId: zId, displayName: z.string(), reconnected: z.boolean() })),
+    // CalDAV (C6d, #2126), which has no OAuth dialog: whether this server offers it (a credential key is set), and the connect with an address, a user name and an app password, which the server checks
+    // and seals in the one call.
+    caldavAvailable: oc.output(z.boolean()),
+    connectCaldav: oc.input(zCalDavConnect).output(z.strictObject({ connectionId: zId, displayName: z.string(), reconnected: z.boolean() })),
     disconnect: oc.input(z.strictObject({ connectionId: zId })).output(z.strictObject({ connectionId: zId, disconnected: z.literal(true) })),
     // Whether bookings are written to this connection's calendar (#2124); on only for a grant with the events scope.
     setWriteBack: oc.input(z.strictObject({ connectionId: zId, enabled: z.boolean() })).output(z.strictObject({ connectionId: zId, writeBack: z.boolean() })),

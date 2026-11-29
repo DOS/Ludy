@@ -2,8 +2,8 @@
 // The events scope is named in two places that cannot import each other: the contract (the kernel checks a grant for it)
 // and the Google adapter (the connect dialog asks for it). They must be the same string.
 import { describe, expect, it } from 'vitest';
-import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE as ASKED_READ, GOOGLE_CALENDAR_EVENTS_SCOPE as ASKED, MICROSOFT_CALENDAR_READ_SCOPE as ASKED_MICROSOFT, MICROSOFT_CALENDAR_WRITE_SCOPE as ASKED_MICROSOFT_WRITE } from '@ludy/channel';
-import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE as CHECKED_READ, GOOGLE_CALENDAR_EVENTS_SCOPE as CHECKED, MICROSOFT_CALENDAR_READ_SCOPE as CHECKED_MICROSOFT, MICROSOFT_CALENDAR_WRITE_SCOPE as CHECKED_MICROSOFT_WRITE, calendarReadScope, calendarWriteScope, canReadEventsWith, canWriteBackWith } from '@ludy/kernel-contract';
+import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE as ASKED_READ, GOOGLE_CALENDAR_EVENTS_SCOPE as ASKED, MICROSOFT_CALENDAR_READ_SCOPE as ASKED_MICROSOFT, MICROSOFT_CALENDAR_WRITE_SCOPE as ASKED_MICROSOFT_WRITE, CALDAV_WRITE_SCOPE as ASKED_CALDAV_WRITE } from '@ludy/channel';
+import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE as CHECKED_READ, GOOGLE_CALENDAR_EVENTS_SCOPE as CHECKED, MICROSOFT_CALENDAR_READ_SCOPE as CHECKED_MICROSOFT, MICROSOFT_CALENDAR_WRITE_SCOPE as CHECKED_MICROSOFT_WRITE, CALDAV_WRITE_SCOPE as CHECKED_CALDAV_WRITE, calendarReadScope, calendarWriteScope, canReadEventsWith, canWriteBackWith } from '@ludy/kernel-contract';
 
 describe('the Google events scope', () => {
   it('is the same string where the adapter asks for it and where the kernel checks for it', () => {
@@ -55,5 +55,24 @@ describe('the Microsoft calendar write scope (C6c, #2125)', () => {
     expect(canWriteBackWith('microsoft', [CHECKED])).toBe(false);
     expect(canWriteBackWith('google', [CHECKED_MICROSOFT_WRITE])).toBe(false);
     expect(canWriteBackWith('caldav', [CHECKED, CHECKED_MICROSOFT_WRITE])).toBe(false);
+  });
+});
+
+describe('the CalDAV write label (C6d, #2126)', () => {
+  it('is the same string where the adapter sets it and where the kernel checks for it', () => {
+    expect(ASKED_CALDAV_WRITE).toBe(CHECKED_CALDAV_WRITE);
+    expect(CHECKED_CALDAV_WRITE).toBe('caldav.write');
+  });
+
+  it('is the write label of a CalDAV connection and no one else\'s, and CalDAV reads no meetings', () => {
+    expect(calendarWriteScope('caldav')).toBe(CHECKED_CALDAV_WRITE);
+    expect(canWriteBackWith('caldav', ['caldav', CHECKED_CALDAV_WRITE])).toBe(true);
+    // The plain label does not write, and no other provider's grant opens it.
+    expect(canWriteBackWith('caldav', ['caldav'])).toBe(false);
+    expect(canWriteBackWith('caldav', [CHECKED, CHECKED_MICROSOFT_WRITE])).toBe(false);
+    expect(canWriteBackWith('google', [CHECKED_CALDAV_WRITE])).toBe(false);
+    expect(canWriteBackWith('microsoft', [CHECKED_CALDAV_WRITE])).toBe(false);
+    expect(calendarReadScope('caldav')).toBeNull();
+    expect(canReadEventsWith('caldav', ['caldav', CHECKED_CALDAV_WRITE])).toBe(false);
   });
 });

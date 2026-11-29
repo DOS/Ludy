@@ -232,6 +232,15 @@ describe('guardedRequest and egressFetch', () => {
     expect(guardedPatch.status).toBe(201);
     expect(JSON.parse(guardedPatch.body.toString('utf8'))).toMatchObject({ method: 'PATCH', body: '{"state":"open"}' });
     await expect(guardedRequest(`${base}/moved`, { method: 'PATCH', headers: { authorization: 'Bearer t' } }, opts()).then((r) => r.status)).resolves.toBe(302);
+    // The WebDAV methods of a CalDAV read (C6d, #2126): the same guard, the method and the XML body arrive as sent, and a redirect is still not followed.
+    for (const method of ['PROPFIND', 'REPORT'] as const) {
+      const dav = await plain(`${base}/statuses`, { method, headers: { 'content-type': 'application/xml', authorization: 'Basic dDp0', depth: '1' }, body: '<d:propfind xmlns:d="DAV:"/>' });
+      expect(await dav.json()).toMatchObject({ method, type: 'application/xml', encoding: 'identity', body: '<d:propfind xmlns:d="DAV:"/>' });
+      const viaGuard = await guardedRequest(`${base}/statuses`, { method, headers: { 'content-type': 'application/xml' }, body: Buffer.from('<x/>') }, opts());
+      expect(JSON.parse(viaGuard.body.toString('utf8'))).toMatchObject({ method, body: '<x/>' });
+      expect((await guardedRequest(`${base}/moved`, { method }, opts())).status).toBe(302);
+      await expect(guardedRequest('http://10.0.0.1/', { method }, { timeoutMs: 2000, maxBytes: 1024, overLimit: 'fail', anyPort: true })).rejects.toMatchObject({ code: 'blocked' });
+    }
     await expect(egressFetch(opts())(`${base}/statuses`)).rejects.toMatchObject({ code: 'invalid_url' });
     await expect(plain(`${base}/x`, { method: 'TRACE' })).rejects.toMatchObject({ code: 'invalid_url' });
   });
