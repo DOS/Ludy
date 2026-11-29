@@ -2565,13 +2565,15 @@ export const templateSharedSummarySet = defineCommand({
 export const docxMergePayload = defineQuery({
   name: 'sign.docx_merge.payload',
   input: z.strictObject({ envelopeId: zId }),
-  risk: 'R1',
   access: 'system',
-  handler: async (ctx, input): Promise<{ pendingMergeValues: Record<string, string> }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ inspectStatus: string; pendingMergeValues: Record<string, string> }> => {
     assertSystemQuery(ctx);
-    const row = await ctx.db
+    const row = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'pending_merge_values_json'])
+      .select(['id', 'inspect_status', 'pending_merge_values_json'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .executeTakeFirst();
@@ -2587,7 +2589,7 @@ export const docxMergePayload = defineQuery({
         }
       }
     }
-    return { pendingMergeValues };
+    return { inspectStatus: row.inspect_status, pendingMergeValues };
   },
 });
 

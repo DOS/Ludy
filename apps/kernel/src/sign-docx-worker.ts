@@ -253,16 +253,23 @@ export async function runSignDocxMergeJob(
       throw new DomainError('INVALID_STORAGE_KEY', 400, 'Khóa lưu trữ tệp Word nguồn không hợp lệ');
     }
 
-    const mergeValues =
-      job.mergeValues !== undefined
-        ? job.mergeValues
-        : (
-            await deps.runtime.query<{ pendingMergeValues: Record<string, string> }>(
-              'sign.docx_merge.payload',
-              { envelopeId: job.envelopeId },
-              { actor: MERGE_SYSTEM, orgId: job.orgId },
-            )
-          ).pendingMergeValues;
+    let mergeValues: Record<string, string>;
+    if (job.mergeValues !== undefined) {
+      mergeValues = job.mergeValues;
+    } else {
+      const payload = await deps.runtime.query<{
+        inspectStatus?: string;
+        pendingMergeValues: Record<string, string>;
+      }>(
+        'sign.docx_merge.payload',
+        { envelopeId: job.envelopeId },
+        { actor: MERGE_SYSTEM, orgId: job.orgId },
+      );
+      if (payload.inspectStatus !== undefined && payload.inspectStatus !== 'pending') {
+        return { status: 'completed' };
+      }
+      mergeValues = payload.pendingMergeValues;
+    }
 
     const docxBytes = await readVerified(
       deps.store,
