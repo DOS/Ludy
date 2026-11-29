@@ -92,6 +92,8 @@ In the Facebook account's settings (Apps and Websites), remove the app, or wait 
 
 In the account's settings choose "Ngắt kết nối". The stored figures stay readable and the sync stops.
 
+**What stays live at Meta (#2276).** A token that can change campaigns (a write token, or a read token that holds a spend permission) is revoked at Meta when its last connection closes (the revoke sweep of #2296, which skips the call while another live connection of the same person still uses the token). A plain `ads_read` token cannot spend, so Ludy forgets its copy on disconnect but does not call Meta: the grant stays live at Meta until the token ends (about 60 days) or the person removes the app in their Facebook settings (Apps and Websites). Say so to a person who asks to be fully disconnected.
+
 ### 11. Delete the stored history **[PERSON]**
 
 In the account's settings choose "Xóa lịch sử đã lưu" and confirm. Every stored figure and the update log of the account go: on a connected account the next sync reads the 13 months again; on a disconnected one the account itself is deleted too, so nothing of it stays. **[CHECK]** the account's figures are gone from the Ads screen, and the books (Kế toán) are unchanged.

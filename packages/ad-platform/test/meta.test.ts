@@ -132,6 +132,34 @@ describe('the Meta ad platform', () => {
     expect(metaAdsError(new GraphError(400, { code: 4 }), () => NOW)).toMatchObject({ kind: 'rate_limited' });
   });
 
+  it('waits for the time Meta names in the Business Use Case header, and never under a minute (#2276)', () => {
+    const wait = (minutes: number, code = 80004) => (metaAdsError(new GraphError(400, { code }, minutes * 60_000), () => NOW) as AdPlatformError).retryAt?.toISOString();
+    expect(wait(25)).toBe('2026-11-02T08:25:00.000Z');
+    expect(wait(0.1)).toBe('2026-11-02T08:01:00.000Z');
+    expect(wait(180, 17)).toBe('2026-11-02T11:00:00.000Z');
+    // No header: the fixed delay of the code, as before.
+    expect((metaAdsError(new GraphError(400, { code: 80004 }), () => NOW) as AdPlatformError).retryAt?.toISOString()).toBe('2026-11-02T09:00:00.000Z');
+  });
+
+  it('rounds spend beyond six places and action values beyond whole numbers, instead of cutting them (#2276)', async () => {
+    const { fetch } = recorded([
+      {
+        body: {
+          data: [
+            { date_start: '2026-11-01', spend: '10.1234565', impressions: '1', clicks: '1', actions: [{ action_type: 'lead', value: '2.5' }, { action_type: 'lead', value: '0.4' }] },
+            { date_start: '2026-11-02', spend: '0.9999995', impressions: '1', clicks: '1', actions: [{ action_type: 'lead', value: '9.5' }] },
+            { date_start: '2026-11-03', spend: '99.0000004', impressions: '1', clicks: '1' },
+          ],
+        },
+      },
+      { body: { data: [] } },
+    ]);
+    const rows = await platform(fetch).readDaily(SECRET, 'act_1001', { from: '2026-11-01', to: '2026-11-03' });
+    expect(rows.map((r) => r.spend)).toEqual(['10.123457', '1', '99']);
+    // 2.5 rounds to 3 and 0.4 to 0 (3 in all); 9.5 rounds up to 10.
+    expect(rows.map((r) => r.results.lead)).toEqual(['3', '10', undefined]);
+  });
+
   it('calls no endpoint that changes anything: its source names no write, and every call it made above was a GET', () => {
     const source = readFileSync(new URL('../src/meta.ts', import.meta.url), 'utf8');
     // The OAuth token exchange is a POST of the channel layer's MetaLogin; nothing of this file posts, deletes or sends a body.

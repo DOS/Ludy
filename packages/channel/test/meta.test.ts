@@ -2,6 +2,7 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { allowlistedFetch, ConnectorError, FacebookPageConnector, newOAuthAttempt, oauthStateHash, platformUserHash, type Fetch } from '../src/index.ts';
+import { businessUseCaseWaitMs, Graph, GraphError, GRAPH_MAX_BODY_BYTES } from '../src/meta.ts';
 
 const APP = { appId: '1234567890', appSecret: 'test-app-secret-not-real' };
 const REDIRECT = 'https://ludy.example/channels/oauth/facebook_page/callback';
@@ -220,5 +221,43 @@ describe('OAuth helpers', () => {
     await expect(guarded('https://evil.example/v24.0/me')).rejects.toThrow(/not allowed/);
     await expect(guarded('http://graph.facebook.com/v24.0/me')).rejects.toThrow(/not allowed/);
     expect(calls).toEqual([{ url: 'https://graph.facebook.com/v24.0/me', redirect: 'manual' }]);
+  });
+});
+
+describe('the Graph client answer cap and usage header (#2276)', () => {
+  const graphOf = (answer: () => Response) => new Graph('app-secret', 'v24.0', async () => answer());
+
+  it('refuses an answer over the size cap, by its length header or as it is read, and reads one under it', async () => {
+    const big = JSON.stringify({ data: 'x'.repeat(GRAPH_MAX_BODY_BYTES + 10) });
+    // Declared too large: refused before the body is read.
+    await expect(graphOf(() => new Response(big, { status: 200, headers: { 'content-length': String(big.length) } })).call('GET', 'me')).rejects.toMatchObject({ name: 'GraphError', status: 502 });
+    // No length header (chunked): refused while it is read.
+    const stream = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"data":"'));
+            controller.enqueue(new Uint8Array(GRAPH_MAX_BODY_BYTES + 1).fill(120));
+            controller.close();
+          },
+        }),
+        { status: 200 },
+      );
+    await expect(graphOf(stream).call('GET', 'me')).rejects.toBeInstanceOf(GraphError);
+    // A normal answer, and an answer that is not JSON, behave as before.
+    expect(await graphOf(() => new Response(JSON.stringify({ id: '1' }), { status: 200 })).call('GET', 'me')).toEqual({ id: '1' });
+    await expect(graphOf(() => new Response('<html>', { status: 200 })).call('GET', 'me')).rejects.toBeInstanceOf(GraphError);
+  });
+
+  it('hands back the wait of the Business Use Case header on a refused call', async () => {
+    const header = JSON.stringify({ '1001': [{ type: 'ads_insights', call_count: 100, estimated_time_to_regain_access: 7 }, { type: 'ads_insights', estimated_time_to_regain_access: 30 }] });
+    const refused = await graphOf(() => new Response(JSON.stringify({ error: { code: 80004, message: 'x' } }), { status: 400, headers: { 'x-business-use-case-usage': header } }))
+      .call('GET', 'act_1/insights')
+      .catch((e: unknown) => e as GraphError);
+    expect(refused).toMatchObject({ code: 80004, retryAfterMs: 30 * 60_000 });
+    expect(businessUseCaseWaitMs(null)).toBeUndefined();
+    expect(businessUseCaseWaitMs('not json')).toBeUndefined();
+    expect(businessUseCaseWaitMs(JSON.stringify({ '1': [{ estimated_time_to_regain_access: 0 }] }))).toBeUndefined();
+    expect(businessUseCaseWaitMs(JSON.stringify({ '1': [{ estimated_time_to_regain_access: 99999 }] }))).toBe(24 * 60 * 60_000);
   });
 });

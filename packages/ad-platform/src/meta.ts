@@ -45,8 +45,8 @@ const PAGE_LIMIT = '500';
 // One read of a window is a few pages at most (a window is at most 31 days); a loop that runs on is an answer to refuse.
 const MAX_PAGES = 100;
 // How long a limit holds an account back when Meta's answer does not say: error codes 17 and 613 are the score cap of the
-// tier (a block of a few minutes, plan section 5.3), the others an hourly limit [C]. The Graph client does not hand back
-// the usage headers, so the delay is a fixed one per code [U on the exact times].
+// tier (a block of a few minutes, plan section 5.3), the others an hourly limit [C]. The Graph client hands back the Business
+// Use Case header's wait when there is one (GraphError.retryAfterMs); without it the delay is a fixed one per code [U on the exact times].
 const SCORE_CAP_DELAY_MS = 10 * 60_000;
 const HOURLY_DELAY_MS = 60 * 60_000;
 
@@ -95,8 +95,11 @@ export function metaAdsError(error: unknown, now: () => Date = () => new Date())
     if (code === 190 || code === 102 || error.subcode === 458 || error.subcode === 460 || error.subcode === 463 || error.subcode === 467) return new AdPlatformError('token_expired', text);
     // The app-level Insights throttle (4), the score cap of the tier (17, 613, 32) and the per-ad-account limits (80000
     // series): wait for the time the limit holds, then read again.
-    if (code === 4 || code === 17 || code === 32 || code === 613) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + (code === 4 ? HOURLY_DELAY_MS : SCORE_CAP_DELAY_MS)));
-    if (code === 80000 || code === 80003 || code === 80004 || code === 80014) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + HOURLY_DELAY_MS));
+    // When Meta names the wait (the Business Use Case header's estimated_time_to_regain_access, #2276) that time is used, never less than the minute a
+    // retry loop could hammer at; otherwise the fixed delay of the code.
+    const waitOf = (fallbackMs: number) => (error.retryAfterMs !== undefined ? Math.max(error.retryAfterMs, 60_000) : fallbackMs);
+    if (code === 4 || code === 17 || code === 32 || code === 613) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + waitOf(code === 4 ? HOURLY_DELAY_MS : SCORE_CAP_DELAY_MS)));
+    if (code === 80000 || code === 80003 || code === 80004 || code === 80014) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + waitOf(HOURLY_DELAY_MS)));
     // A missing permission or an account the grant does not reach.
     if (code === 10 || code === 3 || (code !== undefined && code >= 200 && code <= 299) || error.status === 403) return new AdPlatformError('permission', text);
     // Meta's own failure, or a call that may pass on a retry.
@@ -109,12 +112,29 @@ export function metaAdsError(error: unknown, now: () => Date = () => new Date())
   return new AdPlatformError('unknown');
 }
 
-// A decimal string of a platform's number, cut to `decimals` places, or null when it is not a non-negative decimal.
+// A decimal string of a platform's number, rounded half up to `decimals` places (#2276), or null when it is not a non-negative decimal.
+// Digit arithmetic on the string, never a float: a carry runs through the kept digits ("0.9999999" at 6 places is "1").
 function decimalOf(value: unknown, decimals: number): string | null {
   if (typeof value !== 'string' || !/^\d{1,16}(\.\d+)?$/.test(value)) return null;
   const [whole, fraction = ''] = value.split('.') as [string, string?];
-  const kept = fraction.slice(0, decimals).replace(/0+$/, '');
-  return kept ? `${whole}.${kept}` : whole;
+  let digits = `${whole}${fraction.slice(0, decimals).padEnd(decimals, '0')}`.split('').map(Number);
+  if (Number(fraction[decimals] ?? '0') >= 5) {
+    let i = digits.length - 1;
+    while (i >= 0) {
+      if (digits[i] === 9) {
+        digits[i] = 0;
+        i--;
+      } else {
+        digits[i] = (digits[i] as number) + 1;
+        break;
+      }
+    }
+    if (i < 0) digits = [1, ...digits];
+  }
+  const text = digits.join('');
+  const intPart = text.slice(0, text.length - decimals).replace(/^0+(?=\d)/, '') || '0';
+  const kept = text.slice(text.length - decimals).replace(/0+$/, '');
+  return kept ? `${intPart}.${kept}` : intPart;
 }
 
 function countOf(value: unknown): number | null {

@@ -74,14 +74,72 @@ export class GraphError extends Error {
   readonly code: number | undefined;
   readonly subcode: number | undefined;
   readonly type: string | undefined;
-  constructor(status: number, body: GraphErrorBody | undefined) {
+  // How long Meta says the caller must wait before asking again, from the Business Use Case usage header's estimated_time_to_regain_access (#2276);
+  // undefined when the answer names none.
+  readonly retryAfterMs: number | undefined;
+  constructor(status: number, body: GraphErrorBody | undefined, retryAfterMs?: number) {
     super(body?.message ?? `Graph API answered ${status}`);
+    this.retryAfterMs = retryAfterMs;
     this.name = 'GraphError';
     this.status = status;
     this.code = body?.code;
     this.subcode = body?.error_subcode;
     this.type = body?.type;
   }
+}
+
+// The largest Graph answer read into memory (#2276): MAX_PAGES bounds the number of pages a caller reads, this bounds the size of one. The biggest
+// real answer is a page of 500 Insights rows or of 100 ad accounts, well under a megabyte.
+export const GRAPH_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+// The answer's JSON, or null when it is not JSON; a body larger than the cap (by its length header or as it is read) is a failure, not a parse.
+async function readCappedJson(response: Response): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > GRAPH_MAX_BODY_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new GraphError(502, { message: 'Graph answer too large' });
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > GRAPH_MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new GraphError(502, { message: 'Graph answer too large' });
+    }
+    chunks.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// The longest wait Meta names in a Business Use Case usage header, in milliseconds: `{"<id>":[{"estimated_time_to_regain_access":<minutes>,...}]}`.
+// Anything else (no header, not JSON, no entry with a positive number) is undefined. Capped at a day.
+export function businessUseCaseWaitMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(header);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  let minutes = 0;
+  for (const entries of Object.values(parsed as Record<string, unknown>)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const m = (entry as { estimated_time_to_regain_access?: unknown } | null)?.estimated_time_to_regain_access;
+      if (typeof m === 'number' && Number.isFinite(m) && m > minutes) minutes = m;
+    }
+  }
+  return minutes > 0 ? Math.min(minutes, 24 * 60) * 60_000 : undefined;
 }
 
 // A small Graph API client: the token travels in the Authorization header (never in a URL), with appsecret_proof so
@@ -129,8 +187,8 @@ export class Graph {
       ...(body === undefined ? {} : { body }),
       ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
     });
-    const json = (await response.json().catch(() => null)) as ({ error?: GraphErrorBody } & Record<string, unknown>) | null;
-    if (!response.ok || !json || json.error) throw new GraphError(response.status, json?.error);
+    const json = (await readCappedJson(response)) as ({ error?: GraphErrorBody } & Record<string, unknown>) | null;
+    if (!response.ok || !json || json.error) throw new GraphError(response.status, json?.error, businessUseCaseWaitMs(response.headers.get('x-business-use-case-usage')));
     return json as T;
   }
 
@@ -145,7 +203,7 @@ export class Graph {
       body: new Uint8Array(bytes),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const json = (await response.json().catch(() => null)) as { success?: unknown; error?: GraphErrorBody } | null;
+    const json = (await readCappedJson(response)) as { success?: unknown; error?: GraphErrorBody } | null;
     if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error);
   }
 
@@ -159,7 +217,7 @@ export class Graph {
       body: new Uint8Array(bytes),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const json = (await response.json().catch(() => null)) as { success?: unknown; error?: GraphErrorBody } | null;
+    const json = (await readCappedJson(response)) as { success?: unknown; error?: GraphErrorBody } | null;
     if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error);
   }
 }
