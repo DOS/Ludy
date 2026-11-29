@@ -10,14 +10,14 @@ export const emailManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_email: {
+      // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
+      dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in
       // DNS by design, so internal.
       sender_domain: columns([
         'org_id', 'id', 'domain', 'status', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error',
         'held_elsewhere', 'verified_at', 'failing_since', 'checked_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
-      // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
-      dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
     },
   },
   // It owns no permission: owners and admins add, check and remove domains by their base role.

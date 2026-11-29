@@ -42,8 +42,8 @@ CREATE TABLE IF NOT EXISTS ludy_email.sender_domain (
   spf_ok boolean,
   dkim_ok boolean,
   dmarc_present boolean,
-  -- Why the last check could not say (the resolver did not answer); null when it read every record.
-  check_error text CHECK (check_error IS NULL OR check_error = 'dns_unavailable'),
+  -- Why the last check could not say: 'dns_unavailable' (the resolver did not answer); null when it read every record. (A single value, so no CHECK: the union lives in schema.ts.)
+  check_error text,
   -- Another org holds this domain verified: this row cannot become verified until that org removes its row.
   held_elsewhere boolean NOT NULL DEFAULT false,
   verified_at timestamptz,
@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS ludy_email.dkim_key (
 );
 ALTER TABLE ludy_email.dkim_key ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON ludy_email.dkim_key FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+-- A table that is not a tenant table (no policy) still takes the agent write guard, as the other definer-only tables do: no agent writes it.
+SELECT ludy_kernel.agent_write_guard_install('ludy_email.dkim_key');
 
 -- Seals the DKIM key of a domain of the org in context, once. Raises NO_CONTEXT (42501) without a context,
 -- DKIM_KEY_FORBIDDEN (42501) for an actor that is not an owner or admin of the org (or the system), SENDER_DOMAIN_NOT_FOUND

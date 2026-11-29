@@ -105,7 +105,7 @@ valid_build() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 valid_path() { [[ "$1" =~ ^/[A-Za-z0-9._/@+-]*$ || "$1" =~ ^[A-Za-z]:/[A-Za-z0-9._/@+-]*$ ]]; }
 
 # Available modules (must match AVAILABLE_MODULES in apps/kernel/src/config.ts).
-AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign)
+AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign email)
 MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,9}$'
 
 # modules_validate <list>: checks a comma-separated list of 1 to 10 unique module names using shell builtins only.

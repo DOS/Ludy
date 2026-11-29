@@ -3541,7 +3541,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
 
     it('check-modules accepts valid comma-separated module lists and rejects invalid, duplicate, whitespace, or shell inputs', () => {
       expect(run(['check-modules', AVAILABLE_MODULES.join(',')]).status).toBe(0);
-      for (const valid of ['finance', 'kernel', 'finance,crm,social,sign', 'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign']) {
+      for (const valid of ['finance', 'kernel', 'finance,crm,social,sign', 'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign,email']) {
         const res = run(['check-modules', valid]);
         expect(res.status, `${valid}: ${res.out}`).toBe(0);
         expect(res.out).toContain(`LUDY_MODULES=${valid}`);
@@ -3571,7 +3571,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         'finance`id`',
         'finance&crm',
         'finance|crm',
-        'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign,extra',
+        'kernel,finance,social,ads,crm,notes,hr,meetings,projects,sign,email,extra',
       ]) {
         const res = run(['check-modules', bad]);
         expect(res.status, `${JSON.stringify(bad)}: ${res.out}`).toBe(2);
