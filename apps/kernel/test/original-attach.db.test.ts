@@ -489,6 +489,7 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
       signature: { status: string } | null;
       difference: {
         currency: { posted: string; read: string } | null;
+        currencyCode: string;
         fields: Array<{ field: string; posted: string | null; read: string; delta: string | null }>;
         linesComparison: string;
         lines: Array<{ lineNo: number; posted: string; read: string; delta: string }>;
@@ -518,6 +519,7 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     expect(original).toMatchObject({ fileId: xml.fileId, differs: true });
     expect(original?.difference).toEqual({
       currency: null,
+      currencyCode: 'VND',
       fields: [
         { field: 'subtotal', posted: '1900000', read: '1800000', delta: '-100000' },
         { field: 'vat', posted: '190000', read: '180000', delta: '-10000' },
@@ -534,7 +536,7 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     // An original that matches the posting lists no difference at all (the lines line up as the books keep them).
     const same = await postPdf('6102');
     await readXml('6102');
-    expect((await differenceOf(users.owner, same.proposalId))?.originals[0]).toMatchObject({ differs: false, difference: { currency: null, fields: [], linesComparison: 'same_count', lines: [] } });
+    expect((await differenceOf(users.owner, same.proposalId))?.originals[0]).toMatchObject({ differs: false, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'same_count', lines: [] } });
   });
 
   it('answers null for a proposal with no original, and not found for a proposal of another entity than a limited member sees (#2376)', async () => {

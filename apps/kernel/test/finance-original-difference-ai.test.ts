@@ -21,6 +21,7 @@ const DIFFERS: OriginalsFacts = {
       signature: { status: 'unverified', reason: null },
       difference: {
         currency: null,
+        currencyCode: 'VND',
         fields: [{ field: 'total', posted: '2090000', read: '1980000', delta: '-110000' }],
         linesComparison: 'same_count',
         lineCounts: null,

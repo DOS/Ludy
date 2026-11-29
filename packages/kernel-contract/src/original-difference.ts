@@ -21,10 +21,12 @@ export const zOriginalFieldDifference = z.strictObject({
   delta: zMoney.nullable(),
 });
 
-export const zOriginalLineDifference = z.strictObject({ lineNo: z.number().int().positive(), posted: zMoney, read: zMoney, delta: zMoney });
+export const zOriginalLineDifference = z.strictObject({ lineNo: z.number().int().nonnegative(), posted: zMoney, read: zMoney, delta: zMoney });
 
 export const zOriginalDifference = z.strictObject({
   currency: z.strictObject({ posted: z.string().max(10), read: z.string().max(10) }).nullable(),
+  // The currency every amount below is in: the posted document's own (dong, or the foreign currency an invoice in one is compared in).
+  currencyCode: z.string().max(10),
   fields: z.array(zOriginalFieldDifference).max(3),
   // same_count: the same line numbers on both sides, `lines` lists the ones that differ; count: the line numbers are not the same; not_compared: a foreign-currency invoice.
   linesComparison: z.enum(['same_count', 'count', 'not_compared']),

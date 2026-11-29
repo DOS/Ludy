@@ -29,6 +29,7 @@ const ANSWER: OriginalExplain = {
       signature: { status: 'unverified', reason: null },
       difference: {
         currency: null,
+        currencyCode: 'VND',
         fields: [{ field: 'total', posted: '2090000', read: '1980000', delta: '-110000' }],
         linesComparison: 'same_count',
         lineCounts: null,
@@ -38,7 +39,7 @@ const ANSWER: OriginalExplain = {
   ],
 };
 
-function card(originals: Array<{ differs: boolean; signature: { status: 'verified' | 'unverified' | 'none'; reason: string | null } | null }>, answer: OriginalExplain | null, locale: 'en' | 'vi' = 'en'): string {
+function card(originals: Array<{ differs: boolean; signature: { status: 'verified' | 'unverified' | 'not_applicable'; reason: string | null } | null }>, answer: OriginalExplain | null, locale: 'en' | 'vi' = 'en'): string {
   const client = new QueryClient();
   if (answer) client.setQueryData(['originals.explain', { proposalId: PROPOSAL, lang: locale }], answer);
   return renderToStaticMarkup(
@@ -81,15 +82,15 @@ describe('the original difference card', () => {
 
   it('says the lines do not line up with their counts, and a different currency, and is in Vietnamese on request', () => {
     const first = ANSWER.originals[0] as OriginalExplain['originals'][number];
-    const count = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, difference: { currency: null, fields: [], linesComparison: 'count', lineCounts: { posted: 3, read: 4 }, lines: [] } }] });
+    const count = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'count', lineCounts: { posted: 3, read: 4 }, lines: [] } }] });
     expect(count).toContain('data-testid="original-difference-line-count"');
-    const currency = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, difference: { currency: { posted: 'VND', read: 'USD' }, fields: [], linesComparison: 'not_compared', lineCounts: null, lines: [] } }] }, 'vi');
+    const currency = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, difference: { currency: { posted: 'VND', read: 'USD' }, currencyCode: 'VND', fields: [], linesComparison: 'not_compared', lineCounts: null, lines: [] } }] }, 'vi');
     expect(currency).toContain('data-testid="original-difference-currency"');
     expect(currency).toContain('Loại tiền khác nhau');
   });
 
   it('shows nothing for an original with no difference to show and no words', () => {
     const first = ANSWER.originals[0] as OriginalExplain['originals'][number];
-    expect(card(DIFFERING, { ai: 'off', note: '', originals: [{ ...first, differs: false, difference: { currency: null, fields: [], linesComparison: 'same_count', lineCounts: null, lines: [] } }] })).toBe('');
+    expect(card(DIFFERING, { ai: 'off', note: '', originals: [{ ...first, differs: false, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'same_count', lineCounts: null, lines: [] } }] })).toBe('');
   });
 });

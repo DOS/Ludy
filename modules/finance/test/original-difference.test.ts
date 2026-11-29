@@ -16,7 +16,7 @@ const SAME: OriginalFigures = { currency: 'VND', subtotal: '1000000', vatTotal: 
 describe('originalDifference', () => {
   it('finds nothing when the original reads the same figures, however they are written', () => {
     const same = originalDifference(POSTED, POSTED_LINES, { ...SAME, subtotal: '1000000.00', total: '1100000.0000', lines: [goods(2, '400000.0'), goods(1, '600000')] });
-    expect(same).toEqual({ currency: null, fields: [], linesComparison: 'same_count', lineCounts: null, lines: [] });
+    expect(same).toEqual({ currency: null, currencyCode: 'VND', fields: [], linesComparison: 'same_count', lineCounts: null, lines: [] });
   });
 
   it('lists each total that differs with the original minus the posted amount, and the lines that differ', () => {
@@ -61,6 +61,7 @@ describe('originalDifference', () => {
   it('names a different currency and lists no amount, since the amounts are not comparable', () => {
     const found = originalDifference(POSTED, POSTED_LINES, { ...SAME, currency: 'usd', subtotal: '10', vatTotal: '1', total: '11' });
     expect(found.currency).toEqual({ posted: 'VND', read: 'USD' });
+    expect(found.currencyCode).toBe('VND');
     expect(found.fields).toEqual([]);
     expect(found.linesComparison).toBe('not_compared');
   });
@@ -68,7 +69,7 @@ describe('originalDifference', () => {
   it('compares a foreign-currency invoice in its own currency and leaves its lines uncompared', () => {
     const usd: PostedDocumentFigures = { currency: 'USD', subtotal: '250000', vat_amount: '25000', total: '275000', foreign_subtotal: '10.00', foreign_vat_amount: '1.00', foreign_total: '11.00' };
     const same = originalDifference(usd, POSTED_LINES, { currency: 'USD', subtotal: '10', vatTotal: '1.0', total: '11', lines: [] });
-    expect(same).toEqual({ currency: null, fields: [], linesComparison: 'not_compared', lineCounts: null, lines: [] });
+    expect(same).toEqual({ currency: null, currencyCode: 'USD', fields: [], linesComparison: 'not_compared', lineCounts: null, lines: [] });
     const higher = originalDifference(usd, POSTED_LINES, { currency: 'USD', subtotal: '12.50', vatTotal: '1', total: '13.50', lines: [] });
     expect(higher.fields.map((f) => [f.field, f.delta])).toEqual([
       ['subtotal', '2.5'],

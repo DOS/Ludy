@@ -61,6 +61,8 @@ export type LinesComparison = 'same_count' | 'count' | 'not_compared';
 export interface OriginalDifference {
   // The currencies when they differ, else null.
   currency: { posted: string; read: string } | null;
+  // The currency of every amount in `fields` and `lines`: the posted document's own, upper-cased.
+  currencyCode: string;
   // Only the fields that differ, in the order subtotal, vat, total.
   fields: FieldDifference[];
   linesComparison: LinesComparison;
@@ -95,7 +97,7 @@ export function originalDifference(
   });
   const currency = postedCurrency === readCurrency ? null : { posted: postedCurrency, read: readCurrency };
   if (!dong || currency !== null) {
-    return { currency, fields, linesComparison: 'not_compared', lineCounts: null, lines: [] };
+    return { currency, currencyCode: postedCurrency, fields, linesComparison: 'not_compared', lineCounts: null, lines: [] };
   }
   const postedByNo = new Map(postedLines.map((l) => [l.lineNo, l.amount]));
   const readLines = original.lines.flatMap((l) => {
@@ -105,7 +107,7 @@ export function originalDifference(
   const readByNo = new Map(readLines.map((l) => [l.lineNo, l.amount]));
   const sameNumbers = postedByNo.size === postedLines.length && readByNo.size === readLines.length && postedByNo.size === readByNo.size && [...postedByNo.keys()].every((no) => readByNo.has(no));
   if (!sameNumbers) {
-    return { currency, fields, linesComparison: 'count', lineCounts: { posted: postedLines.length, read: readLines.length }, lines: [] };
+    return { currency, currencyCode: postedCurrency, fields, linesComparison: 'count', lineCounts: { posted: postedLines.length, read: readLines.length }, lines: [] };
   }
   const lines: LineDifference[] = [...postedByNo.keys()]
     .sort((a, b) => a - b)
@@ -114,5 +116,5 @@ export function originalDifference(
       const r = readByNo.get(lineNo) as string;
       return eq(p, r) ? [] : [{ lineNo, posted: money(p).toFixed(), read: money(r).toFixed(), delta: money(r).minus(money(p)).toFixed() }];
     });
-  return { currency, fields, linesComparison: 'same_count', lineCounts: null, lines };
+  return { currency, currencyCode: postedCurrency, fields, linesComparison: 'same_count', lineCounts: null, lines };
 }

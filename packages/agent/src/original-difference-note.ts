@@ -69,7 +69,11 @@ export function originalNoteFacts(language: 'vi' | 'en', originals: readonly Ori
   let currencyDiffers = false;
   for (const original of needing) {
     const difference = original.difference;
-    if (!difference) continue;
+    // An original that could not be compared says nothing about its lines.
+    if (!difference) {
+      notCompared = true;
+      continue;
+    }
     if (difference.currency !== null) currencyDiffers = true;
     for (const f of difference.fields) {
       const set = directions.get(f.field) ?? new Set();
@@ -113,7 +117,7 @@ const SIGNATURE: Record<OriginalNoteSignature, string> = { unverified: 'a digita
 /** What the prompt gives the model, and the key an answer is kept under: codes, never an amount or a word of the original. */
 export function originalDifferenceNoteFactsText(facts: OriginalDifferenceNoteFacts): string {
   return [
-    `Situation: ${facts.originals === 'one' ? 'the seller\'s original e-invoice file differs' : 'several original e-invoice files differ'} from an invoice in the books that was read from a PDF or a photo, and needs a look`,
+    `Situation: ${facts.originals === 'one' ? 'the seller\'s original e-invoice file needs' : 'several original e-invoice files need'} a look, for an invoice in the books that was read from a PDF or a photo`,
     facts.currencyDiffers ? 'The currency of the original is not the posted currency' : 'The currency is the same',
     facts.fields.length === 0 ? 'Totals that differ: none' : `Totals that differ: ${facts.fields.map((f) => `${FIELD_NAME[f.field]} (${DIRECTION[f.direction]})`).join('; ')}`,
     `Lines: ${LINES[facts.lines]}`,

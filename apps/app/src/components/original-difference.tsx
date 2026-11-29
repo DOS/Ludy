@@ -19,7 +19,7 @@ function Difference({ original }: { original: Explained }) {
   const difference = original.difference;
   if (!difference) return null;
   const fieldName = (field: 'subtotal' | 'vat' | 'total') => (field === 'subtotal' ? t('field.subtotal') : field === 'vat' ? t('field.vat') : t('field.total'));
-  const signed = (delta: string | null) => (delta === null ? null : delta.startsWith('-') ? f.money(delta) : `+${f.money(delta)}`);
+  const signed = (delta: string | null) => (delta === null ? null : delta.startsWith('-') ? f.money(delta, difference.currencyCode) : `+${f.money(delta, difference.currencyCode)}`);
   const nothing = difference.currency === null && difference.fields.length === 0 && difference.lines.length === 0 && difference.linesComparison !== 'count';
   if (nothing) return null;
   return (
@@ -34,7 +34,7 @@ function Difference({ original }: { original: Explained }) {
         <ul className="list-disc space-y-0.5 pl-5 text-sm text-foreground" data-testid="original-difference-fields">
           {difference.fields.map((d) => (
             <li key={d.field}>
-              {d.posted === null ? t('fieldNoPosted', { field: fieldName(d.field), read: f.money(d.read) }) : t('fieldRow', { field: fieldName(d.field), posted: f.money(d.posted), read: f.money(d.read), delta: signed(d.delta) ?? '' })}
+              {d.posted === null ? t('fieldNoPosted', { field: fieldName(d.field), read: f.money(d.read, difference.currencyCode) }) : t('fieldRow', { field: fieldName(d.field), posted: f.money(d.posted, difference.currencyCode), read: f.money(d.read, difference.currencyCode), delta: signed(d.delta) ?? '' })}
             </li>
           ))}
         </ul>
@@ -42,7 +42,7 @@ function Difference({ original }: { original: Explained }) {
       {difference.linesComparison === 'same_count' && difference.lines.length > 0 && (
         <ul className="list-disc space-y-0.5 pl-5 text-sm text-foreground" data-testid="original-difference-lines">
           {difference.lines.map((l) => (
-            <li key={l.lineNo}>{t('lineRow', { no: l.lineNo, posted: f.money(l.posted), read: f.money(l.read), delta: signed(l.delta) ?? '' })}</li>
+            <li key={l.lineNo}>{t('lineRow', { no: l.lineNo, posted: f.money(l.posted, difference.currencyCode), read: f.money(l.read, difference.currencyCode), delta: signed(l.delta) ?? '' })}</li>
           ))}
         </ul>
       )}
@@ -66,7 +66,7 @@ export function OriginalDifference({ proposalId, originals }: { proposalId: stri
   const shown = data.originals.filter((o) => o.differs || o.difference !== null);
   if (shown.length === 0 && data.note === '') return null;
   return (
-    <Card className="mb-4 block space-y-3 p-4" data-testid="original-difference-card" aria-label={t('title')}>
+    <Card className="mb-4 block space-y-3 p-4" data-testid="original-difference-card">
       <div>
         <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
         <p className="text-xs text-subtle-foreground">{t('hint')}</p>
