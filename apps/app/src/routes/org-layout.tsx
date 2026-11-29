@@ -288,8 +288,8 @@ export function OrgLayout() {
         })
       ) {
         event.preventDefault();
+        // secondarySidebarRef.current is only mounted when the desktop secondary sidebar is expanded.
         const collapsingFromSecondary =
-          !sidebarCollapsed &&
           Boolean(activeElement) &&
           Boolean(secondarySidebarRef.current?.contains(activeElement));
         setUserCollapsed((prev) => !prev);
@@ -300,7 +300,7 @@ export function OrgLayout() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notesOn, me.isSuccess, org, roleHere, hasSecondary, sidebarCollapsed, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+  }, [notesOn, me.isSuccess, org, roleHere, hasSecondary, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
 
   const recentEntries = useMemo<PaletteEntry[]>(
     () =>
