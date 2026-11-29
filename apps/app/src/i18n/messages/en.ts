@@ -10481,6 +10481,10 @@ export const en = {
       title: '{finance} on the late invoices',
       note: '{finance} only reads the lists on this screen. Whether to file a supplementary declaration is for the responsible person to decide; nothing is declared or posted automatically.',
     },
+    workingNote: {
+      title: '{finance}, your AI coworker, explains this worksheet',
+      hint: 'This plain-words note only reads where the lines come from and which flags are shown, and it states no figure. Check the figures yourself; {brand} does not file returns or pay tax.',
+    },
     lateSales: {
       title: 'Invoices issued this period for earlier sales ({count})',
       hint: 'These invoices are counted in the period of their sale date, not in this one.',
@@ -13316,6 +13320,7 @@ export const en = {
       finance_quarter_summary_note: 'The quarter in plain words',
       finance_cash_forecast_explain: 'A short note on the lowest balance of the cash forecast',
       finance_vat_late_explain: 'One sentence naming the late sales invoices on the VAT working',
+      finance_vat_working_explain: 'Plain-words note beside the VAT return worksheet 01/GTGT: where the lines come from and why an invoice is flagged',
       finance_bank_match_explain: 'Explaining a bank transaction (payroll match, candidates to choose from)',
       finance_marketplace_line: 'Wording what is waiting on the marketplace screen',
       finance_marketplace_fee_note: 'Wording the platform fees waiting for an invoice',
@@ -14832,6 +14837,7 @@ export const en = {
       aiIssueMatchBtn: 'Suggest open issues',
       aiIssueMatchConfirmBtn: 'Confirm Link',
       aiIssueMatchEmpty: 'No open candidate issues found in bound repositories.',
+      aiIssueMatchCachedOnlyHint: 'PAT connections rank up to 40 cached linked issues stored in this project without opening the PAT in the web API. Connect the GitHub App to fetch live repo issues, or paste an issue URL below.',
       aiFallbackNotice: 'Showing deterministic status summary because Vy AI is off, paused, or out of monthly budget.',
       aiMatchFallbackNotice: 'Showing deterministic keyword matches because Vy AI is off, paused, or out of monthly budget.',
       aiBusyNotice: 'Vy is processing another request. Showing deterministic fallback instead.',

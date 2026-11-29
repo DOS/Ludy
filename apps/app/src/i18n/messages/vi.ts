@@ -10478,6 +10478,10 @@ export const vi = {
       title: '{finance} nhận xét về hóa đơn lập muộn',
       note: '{finance} chỉ đọc các danh sách trên màn này. Có kê khai bổ sung hay không là do người có trách nhiệm quyết định; không có gì được kê khai hay ghi sổ tự động.',
     },
+    workingNote: {
+      title: 'Đồng nghiệp AI {finance} giải thích bảng tính này',
+      hint: 'Phần giải thích chỉ đọc nguồn gốc các chỉ tiêu và các cảnh báo đang hiện, không nêu con số nào. Bạn tự kiểm tra các số; {brand} không tự nộp tờ khai hay nộp thuế.',
+    },
     lateSales: {
       title: 'Hóa đơn lập kỳ này cho hàng bán kỳ trước ({count})',
       hint: 'Các hóa đơn này được tính vào kỳ của ngày bán, không tính vào kỳ này.',
@@ -13316,6 +13320,7 @@ export const vi = {
       finance_quarter_summary_note: 'Tóm tắt quý bằng lời dễ hiểu',
       finance_cash_forecast_explain: 'Viết ghi chú ngắn về số dư thấp nhất của dự báo dòng tiền',
       finance_vat_late_explain: 'Viết một câu nêu các hóa đơn bán ra lập muộn trong bảng kê thuế GTGT',
+      finance_vat_working_explain: 'Giải thích dễ hiểu bảng tính tờ khai thuế GTGT 01/GTGT: các chỉ tiêu lấy từ đâu và vì sao một hóa đơn bị cảnh báo',
       finance_bank_match_explain: 'Giải thích một giao dịch ngân hàng (khớp khoản trả lương, các lựa chọn khớp)',
       finance_marketplace_line: 'Diễn đạt điều đang chờ trên màn hình sàn thương mại điện tử',
       finance_marketplace_fee_note: 'Diễn đạt phí sàn đang chờ hóa đơn',
@@ -14832,6 +14837,7 @@ export const vi = {
       aiIssueMatchBtn: 'Gợi ý Issue phù hợp',
       aiIssueMatchConfirmBtn: 'Xác nhận gắn',
       aiIssueMatchEmpty: 'Không tìm thấy Issue đang mở phù hợp trong các kho đã gắn.',
+      aiIssueMatchCachedOnlyHint: 'Kết nối PAT chỉ xếp hạng từ tối đa 40 issue đã liên kết được lưu trong dự án (không mở token PAT trên API web). Hãy kết nối GitHub App để gợi ý issue trực tiếp từ kho hoặc dán URL bên dưới.',
       aiFallbackNotice: 'Đang hiển thị tóm tắt xác định sẵn vì Vy AI đang tắt, tạm dừng hoặc hết ngân sách tháng.',
       aiMatchFallbackNotice: 'Đang hiển thị gợi ý khớp từ khóa xác định sẵn vì Vy AI đang tắt, tạm dừng hoặc hết ngân sách tháng.',
       aiBusyNotice: 'Vy đang xử lý yêu cầu khác. Đang hiển thị phương án xác định sẵn.',

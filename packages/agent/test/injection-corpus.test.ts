@@ -70,6 +70,7 @@ import {
   type MonthCloseFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
+  type VatWorkingFacts,
   type OverviewFacts,
   type PayrollDiffSheet,
   type PayrollFigures,
@@ -416,6 +417,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         vatLate: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.vatLateSentence({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.vat_working_explain: refuses every injection payload via InboxReader.vatWorkingNote', async () => {
+    cover('finance.vat_working_explain');
+    const facts: VatWorkingFacts = {
+      language: 'vi',
+      kind: 'quarter',
+      hasInput: true,
+      hasOutput: true,
+      outputAvailable: true,
+      rates: ['5', '10'],
+      warnings: ['check_payment'],
+      carry: 'entered',
+      carryEdited: false,
+      filed: 'none',
+      supplementary: true,
+      lateSalesHere: false,
+      unchecked: true,
+      setAside: false,
+      deduct: 'suggested',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        vatWorking: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.vatWorkingNote({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

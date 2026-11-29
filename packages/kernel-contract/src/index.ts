@@ -21,6 +21,7 @@ export * from './portal-sync.ts';
 export * from './deadline-day.ts';
 export * from './vat-deadline.ts';
 export * from './vat-late.ts';
+export * from './vat-working.ts';
 export * from './tax-calendar.ts';
 export * from './vietnam-time.ts';
 export * from './bank-statement.ts';
