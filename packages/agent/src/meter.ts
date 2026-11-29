@@ -93,6 +93,7 @@ export const AI_FEATURES = {
   // The finance coworker's one line on why a bank statement line may be a payroll payment (#2532): code decided by the amount, the model only words it from the kind, month, amount and date (no name, no
   // description, no account); a line that states a figure it was not given is refused, and a person asks for the payment and approves it.
   'finance.bank_match_explain': 'finance',
+  'finance.bank_line_account': 'finance',
   // The finance coworker's one line on the Sàn screen (#2516 slice E): code read the facts from the books (settlements waiting to be posted, what the platforms owe, fees awaiting an invoice), the model
   // only words them from those four numbers; a line that states a figure it was not given, a link, or says something was posted, approved or paid is refused. A read, never a post.
   'finance.marketplace_line': 'finance',
@@ -204,6 +205,8 @@ export const AI_FEATURES = {
   'hr.shift_coverage_suggest': 'hr',
   // Ly's executive HR & payroll digest (#5380 Stage 7C): reads D1..Dn anonymized department totals only; zero employee PII, read-only.
   'hr.executive_digest': 'hr',
+  // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
+  'hr.absence_coverage_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

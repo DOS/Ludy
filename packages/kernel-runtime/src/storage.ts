@@ -375,8 +375,12 @@ export function assertListArgs(prefix: ListPrefix, after: string | null, limit: 
 
 // Org, export, archive and tmp keys are content addresses: their last segment must be the sha256 of the bytes stored under
 // them.
+export function isContentAddressedKey(key: string): boolean {
+  return key.startsWith('org/') || key.startsWith('export/') || key.startsWith('archive/') || key.startsWith('tmp/');
+}
+
 export function assertContentAddress(key: string, sha256: string): void {
-  if ((key.startsWith('org/') || key.startsWith('export/') || key.startsWith('archive/') || key.startsWith('tmp/')) && !key.endsWith(`/${sha256}`)) {
+  if (isContentAddressedKey(key) && !key.endsWith(`/${sha256}`)) {
     throw new Error('storage key does not match the content sha256');
   }
 }
@@ -406,6 +410,8 @@ export class BlobConflictError extends Error {
 export interface LocalDiskStoreOptions {
   // The hard link call; tests replace it to simulate a filesystem without hard links.
   link?: (existing: string, target: string) => Promise<void>;
+  // The directory fsync call; tests replace it to simulate a failure after link/rename.
+  syncDir?: (dir: string) => Promise<void>;
   // Where the one-time "no hard links" warning goes.
   log?: (message: string) => void;
 }
@@ -465,12 +471,14 @@ async function hashFile(path: string): Promise<string> {
 export class LocalDiskStore implements BlobStore {
   private readonly root: string;
   private readonly link: (existing: string, target: string) => Promise<void>;
+  private readonly syncDir: (dir: string) => Promise<void>;
   private readonly log: (message: string) => void;
   private hardLinks = true;
 
   constructor(root: string, options: LocalDiskStoreOptions = {}) {
     this.root = resolve(root);
     this.link = options.link ?? fsLink;
+    this.syncDir = options.syncDir ?? syncDirectory;
     this.log = options.log ?? ((message) => console.warn(`[storage] ${message}`));
   }
 
@@ -551,7 +559,14 @@ export class LocalDiskStore implements BlobStore {
           assertStagedKey(key, directory, sha256);
           const target = this.path(key);
           const created = await this.place(tmp, target, key, sha256);
-          await syncDirectory(dirname(target));
+          try {
+            await this.syncDir(dirname(target));
+          } catch (error) {
+            // Only non-content-addressed keys (e.g. conversation/) are safe to roll back here; once valid fsynced
+            // bytes are linked at a content-addressed key, unlinking could destroy a concurrent writer's deduped file.
+            if (created && !isContentAddressedKey(key)) await rm(target, { force: true }).catch(() => undefined);
+            throw error;
+          }
           return { key, generation: contentGeneration(sha256), sha256, size, created };
         } finally {
           await rm(tmp, { force: true });
@@ -611,10 +626,10 @@ export class LocalDiskStore implements BlobStore {
     const target = this.path(key);
     // A key deleted between EEXIST and the read-back is created once more; a second disappearance is an error.
     for (let attempt = 1; ; attempt++) {
+      let createdNew = false;
       try {
         await create();
-        await syncDirectory(dirname(target));
-        return true;
+        createdNew = true;
       } catch (error) {
         const code = errorCode(error);
         if (code !== 'EEXIST') {
@@ -629,6 +644,15 @@ export class LocalDiskStore implements BlobStore {
           }
           throw error;
         }
+      }
+      if (createdNew) {
+        try {
+          await this.syncDir(dirname(target));
+        } catch (error) {
+          if (!isContentAddressedKey(key)) await rm(target, { force: true }).catch(() => undefined);
+          throw error;
+        }
+        return true;
       }
       let stored: Uint8Array;
       try {

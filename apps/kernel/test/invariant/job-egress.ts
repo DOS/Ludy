@@ -191,12 +191,75 @@ export interface WorkSite extends Site {
   reaches: ReadonlySet<Reach>;
 }
 
-interface SendSite extends Site {
+export interface SendSite extends Site {
   queues: readonly string[];
   // The outbox events that lead to it, inside the relay; null outside it, or when the test cannot read its condition.
   events: readonly string[] | null;
   // 'the outbox relay', '<queue> handler' inside a boss.work() handler, or the function it is in.
   within: string;
+}
+
+export type OtherSendWhy = { command: string } | { commands: readonly [string, ...string[]] } | { reason: string };
+
+// Composite key for a send outside the outbox relay: both the enclosing site (`within`) and the target queue, so a
+// second send from the same function to another queue with egress cannot pass under the first entry's reason (#4210).
+export const otherSendKey = (within: string, queue: string): string => `${within} -> ${queue}`;
+
+// Distinct `(within, queue)` keys of sends outside the outbox relay whose target queue declares network egress.
+export function otherSendKeys(sends: readonly SendSite[], hasEgress: (queue: string) => boolean): string[] {
+  const keys = new Set<string>();
+  for (const site of sends) {
+    if (site.within === 'the outbox relay') continue;
+    for (const queue of site.queues) {
+      if (hasEgress(queue)) keys.add(otherSendKey(site.within, queue));
+    }
+  }
+  return [...keys].sort();
+}
+
+// What the OTHER_SENDS review table gets wrong (#4210): every `(within, queue)` send outside the relay to a queue with
+// egress must be listed with a non-empty command list or reason, and no listed key may be absent unless
+// OTHER_SENDS_PENDING names it with an issue (#<number>). Returns the failing problem strings and the active reviewed entries.
+export function otherSendCoverage(
+  found: readonly string[],
+  entries: Readonly<Record<string, OtherSendWhy>>,
+  pending: Readonly<Record<string, string>>,
+): { problems: string[]; reviewed: Readonly<Record<string, OtherSendWhy>> } {
+  const problems: string[] = [];
+  const foundSet = new Set(found);
+  for (const key of found) {
+    if (!Object.hasOwn(entries, key)) {
+      problems.push(`${key}: sends to a queue with egress outside the outbox relay without a reviewed entry in OTHER_SENDS`);
+    }
+  }
+  for (const [key, why] of Object.entries(entries)) {
+    if ('command' in why && why.command.trim().length === 0) {
+      problems.push(`${key}: OTHER_SENDS entry has an empty command`);
+    } else if ('commands' in why && (why.commands.length === 0 || why.commands.some((c) => c.trim().length === 0))) {
+      problems.push(`${key}: OTHER_SENDS entry has an empty commands list`);
+    } else if ('reason' in why && why.reason.trim().length === 0) {
+      problems.push(`${key}: OTHER_SENDS entry has an empty reason`);
+    }
+    if (foundSet.has(key)) continue;
+    if (!Object.hasOwn(pending, key)) {
+      problems.push(`${key}: listed in OTHER_SENDS but not found in the sources; remove it or name it in OTHER_SENDS_PENDING with the issue that adds it`);
+    }
+  }
+  for (const [key, issue] of Object.entries(pending)) {
+    if (!Object.hasOwn(entries, key)) {
+      problems.push(`${key}: listed in OTHER_SENDS_PENDING without a reviewed entry in OTHER_SENDS`);
+    }
+    if (!/^#\d+$/.test(issue)) {
+      problems.push(`${key}: OTHER_SENDS_PENDING names it without an issue (#<number>)`);
+    }
+  }
+  const reviewed: Record<string, OtherSendWhy> = {};
+  for (const [key, why] of Object.entries(entries)) {
+    if (foundSet.has(key) || !Object.hasOwn(pending, key)) {
+      reviewed[key] = why;
+    }
+  }
+  return { problems, reviewed };
 }
 
 interface Source {

@@ -638,6 +638,7 @@ describe('queue filtering, localized Today notices, directional accounts and det
       engage: null,
       error: null,
       file: null,
+      readFromFile: null,
       decidedAt: null,
       decisionNote: null,
       result: null,

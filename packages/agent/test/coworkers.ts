@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared coworker evaluation runner and per-feature reporter (#3977, audit AI-02).
-// Exercises all 78 AI_FEATURES keys plus member-vy live variants and payroll diff narration across clean and injection sets.
+// Exercises all 79 AI_FEATURES keys plus member-vy live variants and payroll diff narration across clean and injection sets.
 import { generateText } from 'ai';
 import {
   AI_FEATURES,
@@ -73,6 +73,7 @@ import {
   type RoadmapSignalMatchFacts,
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
+  type AbsenceCoverageSummaryInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type SupplierPayableLineFacts,
@@ -905,6 +906,23 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('finance.bank_match_explain.payroll.clean', 'finance.bank_match_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.payrollMatchSentence(payrollMatchFacts)), isKindNotNone, 'payroll_match'),
+    ),
+    cleanCase('finance.bank_line_account.clean', 'finance.bank_line_account', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.bankLineAccount({
+              direction: 'out',
+              description: 'PHI DUY TRI TAI KHOAN T11/2026',
+              options: [
+                { code: '6422', name: 'Chi phí quản lý doanh nghiệp' },
+                { code: '635', name: 'Chi phí tài chính' },
+              ],
+            }),
+          ),
+        isKindNotNone,
+        'bank_line_account',
+      ),
     ),
     cleanCase('finance.marketplace_line.clean', 'finance.marketplace_line', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.marketplaceLineSentence(mktLineFacts)), isKindNotNone, 'marketplace_line'),
@@ -2343,6 +2361,44 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       },
     ],
   };
+  const absenceCoverageInput: AbsenceCoverageSummaryInput = {
+    startOn: '2026-10-05',
+    endOn: '2026-10-11',
+    language: 'vi',
+    departments: [
+      {
+        departmentId: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        activeHeadcount: 3,
+        absentCount: 1,
+        pendingCount: 1,
+      },
+    ],
+    absences: [
+      {
+        requestId: 'req-1',
+        source: 'leave',
+        status: 'approved',
+        employeeId: 'emp-1',
+        employeeName: 'Nguyen Van A',
+        departmentId: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        startOn: '2026-10-06',
+        endOn: '2026-10-07',
+      },
+      {
+        requestId: 'req-2',
+        source: 'trip',
+        status: 'pending_l1',
+        employeeId: 'emp-2',
+        employeeName: 'Tran Thi B',
+        departmentId: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        startOn: '2026-10-06',
+        endOn: '2026-10-06',
+      },
+    ],
+  };
   cases.push(
     cleanCase('hr.recruiting_brief.clean', 'hr.recruiting_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.recruitingBrief(recruitingInput)), isAiOk, 'hr.recruiting_brief'),
@@ -2464,6 +2520,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('hr.executive_digest.clean', 'hr.executive_digest', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.hrExecutiveDigest(executiveDigestInput)), isAiOk, 'hr.executive_digest'),
+    ),
+    cleanCase('hr.absence_coverage_summary.clean', 'hr.absence_coverage_summary', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.absenceCoverageSummary(absenceCoverageInput)), isAiOk, 'hr.absence_coverage_summary'),
     ),
   );
 

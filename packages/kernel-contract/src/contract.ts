@@ -577,6 +577,36 @@ import {
   zHrShiftTemplateUpdate,
   zHrShiftTemplateView,
 } from './hr-shifts.ts';
+import {
+  zHrPayslipDisputeResolve,
+  zHrPayslipPublish,
+  zHrPayslipPublishResult,
+  zHrPayslipReceiptList,
+  zHrPayslipReceiptView,
+  zHrPolicyAcknowledgementList,
+  zHrPolicyAcknowledgementView,
+  zHrPolicyNotesListResult,
+  zHrPolicyPublish,
+  zHrPolicyPublishResult,
+  zHrSelfPayslipDispute,
+  zHrSelfPayslipReceiptRef,
+  zHrSelfPayslipReceiptView,
+  zHrSelfPolicyAcknowledge,
+  zHrSelfPolicyAcknowledgementView,
+  zHrSelfPolicyList,
+} from './hr-stage7e.ts';
+import {
+  zHrAbsenceCoverageAsk,
+  zHrAbsenceCoverageBrief,
+  zHrTeamAbsencesAsk,
+  zHrTeamAbsencesResult,
+  zHrTeamCelebrationsAsk,
+  zHrTeamCelebrationsResult,
+  zHrTeamDirectoryAsk,
+  zHrTeamDirectoryResult,
+  zHrTeamOrgChartAsk,
+  zHrTeamOrgChartResult,
+} from './hr-team.ts';
 import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
 import {
   zHrCandidateAdd,
@@ -1048,7 +1078,7 @@ import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStates
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
 import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
 import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttExplainAsk, zHouseholdQttExplanation, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
-import { zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
+import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
 import { zTimeline } from './timeline.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 import { zAuditCursor, zAuditExport, zAuditFilter, zAuditPage } from './audit.ts';
@@ -1691,6 +1721,15 @@ export const contract = {
       payslips: {
         list: oc.input(zHrSelfPayslipsList).output(z.array(zHrSelfPayslipSummary)),
         get: oc.input(zHrPayslipRef).output(zHrPayslip),
+        receipts: oc.input(z.strictObject({})).output(z.array(zHrSelfPayslipReceiptView)),
+        markViewed: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
+        confirm: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
+        dispute: oc.input(zHrSelfPayslipDispute).output(zHrSelfPayslipReceiptView),
+        explain: oc.input(zHrCoworkerPayslipAsk).output(zHrCoworkerExplained),
+      },
+      policies: {
+        list: oc.input(zHrSelfPolicyList).output(z.array(zHrSelfPolicyAcknowledgementView)),
+        acknowledge: oc.input(zHrSelfPolicyAcknowledge).output(zHrSelfPolicyAcknowledgementView),
       },
       attendance: {
         checkIn: oc.input(zHrSelfAttendanceCheckIn).output(zHrAttendanceLogView),
@@ -1752,6 +1791,13 @@ export const contract = {
       coverage: {
         suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
       },
+    },
+    team: {
+      directory: oc.input(zHrTeamDirectoryAsk).output(zHrTeamDirectoryResult),
+      orgChart: oc.input(zHrTeamOrgChartAsk).output(zHrTeamOrgChartResult),
+      absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
+      celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
+      absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
     },
     attendance: {
       list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
@@ -1910,6 +1956,16 @@ export const contract = {
         explain: oc.input(zHrCoworkerPayslipAsk).output(zHrCoworkerExplained),
         explainDiff: oc.input(zHrPayrollDiffExplainAsk).output(zHrPayrollDiffExplained),
       },
+      payslips: {
+        publish: oc.input(zHrPayslipPublish).output(zHrPayslipPublishResult),
+        receipts: oc.input(zHrPayslipReceiptList).output(z.array(zHrPayslipReceiptView)),
+        resolveDispute: oc.input(zHrPayslipDisputeResolve).output(zHrPayslipReceiptView),
+      },
+    },
+    policies: {
+      notes: oc.input(z.strictObject({})).output(zHrPolicyNotesListResult),
+      publish: oc.input(zHrPolicyPublish).output(zHrPolicyPublishResult),
+      acknowledgements: oc.input(zHrPolicyAcknowledgementList).output(z.array(zHrPolicyAcknowledgementView)),
     },
     // Lightweight recruiting (#3425, Stage 3 slice 3b-2): openings, candidate pipeline, calendar interviews,
     // 1-click hire to payroll employee + initial employment, and Ly pseudonymized screening brief.
@@ -4013,6 +4069,7 @@ export const contract = {
     signDepositExplain: oc.input(zBankSignDepositExplainAsk).output(zBankSignDepositExplanation),
     // The coworker's one sentence on an open line the matcher could not settle: several candidates, or none stands out (#4219). Code listed the candidates, the model only words it; no text when AI is off, busy, over budget or refused.
     candidatesLine: oc.input(zBankCandidatesLineAsk).output(zBankCandidatesLine),
+    accountSuggest: oc.input(zBankAccountSuggestionAsk).output(zBankAccountSuggestion),
     // The open lines of an account and period whose party is named by its tax code or an invoice of the amount, with
     // the voucher each makes (stage 2b); the SPA asks for them one by one with inbox.request. Owners, admins and members.
     suggestions: oc.input(z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() })).output(z.array(zBankLineVoucher)),
@@ -4051,6 +4108,9 @@ export const contract = {
     hook: oc.input(zBankFeedHookSet).output(zBankFeedHookStatus),
     map: oc.input(zBankFeedMap.extend({ idempotencyKey: zId })).output(z.object({ feedAccountId: zId })),
     unmap: oc.input(z.object({ feedAccountId: zId, idempotencyKey: zId })).output(z.object({ feedAccountId: zId })),
+    // Disconnects a bank feed connection (owners and admins, #4382): revokes the connection, drops its sealed credential,
+    // invalidates its webhook address, and prunes cached listed accounts while keeping mapped accounts and imported bank lines.
+    disconnect: oc.input(zBankFeedDisconnect.extend({ idempotencyKey: zId })).output(z.object({ connectionId: zId, status: z.literal('revoked') })),
   },
   // The numbers of the org's bank accounts (#2183): owners and admins record the digits a bank statement names on a bank
   // account of an entity (set), list them and remove one (clear), so a statement that arrives by email or in the Inbox

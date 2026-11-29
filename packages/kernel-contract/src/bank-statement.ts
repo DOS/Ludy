@@ -371,6 +371,9 @@ export type BankFeedConnectTingee = z.infer<typeof zBankFeedConnectTingee>;
 // is kept. `hook` is the status, never the key.
 export const zBankFeedHookSet = z.strictObject({ connectionId: zId });
 export type BankFeedHookSet = z.infer<typeof zBankFeedHookSet>;
+// Disconnects a bank feed connection (#4382): revokes the connection, drops its sealed credential, invalidates its webhook address, and prunes cached listed accounts while keeping mapped accounts and imported bank lines.
+export const zBankFeedDisconnect = z.strictObject({ connectionId: zId });
+export type BankFeedDisconnect = z.infer<typeof zBankFeedDisconnect>;
 export const BANK_FEED_HOOK_KEY_LENGTH = 22;
 export const zBankFeedHookCreated = z.strictObject({ provider: z.string().regex(/^bank_[a-z0-9_]{1,27}$/), key: z.string().length(BANK_FEED_HOOK_KEY_LENGTH).regex(/^[A-Za-z0-9_-]+$/), created: z.boolean() });
 export type BankFeedHookCreated = z.infer<typeof zBankFeedHookCreated>;
@@ -505,6 +508,26 @@ export const zBankCandidatesLineAsk = z.strictObject({ bankLineId: zId, lang: z.
 export type BankCandidatesLineAsk = z.infer<typeof zBankCandidatesLineAsk>;
 export const zBankCandidatesLine = z.strictObject({ ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']), text: z.string().nullable() });
 export type BankCandidatesLine = z.infer<typeof zBankCandidatesLine>;
+
+// The accounts a bank line with no party may be booked to (#5421), as finance.bank.account_suggestion reads them in the caller's own transaction: `eligible` false (the line is not open, has a party candidate,
+// has fractions of a dong, or its books have no list) means nothing is offered. The description is the statement's own text for the server side only; it reaches a model masked (packages/agent).
+export const zBankAccountSuggestRead = z.strictObject({
+  eligible: z.boolean(),
+  direction: z.enum(['in', 'out']),
+  description: z.string(),
+  options: z.array(z.strictObject({ code: zAccountCode, name: z.string() })).max(12),
+  keyword: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
+});
+export type BankAccountSuggestRead = z.infer<typeof zBankAccountSuggestRead>;
+// What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (the built-in keyword list, or the finance coworker's pick from the options), or none.
+// `ai` names the state of the model call: used (its pick was accepted), none (no call was needed), off, busy, budget, failed (an unusable answer or an error); a keyword suggestion is shown whatever `ai` says.
+export const zBankAccountSuggestionAsk = z.strictObject({ bankLineId: zId });
+export type BankAccountSuggestionAsk = z.infer<typeof zBankAccountSuggestionAsk>;
+export const zBankAccountSuggestion = z.strictObject({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']),
+  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['keyword', 'ai']) }).nullable(),
+});
+export type BankAccountSuggestion = z.infer<typeof zBankAccountSuggestion>;
 
 // Post-sign VietQR deposit matching (#4723, eSign Slice 6d): completed non-confidential eSign envelopes whose frozen
 // deposit amount equals a money-in bank statement line and whose CK-<CODE> memo token matches case-insensitively as

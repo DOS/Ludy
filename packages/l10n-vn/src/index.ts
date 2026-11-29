@@ -14,6 +14,7 @@ export * from './payroll/index.ts';
 export * from './line-totals.ts';
 export * from './banks.ts';
 export * from './bank-account.ts';
+export * from './bank-line-accounts.ts';
 export * from './labor-contracts.ts';
 export * from './recruiting.ts';
 export * from './recruiting-intake.ts';

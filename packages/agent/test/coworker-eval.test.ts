@@ -241,6 +241,7 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    bankLineAccount: async () => ({ output: { choice: 'A' as const }, usage: zeroUsage }),
     bankCandidatesLine: async () => ({ output: { sentence: 'Ngay 15/09/2026 co 2 ung vien cho khoan 5.000.000 dong, can mot nguoi chon.' }, usage: zeroUsage }),
     payrollMatch: async () => ({ output: { sentence: 'Khoan chi luong thang 2026-09 tri gia 15.000.000 dong ngay 2026-09-30 da khop.' }, usage: zeroUsage }),
     marketplaceLine: async () => ({ output: { sentence: 'Co 2 ky doi soat da luu dang cho duoc ghi so.' }, usage: zeroUsage }),
@@ -463,6 +464,23 @@ function createStubRuntime() {
             `Tổng chi phí doanh nghiệp là ${parsed.kpis?.payrollEmployerCostTotal ?? '182000000'} đồng.`,
             `Nghĩa vụ phép năm còn lại là ${parsed.kpis?.remainingLeaveDaysTotal ?? '24'} ngày.`,
           ],
+        },
+        usage: zeroUsage,
+      };
+    },
+    absenceCoverageSummary: async ({ prompt }) => {
+      const parsed = JSON.parse(prompt) as {
+        departments?: Array<{ deptAlias: string; absentCount: number; pendingCount: number; activeHeadcount: number }>;
+        absences?: Array<{ alias: string; deptAlias: string; startOn: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.deptAlias ?? 'D1';
+      const empAlias = parsed.absences?.[0]?.alias ?? 'E1';
+      const absentCount = parsed.departments?.[0]?.absentCount ?? 1;
+      const pendingCount = parsed.departments?.[0]?.pendingCount ?? 1;
+      return {
+        output: {
+          summary: `Bộ phận ${deptAlias} có ${absentCount} người đã duyệt vắng và ${pendingCount} đơn chờ duyệt, đáng chú ý lịch của ${empAlias}.`,
+          highlights: [`${deptAlias}: ${empAlias} nghỉ từ ${parsed.absences?.[0]?.startOn ?? '2026-10-06'}.`],
         },
         usage: zeroUsage,
       };

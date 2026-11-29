@@ -89,7 +89,7 @@ On [#4205](https://github.com/DOS/Ludy/issues/4205), one comment per run, using 
 
 ## When the run ends
 
-1. Remove `BANK_FEED_TINGEE_UAT` and the other settings from the test machine and throw the machine away with its database (the sealed Secret Token goes with it). The bank feed card has no button to remove a connection yet, so a test machine that is kept would keep the sealed token.
+1. In Settings -> Bank feeds, click **Ngắt kết nối** (**Disconnect**) on the UAT connection and confirm so the sealed Secret Token and webhook address are removed from the database; then remove `BANK_FEED_TINGEE_UAT` and the other settings from the test machine (or throw the machine away with its database).
 2. The owner disables or deletes the UAT credential in Tingee's portal.
 3. The accountant's yes or no is on the issue.
 4. Offering the feed to a real customer (`BANK_FEED_TINGEE=true` on a deployment) waits for check 1 on each bank that customer uses, and for the answers of checks 4 and 5.

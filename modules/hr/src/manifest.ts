@@ -141,6 +141,13 @@ export const hrManifest = defineModule({
         note: 'sensitive',
       }),
       payroll_run: columns(['org_id', 'id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_by', 'approved_at', 'created_by', 'created_at', 'updated_at'], { approval: 'sensitive' }),
+      // Internal payslip publishing receipts (#5382 Stage 7E): zero money columns; dispute/resolution notes scrubbed on PDPL employee erase.
+      payslip_receipt: columns(
+        ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'status', 'viewed_at', 'confirmed_at', 'disputed_at', 'resolved_by', 'resolved_at', 'published_by', 'published_at', 'created_by', 'created_at', 'updated_at'],
+        { dispute_reason: 'pii', resolution_note: 'pii' },
+      ),
+      // Audited handbook/policy read acknowledgements (#5382 Stage 7E).
+      policy_acknowledgement: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'note_id', 'policy_title', 'policy_version', 'status', 'acknowledged_at', 'created_by', 'created_at', 'updated_at']),
       // End-of-probation reviews with Projects/attendance evidence snapshot and optional editable Ly draft (#4448 Stage 5B).
       probation_review: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'reviewer_user_id', 'probation_end_on', 'period_start', 'period_end', 'completed_tasks_count', 'projects_available', 'decision', 'extended_until', 'decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -201,6 +208,8 @@ export const hrManifest = defineModule({
     { type: 'hr.payroll_leave_entry', table: 'payroll_leave_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_line', table: 'payroll_line', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_run', table: 'payroll_run', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.payslip_receipt', table: 'payslip_receipt', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },

@@ -29,7 +29,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -90,7 +90,7 @@ import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
-import { explainPayrollDiff, explainPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollReads } from './payroll-coworker-ai.ts';
+import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
 import {
@@ -112,7 +112,12 @@ import {
   type ExecutiveDigestAi,
   type ExecutiveDigestPorts,
 } from './hr-executive-ai.ts';
-import type { HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
+import {
+  generateAbsenceCoverageBrief,
+  type AbsenceCoverageAi,
+  type AbsenceCoveragePorts,
+} from './hr-absence-ai.ts';
+import type { HrAbsenceCoverageSnapshot, HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
   HrExecutiveDigestSource,
@@ -177,6 +182,7 @@ import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
 import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-candidates-line-ai.ts';
+import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
 import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -653,6 +659,8 @@ export function createRpcHandler(
   // The finance coworker's first mapping for the columns of an unrecognised order report (#4036): told the masked sheet the worker recorded (header texts and the shapes of a few values) and nothing else; a budget of its own.
   const financeMarketplaceColumnsAi = marketplaceColumnsAi(conversationReader?.marketplaceColumns ? { marketplaceColumns: conversationReader.marketplaceColumns.bind(conversationReader) } : null, suggestionBudget());
   const financeBankCandidatesLineAi = bankCandidatesLineAi(conversationReader?.bankCandidatesLineSentence ? { bankCandidatesLineSentence: conversationReader.bankCandidatesLineSentence.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's pick of the account for an open bank line that names no party (#5421): the same reader and model, a budget of its own; told the direction, the statement's text with its numbers masked and the options code decided, and answering one key or none.
+  const financeBankLineAccountAi = bankLineAccountAi(conversationReader?.bankLineAccount ? { bankLineAccount: conversationReader.bankLineAccount.bind(conversationReader) } : null, suggestionBudget());
   const financeSupplierPayableLineAi = supplierPayableLineAi(conversationReader?.supplierPayableLineSentence ? { supplierPayableLineSentence: conversationReader.supplierPayableLineSentence.bind(conversationReader) } : null, suggestionBudget());
   const financeMisaCheckLineAi = misaCheckLineAi(conversationReader?.misaCheckLineSentence ? { misaCheckLineSentence: conversationReader.misaCheckLineSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's notes on the kinds of blocker on the AMIS preview (#3904): the same reader and model, a budget of its own; told the kinds on the list and nothing else.
@@ -674,6 +682,10 @@ export function createRpcHandler(
     explainBudget: suggestionBudget(),
     diffBudget: suggestionBudget(),
   };
+  const selfPayrollExplainAi: PayrollExplainAi = {
+    reader: conversationReader?.payrollExplain ? { payrollExplain: conversationReader.payrollExplain.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const laborCheckAi: LaborCheckAi = {
     reader: conversationReader?.laborCheck ? { laborCheck: conversationReader.laborCheck.bind(conversationReader) } : null,
     budget: suggestionBudget(),
@@ -692,6 +704,10 @@ export function createRpcHandler(
   };
   const hrExecutiveAi: ExecutiveDigestAi = {
     reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
+  const absenceCoverageAi: AbsenceCoverageAi = {
+    reader: conversationReader?.absenceCoverageSummary ? { absenceCoverageSummary: conversationReader.absenceCoverageSummary.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
   const probationAi = hrProbationAi(
@@ -974,6 +990,11 @@ export function createRpcHandler(
     payslip: (lineId) => runtime.query<HrPayslip>('hr.payroll.line.payslip', { lineId }, { actor, orgId }),
     previewDiff: (input) => runtime.query('hr.payroll.preview_diff', input, { actor, orgId }),
   });
+  const selfPayrollExplainReads = (orgId: string, actor: UserActor): SelfPayrollExplainReads => ({
+    authorize: () => runtime.query('hr.self.request_draft.context', {}, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.self.ai_status', {}, { actor, orgId })).aiStopped,
+    payslip: (lineId) => runtime.query<HrPayslip>('hr.self.payslip.get', { lineId }, { actor, orgId }),
+  });
   const laborCheckPorts = (orgId: string, actor: UserActor): LaborCheckPorts => ({
     read: (input) => runtime.query<HrLaborCheckSnapshot>('hr.payroll.labor_check.read', input, { actor, orgId }),
     record: (kind, checked) => runtime.execute('hr.payroll.labor_check.audit', { kind, checked }, { actor, orgId }),
@@ -998,6 +1019,15 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrExecutiveDigestSource>('hr.executive.digest.read', input, { actor, orgId }),
     record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
       runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
+  });
+  const absenceCoveragePorts = (orgId: string, actor: UserActor): AbsenceCoveragePorts => ({
+    read: (input) => runtime.query<HrAbsenceCoverageSnapshot>('hr.team.absence_coverage.read', input, { actor, orgId }),
+    record: (legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount) =>
+      runtime.execute(
+        'hr.team.absence_coverage.audit',
+        { legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount },
+        { actor, orgId },
+      ),
   });
   const hrProbationPorts = (orgId: string, actor: UserActor): HrProbationPorts => ({
     read: (input) => runtime.query<HrProbationBriefSource>('hr.probation.brief.read', input, { actor, orgId }),
@@ -1440,6 +1470,19 @@ export function createRpcHandler(
         payslips: {
           list: os.hr.self.payslips.list.handler(hrQuery('hr.self.payslips.list')),
           get: os.hr.self.payslips.get.handler(hrQuery('hr.self.payslip.get')),
+          receipts: os.hr.self.payslips.receipts.handler(hrQuery('hr.self.payslip_receipt.list')),
+          markViewed: os.hr.self.payslips.markViewed.handler(hrCommand('hr.self.payslip.view')),
+          confirm: os.hr.self.payslips.confirm.handler(hrCommand('hr.self.payslip.confirm')),
+          dispute: os.hr.self.payslips.dispute.handler(hrCommand('hr.self.payslip.dispute')),
+          explain: os.hr.self.payslips.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainSelfPayslip(selfPayrollExplainAi, selfPayrollExplainReads(orgId, actor), orgId, actor.userId, input.lineId, input.lang ?? 'vi'),
+            ),
+          ),
+        },
+        policies: {
+          list: os.hr.self.policies.list.handler(hrQuery('hr.self.policy.acknowledgement.list')),
+          acknowledge: os.hr.self.policies.acknowledge.handler(hrCommand('hr.self.policy.acknowledge')),
         },
         attendance: {
           checkIn: os.hr.self.attendance.checkIn.handler(hrCommand('hr.self.attendance.check_in')),
@@ -1543,6 +1586,17 @@ export function createRpcHandler(
             ),
           ),
         },
+      },
+      team: {
+        directory: os.hr.team.directory.handler(hrQuery('hr.team.directory')),
+        orgChart: os.hr.team.orgChart.handler(hrQuery('hr.team.org_chart')),
+        absences: os.hr.team.absences.handler(hrQuery('hr.team.absences')),
+        celebrations: os.hr.team.celebrations.handler(hrQuery('hr.team.celebrations')),
+        absenceCoverage: os.hr.team.absenceCoverage.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
@@ -1755,6 +1809,16 @@ export function createRpcHandler(
           explain: os.hr.payroll.coworker.explain.handler(({ context, input }) => inHr(context, (orgId, actor) => explainPayslip(payrollAi, payrollReads(orgId, actor), orgId, actor.userId, input.lineId, input.lang ?? 'vi'))),
           explainDiff: os.hr.payroll.coworker.explainDiff.handler(({ context, input }) => inHr(context, (orgId, actor) => explainPayrollDiff(payrollAi, payrollReads(orgId, actor), orgId, actor.userId, input))),
         },
+        payslips: {
+          publish: os.hr.payroll.payslips.publish.handler(hrCommand('hr.payslip.publish')),
+          receipts: os.hr.payroll.payslips.receipts.handler(hrQuery('hr.payslip.receipt.list')),
+          resolveDispute: os.hr.payroll.payslips.resolveDispute.handler(hrCommand('hr.payslip.dispute.resolve')),
+        },
+      },
+      policies: {
+        notes: os.hr.policies.notes.handler(hrQuery('hr.policy.notes.list')),
+        publish: os.hr.policies.publish.handler(hrCommand('hr.policy.publish')),
+        acknowledgements: os.hr.policies.acknowledgements.handler(hrQuery('hr.policy.acknowledgement.list')),
       },
       recruiting: {
         openings: {
@@ -4837,14 +4901,8 @@ export function createRpcHandler(
         disconnect: os.misaAmis.connections.disconnect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối MISA AMIS');
-            const rows = await runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId });
-            const row = rows.find((r) => r.id === input.id);
-            if (!row) return { removed: false };
-            // Vouchers still awaiting MISA's answer refuse the disconnect before anything is revoked: the access code stays, so their results can still be read.
-            await runtime.query('finance.misa_amis_connection.can_disconnect', { id: row.id }, { actor, orgId });
-            // The credential goes first: a failure after it leaves a row of a closed connection that a second disconnect removes, never a live access code with no row.
-            await runtime.execute('kernel.channel.disconnect', { connectionId: row.connectionId }, { actor, orgId });
-            return runtime.execute<{ removed: boolean }>('finance.misa_amis_connection.unlink', { id: row.id }, { actor, orgId });
+            // Runs channel revocation and row unlink inside one transaction so pending-push checks and disconnect are atomic (#3910).
+            return runtime.execute<{ removed: boolean }>('finance.misa_amis_connection.disconnect', { id: input.id }, { actor, orgId });
           }),
         ),
         // The test is the worker's (S2b, #3885): the command queues it and the worker opens the access code and asks AMIS. The answer here is only "queued"; the list shows the state when it lands.
@@ -5209,6 +5267,13 @@ export function createRpcHandler(
           return explainBankCandidatesLine(financeBankCandidatesLineAi, orgId, actor.userId, read, lang ?? 'vi');
         }),
       ),
+      // The options are read here in the caller's own transaction (code decides: the line is open, names no party, and the entity's chart has the accounts); the model, if asked, only picks one of them and the person enters the voucher as before.
+      accountSuggest: os.bank.accountSuggest.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const read = await runtime.query<BankAccountSuggestRead>('finance.bank.account_suggestion', { bankLineId: input.bankLineId }, { actor, orgId });
+          return suggestBankLineAccount(financeBankLineAccountAi, orgId, actor.userId, read);
+        }),
+      ),
       suggestions: os.bank.suggestions.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.suggestions', input, { actor, orgId })),
       ),
@@ -5293,6 +5358,12 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.bank_feed.unmap', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      disconnect: os.bankFeeds.disconnect.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.bank_feed.disconnect', rest, { actor, orgId, idempotencyKey });
         }),
       ),
     },

@@ -23,6 +23,7 @@ const orpc = createTanstackQueryUtils(client);
 const P1 = '0190a000-0000-7000-8000-000000000001';
 const P2 = '0190a000-0000-7000-8000-000000000002';
 const FILE = '0190a000-0000-7000-8000-0000000000f1';
+const REVISED_FILE = '0190a000-0000-7000-8000-0000000000f3';
 const ENTRY = '0190a000-0000-7000-8000-0000000000e1';
 const DOC = '0190a000-0000-7000-8000-0000000000d1';
 
@@ -81,8 +82,8 @@ function seeded() {
   // Partial records: invalidateHint reads only the ids, so the seeds skip the rest of each response's shape.
   const seed = (key: QueryKey, data: unknown) => qc.setQueryData(key, data);
   for (const key of Object.values(keys)) seed(key, {});
-  seed(keys.detail1, { file: { id: FILE }, result: { documentId: DOC, journalEntryId: ENTRY } });
-  seed(keys.detail2, { file: { id: '0190a000-0000-7000-8000-0000000000f2' }, result: null });
+  seed(keys.detail1, { file: { id: FILE }, readFromFile: { id: REVISED_FILE }, result: { documentId: DOC, journalEntryId: ENTRY } });
+  seed(keys.detail2, { file: { id: '0190a000-0000-7000-8000-0000000000f2' }, readFromFile: null, result: null });
   const stale = () =>
     Object.entries(keys)
       .filter(([, key]) => qc.getQueryState(key)?.isInvalidated)
@@ -102,10 +103,12 @@ describe('invalidateHint', () => {
 
   it('file and extraction: the lists and the proposal that shows the file', async () => {
     for (const type of ['file', 'extraction'] as const) {
-      const { qc, stale } = seeded();
-      await invalidateHint(qc, { type, id: FILE });
-      // marketplaceStaged: an order report read in the sandbox shows up as its card without a reload (#2515).
-      expect(stale()).toEqual(['batch', 'detail1', 'files', 'inboxDone', 'inboxPending', 'marketplaceStaged']);
+      for (const fileId of [FILE, REVISED_FILE]) {
+        const { qc, stale } = seeded();
+        await invalidateHint(qc, { type, id: fileId });
+        // marketplaceStaged: an order report read in the sandbox shows up as its card without a reload (#2515).
+        expect(stale()).toEqual(['batch', 'detail1', 'files', 'inboxDone', 'inboxPending', 'marketplaceStaged']);
+      }
     }
   });
 

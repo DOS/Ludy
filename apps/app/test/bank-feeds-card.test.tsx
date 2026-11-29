@@ -212,7 +212,30 @@ describe('BankFeedsCard for an owner or admin', () => {
     expect(inVi).toContain(viMessages.bankFeeds.title);
     expect(inVi).toContain(`>${viMessages.bankFeeds.status.active}<`);
     expect(inVi).toContain(`>${viMessages.bankFeeds.unmap}<`);
+    expect(inVi).toContain(`>${viMessages.bankFeeds.disconnect}<`);
     for (const html of [card('owner'), inVi]) expect(html).not.toMatch(/chuyển tiền<|Pay<|Transfer</);
+  });
+
+  it('offers a 44 px disconnect button without opening confirmation for active, expired, and error connections, never on revoked or read-only cards (#4382)', () => {
+    const tingeeConn = (status: 'active' | 'expired' | 'revoked' | 'error') => [
+      { id: 'c1', provider: 'bank_tingee', displayName: 'Tingee chính', status, connectedAt: at },
+    ];
+    for (const status of ['active', 'expired', 'error'] as const) {
+      const html = card('owner', { connections: tingeeConn(status), mapped: status === 'active' ? [] : [account('m1', 'T-1', { provider: 'bank_tingee', connectionStatus: status })] });
+      const btn = new RegExp(`<button\\b[^>]*aria-label="${rx(en.bankFeeds.disconnectOf.replace('{name}', 'Tingee chính'))}"[^>]*>${rx(en.bankFeeds.disconnect)}<`).exec(html)?.[0] ?? '';
+      expect(btn, status).toContain('min-h-11');
+      expect(html).not.toContain('role="alertdialog"');
+      expect(html).not.toContain(en.bankFeeds.disconnectYes);
+    }
+    const revokedHtml = card('owner', {
+      connections: tingeeConn('revoked'),
+      mapped: [account('m1', 'T-1', { provider: 'bank_tingee', connectionStatus: 'revoked' })],
+    });
+    expect(revokedHtml).not.toContain(`>${en.bankFeeds.disconnect}<`);
+    for (const role of ['member', 'viewer'] as const) {
+      const ro = card(role, { mapped: [account('m1', 'T-1', { provider: 'bank_tingee' })] });
+      expect(ro).not.toContain(en.bankFeeds.disconnect);
+    }
   });
 });
 
