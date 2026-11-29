@@ -42,9 +42,20 @@ export function EInvoiceIssueCard({ view, title, slug, pending }: { view: UseQue
       ) : draft ? (
         <div className="space-y-2">
           <p className="text-base font-semibold text-foreground">{f.money(draft.total, draft.currency)}</p>
+          <p className="min-w-0 break-words text-sm text-foreground" data-testid="einvoice-issue-parties">
+            {draft.sellerName ? (
+              <>
+                <span data-testid="einvoice-issue-seller">{t('issueSeller', { name: draft.sellerName })}</span>
+                {' · '}
+              </>
+            ) : null}
+            <span data-testid="einvoice-issue-buyer">
+              {t('issueBuyer', { name: draft.buyerName ?? t('issueConsumer') })}
+              {draft.buyerTaxCode ? ` · ${t('issueBuyerTaxCode', { code: draft.buyerTaxCode })}` : ''}
+            </span>
+          </p>
           <p className="text-sm text-muted-foreground">
-            {t('issueBuyer', { name: draft.buyerName ?? t('issueConsumer') })}
-            {draft.buyerTaxCode ? ` · ${t('issueBuyerTaxCode', { code: draft.buyerTaxCode })}` : ''} · {t('issueDate', { date: f.date(draft.date) })} · {t('issueLines', { count: draft.lineCount })}
+            {t('issueDate', { date: f.date(draft.date) })} · {t('issueLines', { count: draft.lineCount })}
             {draft.series ? ` · ${t('issueSeries', { series: draft.series })}` : ''}
           </p>
           <ul className="divide-y divide-border text-sm" data-testid="einvoice-issue-lines">
