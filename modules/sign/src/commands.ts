@@ -358,6 +358,19 @@ export const envelopeInspectComplete = defineCommand({
         resolvedDocumentId = materializedDoc.id;
       }
     }
+    const checkPendingDocxMerge = async (): Promise<boolean> => {
+      if (row.source_kind !== 'template' || row.inspect_status !== 'pending') return false;
+      const createdEvt = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('event_type', '=', 'envelope_created')
+        .orderBy('created_at', 'asc')
+        .executeTakeFirst();
+      if (!createdEvt?.payload_json || typeof createdEvt.payload_json !== 'object') return false;
+      return (createdEvt.payload_json as { pendingDocxMerge?: unknown }).pendingDocxMerge === true;
+    };
     if (resolvedDocumentId) {
       const doc = await ctx.trx
         .selectFrom('ludy_sign.envelope_document')
@@ -369,6 +382,17 @@ export const envelopeInspectComplete = defineCommand({
         .executeTakeFirst();
       if (!doc) {
         throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
+      }
+      if (doc.doc_index === 0 && (await checkPendingDocxMerge())) {
+        ctx.audit({
+          envelopeId: row.id,
+          documentId: doc.id,
+          status: row.status,
+          inspectStatus: doc.inspect_status,
+          alreadyHandled: true,
+          skippedForPendingDocxMerge: true,
+        });
+        return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
       }
       if (row.status !== 'draft' || doc.inspect_status !== 'pending') {
         ctx.audit({
@@ -488,6 +512,16 @@ export const envelopeInspectComplete = defineCommand({
         inspectStatus: row.inspect_status,
         alreadyHandled: true,
         idempotent: row.inspect_status !== 'pending',
+      });
+      return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
+    }
+    if (await checkPendingDocxMerge()) {
+      ctx.audit({
+        envelopeId: row.id,
+        status: row.status,
+        inspectStatus: row.inspect_status,
+        alreadyHandled: true,
+        skippedForPendingDocxMerge: true,
       });
       return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
     }

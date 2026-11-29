@@ -23374,6 +23374,7 @@ export const en = {
       prefillButton: 'Auto-fill from CRM / Vy',
       prefillAiBadge: 'Suggested by Vy (review required)',
       prefillDeterministicToast: 'Pre-filled matching fields from CRM records.',
+      prefillNoMatchToast: 'No template variables matched the selected CRM records or notes.',
       prefillAiToast: 'Vy suggested values for template variables; please review before rendering PDF.',
       mergeValuesSectionTitle: 'Word Template Variable Values ({count})',
       mergeValuesSectionHint: 'Fill each variable below. Double braces are neutralized automatically so substituted values cannot inject signing tags.',

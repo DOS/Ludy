@@ -45,6 +45,25 @@ export const SIGN_DOCX_VAR_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
 export const SIGN_DOCX_MAX_MERGE_VARS = 40;
 export const SIGN_DOCX_MAX_VAR_VALUE_CHARS = 500;
 export const SIGN_DOCX_MAX_VAR_TOTAL_CHARS = 500_000;
+export const SIGN_DOCX_RESERVED_TAG_PREFIXES = [
+  'signature',
+  'initial',
+  'date',
+  'text',
+  'checkbox',
+  'stamp',
+  'dropdown',
+  'radio',
+  'attachment',
+] as const;
+
+const SIGN_DOCX_RESERVED_TAG_SET: ReadonlySet<string> = new Set(SIGN_DOCX_RESERVED_TAG_PREFIXES);
+const SIGN_DOCX_RESERVED_ROLE_TAG_PATTERN =
+  /^(?:signature|initial|date|text|checkbox|stamp|dropdown|radio|attachment)_r\d+$/;
+
+export function isReservedSignDocxTagKey(key: string): boolean {
+  return SIGN_DOCX_RESERVED_TAG_SET.has(key) || SIGN_DOCX_RESERVED_ROLE_TAG_PATTERN.test(key);
+}
 
 function hasLoneSurrogateInText(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -75,7 +94,14 @@ export const zSignDocxMergeValues = z
       ctx.addIssue({ code: 'custom', message: `At most ${SIGN_DOCX_MAX_MERGE_VARS} merge variables allowed` });
     }
     let total = 0;
-    for (const [, val] of entries) {
+    for (const [key, val] of entries) {
+      if (isReservedSignDocxTagKey(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Merge variable key ${key} collides with a reserved signing tag prefix`,
+        });
+      }
       total += val.length;
     }
     if (total > SIGN_DOCX_MAX_VAR_TOTAL_CHARS) {

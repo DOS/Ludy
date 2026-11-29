@@ -23374,6 +23374,7 @@ export const vi = {
       prefillButton: 'Điền sẵn từ CRM / Vy',
       prefillAiBadge: 'Đề xuất bởi Vy (chưa xác nhận)',
       prefillDeterministicToast: 'Đã điền sẵn các trường khớp từ dữ liệu CRM.',
+      prefillNoMatchToast: 'Chưa có biến nào được điền sẵn từ dữ liệu đã chọn.',
       prefillAiToast: 'Vy đã điền đề xuất cho các biến mẫu; vui lòng kiểm tra lại trước khi tạo PDF.',
       mergeValuesSectionTitle: 'Giá trị biến trộn trong tệp Word ({count})',
       mergeValuesSectionHint: 'Điền từng biến bên dưới. Ký tự ngoặc nhọn kép được tự động vô hiệu hóa để bảo vệ chữ ký.',

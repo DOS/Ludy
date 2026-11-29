@@ -1579,6 +1579,8 @@ export async function prefillSignTemplateVariables(
     };
   }
 
+  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+
   let crmContact: SignTemplatePrefillContactContext | null = null;
   let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;
 
@@ -1640,7 +1642,6 @@ export async function prefillSignTemplateVariables(
     crmSalesOrder,
   });
 
-  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
   if (!ai.reader?.prefillTemplateVariables || aiSource.aiStopped) {
     return {
       status: 'off',
@@ -1725,7 +1726,7 @@ export async function prefillSignTemplateVariables(
     return {
       status: 'used',
       values: mergedValues,
-      proposedByAi: usedAiForAnyKey || Object.keys(aiRes.values).length > 0,
+      proposedByAi: usedAiForAnyKey,
       summary: aiRes.summary,
       warning: aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
       costDisplay: null,

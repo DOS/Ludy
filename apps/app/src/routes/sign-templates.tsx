@@ -817,62 +817,70 @@ export function CreateTemplateForm({
   );
 }
 
+const EMPTY_MERGE_VARIABLES: readonly string[] = [];
+const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
+const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
+const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
+const NOOP_STR_CHANGE = (_value: string) => {};
+const NOOP_VOID = () => {};
+
 export function InstantiateTemplateForm({
   roles,
   title,
   recipients,
-  mergeVariables,
-  mergeValues,
-  crmEnabled,
-  crmContacts,
-  crmSalesOrders,
-  selectedContactId,
-  selectedSalesOrderId,
-  prefillNotes,
-  prefillAiSuggested,
-  prefillSummary,
-  prefillWarning,
-  prefillPending,
+  mergeVariables = EMPTY_MERGE_VARIABLES,
+  mergeValues = EMPTY_MERGE_VALUES,
+  crmEnabled = false,
+  crmContacts = EMPTY_CRM_CONTACTS,
+  crmSalesOrders = EMPTY_CRM_SALES_ORDERS,
+  selectedContactId = '',
+  selectedSalesOrderId = '',
+  prefillNotes = '',
+  prefillAiSuggested = false,
+  prefillSummary = null,
+  prefillWarning = null,
+  prefillPending = false,
   autoSend,
   autoSendAllowed,
   error,
   pending,
   onChangeTitle,
   onChangeRecipient,
-  onChangeMergeValue,
-  onChangeSelectedContactId,
-  onChangeSelectedSalesOrderId,
-  onChangePrefillNotes,
-  onRunPrefill,
+  onChangeMergeValue = NOOP_VAR_CHANGE,
+  onChangeSelectedContactId = NOOP_STR_CHANGE,
+  onChangeSelectedSalesOrderId = NOOP_STR_CHANGE,
+  onChangePrefillNotes = NOOP_STR_CHANGE,
+  onRunPrefill = NOOP_VOID,
   onChangeAutoSend,
   onSubmit,
 }: {
   roles: readonly SignTemplateRoleRecord[];
   title: string;
   recipients: Readonly<Record<string, RecipientDraft>>;
-  mergeVariables: readonly string[];
-  mergeValues: Readonly<Record<string, string>>;
-  crmEnabled: boolean;
-  crmContacts: readonly { id: string; name: string; kind: string; taxCode: string | null }[];
-  crmSalesOrders: readonly { id: string; number: string; buyerName: string; total: string }[];
-  selectedContactId: string;
-  selectedSalesOrderId: string;
-  prefillNotes: string;
-  prefillAiSuggested: boolean;
-  prefillSummary: string | null;
-  prefillWarning: string | null;
-  prefillPending: boolean;
+  mergeVariables?: readonly string[];
+  mergeValues?: Readonly<Record<string, string>>;
+  crmEnabled?: boolean;
+  crmContacts?: readonly { id: string; name: string; kind: string; taxCode: string | null }[];
+  crmSalesOrders?: readonly { id: string; number: string; buyerName: string; total: string }[];
+  selectedContactId?: string;
+  selectedSalesOrderId?: string;
+  prefillNotes?: string;
+  prefillAiSuggested?: boolean;
+  prefillSummary?: string | null;
+  prefillWarning?: string | null;
+  prefillPending?: boolean;
   autoSend: boolean;
   autoSendAllowed: boolean;
   error: string | null;
   pending: boolean;
   onChangeTitle: (value: string) => void;
   onChangeRecipient: (roleKey: string, next: RecipientDraft) => void;
-  onChangeMergeValue: (varKey: string, value: string) => void;
-  onChangeSelectedContactId: (contactId: string) => void;
-  onChangeSelectedSalesOrderId: (orderId: string) => void;
-  onChangePrefillNotes: (value: string) => void;
-  onRunPrefill: () => void;
+  onChangeMergeValue?: (varKey: string, value: string) => void;
+  onChangeSelectedContactId?: (contactId: string) => void;
+  onChangeSelectedSalesOrderId?: (orderId: string) => void;
+  onChangePrefillNotes?: (value: string) => void;
+  onRunPrefill?: () => void;
   onChangeAutoSend: (value: boolean) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
@@ -1266,22 +1274,59 @@ export function SignTemplatesPage() {
   const detail = detailQuery.data ?? null;
   const detailMergeVars = detail?.template.mergeVariables ?? [];
 
-  const orgAppsQuery = useQuery({
-    ...orpc.org.apps.queryOptions(),
-    enabled: instOpen && detailMergeVars.length > 0,
-  });
+  const hasOrgAppsQuery = Boolean(
+    (orpc as { org?: { apps?: { queryOptions?: () => unknown } } }).org?.apps?.queryOptions,
+  );
+  const orgAppsQuery = useQuery(
+    hasOrgAppsQuery
+      ? {
+          ...orpc.org.apps.queryOptions(),
+          enabled: instOpen && detailMergeVars.length > 0,
+        }
+      : {
+          queryKey: ['org', 'apps', 'noop'],
+          queryFn: async () => ({ apps: [] as { id: string; effective: boolean }[] }),
+          enabled: false,
+        },
+  );
   const crmEnabled = Boolean(orgAppsQuery.data?.apps.find((a) => a.id === 'crm')?.effective === true);
 
-  const crmContactsQuery = useQuery({
-    ...orpc.crm.contacts.list.queryOptions({ input: { limit: 50 } }),
-    enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
-    retry: false,
-  });
-  const crmSalesOrdersQuery = useQuery({
-    ...orpc.crm.salesOrders.list.queryOptions({ input: { limit: 50 } }),
-    enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
-    retry: false,
-  });
+  const hasCrmContactsQuery = Boolean(
+    (orpc as { crm?: { contacts?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.contacts?.list
+      ?.queryOptions,
+  );
+  const crmContactsQuery = useQuery(
+    hasCrmContactsQuery
+      ? {
+          ...orpc.crm.contacts.list.queryOptions({ input: { limit: 50 } }),
+          enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
+          retry: false,
+        }
+      : {
+          queryKey: ['crm', 'contacts', 'list', 'noop'],
+          queryFn: async () => ({ items: [] as { id: string; name: string; kind: string; taxCode: string | null }[] }),
+          enabled: false,
+        },
+  );
+  const hasCrmSalesOrdersQuery = Boolean(
+    (orpc as { crm?: { salesOrders?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.salesOrders
+      ?.list?.queryOptions,
+  );
+  const crmSalesOrdersQuery = useQuery(
+    hasCrmSalesOrdersQuery
+      ? {
+          ...orpc.crm.salesOrders.list.queryOptions({ input: { limit: 50 } }),
+          enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
+          retry: false,
+        }
+      : {
+          queryKey: ['crm', 'salesOrders', 'list', 'noop'],
+          queryFn: async () => ({
+            items: [] as { id: string; number: string; buyerName: string; total: string }[],
+          }),
+          enabled: false,
+        },
+  );
 
   useEffect(() => {
     if (!detailQuery.isFetching && pendingDetailRetryFocusRef.current) {
@@ -1682,6 +1727,10 @@ export function SignTemplatesPage() {
       setInstPrefillAiSuggested(res.proposedByAi);
       setInstPrefillSummary(res.summary);
       setInstPrefillWarning(res.warning);
+      if (Object.keys(res.values).length === 0) {
+        toast(t('prefillNoMatchToast'));
+        return;
+      }
       toast(res.proposedByAi ? t('prefillAiToast') : t('prefillDeterministicToast'));
     },
     onError: (err, vars) => {

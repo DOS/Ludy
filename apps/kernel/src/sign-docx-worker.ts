@@ -4,6 +4,7 @@
 // hashes and %PDF- magic bytes, writes converted PDF to tmp/<orgId>/<pdfSha256>, and records sign.docx_convert.complete
 // using a closed non-PII errorCode enum (never writing raw document text or errorMessage into audit_event).
 import {
+  DocxMergeToPdfInputError,
   EXTRACT_LIMITS,
   ExtractServiceError,
   encodeDocxMergeToPdfInput,
@@ -60,7 +61,7 @@ export function isSignDocxMergeJob(job: unknown): job is SignDocxMergeJob {
 }
 
 function isPermanentError(error: unknown): boolean {
-  if (error instanceof DomainError) return true;
+  if (error instanceof DomainError || error instanceof DocxMergeToPdfInputError) return true;
   return error instanceof BlobNotFoundError || error instanceof BlobTooLargeError || error instanceof BlobIntegrityError;
 }
 

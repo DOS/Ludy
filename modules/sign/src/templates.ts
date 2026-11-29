@@ -2017,6 +2017,7 @@ export const templateInstantiate = defineCommand({
       .execute();
 
     const tplMergeVariables = parseMergeVariables(tpl.merge_variables_json);
+    const tplMergeVarSet = new Set(tplMergeVariables);
     const mergeEntries = input.mergeValues ? Object.entries(input.mergeValues) : [];
     if (mergeEntries.length > 0 && !tpl.source_docx_file_id) {
       throw new DomainError(
@@ -2024,6 +2025,17 @@ export const templateInstantiate = defineCommand({
         422,
         'Template does not retain a source Word (.docx) document for merge rendering',
       );
+    }
+    if (mergeEntries.length > 0 && tplMergeVarSet.size > 0) {
+      for (const [varKey] of mergeEntries) {
+        if (!tplMergeVarSet.has(varKey)) {
+          throw new DomainError(
+            'SIGN_INVALID_MERGE_VARIABLE',
+            422,
+            `Unknown merge variable key: ${varKey}`,
+          );
+        }
+      }
     }
     const needsDocxMerge = Boolean(
       tpl.source_docx_file_id &&
@@ -2094,6 +2106,7 @@ export const templateInstantiate = defineCommand({
         sourceKind,
         ...(sourceId ? { sourceId } : {}),
         templateId: tpl.id,
+        ...(needsDocxMerge ? { pendingDocxMerge: true } : {}),
       },
       occurredAt: ctx.now,
     });

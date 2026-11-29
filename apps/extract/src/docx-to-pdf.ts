@@ -1986,12 +1986,19 @@ function substituteParagraphVariables(
   const nextRuns: RawRun[] = [];
   const pushRun = (text: string, bold: boolean, fontSizePt: number): void => {
     if (!text) return;
+    let safeText = text;
     const prev = nextRuns[nextRuns.length - 1];
-    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
-      prev.text += text;
-    } else {
-      nextRuns.push({ text, bold, fontSizePt });
+    if (prev) {
+      const prevTail = prev.text[prev.text.length - 1];
+      if ((prevTail === '{' && safeText[0] === '{') || (prevTail === '}' && safeText[0] === '}')) {
+        safeText = ` ${safeText}`;
+      }
+      if (prev.bold === bold && prev.fontSizePt === fontSizePt) {
+        prev.text += safeText;
+        return;
+      }
     }
+    nextRuns.push({ text: safeText, bold, fontSizePt });
   };
 
   let cursor = 0;

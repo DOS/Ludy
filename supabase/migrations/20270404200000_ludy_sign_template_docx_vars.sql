@@ -1763,6 +1763,113 @@ END $$;
 -- ---------------------------------------------------------------------------
 -- 5. Least-privilege EXECUTE grants
 -- ---------------------------------------------------------------------------
+-- 8. Recovery sweep guard: never enqueue plain inspect for pending docx merge
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION ludy_sign.work_recovery_candidates(
+  p_older_than timestamptz,
+  p_limit integer DEFAULT 100,
+  p_org_id uuid DEFAULT NULL,
+  p_after_updated_at timestamptz DEFAULT NULL,
+  p_after_org_id uuid DEFAULT NULL,
+  p_after_envelope_id uuid DEFAULT NULL
+)
+RETURNS TABLE(work_kind text, org_id uuid, envelope_id uuid, updated_at timestamptz)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
+  v_has_cursor boolean := p_after_updated_at IS NOT NULL
+    AND p_after_org_id IS NOT NULL
+    AND p_after_envelope_id IS NOT NULL;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'SIGN_RECOVERY_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (p_after_updated_at IS NULL) <> (p_after_org_id IS NULL)
+     OR (p_after_updated_at IS NULL) <> (p_after_envelope_id IS NULL) THEN
+    RAISE EXCEPTION 'SIGN_RECOVERY_INVALID_CURSOR' USING ERRCODE = '22023';
+  END IF;
+
+  RETURN QUERY
+  SELECT q.work_kind, q.org_id, q.envelope_id, q.updated_at
+  FROM (
+    SELECT 'inspect'::text AS work_kind, u.org_id, u.envelope_id, u.updated_at
+    FROM (
+      SELECT DISTINCT ON (s.org_id, s.envelope_id)
+        s.org_id, s.envelope_id, s.updated_at
+      FROM (
+        SELECT e.org_id, e.id AS envelope_id, e.updated_at
+        FROM ludy_sign.envelope e
+        JOIN ludy_kernel.tenant t ON t.org_id = e.org_id
+        WHERE t.status = 'active'
+          AND (p_org_id IS NULL OR e.org_id = p_org_id)
+          AND ludy_kernel.org_app_on(e.org_id, 'sign')
+          AND e.status = 'draft'
+          AND e.inspect_status = 'pending'
+          AND NOT (
+            e.source_kind = 'template'
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_sign.signing_event se
+              WHERE se.org_id = e.org_id
+                AND se.envelope_id = e.id
+                AND se.event_type = 'envelope_created'
+                AND se.payload_json->>'pendingDocxMerge' = 'true'
+            )
+          )
+          AND e.updated_at <= p_older_than
+          AND (NOT v_has_cursor OR (e.updated_at, e.org_id, e.id) > (p_after_updated_at, p_after_org_id, p_after_envelope_id))
+        UNION ALL
+        SELECT e.org_id, e.id AS envelope_id, e.updated_at
+        FROM ludy_sign.envelope_document ed
+        JOIN ludy_sign.envelope e
+          ON e.org_id = ed.org_id AND e.id = ed.envelope_id
+        JOIN ludy_kernel.tenant t ON t.org_id = e.org_id
+        WHERE ed.inspect_status = 'pending'
+          AND e.status = 'draft'
+          AND t.status = 'active'
+          AND (p_org_id IS NULL OR e.org_id = p_org_id)
+          AND ludy_kernel.org_app_on(e.org_id, 'sign')
+          AND NOT (
+            e.source_kind = 'template'
+            AND e.inspect_status = 'pending'
+            AND ed.doc_index = 0
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_sign.signing_event se
+              WHERE se.org_id = e.org_id
+                AND se.envelope_id = e.id
+                AND se.event_type = 'envelope_created'
+                AND se.payload_json->>'pendingDocxMerge' = 'true'
+            )
+          )
+          AND e.updated_at <= p_older_than
+          AND (NOT v_has_cursor OR (e.updated_at, e.org_id, e.id) > (p_after_updated_at, p_after_org_id, p_after_envelope_id))
+      ) s
+      ORDER BY s.org_id, s.envelope_id
+    ) u
+    UNION ALL
+    SELECT 'seal'::text AS work_kind, e.org_id, e.id AS envelope_id, e.updated_at
+    FROM ludy_sign.envelope e
+    JOIN ludy_kernel.tenant t ON t.org_id = e.org_id
+    WHERE t.status = 'active'
+      AND (p_org_id IS NULL OR e.org_id = p_org_id)
+      AND ludy_kernel.org_app_on(e.org_id, 'sign')
+      AND e.status = 'completed'
+      AND e.seal_status IS NULL
+      AND e.updated_at <= p_older_than
+      AND (NOT v_has_cursor OR (e.updated_at, e.org_id, e.id) > (p_after_updated_at, p_after_org_id, p_after_envelope_id))
+  ) q
+  ORDER BY q.updated_at ASC, q.org_id ASC, q.envelope_id ASC
+  LIMIT v_limit;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- 9. Least-privilege routine grants
+-- ---------------------------------------------------------------------------
 
 REVOKE ALL ON FUNCTION
   ludy_sign.can_read_sign_file(uuid),
@@ -1772,7 +1879,8 @@ REVOKE ALL ON FUNCTION
   ludy_sign.template_direct_link_enabled(uuid),
   ludy_sign.public_hub_list(text),
   ludy_sign.public_direct_resolve(text, text),
-  ludy_sign.public_direct_start(text, text, text, text, text, text, text)
+  ludy_sign.public_direct_start(text, text, text, text, text, text, text),
+  ludy_sign.work_recovery_candidates(timestamptz, integer, uuid, timestamptz, uuid, uuid)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -1794,7 +1902,8 @@ BEGIN
       || 'ludy_sign.template_direct_link_enabled(uuid), '
       || 'ludy_sign.public_hub_list(text), '
       || 'ludy_sign.public_direct_resolve(text, text), '
-      || 'ludy_sign.public_direct_start(text, text, text, text, text, text, text) '
+      || 'ludy_sign.public_direct_start(text, text, text, text, text, text, text), '
+      || 'ludy_sign.work_recovery_candidates(timestamptz, integer, uuid, timestamptz, uuid, uuid) '
       || 'FROM %I',
       r.rolname
     );
@@ -1814,3 +1923,7 @@ GRANT EXECUTE ON FUNCTION
   ludy_sign.public_direct_resolve(text, text),
   ludy_sign.public_direct_start(text, text, text, text, text, text, text)
 TO ludy_app;
+
+GRANT EXECUTE ON FUNCTION
+  ludy_sign.work_recovery_candidates(timestamptz, integer, uuid, timestamptz, uuid, uuid)
+TO ludy_worker;

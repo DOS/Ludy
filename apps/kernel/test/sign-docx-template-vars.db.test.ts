@@ -342,13 +342,22 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     ).rejects.toMatchObject({ code: 'SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED', status: 422 });
 
     await expect(
-      withAdmin((c) =>
-        c.query(
-          `SELECT set_config('app.org_id', $1, true), set_config('app.actor_type', 'system', true);
-           SELECT ludy_sign.template_direct_link_set_v3($2::uuid, true, false, $3, NULL, NULL, true, true);`,
-          [o.orgId, created.templateId, 'a'.repeat(64)],
-        ),
-      ),
+      withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query(
+            `SELECT
+               set_config('app.org_id', $1, true),
+               set_config('app.actor_type', 'system', true),
+               ludy_sign.template_direct_link_set_v3($2::uuid, true, false, $3, NULL, NULL, true, true)`,
+            [o.orgId, created.templateId, 'a'.repeat(64)],
+          );
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK').catch(() => {});
+          throw err;
+        }
+      }),
     ).rejects.toThrow(/SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED/);
 
     // Direct resolve & public hub return null / not_found even if an orphaned direct_link row existed.
@@ -383,6 +392,33 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGE_REVIEW_REQUIRED', status: 409 });
 
+    // Reserved signing tag keys and unknown keys fail validation synchronously in instantiate.
+    await expect(
+      rt.execute(
+        'sign.template.instantiate',
+        {
+          templateId: created.templateId,
+          autoSend: false,
+          recipients: [{ roleKey: 'r1', name: 'Nguyễn Văn A' }],
+          mergeValues: { signature: 'bad', company_name: 'Công ty ABC' },
+        },
+        { actor: asUser(o.member), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+
+    await expect(
+      rt.execute(
+        'sign.template.instantiate',
+        {
+          templateId: created.templateId,
+          autoSend: false,
+          recipients: [{ roleKey: 'r1', name: 'Nguyễn Văn A' }],
+          mergeValues: { unknown_key: 'bad' },
+        },
+        { actor: asUser(o.member), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_INVALID_MERGE_VARIABLE', status: 422 });
+
     // Instantiating draft queues sign.docx_merge.queued; worker renders PDF and neutralizes injected {{signature, r2}}.
     const inst = await rt.execute<{ envelopeId: string; status: string }>(
       'sign.template.instantiate',
@@ -398,6 +434,27 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
       { actor: asUser(o.member), orgId: o.orgId },
     );
     expect(inst.status).toBe('draft');
+
+    // Plain inspect_complete and work_recovery_candidates must not preempt pending docx_merge.
+    const recRows = await workerPool.query<{ work_kind: string; envelope_id: string }>(
+      `SELECT work_kind, envelope_id
+       FROM ludy_sign.work_recovery_candidates(now() + interval '1 hour', 50, $1::uuid)`,
+      [o.orgId],
+    );
+    expect(recRows.rows.some((r) => r.envelope_id === inst.envelopeId)).toBe(false);
+
+    const earlyInspect = await rt.execute<{ inspectStatus: string }>(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: inst.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595.28, heightPt: 841.89, rotation: 0 }],
+        detectedTags: [],
+      },
+      { actor: { type: 'system', component: 'sign.worker' }, orgId: o.orgId },
+    );
+    expect(earlyInspect.inspectStatus).toBe('pending');
 
     const mergeOutbox = await withAdmin((c) =>
       c.query<{ payload: Omit<SignDocxMergeJob, 'orgId' | 'targetKind'> }>(
