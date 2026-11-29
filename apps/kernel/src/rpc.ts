@@ -4077,8 +4077,12 @@ export function createRpcHandler(
           }),
         ),
         register: os.notifications.nativePush.register.handler(({ context, input }) =>
-          inOrg(context, (orgId, actor) => {
-            if (!channels?.nativePush) throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+          inOrg(context, async (orgId, actor) => {
+            if (!channels?.nativePush) {
+              // Run a kernel query first so org-scoped session_check, membership, and extension-scope refusals fire before 404 NATIVE_PUSH_DISABLED.
+              await runtime.query('kernel.native_push.devices', {}, { actor, orgId });
+              throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+            }
             return runtime.execute<{ id: string }>('kernel.native_push.register', input, { actor, orgId });
           }),
         ),
