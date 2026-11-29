@@ -17,7 +17,6 @@ import {
   type HrTeamDirectoryMember,
   type LegalEntity,
 } from '@ludy/kernel-contract';
-import { addDaysLocalDate } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -32,6 +31,13 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+
+function addDaysLocalDate(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
 
 export type HrTeamTab = 'absences' | 'orgChart' | 'directory' | 'celebrations';
 

@@ -62,7 +62,7 @@ describe('hr.absence_coverage_summary (Ly)', () => {
 
     const budgetRes = await summarizeAbsenceCoverage(baseInput, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('hr');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetRes.tainted).toBe(true);

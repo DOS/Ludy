@@ -366,6 +366,8 @@ export const KERNEL_ERROR_CODES = [
   'HR_SHIFT_TEMPLATE_ARCHIVED',
   'HR_SHIFT_TEMPLATE_CODE_EXISTS',
   'HR_SHIFT_WINDOW_INVALID',
+  // Stage 7B team absence calendar (#5379).
+  'HR_ABSENCE_RANGE_TOO_LONG',
   // The pay run (#2531).
   'HR_RUN_NOT_FOUND',
   'HR_LINE_NOT_FOUND',

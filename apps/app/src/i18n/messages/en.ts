@@ -18383,6 +18383,7 @@ export const en = {
       HR_SHIFT_TEMPLATE_ARCHIVED: 'This shift template has been archived',
       HR_SHIFT_TEMPLATE_CODE_EXISTS: 'This shift template code already exists in this legal entity',
       HR_SHIFT_WINDOW_INVALID: 'Shift time window or break duration is invalid',
+      HR_ABSENCE_RANGE_TOO_LONG: 'Absence calendar range cannot exceed 93 days',
       HR_RUN_NOT_FOUND: 'This pay run was not found',
       HR_LINE_NOT_FOUND: 'This pay line was not found',
       HR_LEAVE_ENTRY_NOT_FOUND: 'This leave entry was not found',

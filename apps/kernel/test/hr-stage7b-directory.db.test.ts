@@ -246,7 +246,7 @@ suite('HR Stage 7B team absence calendar, org chart, RBAC directory, celebration
       effectiveFrom: '2024-11-29',
       idNumber: '001096000003',
       bankAccount: '000033330003',
-      taxCode: '0100000003',
+      taxCode: '0100000000',
     });
     const empC = await addStaff({
       name: 'Lê Minh Châu',

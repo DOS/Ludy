@@ -2,6 +2,7 @@
 // HR Stage 7B (#5379): team absence calendar ("Who's Out"), visual org chart,
 // RBAC-safe internal directory, upcoming birthdays/anniversaries, and Ly absence coverage snapshot.
 import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
 import { memberProfiles } from '@ludy/kernel';
 import {
   HR_TEAM_ABSENCE_MAX_SPAN_DAYS,
@@ -29,11 +30,22 @@ import {
   type HrTeamOrgChartResult,
   type HrTenureBucket,
 } from '@ludy/kernel-contract';
-import { addDaysLocalDate, diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
+import { diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { memberLabel, userOf } from './employees.ts';
-import { selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { isoDate } from './payroll-dates.ts';
+
+const STAFF_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
+
+const selfNotLinked = () =>
+  new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên nào');
+
+function addDaysLocalDate(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
 
 interface RawDirectoryRow {
   id: string;

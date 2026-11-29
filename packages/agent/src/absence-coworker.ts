@@ -270,8 +270,11 @@ function hasForbiddenActionClaim(text: string): boolean {
   const scrubbed = text
     .normalize('NFC')
     .replace(/\s+/g, ' ')
-    .replace(/(?:nghỉ\s+phép|công\s+tác|lịch\s+vắng|đơn)\s+đã\s+duyệt/giu, ' ')
-    .replace(/approved\s+(?:leave|trip|absence|request)s?/giu, ' ');
+    .replace(
+      /(?:\d+\s+(?:người(?:\s+vắng)?|nhân\s+sự|nhân\s+viên|trường\s+hợp)\s+đã\s+duyệt|(?:nghỉ\s+phép|công\s+tác|lịch\s+vắng|lịch|đơn)\s+đã\s+duyệt)/giu,
+      ' ',
+    )
+    .replace(/approved\s+(?:leave|trip|absence|request|people|person|staff)s?/giu, ' ');
   return FORBIDDEN_ACTION_RE.test(scrubbed);
 }
 

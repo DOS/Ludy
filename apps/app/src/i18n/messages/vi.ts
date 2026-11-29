@@ -18383,6 +18383,7 @@ export const vi = {
       HR_SHIFT_TEMPLATE_ARCHIVED: 'Mẫu ca này đã được lưu trữ',
       HR_SHIFT_TEMPLATE_CODE_EXISTS: 'Mã mẫu ca này đã tồn tại trong pháp nhân',
       HR_SHIFT_WINDOW_INVALID: 'Khung giờ ca làm việc hoặc thời gian nghỉ không hợp lệ',
+      HR_ABSENCE_RANGE_TOO_LONG: 'Khoảng thời gian xem lịch vắng mặt tối đa 93 ngày',
       HR_RUN_NOT_FOUND: 'Không tìm thấy bảng lương này',
       HR_LINE_NOT_FOUND: 'Không tìm thấy dòng lương này',
       HR_LEAVE_ENTRY_NOT_FOUND: 'Không tìm thấy dòng nghỉ phép này',
