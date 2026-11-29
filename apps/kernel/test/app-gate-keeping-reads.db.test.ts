@@ -393,6 +393,20 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
       return acctId;
     };
 
+    const windDown = async (orgId: string, launchId: string) => {
+      const client = new pg.Client({ connectionString: workerUrl });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        await client.query('SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600)', [orgId, launchId]);
+        await client.query('SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)', [orgId, launchId]);
+        await client.query('COMMIT');
+      } finally {
+        await client.end();
+      }
+    };
+
     const seedLaunch = async (orgId: string, ownerId: string, accountId: string, state: 'queued' | 'launching' | 'needs_attention' | 'stopped' | 'cancelled', woundDown = false) => {
       const draftId = randomUUID();
       const launchId = randomUUID();
@@ -439,7 +453,7 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
             await client.end();
           }
           if (state === 'stopped' && woundDown) {
-            await c.query('UPDATE ludy_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1 AND id = $2', [orgId, launchId]);
+            await windDown(orgId, launchId);
           }
         }
       });
@@ -512,7 +526,9 @@ suite('keeping reads and AI-spend stops while apps are off (#3361)', () => {
     expect(launchesAfter.every((l) => l.state === 'stopped' && l.windDownState === 'pending')).toBe(true);
 
     // Mark wound down and test with apps_off = ['ads'] as well.
-    await admin((c) => c.query('UPDATE ludy_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1', [o.orgId]));
+    for (const id of [launchingId, attentionId, windingId]) {
+      await windDown(o.orgId, id);
+    }
     await setApp(o.orgId, o.owner, 'ads', false);
     try {
       expect(await rt.query<AdsLaunchLiveView[]>('ads.launch.live', {}, { actor: asUser(o.owner), orgId: o.orgId })).toEqual([]);
