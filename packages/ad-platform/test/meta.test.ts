@@ -137,6 +137,9 @@ describe('the Meta ad platform', () => {
     expect(wait(25)).toBe('2026-11-02T08:25:00.000Z');
     expect(wait(0.1)).toBe('2026-11-02T08:01:00.000Z');
     expect(wait(180, 17)).toBe('2026-11-02T11:00:00.000Z');
+    // A short BUC wait never shortens the app-level throttle (4) or the tier's score cap (17): the longer of the two counts.
+    expect(wait(2, 4)).toBe('2026-11-02T09:00:00.000Z');
+    expect(wait(2, 17)).toBe('2026-11-02T08:10:00.000Z');
     // No header: the fixed delay of the code, as before.
     expect((metaAdsError(new GraphError(400, { code: 80004 }), () => NOW) as AdPlatformError).retryAt?.toISOString()).toBe('2026-11-02T09:00:00.000Z');
   });

@@ -89,8 +89,8 @@ export class GraphError extends Error {
 }
 
 // The largest Graph answer read into memory (#2276): MAX_PAGES bounds the number of pages a caller reads, this bounds the size of one. The biggest
-// real answer is a page of 500 Insights rows or of 100 ad accounts, well under a megabyte.
-export const GRAPH_MAX_BODY_BYTES = 4 * 1024 * 1024;
+// real answer is a page of 500 Insights rows (a few megabytes with many action types and escaped Vietnamese names) or of 100 ad accounts.
+export const GRAPH_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 // The answer's JSON, or null when it is not JSON; a body larger than the cap (by its length header or as it is read) is a failure, not a parse.
 async function readCappedJson(response: Response): Promise<unknown> {

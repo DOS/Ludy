@@ -95,11 +95,15 @@ export function metaAdsError(error: unknown, now: () => Date = () => new Date())
     if (code === 190 || code === 102 || error.subcode === 458 || error.subcode === 460 || error.subcode === 463 || error.subcode === 467) return new AdPlatformError('token_expired', text);
     // The app-level Insights throttle (4), the score cap of the tier (17, 613, 32) and the per-ad-account limits (80000
     // series): wait for the time the limit holds, then read again.
-    // When Meta names the wait (the Business Use Case header's estimated_time_to_regain_access, #2276) that time is used, never less than the minute a
-    // retry loop could hammer at; otherwise the fixed delay of the code.
-    const waitOf = (fallbackMs: number) => (error.retryAfterMs !== undefined ? Math.max(error.retryAfterMs, 60_000) : fallbackMs);
-    if (code === 4 || code === 17 || code === 32 || code === 613) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + waitOf(code === 4 ? HOURLY_DELAY_MS : SCORE_CAP_DELAY_MS)));
-    if (code === 80000 || code === 80003 || code === 80004 || code === 80014) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + waitOf(HOURLY_DELAY_MS)));
+    // The Business Use Case header's wait (estimated_time_to_regain_access, #2276) describes a per-ad-account block, so it decides the 80000 series
+    // alone (never under a minute, never over the header's day); the app-level throttle and the tier's score cap (4, 17, 32, 613) wait the longer
+    // of it and their fixed delay, since a short BUC wait must not bring a retry into an app-level limit that holds for longer.
+    const buc = error.retryAfterMs !== undefined ? Math.max(error.retryAfterMs, 60_000) : undefined;
+    if (code === 4 || code === 17 || code === 32 || code === 613) {
+      const fixed = code === 4 ? HOURLY_DELAY_MS : SCORE_CAP_DELAY_MS;
+      return new AdPlatformError('rate_limited', text, new Date(now().getTime() + Math.max(fixed, buc ?? 0)));
+    }
+    if (code === 80000 || code === 80003 || code === 80004 || code === 80014) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + (buc ?? HOURLY_DELAY_MS)));
     // A missing permission or an account the grant does not reach.
     if (code === 10 || code === 3 || (code !== undefined && code >= 200 && code <= 299) || error.status === 403) return new AdPlatformError('permission', text);
     // Meta's own failure, or a call that may pass on a retry.
