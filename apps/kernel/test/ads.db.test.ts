@@ -4049,6 +4049,177 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(await changesOf(launch.id)).toMatchObject([{ id, state: 'queued' }]);
               expect(await manage(rig, id)).toEqual({ steps: 1, ended: 'applied' });
             });
+
+            it('gates manage_requeue and ads_due on org_app_on while keeping wind_down_requeue ungated (#4870)', async () => {
+              const w = new SandboxAdWriter();
+              const { launch, account } = await live('Quản lý bật Ads #4870', w);
+              const onReadConn = (await row<{ id: string }>(`SELECT channel_connection_id AS id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, account]))[0]?.id as string;
+              const onManageId = changeId(await lower(owner, launch.id, '70000'));
+              await admin(async (c) => {
+                await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+                try {
+                  await c.query(`UPDATE ludy_ads.ad_manage_change SET updated_at = now() - interval '10 minutes' WHERE org_id = $1 AND id = $2`, [orgId, onManageId]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+                }
+              });
+
+              const offOrg = await rpc('org/create', await tokenFor(outsider), { name: 'Công ty tắt Ads manage #4870', idempotencyKey: randomUUID() }, null);
+              expect(offOrg.status).toBe(200);
+              const offOrgId = String(offOrg.body?.orgId);
+              const offOwnerActor = { type: 'user' as const, userId: outsider.userId, aal: 'aal1' as const, sessionId: outsider.session };
+              const offReadConn = randomUUID();
+              const offWriteConn = randomUUID();
+              const offAccount = randomUUID();
+              const offLiveDraft = randomUUID();
+              const offStoppedDraft = randomUUID();
+              const offLiveLaunchId = randomUUID();
+              const offStoppedLaunchId = randomUUID();
+              const offManageId = randomUUID();
+              const HASH = `sha256:${'b'.repeat(64)}`;
+
+              try {
+                await admin(async (c) => {
+                  await c.query(
+                    `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by)
+                     VALUES ($1, $2, 'sandbox_ads', 'acct-off-4870', 'Tắt 4870', '{}', $4),
+                            ($1, $3, 'sandboxwrite_ads', 'acct-off-4870', 'Ghi tắt 4870', '{ads_read,ads_management}', $4)`,
+                    [offOrgId, offReadConn, offWriteConn, outsider.userId],
+                  );
+                  await c.query(
+                    `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+                     VALUES ($1, $2, $3, 'sandbox_ads', 'acct-off-4870', 'Tắt 4870', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')`,
+                    [offOrgId, offAccount, offReadConn],
+                  );
+                  await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+                  try {
+                    await c.query(`UPDATE ludy_ads.ad_account SET write_connection_id = $3 WHERE org_id = $1 AND id = $2`, [offOrgId, offAccount, offWriteConn]);
+                  } finally {
+                    await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+                  }
+                  await c.query(
+                    `INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by)
+                     VALUES ($1, $2, $3, 'Tắt manage 4870', 'traffic', $4),
+                            ($1, $5, $3, 'Tắt wind down 4870', 'traffic', $4)`,
+                    [offOrgId, offLiveDraft, offAccount, outsider.userId, offStoppedDraft],
+                  );
+                  await c.query(
+                    `INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, step, started_at, created_at, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7::date, $8::date, '700000', $8::date, $9, 'live', 'live', now() - interval '10 minutes', now() - interval '10 minutes', now() - interval '10 minutes')`,
+                    [offOrgId, offLiveLaunchId, offAccount, offLiveDraft, randomUUID(), HASH, inDays(0), inDays(6), outsider.userId],
+                  );
+                  await c.query(
+                    `INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, step, started_at, finished_at, created_at, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7::date, $8::date, '700000', NULL, $9, 'stopped', 'live', now() - interval '10 minutes', now() - interval '5 minutes', now() - interval '10 minutes', now() - interval '5 minutes')`,
+                    [offOrgId, offStoppedLaunchId, offAccount, offStoppedDraft, randomUUID(), HASH, inDays(0), inDays(6), outsider.userId],
+                  );
+                  await c.query(
+                    `INSERT INTO ludy_ads.ad_manage_change (org_id, id, ad_account_id, launch_id, kind, slot, level, object_id, requested_by, state, created_at, updated_at)
+                     VALUES ($1, $2, $3, $4, 'pause', 'ad_set', 'ad_set', 'obj-off-4870', $5, 'queued', now() - interval '10 minutes', now() - interval '10 minutes')`,
+                    [offOrgId, offManageId, offAccount, offLiveLaunchId, outsider.userId],
+                  );
+                });
+
+                await api.execute('kernel.org.set_app', { module: 'ads', enabled: false }, { actor: offOwnerActor, orgId: offOrgId, idempotencyKey: randomUUID() });
+
+                const allAdsDue = async () => {
+                  const found: Awaited<ReturnType<typeof adsDue>> = [];
+                  let after: { orgId: string; connectionId: string } | null = null;
+                  while (true) {
+                    const page = await adsDue(workerDb, after);
+                    const last = page.at(-1);
+                    if (!last) break;
+                    found.push(...page);
+                    after = { orgId: last.orgId, connectionId: last.connectionId };
+                  }
+                  return found;
+                };
+
+                const dueWhileOff = await allAdsDue();
+                expect(dueWhileOff.some((d) => d.orgId === orgId && d.connectionId === onReadConn)).toBe(true);
+                expect(dueWhileOff.some((d) => d.orgId === offOrgId && d.connectionId === offReadConn)).toBe(false);
+
+                const countManageEvents = async (targetOrg: string, id: string) =>
+                  Number(
+                    (
+                      await row<{ n: string }>(
+                        `SELECT count(*)::text AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.manage.queued' AND payload ->> 'changeId' = $2`,
+                        [targetOrg, id],
+                      )
+                    )[0]?.n ?? '0',
+                  );
+                const pendingManageEvents = async (targetOrg: string, id: string) =>
+                  Number(
+                    (
+                      await row<{ n: string }>(
+                        `SELECT count(*)::text AS n FROM ludy_kernel.outbox_pending p
+                         JOIN ludy_kernel.outbox_event e ON e.org_id = p.org_id AND e.id = p.event_id
+                         WHERE p.org_id = $1 AND e.type = 'ads.manage.queued' AND e.payload ->> 'changeId' = $2`,
+                        [targetOrg, id],
+                      )
+                    )[0]?.n ?? '0',
+                  );
+                const countPauseEvents = async (targetOrg: string, launchId: string) =>
+                  Number(
+                    (
+                      await row<{ n: string }>(
+                        `SELECT count(*)::text AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`,
+                        [targetOrg, launchId],
+                      )
+                    )[0]?.n ?? '0',
+                  );
+                const pendingPauseEvents = async (targetOrg: string, launchId: string) =>
+                  Number(
+                    (
+                      await row<{ n: string }>(
+                        `SELECT count(*)::text AS n FROM ludy_kernel.outbox_pending p
+                         JOIN ludy_kernel.outbox_event e ON e.org_id = p.org_id AND e.id = p.event_id
+                         WHERE p.org_id = $1 AND e.type = 'ads.pause.queued' AND e.payload ->> 'launchId' = $2`,
+                        [targetOrg, launchId],
+                      )
+                    )[0]?.n ?? '0',
+                  );
+
+                const onManageBefore = await countManageEvents(orgId, onManageId);
+                const managed = await inContext('system', async (c) => Number((await c.query<{ n: number }>(`SELECT ludy_ads.manage_requeue($1::text[], 500) AS n`, [['sandboxwrite_ads']])).rows[0]?.n), true);
+                expect(managed).toBeGreaterThanOrEqual(1);
+                expect(await countManageEvents(orgId, onManageId)).toBe(onManageBefore + 1);
+                expect(await countManageEvents(offOrgId, offManageId)).toBe(0);
+                expect(await pendingManageEvents(offOrgId, offManageId)).toBe(0);
+
+                // Critical invariant: wind_down_requeue stays ungated so stopped external ads keep pausing safely while Ads is off.
+                expect(await countPauseEvents(offOrgId, offStoppedLaunchId)).toBe(0);
+                const woundDown = await inContext('system', async (c) => Number((await c.query<{ n: number }>(`SELECT ludy_ads.wind_down_requeue(500) AS n`)).rows[0]?.n), true);
+                expect(woundDown).toBeGreaterThanOrEqual(1);
+                expect(await countPauseEvents(offOrgId, offStoppedLaunchId)).toBe(1);
+                expect(await pendingPauseEvents(offOrgId, offStoppedLaunchId)).toBe(1);
+
+                // Turning Ads back on restores both ads_due and manage_requeue for that org.
+                await api.execute('kernel.org.set_app', { module: 'ads', enabled: true }, { actor: offOwnerActor, orgId: offOrgId, idempotencyKey: randomUUID() });
+                const dueAfterOn = await allAdsDue();
+                expect(dueAfterOn.some((d) => d.orgId === offOrgId && d.connectionId === offReadConn)).toBe(true);
+
+                await inContext('system', (c) => c.query(`SELECT ludy_ads.manage_requeue($1::text[], 500)`, [['sandboxwrite_ads']]), true);
+                expect(await countManageEvents(offOrgId, offManageId)).toBe(1);
+                expect(await pendingManageEvents(offOrgId, offManageId)).toBe(1);
+              } finally {
+                await admin(async (c) => {
+                  await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+                  try {
+                    await c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'cancelled', settled_at = now() WHERE org_id = $1 AND id = $2`, [orgId, onManageId]);
+                  } finally {
+                    await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+                  }
+                  await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+                  try {
+                    await c.query(`UPDATE ludy_ads.ad_launch SET state = 'cancelled', stop_reason = 'cap_lowered', commit_until = NULL, finished_at = now(), wound_down_at = now() WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
+                  } finally {
+                    await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+                  }
+                  await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [offOrgId]);
+                });
+              }
+            });
           });
 
           describe('the platform\'s object states (#3301)', () => {
