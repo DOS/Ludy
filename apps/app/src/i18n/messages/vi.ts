@@ -4776,6 +4776,20 @@ export const vi = {
     confirmRemove: 'Xóa quy tắc này? Từ nay dòng sao kê mới sẽ không được gợi ý theo quy tắc này nữa.',
     confirm: 'Xóa quy tắc',
   },
+  bankAccountRules: {
+    title: 'Quy tắc tài khoản dòng sao kê đã học',
+    count: '{count, plural, =0 {Chưa có quy tắc} other {# quy tắc}}',
+    intro:
+      'Khi bạn duyệt chứng từ của dòng sao kê chưa có đối tượng và chọn tài khoản hạch toán, {brand} nhớ các từ của dòng sao kê cho tài khoản đó để gợi ý trước ở lần sau. Chỉ lưu mã băm theo khóa, không lưu nội dung dòng sao kê. Quy tắc chỉ là gợi ý: chứng từ vẫn do người dùng lập và duyệt.',
+    empty: 'Chưa có quy tắc nào. Quy tắc sẽ có khi bạn duyệt chứng từ của dòng sao kê chưa có đối tượng.',
+    forAccount: 'Nội dung dòng sao kê như lần trước trỏ vào tài khoản {account}',
+    learnedFrom: 'Do {name} xác nhận ngày {date}, khi duyệt chứng từ {code}',
+    formerMember: 'người đã rời tổ chức',
+    remove: 'Xóa',
+    removeOf: 'Xóa quy tắc cho tài khoản {account}',
+    confirmRemove: 'Xóa quy tắc này? Từ nay dòng sao kê tương tự sẽ không ưu tiên gợi ý tài khoản này nữa.',
+    confirm: 'Xóa quy tắc',
+  },
   accountRules: {
     title: 'Quy tắc định khoản đã học',
     intro:
@@ -11760,6 +11774,7 @@ export const vi = {
       lineTotal: 'Tổng các dòng hạch toán phải bằng số tiền của dòng sao kê: {amount}.',
       suggested: 'Gợi ý: {name}, vì {reason}. Hãy kiểm tra trước khi gửi.',
       candidates: 'Có thể là: {names}. Hãy chọn đối tượng.',
+      accountSuggestLearned: 'Gợi ý tài khoản {code} ({name}) theo chứng từ tương tự đã duyệt trước đây. Hãy kiểm tra trước khi dùng.',
       accountSuggestKeyword: 'Gợi ý tài khoản {code} ({name}) theo từ khóa trong diễn giải của dòng sao kê. Hãy kiểm tra trước khi dùng.',
       accountSuggestAi: '{finance}, đồng nghiệp AI của bạn, gợi ý tài khoản {code} ({name}) từ diễn giải của dòng sao kê. Đây chỉ là gợi ý: hãy kiểm tra, rồi lập chứng từ và duyệt như bình thường.',
       accountSuggestUse: 'Dùng tài khoản {code}',
@@ -20319,6 +20334,12 @@ export const vi = {
       },
       bank_party_rules: {
         list: 'Xem các quy tắc khớp dòng sao kê',
+      },
+      bank_account_rule: {
+        remove: 'Xóa quy tắc tài khoản dòng sao kê',
+      },
+      bank_account_rules: {
+        list: 'Xem các quy tắc tài khoản dòng sao kê',
       },
       household: {
         profile_get: 'Xem hồ sơ hộ kinh doanh của một pháp nhân và các sổ phải lập',

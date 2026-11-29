@@ -32,6 +32,7 @@ import {
   zBulkApproveItems,
   SOCIAL_REVIEW_CHECKS_MAX,
   zAccount,
+  zBankAccountRule,
   zBankPartyRule,
   zCategorizationRule,
   zDocumentDirection,
@@ -3472,6 +3473,13 @@ export const contract = {
   // R1, audited; RULE_NOT_FOUND 404). Approving the voucher of a bank line whose party a person chose writes the rule.
   bankPartyRules: {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankPartyRule)),
+    remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+  },
+  // The learned rules that point a bank line's words with no party at a chart account (#5427): list (every role) and
+  // remove (owners and admins, R1, audited; RULE_NOT_FOUND 404). Approving a voucher from a bank line with no party
+  // writes the rule.
+  bankAccountRules: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankAccountRule)),
     remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
   },
   // Customer payment reminders (#2488, "nhắc thu nợ"). list (every role): the customers with a sales invoice past its due date and an amount
