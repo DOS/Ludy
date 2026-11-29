@@ -349,5 +349,29 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     const raceDb = fakeOrgDb([]);
     expect(await sweepOrgOrphanBlobs(racedStore.store, raceDb.db, now, recorder().log)).toEqual({ deleted: 0, kept: 0, more: false });
     expect(racedStore.deleted).toEqual([]);
+
+    // Close the list -> delete window via DB reference as well: a key committed after the initial check is kept by the per-batch recheck.
+    const lateRefKey = fileKey(ORG, sha('8'));
+    const lateRefStore = fakeStore({ [lateRefKey]: new Date(0) });
+    let refLookups = 0;
+    const lateCompiler = new PostgresQueryCompiler();
+    const lateDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (
+          node: Parameters<PostgresQueryCompiler['compileQuery']>[0],
+          queryId: Parameters<PostgresQueryCompiler['compileQuery']>[1],
+        ) => lateCompiler.compileQuery(node, queryId),
+        executeQuery: async (compiled: { sql: string }) => {
+          if (compiled.sql.includes('storage_gc_cursor_get')) return { rows: [{ after_key: null }] };
+          if (compiled.sql.includes('storage_gc_cursor_set')) return { rows: [] };
+          refLookups += 1;
+          return { rows: refLookups === 1 ? [] : [{ key: lateRefKey }] };
+        },
+        withPlugins: () => lateDb.getExecutor(),
+      }),
+    } as unknown as Db;
+    expect(await sweepOrgOrphanBlobs(lateRefStore.store, lateDb, now, recorder().log)).toEqual({ deleted: 0, kept: 1, more: false });
+    expect(lateRefStore.deleted).toEqual([]);
   });
 });

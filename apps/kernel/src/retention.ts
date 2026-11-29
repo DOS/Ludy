@@ -162,18 +162,18 @@ async function sweepPrefix(store: BlobStore, options: SweepOptions): Promise<Blo
       const listing = await store.list(options.prefix, after, options.pageSize);
       const old = listing.blobs.filter((b) => b.lastModified.getTime() < options.cutoff.getTime());
       const keep = old.length > 0 ? await options.referenced(old) : new Set<string>();
-      let doomed = old.filter((b) => !keep.has(b.key));
+      const doomed = old.filter((b) => !keep.has(b.key));
       kept += old.length - doomed.length;
-      if (options.recheckBeforeDelete && doomed.length > 0) {
-        const recheckKeep = await options.referenced(doomed);
-        if (recheckKeep.size > 0) {
-          const remaining = doomed.filter((b) => !recheckKeep.has(b.key));
-          kept += doomed.length - remaining.length;
-          doomed = remaining;
-        }
-      }
       for (let i = 0; i < doomed.length; i += BLOB_DELETES_IN_FLIGHT) {
-        const batch = doomed.slice(i, i + BLOB_DELETES_IN_FLIGHT);
+        let batch = doomed.slice(i, i + BLOB_DELETES_IN_FLIGHT);
+        if (options.recheckBeforeDelete && batch.length > 0) {
+          const recheckKeep = await options.referenced(batch);
+          if (recheckKeep.size > 0) {
+            const remaining = batch.filter((b) => !recheckKeep.has(b.key));
+            kept += batch.length - remaining.length;
+            batch = remaining;
+          }
+        }
         const settled = await Promise.allSettled(
           batch.map(async (b) => {
             if (store.deleteIfUnmodifiedBefore) {
