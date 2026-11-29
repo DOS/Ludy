@@ -19,6 +19,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { runMeetingsSummarySweep } from '../src/meetings-summary-sweep.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -134,8 +135,8 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     const appDb = createDb(appPool);
     workerDb = createDb(workerPool);
     const registry = {
-      commands: [...kernelCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
     };
     appRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
     workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
