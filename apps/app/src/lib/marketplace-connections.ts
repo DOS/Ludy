@@ -81,9 +81,8 @@ export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' 
   connection.status === 'active' && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
 
 // Whether Authorize of this connection signs Shopee's consent address in this browser (the seller types the partner key again, #5471): a Shopee connection that is NOT on Ludy's own partner app. One on the partner app
-// (the API says so per connection, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.
-export const signsShopeeInBrowser = (connection: Pick<MarketplaceConnection, 'provider' | 'partnerApp' | 'partnerAppChanged'>): boolean =>
-  adapterIdOf(connection) === 'shopee' && !(connection.partnerApp === true && connection.partnerAppChanged !== true);
+// (the API says so per connection, from the public id the server picks the consent address by, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.
+export const signsShopeeInBrowser = (connection: Pick<MarketplaceConnection, 'provider' | 'partnerApp'>): boolean => adapterIdOf(connection) === 'shopee' && connection.partnerApp !== true;
 
 // The notice on a connection whose seller authorization is running out (#4240 S3b): `soon` from this many days before `reauthorizeBy` (the end of the refresh token, a date the server keeps in the clear),
 // `ended` once it has passed (the sweep has then stopped renewing it). Only a connection that was authorized and has a date, and that was not disconnected, has one.

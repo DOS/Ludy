@@ -4640,13 +4640,14 @@ export function createRpcHandler(
         list: os.marketplace.connections.list.handler(({ context }) =>
           inFinance(context, async (orgId, actor) => {
             const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
-            // A connection made on Ludy's own partner app says so (the `partner_app` column, #5500). It is CHANGED when its adapter is offered here and Ludy's app is no longer the deployment's: the public id it keeps
-            // is not the deployment's current one, or the deployment has no partner app for the adapter any more. A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
-            return rows.map((row) => {
-              if (row.partnerApp !== true) return row;
+            // The flow follows the public id (#5491): a connection whose id is the deployment's current partner id is on the partner app (`partnerApp`), so the card and the consent address agree whatever the column says.
+            // The `partner_app` column (#5500) drives WORDING only: a connection made on Ludy's own app (marked) that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`.
+            // A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
+            return rows.map(({ partnerApp: marked, ...row }) => {
               const provider = marketplaceProviderOf(row.provider.slice('marketplace_'.length));
-              if (provider === undefined) return row;
-              return provider.partnerApp === undefined || row.appKey !== provider.partnerApp.publicId ? { ...row, partnerAppChanged: true } : row;
+              const current = provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
+              if (current) return { ...row, partnerApp: true };
+              return marked === true && provider !== undefined ? { ...row, partnerAppChanged: true } : row;
             });
           }),
         ),

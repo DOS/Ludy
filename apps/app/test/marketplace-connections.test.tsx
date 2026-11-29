@@ -392,8 +392,8 @@ describe('MarketplaceConnectionsCard', () => {
     // Another platform never does, partner app or not.
     expect(signsShopeeInBrowser(connection({ provider: 'marketplace_lazada', platform: 'lazada' }))).toBe(false);
     expect(signsShopeeInBrowser(connection({ provider: 'marketplace_tiktok_shop', platform: 'tiktok_shop', partnerApp: true }))).toBe(false);
-    // A partner connection whose app is no longer the deployment's is not on the current app: it reads as before #5500 (the retype step), and the card tells the seller to reconnect.
-    expect(signsShopeeInBrowser(shopee({ partnerApp: true, partnerAppChanged: true }))).toBe(true);
+    // The step follows the flow flag alone (the API sets it from the public id, as the consent address is picked), never the wording flag: a changed partner connection has no flow flag, so it keeps the retype step.
+    expect(signsShopeeInBrowser(shopee({ partnerAppChanged: true }))).toBe(true);
   });
 
   it('words a refusal of a connection on Ludy\'s own app whose app changed as "Ludy\'s app changed, connect again", and keeps the wrong-key words for a connection with the seller\'s own app (#5500)', () => {
@@ -412,7 +412,7 @@ describe('MarketplaceConnectionsCard', () => {
     // On the card, in both languages and both modes.
     const providers: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
     const refused = (over: Partial<MarketplaceConnection>) => connection({ provider: 'marketplace_lazada', platform: 'lazada', displayName: 'lazada (lazada)', lastTestState: 'wrong_credentials', lastTestedAt: at, lastPolledAt: at, lastPollState: 'credentials', ...over });
-    const partner = card('owner', { providers, connections: [refused({ partnerApp: true, partnerAppChanged: true })] });
+    const partner = card('owner', { providers, connections: [refused({ partnerAppChanged: true })] });
     expect(partner).toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
     expect(partner).toContain(esc(en.marketplaceConnections.partnerAppChanged.poll));
     expect(partner).not.toContain(esc(en.marketplaceConnections.testStatesLazada.wrong_credentials));
@@ -425,7 +425,7 @@ describe('MarketplaceConnectionsCard', () => {
     const current = card('owner', { providers, connections: [refused({ partnerApp: true })] });
     expect(current).not.toContain(esc(en.marketplaceConnections.partnerAppChanged.test));
     // Vietnamese, in plain words.
-    const vi = card('owner', { providers, connections: [refused({ partnerApp: true, partnerAppChanged: true })], locale: 'vi' });
+    const vi = card('owner', { providers, connections: [refused({ partnerAppChanged: true })], locale: 'vi' });
     expect(vi).toContain('Ứng dụng của Ludy cho sàn này đã thay đổi nên kết nối này không còn dùng được. Hãy ngắt kết nối rồi kết nối lại.');
     expect(vi).toContain('Hãy ngắt kết nối này rồi kết nối lại.');
   });

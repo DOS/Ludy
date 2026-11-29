@@ -1027,9 +1027,12 @@ suite('marketplace connections (#2519)', () => {
     // The mode is the column the connect command wrote, not a guess from the id.
     expect(await rows('SELECT partner_app FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toEqual([{ partner_app: true }]);
     // After Ludy's app changed (a new partner id), or when the deployment no longer has a partner app at all, the same connection is CHANGED: a partner seller has no key to fix, so the card tells them to reconnect (#5500).
-    expect(await listed(shopeeRotatedApp)).toMatchObject({ partnerApp: true, partnerAppChanged: true });
-    expect(await listed(shopeeDroppedApp)).toMatchObject({ partnerApp: true, partnerAppChanged: true });
-    expect(await listed(shopeeApp)).toMatchObject({ partnerApp: true, partnerAppChanged: true });
+    // It is no longer on the deployment's app, so the flow flag is gone (the consent address is picked by the public id, the same comparison): the flag only changes the words.
+    for (const app of [shopeeRotatedApp, shopeeDroppedApp, shopeeApp]) {
+      const changed = await listed(app);
+      expect(changed?.partnerAppChanged).toBe(true);
+      expect(changed?.partnerApp).toBeUndefined();
+    }
     const start = async (): Promise<string> => {
       const started = await call('connections/authorizeStart', owner, { id }, shopeePartnerApp);
       expect(started.status).toBe(200);
@@ -1103,6 +1106,20 @@ suite('marketplace connections (#2519)', () => {
       expect(same?.partnerApp).toBeUndefined();
       expect(same?.partnerAppChanged).toBeUndefined();
     }
+    // A stale row (written by an old instance, or before the marker): the column says "own app" but the public id IS the deployment's partner id. The flow follows the id, as the consent address does, so the card draws no
+    // key retype step (the server starts the unsigned address); the column changes words only, and an own-app row is never "changed".
+    const stale = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Shopee cột cũ', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
+    const sealedStale = vault.seal(JSON.stringify({ partnerId: shopeeDeployment.partnerId, partnerKey: 'sellers-own-shopee-key', shopId: '77777' }), { orgId, provider: 'marketplace_shopee', externalAccountId: `${stale}:shopee` });
+    const staleRow = await rt.execute<{ id: string }>(
+      'finance.marketplace_connection.connect',
+      { adapter: 'shopee', platform: 'shopee', legalEntityId: stale, displayName: 'shopee (shopee)', credential: { keyId: sealedStale.keyId, envelope: sealedStale.envelope.toString('base64') }, appKey: shopeeDeployment.partnerId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await rows('SELECT partner_app FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, staleRow.id])).toEqual([{ partner_app: false }]);
+    const staleView = ((await call('connections/list', owner, undefined, shopeePartnerApp)).body as Array<{ id: string; partnerApp?: boolean; partnerAppChanged?: boolean }>).find((c) => c.id === staleRow.id);
+    expect(staleView?.partnerApp).toBe(true);
+    expect(staleView?.partnerAppChanged).toBeUndefined();
+    expect((await call('connections/disconnect', owner, { id: staleRow.id }, shopeePartnerApp)).body).toEqual({ removed: true });
     // Its public id is not the deployment's, so Authorize starts the signed legacy flow (no signature in the address: the seller's browser adds it with the key they retype).
     const started = await call('connections/authorizeStart', owner, { id }, shopeePartnerApp);
     expect(started.status).toBe(200);
@@ -1132,15 +1149,12 @@ suite('marketplace connections (#2519)', () => {
     expect(await marker(first.id)).toBe(true);
     expect((await connect(false)).id).toBe(first.id);
     expect(await marker(first.id)).toBe(false);
-    // A seller cannot send it: the public input either refuses the extra field or ignores it, and the row stays an own-app one.
+    // A seller cannot send it: the public input is a strict object, so the extra field is refused as invalid input and nothing is connected.
     const other = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh gửi dấu', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
     const attempt = await call('connections/connect', owner, connectInput({ legalEntityId: other, partnerApp: true }));
-    if (attempt.status === 200) {
-      expect(await marker(String(attempt.body.id))).toBe(false);
-      expect((await call('connections/disconnect', owner, { id: attempt.body.id })).body).toEqual({ removed: true });
-    } else {
-      expect(attempt.status).toBeGreaterThanOrEqual(400);
-    }
+    expect(attempt.status).toBe(400);
+    expect(attempt.body).toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await rows('SELECT id FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND legal_entity_id = $2', [orgId, other])).toEqual([]);
     expect((await call('connections/disconnect', owner, { id: first.id }, shopeePartnerApp)).body).toEqual({ removed: true });
   });
 

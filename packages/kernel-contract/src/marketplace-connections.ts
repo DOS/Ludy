@@ -59,11 +59,11 @@ export const zMarketplaceConnection = z.object({
   refreshNextAt: z.iso.datetime({ offset: true }).nullable().optional(),
   // The public id of the app the connection runs on, kept in the clear beside the sealed secret (Lazada's App Key, TikTok Shop's Service ID, Shopee's Partner ID); never a secret.
   appKey: z.string().nullable().optional(),
-  // True when the connection was made on Ludy's OWN partner app (#5491): read from the column the connect command wrote (#5500), never from a secret, so the card can tell it from a connection the seller made with
-  // their own app (which keeps its own flow, for Shopee the key retyped in the browser to sign the consent address), whatever the deployment's app is now.
+  // True when the connection's public id is the deployment's own partner app (#5491): the API compares the id kept in the clear, the same comparison that picks the consent address, so the card draws the same flow the server
+  // starts (for Shopee, no key retyped in the browser). A connection the seller made with their own app keeps its own flow.
   partnerApp: z.boolean().optional(),
-  // True when it runs on Ludy's own partner app and that app is no longer the deployment's (its public id was changed, or the deployment dropped its partner app): a partner seller has no key to fix, so the card tells them
-  // to disconnect and connect again (#5500). The API sets it from the column and the providers; never from a secret.
+  // WORDING only (#5500): the connection was made on Ludy's own partner app (the `partner_app` column the connect command wrote) and its public id is no longer the deployment's current one, or the deployment dropped its
+  // partner app. A partner seller has no key to fix, so the card tells them to disconnect and connect again. Never from a secret.
   partnerAppChanged: z.boolean().optional(),
 });
 export type MarketplaceConnection = z.infer<typeof zMarketplaceConnection>;
