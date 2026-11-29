@@ -1915,13 +1915,14 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_signal.account_label', clearedDealSignals.filter((r) => r.had_label).length);
       if (clearedDealSignals.length > 0) {
         const clearedIds = clearedDealSignals.map((r) => r.id);
+        const nullLabels = clearedDealSignals.map(() => null);
         await sql`
-          UPDATE ludy_kernel.idempotency_key
-             SET response = pg_catalog.jsonb_set(response, '{value,signal,accountLabel}', 'null'::jsonb, false)
-           WHERE org_id = ${ctx.orgId}::uuid
-             AND command = 'projects.roadmap.signal.create'
-             AND response IS NOT NULL
-             AND response -> 'value' -> 'signal' ->> 'id' = ANY(${clearedIds}::text[])`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(
+            ${clearedIds}::text[],
+            ${nullLabels}::text[],
+            ${nullLabels}::text[],
+            false
+          )`.execute(ctx.trx);
       }
     }
 
@@ -2499,40 +2500,12 @@ export const personalDataErase = defineCommand({
         const nextDescriptions = triageRows.map((r) => r.next_description);
         const nextDeclines = triageRows.map((r) => r.next_decline_reason);
         await sql`
-          UPDATE ludy_kernel.idempotency_key k
-             SET response = pg_catalog.jsonb_set(
-                   pg_catalog.jsonb_set(
-                     pg_catalog.jsonb_set(
-                       k.response,
-                       '{value,item,title}',
-                       pg_catalog.to_jsonb(u.next_title),
-                       false
-                     ),
-                     '{value,item,description}',
-                     coalesce(pg_catalog.to_jsonb(u.next_description), 'null'::jsonb),
-                     false
-                   ),
-                   '{value,item,declineReason}',
-                   coalesce(pg_catalog.to_jsonb(u.next_decline_reason), 'null'::jsonb),
-                   false
-                 )
-            FROM ROWS FROM (
-                   pg_catalog.unnest(${ids}::text[]),
-                   pg_catalog.unnest(${nextTitles}::text[]),
-                   pg_catalog.unnest(${nextDescriptions}::text[]),
-                   pg_catalog.unnest(${nextDeclines}::text[])
-                 ) AS u(triage_id, next_title, next_description, next_decline_reason)
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.command IN (
-               'projects.triage.create',
-               'projects.triage.accept',
-               'projects.triage.merge',
-               'projects.triage.snooze',
-               'projects.triage.decline',
-               'projects.triage.reopen'
-             )
-             AND k.response IS NOT NULL
-             AND k.response -> 'value' -> 'item' ->> 'id' = u.triage_id`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_triage(
+            ${ids}::text[],
+            ${nextTitles}::text[],
+            ${nextDescriptions}::text[],
+            ${nextDeclines}::text[]
+          )`.execute(ctx.trx);
       }
 
       // Tasks that quote the person (#1961): the value is replaced in the title and the description, as the owner (an
@@ -2783,31 +2756,12 @@ export const personalDataErase = defineCommand({
         const nextAccounts = roadmapSignals.map((r) => r.next_account_label);
         const nextQuotes = roadmapSignals.map((r) => (r.source_type === 'meetings.meeting' ? null : r.next_quote_excerpt));
         await sql`
-          UPDATE ludy_kernel.idempotency_key k
-             SET response = pg_catalog.jsonb_set(
-                   pg_catalog.jsonb_set(
-                     k.response,
-                     '{value,signal,accountLabel}',
-                     coalesce(pg_catalog.to_jsonb(u.next_account_label), 'null'::jsonb),
-                     false
-                   ),
-                   '{value,signal,quoteExcerpt}',
-                   CASE
-                     WHEN k.response -> 'value' -> 'signal' ->> 'sourceType' = 'meetings.meeting'
-                       THEN 'null'::jsonb
-                     ELSE coalesce(pg_catalog.to_jsonb(u.next_quote_excerpt), 'null'::jsonb)
-                   END,
-                   false
-                 )
-            FROM ROWS FROM (
-                   pg_catalog.unnest(${ids}::text[]),
-                   pg_catalog.unnest(${nextAccounts}::text[]),
-                   pg_catalog.unnest(${nextQuotes}::text[])
-                 ) AS u(signal_id, next_account_label, next_quote_excerpt)
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.command = 'projects.roadmap.signal.create'
-             AND k.response IS NOT NULL
-             AND k.response -> 'value' -> 'signal' ->> 'id' = u.signal_id`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(
+            ${ids}::text[],
+            ${nextAccounts}::text[],
+            ${nextQuotes}::text[],
+            true
+          )`.execute(ctx.trx);
       }
 
       const annTitleMatch = freeTextMatch(probe, sql.ref('a.title'));

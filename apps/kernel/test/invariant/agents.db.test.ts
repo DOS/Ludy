@@ -1053,25 +1053,18 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await withAdmin((c) =>
       c.query(`INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'u', 't18', 'x')`, [orgA, `user:${owner}`]),
     );
-    // Step 1 of #5245: accept either AGENT_FORBIDDEN (pre-migration row reach) or 0 rows touched (Step 2 actor-scoped RLS),
-    // while verifying the user:<owner> row stays untouched either way.
-    const updateUserKey = await inAgentContext(orgA, actor, (c) =>
-      c.query(`UPDATE crove_kernel.idempotency_key SET response = '{"value": 1}' WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
-    ).then(
-      (r) => ({ ok: true as const, rowCount: r.rowCount }),
-      (e: { code?: string; message?: string }) => ({ ok: false as const, code: e.code, message: e.message }),
-    );
-    if (updateUserKey.ok) expect(updateUserKey.rowCount).toBe(0);
-    else expect(updateUserKey).toMatchObject(forbidden);
-
-    const deleteUserKey = await inAgentContext(orgA, actor, (c) =>
-      c.query(`DELETE FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
-    ).then(
-      (r) => ({ ok: true as const, rowCount: r.rowCount }),
-      (e: { code?: string; message?: string }) => ({ ok: false as const, code: e.code, message: e.message }),
-    );
-    if (deleteUserKey.ok) expect(deleteUserKey.rowCount).toBe(0);
-    else expect(deleteUserKey).toMatchObject(forbidden);
+    // Actor-scoped RLS (#5245) hides user:<owner> rows from an agent context on UPDATE and DELETE before row triggers run,
+    // keeping user:<owner> rows unreachable and untouched.
+    await expect(
+      inAgentContext(orgA, actor, (c) =>
+        c.query(`UPDATE crove_kernel.idempotency_key SET response = '{"value": 1}' WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
+      ),
+    ).resolves.toMatchObject({ rowCount: 0 });
+    await expect(
+      inAgentContext(orgA, actor, (c) =>
+        c.query(`DELETE FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
+      ),
+    ).resolves.toMatchObject({ rowCount: 0 });
 
     const untouchedUserKey = await withAdmin((c) =>
       c.query<{ response: unknown }>(
