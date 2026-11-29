@@ -117,6 +117,7 @@ import { MISA_AMIS_BLOCKER_KINDS } from './misa-amis-blocker-kinds.ts';
 import { checkMisaAmisBlockerNotes, misaAmisBlockerNotesInstructions, misaAmisBlockerNotesPrompt, type MisaAmisBlockerNotesFacts, type MisaAmisBlockerNotesResult } from './misa-amis-blocker-notes.ts';
 import { checkMisaCheckLineSentence, misaCheckLineInstructions, misaCheckLinePrompt, type MisaCheckLineFacts, type MisaCheckLineResult } from './misa-check-line.ts';
 import { checkEInvoiceReason, einvoiceReasonInstructions, einvoiceReasonPrompt, type EInvoiceReasonFacts, type EInvoiceReasonResult } from './einvoice-reason.ts';
+import { bankLineAccountInstructions, bankLineAccountPrompt, checkBankLineAccountChoice, type BankLineAccountFacts, type BankLineAccountResult } from './bank-line-account.ts';
 import { bankCandidatesLineInstructions, bankCandidatesLinePrompt, checkBankCandidatesLineSentence, type BankCandidatesLineFacts, type BankCandidatesLineResult } from './bank-candidates-line.ts';
 import { checkSupplierPayableLineSentence, supplierPayableLineInstructions, supplierPayableLinePrompt, type SupplierPayableLineFacts, type SupplierPayableLineResult } from './supplier-payable-line.ts';
 import { checkEInvoiceRate, einvoiceRateInstructions, einvoiceRatePrompt, type EInvoiceRateFacts, type EInvoiceRateResult } from './einvoice-rate.ts';
@@ -381,6 +382,10 @@ const zBankCandidatesLineOut = z.object({
   sentence: z.string().describe('One plain sentence on why this bank line needs a person to choose between candidates, citing only the date, amount and count given, each written exactly as given'),
 });
 export type BankCandidatesLineGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zBankCandidatesLineOut> | null; usage?: AiUsage }>;
+const zBankLineAccountOut = z.object({
+  choice: z.enum(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'none']).describe('The key of the one option the bank line is most plausibly booked to, or none when no option fits or the text is unclear; nothing else'),
+});
+export type BankLineAccountGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zBankLineAccountOut> | null; usage?: AiUsage }>;
 export type SupplierPayableLineGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zSupplierPayableLineOut> | null; usage?: AiUsage }>;
 const zEInvoiceRateOut = z.object({
   sentence: z.string().describe('One or two plain Vietnamese sentences on why the correcting invoice keeps or changes the VAT rate, citing only the dates and rates given, each written exactly as given'),
@@ -516,6 +521,7 @@ export class InboxReader {
   private readonly generateMarketplaceLine: MarketplaceLineGenerator;
   private readonly generateSupplierPayableLine: SupplierPayableLineGenerator;
   private readonly generateBankCandidatesLine: BankCandidatesLineGenerator;
+  private readonly generateBankLineAccount: BankLineAccountGenerator;
   private readonly generateMisaCheckLine: MisaCheckLineGenerator;
   private readonly generateMisaAmisBlockerNotes: MisaAmisBlockerNotesGenerator;
   private readonly generateMarketplaceFeeNotes: MarketplaceFeeNotesGenerator;
@@ -556,7 +562,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -780,6 +786,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('finance.bank_match_explain', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zBankCandidatesLineOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateBankLineAccount =
+      generators.bankLineAccount ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.bank_line_account', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zBankLineAccountOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -1249,6 +1263,14 @@ export class InboxReader {
     const { output, usage } = await this.generateBankCandidatesLine({ system: bankCandidatesLineInstructions(facts.language), prompt: bankCandidatesLinePrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkBankCandidatesLineSentence(facts, output);
+  }
+
+  /** The finance coworker's pick of the account for a bank line that names no party (#5421): told the direction, the statement's text masked and the options code decided (A, B, C ...), it answers one key or none, and the
+   * answer is an account only when it is exactly an option's key (bank-line-account.ts). No prose reaches the screen. Metered under finance.bank_line_account. */
+  async bankLineAccount(facts: BankLineAccountFacts, onUsage?: (usage: AiUsage) => void): Promise<BankLineAccountResult> {
+    const { output, usage } = await this.generateBankLineAccount({ system: bankLineAccountInstructions(), prompt: bankLineAccountPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkBankLineAccountChoice(facts, output);
   }
 
   /** The finance coworker's one line on why a bank statement line may be a payroll payment (#2532), from the kind, month, amount and date of the payment only, or why there is none: the text is

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The accounts a bank statement line with no party may be booked to (#5421). finance.bank.account_suggestion reads, in the caller's own transaction (RLS and the legal entity scope apply), what code decides:
+// whether the line is one to suggest for, the options (a closed per-direction list of @ludy/l10n-vn, intersected with the chart the entity keeps its books under on the line's date) and the built-in keyword's
+// pick, if the line's words name one. Reads only: it writes nothing, makes no voucher and is not a command. The model call, when there is one, runs in the kernel's RPC outside any transaction and can only choose one
+// of these options (apps/kernel finance-bank-line-account-ai.ts); a person still enters the voucher, and approving it runs finance.voucher.record as before.
+//
+// A line is eligible when it is open (no pending proposal, no posted voucher), its amount is whole dong, and the matcher found no party (no suggested party and no candidate): a line with a party is a settlement
+// of 131 or 331, which the voucher form already proposes. The entity's books must be TT133 or TT99; any other regime has no list and nothing is offered. The options never include a party account, a cash or bank
+// account, an inactive account or an org's own sub-account (the lists name shared chart codes only).
+import { z } from 'zod';
+import { zId, type BankAccountSuggestRead } from '@ludy/kernel-contract';
+import type { MemberRole } from '@ludy/db';
+import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { Decimal, bankLineAccountCodes, bankLineKeywordAccount, type BankLineRegime } from '@ludy/l10n-vn';
+import { chartAccounts } from './accounts.ts';
+import { bankLineStates, findBankLine, lineMatchFor, readParties } from './bank-match.ts';
+import { booksOn, isTt133Books } from './books.ts';
+
+const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+
+const NOTHING: BankAccountSuggestRead = { eligible: false, direction: 'out', description: '', options: [], keyword: null };
+
+export const bankAccountSuggestion = defineQuery({
+  name: 'finance.bank.account_suggestion',
+  input: z.object({ bankLineId: zId }),
+  access: REQUESTERS,
+  handler: async (ctx, input): Promise<BankAccountSuggestRead> => {
+    const line = await findBankLine(ctx, input.bankLineId);
+    if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
+    const state = (await bankLineStates(ctx, [line.id])).get(line.id) ?? { status: 'open' as const };
+    if (state.status !== 'open') return NOTHING;
+    const amount = new Decimal(line.amount);
+    if (amount.isZero() || !amount.isInteger()) return NOTHING;
+    const direction = amount.isNegative() ? 'out' : 'in';
+    // The same matcher the voucher form reads (with the open-balance reason): a line that names a party, or has candidates, is a settlement, not an account to guess.
+    const { made } = await lineMatchFor(ctx, line, state, await readParties(ctx));
+    if (made.suggested !== null || made.candidates.length > 0) return NOTHING;
+    const books = await booksOn(ctx, line.legalEntityId, line.date);
+    const regime: BankLineRegime | null = isTt133Books(books) ? 'tt133' : books.regime === 'tt99' ? 'tt99' : null;
+    if (regime === null) return NOTHING;
+    const codes = bankLineAccountCodes(regime, direction);
+    const chart = await chartAccounts(ctx, codes, { legalEntityId: line.legalEntityId, date: line.date });
+    const options: BankAccountSuggestRead['options'] = [];
+    for (const code of codes) {
+      const account = chart.get(code);
+      if (account && account.active && !account.custom) options.push({ code, name: account.name });
+    }
+    if (options.length === 0) return NOTHING;
+    const word = bankLineKeywordAccount(line.description, direction, regime);
+    const keyword = word ? (options.find((o) => o.code === word.code) ?? null) : null;
+    return { eligible: true, direction, description: line.description, options, keyword };
+  },
+});
