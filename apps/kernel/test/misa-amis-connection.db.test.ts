@@ -6,12 +6,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import { CredentialVault, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { channelDisconnect, kernelCommands, kernelQueries } from '@ludy/kernel';
+import { CredentialVault, parseVaultKey, Runtime, sha256Hex, type BlobStore, type CommandContext } from '@ludy/kernel-runtime';
 import { AmisError, createAmisClient, type AmisRequest, type AmisResponse } from '@ludy/misa-amis';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -805,5 +806,175 @@ suite('MISA AMIS connections (#3875)', () => {
     expect(await asTenant("UPDATE ludy_finance.misa_amis_connection SET legal_entity_id = legal_entity_id WHERE org_id = $1 AND id = $2")).toMatch(/permission denied/);
     // The trigger that fixes the product and the channel connection still does, for anyone.
     await expect(rows("UPDATE ludy_finance.misa_amis_connection SET product = 'asp' WHERE org_id = $1 AND id = $2", [orgId, id])).rejects.toThrow(/MISA_AMIS_CONNECTION_FIXED/);
+  });
+
+  it('disconnects in one transaction (rolling back channel revocation and credential drop on refusal) and allows reconnect over a revoked channel (#3910)', async () => {
+    const entity = await newEntity('Chi nhánh ngắt kết nối nguyên tử');
+    const code = `${PLANTED}-atomic`;
+    const connected = await call('connections/connect', owner, connectInput({ legalEntityId: entity, accessCode: code }));
+    expect(connected.status).toBe(200);
+    const id = String(connected.body.id);
+    const [stored] = await rows<{ channel_connection_id: string }>('SELECT channel_connection_id FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2', [orgId, id]);
+    const channelId = String(stored?.channel_connection_id);
+
+    // Hold FOR UPDATE on misa_amis_connection so disconnect passes its pre-check, executes kernel.channel.disconnect,
+    // and then waits for the row lock before a concurrent push commits a 'sending' row.
+    const blocker = new pg.Client({ connectionString: adminUrl });
+    await blocker.connect();
+    let disconnectPromise: Promise<Awaited<ReturnType<typeof call>>> | null = null;
+    try {
+      await blocker.query('BEGIN');
+      const pidRes = await blocker.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+      const blockerPid = Number(pidRes.rows[0]?.pid);
+      await blocker.query('SELECT 1 FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, id]);
+
+      let settled = false;
+      disconnectPromise = call('connections/disconnect', owner, { id }).finally(() => {
+        settled = true;
+      });
+      const deadline = Date.now() + 5000;
+      let blocked = false;
+      while (!settled && Date.now() < deadline) {
+        const waits = await rows('SELECT 1 FROM pg_catalog.pg_stat_activity WHERE $1::int = ANY(pg_catalog.pg_blocking_pids(pid))', [blockerPid]);
+        if (waits.length > 0) {
+          blocked = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(blocked).toBe(true);
+
+      await blocker.query(
+        `INSERT INTO ludy_finance.misa_amis_push (org_id, legal_entity_id, connection_id, source_type, source_id, voucher_type, org_refid, org_refno, payload_digest, state)
+         VALUES ($1, $2, $3, 'cash_voucher', $4, 1, $5, $6, $7, 'sending')`,
+        [orgId, entity, id, randomUUID(), randomUUID(), `PC${randomUUID().slice(0, 8)}`, '0'.repeat(64)],
+      );
+      await blocker.query('COMMIT');
+
+      const refused = await disconnectPromise;
+      expect(refused).toMatchObject({ status: 409, body: { code: 'MISA_AMIS_PUSH_PENDING' } });
+    } finally {
+      await blocker.query('ROLLBACK').catch(() => undefined);
+      await blocker.end().catch(() => undefined);
+      if (disconnectPromise) await disconnectPromise.catch(() => undefined);
+    }
+
+    // Channel connection status, sealed credential, and outbox must all be rolled back atomically.
+    expect(await rows('SELECT id FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toHaveLength(1);
+    expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, channelId]))[0]?.status).toBe('active');
+    const [cred] = await rows<{ key_id: string; envelope: Buffer }>('SELECT key_id, envelope FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [orgId, channelId]);
+    expect(cred).toBeDefined();
+    expect(vault.open({ keyId: String(cred?.key_id), envelope: cred?.envelope as Buffer }, { orgId, provider: 'accounting_misa_amis', externalAccountId: entity })).toBe(code);
+    expect(await rows("SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.channel.disconnected' AND payload ->> 'connection_id' = $2", [orgId, channelId])).toEqual([]);
+
+    // Once the pending push resolves, disconnect deletes both and audits finance.misa_amis_connection.disconnect.
+    await rows("UPDATE ludy_finance.misa_amis_push SET state = 'failed', reason = 'test' WHERE org_id = $1 AND connection_id = $2", [orgId, id]);
+    expect(await call('connections/disconnect', owner, { id })).toMatchObject({ status: 200, body: { removed: true } });
+    expect(await rows('SELECT 1 FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toEqual([]);
+    expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, channelId]))[0]?.status).toBe('revoked');
+    expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [orgId, channelId])).toEqual([]);
+    expect(await rows("SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.misa_amis_connection.disconnect' AND outcome = 'ok'", [orgId])).not.toEqual([]);
+
+    // Reconnect after a generic channel disconnect (revoked channel row still referenced by misa_amis_connection):
+    // blocked while a push is pending, then cleanly cleans up the stale row once resolved (even switching product).
+    const firstReconnect = await call('connections/connect', owner, connectInput({ legalEntityId: entity, accessCode: `${PLANTED}-2` }));
+    expect(firstReconnect.status).toBe(200);
+    const id2 = String(firstReconnect.body.id);
+    const [stored2] = await rows<{ channel_connection_id: string }>('SELECT channel_connection_id FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2', [orgId, id2]);
+    const channelId2 = String(stored2?.channel_connection_id);
+
+    const genericRevoke = await rpc('channels/disconnect', await tokenFor(owner), { connectionId: channelId2, idempotencyKey: randomUUID() });
+    expect(genericRevoke.status).toBe(200);
+    expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, channelId2]))[0]?.status).toBe('revoked');
+
+    await rows(
+      `INSERT INTO ludy_finance.misa_amis_push (org_id, legal_entity_id, connection_id, source_type, source_id, voucher_type, org_refid, org_refno, payload_digest, state)
+       VALUES ($1, $2, $3, 'cash_voucher', $4, 1, $5, $6, $7, 'sending')`,
+      [orgId, entity, id2, randomUUID(), randomUUID(), `PC${randomUUID().slice(0, 8)}`, '0'.repeat(64)],
+    );
+    await expect(call('connections/connect', owner, connectInput({ legalEntityId: entity, product: 'asp', accessCode: `${PLANTED}-3` }), aspApp)).resolves.toMatchObject({ status: 409, body: { code: 'MISA_AMIS_PUSH_PENDING' } });
+    // Rolling back the failed reconnect left no extra accounting_misa_asp channel row.
+    expect(await rows("SELECT 1 FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'accounting_misa_asp' AND external_account_id = $2", [orgId, entity])).toEqual([]);
+
+    await rows("UPDATE ludy_finance.misa_amis_push SET state = 'failed', reason = 'test' WHERE org_id = $1 AND connection_id = $2", [orgId, id2]);
+    const reconnectedAsp = await call('connections/connect', owner, connectInput({ legalEntityId: entity, product: 'asp', accessCode: `${PLANTED}-3` }), aspApp);
+    expect(reconnectedAsp.status).toBe(200);
+    expect(reconnectedAsp.body.id).not.toBe(id2);
+    expect(await rows<{ product: string }>('SELECT product FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2', [orgId, String(reconnectedAsp.body.id)])).toEqual([{ product: 'asp' }]);
+    expect(await rows('SELECT 1 FROM ludy_finance.misa_amis_connection WHERE org_id = $1 AND id = $2', [orgId, id2])).toEqual([]);
+  });
+
+  it('enforces entity scope on kernel.channel.disconnect for accounting, einvoice and marketplace channels while preserving org-wide channel disconnect (#3910)', async () => {
+    const entityA = await newEntity('Pháp nhân trong phạm vi');
+    const entityB = await newEntity('Pháp nhân ngoài phạm vi');
+    const sealed = (provider: string, externalAccountId: string, secret: string) => {
+      const env = vault.seal(secret, { orgId, provider, externalAccountId });
+      return { keyId: env.keyId, envelope: env.envelope.toString('base64') };
+    };
+    const seedChannel = async (provider: string, externalAccountId: string, displayName: string) => {
+      const res = await api.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider, externalAccountId, displayName, scopes: [], expiresAt: null, credential: sealed(provider, externalAccountId, `secret-${provider}-${externalAccountId}`) },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      return res.connectionId;
+    };
+
+    const amisB = await seedChannel('accounting_misa_amis', entityB, 'MISA B');
+    const mktB = await seedChannel('marketplace_sandbox', `${entityB}:shopee`, 'Shopee B');
+    const einvB = await seedChannel('einvoice_sandbox', entityB, 'HDDT B');
+    const amisA = await seedChannel('accounting_misa_amis', entityA, 'MISA A');
+    const orgWide = await seedChannel('sandbox', `sbx-${randomUUID()}`, 'Kênh toàn công ty');
+    const bankOrg = await seedChannel('bank_sandbox', `bank-${randomUUID()}`, 'Ngân hàng toàn công ty');
+
+    // A member/viewer cannot disconnect any channel through HTTP channels/disconnect.
+    expect((await rpc('channels/disconnect', await tokenFor(member), { connectionId: amisB, idempotencyKey: randomUUID() })).status).toBe(403);
+
+    // An entity-scoped admin (le_scope = [entityA], without '*') cannot disconnect entity B's accounting, marketplace, or einvoice channels.
+    const adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    const adminDb = createDb(adminPool);
+    const runScopedDisconnect = (leScope: string[] | null, connectionId: string) =>
+      adminDb.transaction().execute(async (trx) => {
+        const scopeSql = leScope === null ? sql`NULL::jsonb` : sql`${JSON.stringify(leScope)}::jsonb`;
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object('v', 1, 'org', ${orgId}::uuid, 'actor', 'user', 'user', ${adminUser.userId}::uuid, 'role', 'admin', 'le_scope', ${scopeSql}, 'flags', '[]'::jsonb))`.execute(trx);
+        await sql`SET LOCAL ROLE ludy_app`.execute(trx);
+        return channelDisconnect.handler(
+          {
+            trx,
+            orgId,
+            actor: asUser(adminUser),
+            now: new Date(),
+            emit: async () => randomUUID(),
+          } as unknown as CommandContext,
+          { connectionId },
+        );
+      });
+
+    try {
+      for (const blocked of [amisB, mktB, einvB]) {
+        await expect(runScopedDisconnect([entityA], blocked)).rejects.toMatchObject({ code: 'CHANNEL_NOT_FOUND', status: 404 });
+        expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, blocked]))[0]?.status).toBe('active');
+        expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [orgId, blocked])).toHaveLength(1);
+      }
+
+      // NULL le_scope fails closed as well.
+      await expect(runScopedDisconnect(null, amisB)).rejects.toMatchObject({ code: 'CHANNEL_NOT_FOUND', status: 404 });
+      expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, amisB]))[0]?.status).toBe('active');
+
+      // In-scope entity (entityA) and org-wide channels (sandbox / bank feed) succeed cleanly.
+      expect(await runScopedDisconnect([entityA], amisA)).toEqual({ connectionId: amisA, status: 'revoked' });
+      expect(await runScopedDisconnect([entityA], orgWide)).toEqual({ connectionId: orgWide, status: 'revoked' });
+      expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, amisA]))[0]?.status).toBe('revoked');
+      expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, orgWide]))[0]?.status).toBe('revoked');
+      expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id IN ($2, $3)', [orgId, amisA, orgWide])).toEqual([]);
+    } finally {
+      await adminPool.end();
+    }
+
+    // Whole-org admin via HTTP channels/disconnect continues to disconnect org-wide bank feeds and entity-scoped channels.
+    expect((await rpc('channels/disconnect', await tokenFor(adminUser), { connectionId: bankOrg, idempotencyKey: randomUUID() })).status).toBe(200);
+    expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, bankOrg]))[0]?.status).toBe('revoked');
+    expect((await rpc('channels/disconnect', await tokenFor(adminUser), { connectionId: mktB, idempotencyKey: randomUUID() })).status).toBe(200);
+    expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, mktB]))[0]?.status).toBe('revoked');
   });
 });

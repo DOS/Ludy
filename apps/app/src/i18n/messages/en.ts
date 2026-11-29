@@ -20270,6 +20270,7 @@ export const en = {
       misa_amis_connection: {
         can_disconnect: 'Check whether a MISA AMIS connection can be disconnected',
         connect: 'Connect MISA AMIS Kế toán',
+        disconnect: 'Disconnect MISA AMIS',
         list: 'View the MISA AMIS connections',
         record_test: 'Record the result of a MISA AMIS connection test',
         request_test: 'Ask for a test of a MISA AMIS connection',

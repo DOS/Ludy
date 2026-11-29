@@ -4803,14 +4803,8 @@ export function createRpcHandler(
         disconnect: os.misaAmis.connections.disconnect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối MISA AMIS');
-            const rows = await runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId });
-            const row = rows.find((r) => r.id === input.id);
-            if (!row) return { removed: false };
-            // Vouchers still awaiting MISA's answer refuse the disconnect before anything is revoked: the access code stays, so their results can still be read.
-            await runtime.query('finance.misa_amis_connection.can_disconnect', { id: row.id }, { actor, orgId });
-            // The credential goes first: a failure after it leaves a row of a closed connection that a second disconnect removes, never a live access code with no row.
-            await runtime.execute('kernel.channel.disconnect', { connectionId: row.connectionId }, { actor, orgId });
-            return runtime.execute<{ removed: boolean }>('finance.misa_amis_connection.unlink', { id: row.id }, { actor, orgId });
+            // Runs channel revocation and row unlink inside one transaction so pending-push checks and disconnect are atomic (#3910).
+            return runtime.execute<{ removed: boolean }>('finance.misa_amis_connection.disconnect', { id: input.id }, { actor, orgId });
           }),
         ),
         // The test is the worker's (S2b, #3885): the command queues it and the worker opens the access code and asks AMIS. The answer here is only "queued"; the list shows the state when it lands.
