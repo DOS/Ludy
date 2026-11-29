@@ -1420,6 +1420,7 @@ export function createHttpApp(deps: HttpDeps) {
   // adapter taking any, the route does not exist.
   const bankFeedWebhooks = deps.bankFeedWebhooks;
   if (bankFeedWebhooks && Object.keys(bankFeedWebhooks).length > 0 && runtime.installed('finance')) {
+    // Keep the 120/min per-IP limit until #2045 live Tingee traffic supplies verified provider IP ranges and burst behavior (#2097).
     const noticeLimit = deps.bankFeedWebhookLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
     // The per-address limit is its own middleware ahead of the cap: bodyLimit reads a body sent without a Content-Length (a chunked one) up to the cap before it calls the next handler,
     // so a limiter inside the handler would refuse an address only after its body was read (#4047).
@@ -1443,7 +1444,7 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.raw.headers.forEach((value, header) => {
             headers[header.toLowerCase()] = value;
           });
-          const outcome = await acceptBankFeedWebhook(runtime, bankFeedWebhooks[name] as BankFeedProvider, { headers, body: await c.req.text() });
+          const outcome = await acceptBankFeedWebhook(runtime, bankFeedWebhooks[name] as BankFeedProvider, { headers, body: new Uint8Array(await c.req.arrayBuffer()) });
           if (outcome.status === 401 || outcome.status === 400) return c.json({ code: outcome.code }, outcome.status);
           return c.json({ queued: outcome.queued }, outcome.status);
         } catch (error) {
@@ -1459,6 +1460,7 @@ export function createHttpApp(deps: HttpDeps) {
   // stored for the worker, which verifies the signature. Nothing of the key, the signature or the body is logged or answered.
   const bankFeedHooks = deps.bankFeedHooks;
   if (bankFeedHooks && Object.keys(bankFeedHooks).length > 0 && runtime.installed('finance')) {
+    // Keep the 120/min per-IP limit (before per-hook budget) until #2045 live Tingee traffic supplies verified provider IP ranges and burst behavior (#2097).
     const hookAddressLimit = deps.bankFeedHookLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
     const hookBudget = deps.bankFeedHookBudget ?? new RateLimiter({ perMinute: BANK_FEED_HOOKS_PER_MINUTE });
     app.post(
@@ -1480,7 +1482,7 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.raw.headers.forEach((value, header) => {
             headers[header.toLowerCase()] = value;
           });
-          const outcome = await acceptBankFeedHook(runtime, bankFeedHooks[c.req.param('provider')] as BankFeedProvider, { key: c.req.param('hookKey'), headers, body: await c.req.text() }, hookBudget);
+          const outcome = await acceptBankFeedHook(runtime, bankFeedHooks[c.req.param('provider')] as BankFeedProvider, { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) }, hookBudget);
           if (outcome.status === 200) return c.json({ code: '00', message: 'Success' }, 200);
           if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
           if (outcome.status === 429) {

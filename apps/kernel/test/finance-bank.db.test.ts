@@ -10,7 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { normalizeStatementAmount, vietnamToday, type BankFeedLine, type BankImportResult, type BankStatementRow } from '@ludy/kernel-contract';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -18,6 +18,7 @@ import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { CredentialVault, contentGeneration, fileKey, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, type StatementStageOutcome } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
+import { MAX_BANK_FEED_WEBHOOK_FANOUT } from '../src/bank-feed-webhook.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { pruneBankFeedListings, runBankFeedSync } from '../src/bank-feed-sync.ts';
@@ -1390,15 +1391,16 @@ suite('bank statement import (#326)', () => {
         (
           await c.query<{ fn: string; role: string }>(
             `SELECT f AS fn, r AS role
-             FROM unnest(ARRAY['ludy_finance.bank_feed_notice_enqueue(text, text[])', 'ludy_finance.bank_feed_notice_claim(integer)']) f
+             FROM unnest(ARRAY['ludy_finance.bank_feed_notice_enqueue(text, text[])', 'ludy_finance.bank_feed_notice_enqueue_capped(text, text[])', 'ludy_finance.bank_feed_notice_claim(integer)']) f
              CROSS JOIN unnest(ARRAY['ludy_tenant', 'ludy_app', 'ludy_worker', 'ludy_definer_tenant', 'ludy_prober']) r
-             WHERE pg_catalog.has_function_privilege(r, f, 'EXECUTE') ORDER BY 1, 2`,
+             WHERE pg_catalog.has_function_privilege(r, f, 'EXECUTE') ORDER BY f COLLATE "C", r COLLATE "C"`,
           )
         ).rows,
     );
     expect(privileges).toEqual([
       { fn: 'ludy_finance.bank_feed_notice_claim(integer)', role: 'ludy_worker' },
       { fn: 'ludy_finance.bank_feed_notice_enqueue(text, text[])', role: 'ludy_app' },
+      { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text, text[])', role: 'ludy_app' },
     ]);
     // The queue table itself is read and written by no login role.
     const url = new URL(adminUrl);
@@ -1409,8 +1411,93 @@ suite('bank statement import (#326)', () => {
     try {
       await expect(apiLogin.query('SELECT * FROM ludy_finance.bank_feed_notice_pending')).rejects.toMatchObject({ code: '42501' });
       await expect(apiLogin.query(`SELECT ludy_finance.bank_feed_notice_enqueue('sandbox', ARRAY['x'])`)).rejects.toMatchObject({ code: '22P02' });
+      await expect(apiLogin.query(`SELECT * FROM ludy_finance.bank_feed_notice_enqueue_capped('sandbox', ARRAY['x'])`)).rejects.toMatchObject({ code: '22P02' });
     } finally {
       await apiLogin.end();
+    }
+  });
+
+  it('verifies non-ASCII UTF-8 and BOM-prefixed raw webhook bytes and caps active-connection fan-out (#2097)', async () => {
+    await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_notice_pending'));
+    const timestamp = Date.now();
+    const rawBody = Buffer.from(JSON.stringify({ accounts: ['SBX-Nguyễn-01'], note: 'Thanh toán Nguyễn Văn Á' }), 'utf8');
+    const validSig = signSandboxWebhook(WEBHOOK_SECRET, timestamp, rawBody);
+    const sendRaw = (body: Uint8Array, signature = validSig) =>
+      feedApp.request('/api/bank-feed/bank_sandbox/webhook', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-request-timestamp': String(timestamp), 'x-signature': signature },
+        body: new Uint8Array(body),
+      });
+
+    expect((await sendRaw(rawBody)).status).toBe(202);
+    const tampered = Uint8Array.from(rawBody);
+    const nonAsciiIndex = tampered.findIndex((b) => b >= 0x80);
+    expect(nonAsciiIndex).toBeGreaterThan(-1);
+    tampered[nonAsciiIndex] = (tampered[nonAsciiIndex] as number) ^ 0x01;
+    expect((await sendRaw(tampered)).status).toBe(401);
+
+    const bomBody = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), rawBody]);
+    expect((await sendRaw(bomBody, validSig)).status).toBe(401);
+    expect((await sendRaw(bomBody, signSandboxWebhook(WEBHOOK_SECRET, timestamp, bomBody))).status).toBe(202);
+    await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_notice_pending'));
+    await claim();
+
+    const totalConnections = MAX_BANK_FEED_WEBHOOK_FANOUT + 5;
+    const sharedAccount = `SBX-FANOUT-SHARED-${randomUUID().slice(0, 8)}`;
+    const distinctAccounts = Array.from({ length: totalConnections }, (_, i) => `SBX-FANOUT-${i}-${randomUUID().slice(0, 6)}`);
+    const createdConns: string[] = [];
+    const warns: string[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => void warns.push(args.map(String).join(' ')));
+    try {
+      await admin(async (c) => {
+        for (let i = 0; i < totalConnections; i++) {
+          const connId = randomUUID();
+          createdConns.push(connId);
+          await c.query(
+            `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+             VALUES ($1, $2, 'bank_sandbox', $3, 'Fanout conn', $4)`,
+            [orgId, connId, `sandbox-fanout-${connId}`, owner.userId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.bank_feed_listed_account (org_id, channel_connection_id, external_account_id, display_name)
+             VALUES ($1, $2, $3, 'Shared'), ($1, $2, $4, 'Distinct')`,
+            [orgId, connId, sharedAccount, distinctAccounts[i]!],
+          );
+        }
+      });
+
+      // 1) Single account listed by 30 active connections: warning emitted without PII and claim bounded to 25.
+      const sharedRes = await notice([sharedAccount]);
+      expect(sharedRes.status).toBe(202);
+      expect(await sharedRes.json()).toEqual({ queued: 1 });
+      const sharedClaimed = await claim();
+      expect(sharedClaimed.filter((r) => r.connection_id !== null)).toHaveLength(MAX_BANK_FEED_WEBHOOK_FANOUT);
+
+      // 2) 30 distinct accounts in one notice across 30 active connections: none are silently dropped at enqueue.
+      const multiRes = await notice(distinctAccounts);
+      expect(multiRes.status).toBe(202);
+      expect(await multiRes.json()).toEqual({ queued: totalConnections });
+      const multiClaimed = await claim();
+      expect(multiClaimed.filter((r) => r.connection_id !== null)).toHaveLength(totalConnections);
+
+      expect(warns).toHaveLength(1);
+      const warnLine = warns[0]!;
+      expect(warnLine).toContain('bank_sandbox');
+      expect(warnLine).toContain(`"matchedCount":${totalConnections}`);
+      expect(warnLine).toContain(`"cap":${MAX_BANK_FEED_WEBHOOK_FANOUT}`);
+      expect(warnLine).not.toContain(sharedAccount);
+      expect(warnLine).not.toContain(orgId);
+      expect(warnLine).not.toContain(WEBHOOK_SECRET);
+      for (const acc of distinctAccounts) expect(warnLine).not.toContain(acc);
+    } finally {
+      warnSpy.mockRestore();
+      await admin(async (c) => {
+        await c.query('DELETE FROM ludy_finance.bank_feed_notice_pending');
+        if (createdConns.length > 0) {
+          await c.query('DELETE FROM ludy_finance.bank_feed_listed_account WHERE org_id = $1 AND channel_connection_id = ANY($2::uuid[])', [orgId, createdConns]);
+          await c.query("UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = ANY($2::uuid[])", [orgId, createdConns]);
+        }
+      });
     }
   });
 

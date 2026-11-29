@@ -79,9 +79,11 @@ describe('the sandbox notice (ADR-0039)', () => {
   const SECRET = 'sandbox-webhook-secret-0123456789-abcdef';
   const NOW = Date.parse('2026-11-20T08:00:00Z');
   const feed = sandboxBankFeed(undefined, SECRET);
-  const notice = (body: string, over: { timestamp?: number; secret?: string } = {}) => {
+  const enc = (text: string) => new TextEncoder().encode(text);
+  const notice = (body: Uint8Array | string, over: { timestamp?: number; secret?: string } = {}) => {
     const timestamp = over.timestamp ?? NOW;
-    return { headers: { 'x-request-timestamp': String(timestamp), 'x-signature': signSandboxWebhook(over.secret ?? SECRET, timestamp, body) }, body };
+    const raw = typeof body === 'string' ? enc(body) : body;
+    return { headers: { 'x-request-timestamp': String(timestamp), 'x-signature': signSandboxWebhook(over.secret ?? SECRET, timestamp, raw) }, body: raw };
   };
 
   it('takes notices only when a secret is set', () => {
@@ -95,9 +97,47 @@ describe('the sandbox notice (ADR-0039)', () => {
     expect(feed.verifyWebhook?.(notice('{"accounts":["SBX-001","SBX-002","SBX-001"]}'), NOW)).toEqual(['SBX-001', 'SBX-002']);
   });
 
+  it('verifies non-ASCII UTF-8 and BOM-prefixed raw bytes and fails closed on single-byte modification or invalid UTF-8', () => {
+    const nonAscii = enc('{"accounts":["SBX-Thử-01"],"note":"Thanh toán Nguyễn Văn Á"}');
+    const signed = notice(nonAscii);
+    expect(feed.verifyWebhook?.(signed, NOW)).toEqual(['SBX-Thử-01']);
+
+    const flipped = Uint8Array.from(nonAscii);
+    const nonAsciiIdx = flipped.findIndex((b) => b >= 0x80);
+    expect(nonAsciiIdx).toBeGreaterThan(-1);
+    flipped[nonAsciiIdx] = (flipped[nonAsciiIdx] as number) ^ 0x01;
+    expect(() => feed.verifyWebhook?.({ headers: signed.headers, body: flipped }, NOW)).toThrow(BankFeedWebhookRejected);
+
+    // Prepending an unsigned UTF-8 BOM to a signed body must fail signature verification.
+    const plain = enc('{"accounts":["SBX-001"]}');
+    const plainSigned = notice(plain);
+    const bomPrefixed = Uint8Array.from([0xef, 0xbb, 0xbf, ...plain]);
+    expect(() => feed.verifyWebhook?.({ headers: plainSigned.headers, body: bomPrefixed }, NOW)).toThrow(BankFeedWebhookRejected);
+
+    // Signing the exact BOM-prefixed bytes succeeds.
+    expect(feed.verifyWebhook?.(notice(bomPrefixed), NOW)).toEqual(['SBX-001']);
+
+    // Valid signature over invalid UTF-8 bytes fails closed as malformed; bad signature fails as signature.
+    const badUtf8 = Uint8Array.from([0x7b, 0xff, 0x7d]);
+    try {
+      feed.verifyWebhook?.(notice(badUtf8), NOW);
+      throw new Error('expected rejection');
+    } catch (error) {
+      expect(error).toBeInstanceOf(BankFeedWebhookRejected);
+      expect((error as BankFeedWebhookRejected).reason).toBe('malformed');
+    }
+    try {
+      feed.verifyWebhook?.({ headers: { 'x-request-timestamp': String(NOW), 'x-signature': 'f'.repeat(64) }, body: badUtf8 }, NOW);
+      throw new Error('expected rejection');
+    } catch (error) {
+      expect(error).toBeInstanceOf(BankFeedWebhookRejected);
+      expect((error as BankFeedWebhookRejected).reason).toBe('signature');
+    }
+  });
+
   it('refuses a wrong signature, another secret, a body changed after signing, and a stale or future timestamp, before reading the body', () => {
     const body = '{"accounts":["SBX-001"]}';
-    const reason = (request: { headers: Record<string, string | undefined>; body: string }, at = NOW) => {
+    const reason = (request: { headers: Record<string, string | undefined>; body: Uint8Array }, at = NOW) => {
       try {
         feed.verifyWebhook?.(request, at);
       } catch (error) {
@@ -105,10 +145,10 @@ describe('the sandbox notice (ADR-0039)', () => {
       }
       return 'accepted';
     };
-    expect(reason({ headers: { 'x-request-timestamp': String(NOW), 'x-signature': 'f'.repeat(64) }, body })).toBe('signature');
+    expect(reason({ headers: { 'x-request-timestamp': String(NOW), 'x-signature': 'f'.repeat(64) }, body: enc(body) })).toBe('signature');
     expect(reason(notice(body, { secret: 'another-secret-0123456789-abcdefghijkl' }))).toBe('signature');
-    expect(reason({ ...notice(body), body: '{"accounts":["SBX-002"]}' })).toBe('signature');
-    expect(reason({ headers: {}, body })).toBe('signature');
+    expect(reason({ ...notice(body), body: enc('{"accounts":["SBX-002"]}') })).toBe('signature');
+    expect(reason({ headers: {}, body: enc(body) })).toBe('signature');
     expect(reason(notice(body, { timestamp: NOW - WEBHOOK_WINDOW_MS - 1 }))).toBe('signature');
     expect(reason(notice(body, { timestamp: NOW + WEBHOOK_WINDOW_MS + 1 }))).toBe('signature');
     // A body that is not JSON is signed fine and still refused as malformed, never read as accounts.
