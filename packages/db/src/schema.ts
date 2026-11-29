@@ -671,9 +671,20 @@ export type MisaAmisTestState = (typeof MISA_AMIS_TEST_STATES)[number];
 // The MISA product a connection is for (#4111, S2 of #4103): AMIS Kế toán (the default) or MISA ASP. Fixed for the row's life; the channel connection's provider must be the product's (a guard).
 export const MISA_AMIS_PRODUCTS = ['amis', 'asp'] as const;
 export type MisaAmisProduct = (typeof MISA_AMIS_PRODUCTS)[number];
+// The browse of a connection's item catalogue (#4153): NULL (no list), requested (the worker has it), ready (the list is there) or failed (with one of the fixed reasons). The CHECKs of migration 20270405180000 hold the same lists.
+export const MISA_AMIS_ITEM_LOOKUP_STATES = ['requested', 'ready', 'failed'] as const;
+export type MisaAmisItemLookupState = (typeof MISA_AMIS_ITEM_LOOKUP_STATES)[number];
+export const MISA_AMIS_ITEM_LOOKUP_FAILURES = ['credentials', 'unreachable', 'invalid_response', 'catalogue_too_large'] as const;
+export type MisaAmisItemLookupFailure = (typeof MISA_AMIS_ITEM_LOOKUP_FAILURES)[number];
 export type MisaAmisConnectionTable = Refine<
   G.FinanceMisaAmisConnectionTable,
-  { last_test_state: MisaAmisTestState | null; product: ColumnType<MisaAmisProduct, MisaAmisProduct | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
+  {
+    last_test_state: MisaAmisTestState | null;
+    product: ColumnType<MisaAmisProduct, MisaAmisProduct | undefined, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+    item_lookup_state: MisaAmisItemLookupState | null;
+    item_lookup_failure: MisaAmisItemLookupFailure | null;
+  },
   'legal_entity_id'
 >;
 // The vouchers pushed to MISA AMIS (#3902, S3b of #3854): one row per AMIS voucher part. queued -> sending -> sent -> accepted | refused; ambiguous after a lost answer; failed when ours could not send.

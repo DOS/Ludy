@@ -4981,6 +4981,30 @@ export function createRpcHandler(
           }),
         ),
       },
+      // Browsing the items of a connection's catalogue to pick its default item (#4153): the worker reads them (the API never opens the access code); the list is private to the member who asked and is emptied on close,
+      // after 10 minutes and with the connection. Owner or admin only. Nothing is sent by any of these, and a list already there stays readable and closable while the connector is switched off.
+      itemLookups: {
+        request: os.misaAmis.itemLookups.request.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới mở được danh sách mặt hàng của danh mục MISA');
+            // The job reads with the client of the connection's product and opens only an access code sealed for that product: a request is never queued to fail.
+            await requireMisaConnectorOf(actor, orgId, input.id);
+            return runtime.execute<{ queued: boolean; running: boolean }>('finance.misa_amis_item_lookup.request', input, { actor, orgId });
+          }),
+        ),
+        get: os.misaAmis.itemLookups.get.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách mặt hàng của danh mục MISA');
+            return runtime.query('finance.misa_amis_item_lookup.get', input, { actor, orgId });
+          }),
+        ),
+        close: os.misaAmis.itemLookups.close.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đóng được danh sách mặt hàng của danh mục MISA');
+            return runtime.execute<{ closed: boolean }>('finance.misa_amis_item_lookup.close', input, { actor, orgId });
+          }),
+        ),
+      },
       // The vouchers pushed through a connection (#3902, S3b-2): every role reads the rows; an owner or admin settles one MISA never answered for. Neither is gated by the push switch: rows pushed earlier stay readable
       // and settleable while it is off (nothing is sent by either).
       pushes: {

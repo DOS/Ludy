@@ -1666,6 +1666,13 @@ export interface FinanceMisaAmisConnectionTable {
   default_sales_item_code: string | null;
   default_sales_stock_code: string | null;
   unit_aliases: ColumnType<unknown, string | undefined, string>;
+  item_lookup_state: string | null;
+  item_lookup_term: string | null;
+  item_lookup_requested_by: string | null;
+  item_lookup_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  item_lookup_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  item_lookup_failure: string | null;
+  item_lookup_result: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_finance.misa_amis_match_check */
