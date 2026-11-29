@@ -5328,6 +5328,12 @@ export function createRpcHandler(
           return runtime.execute('finance.bank_feed.unmap', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      disconnect: os.bankFeeds.disconnect.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.bank_feed.disconnect', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
     },
     bankAccountNumbers: {
       list: os.bankAccountNumbers.list.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.bank_account_number.list', {}, { actor, orgId }))),

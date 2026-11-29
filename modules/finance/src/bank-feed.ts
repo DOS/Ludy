@@ -7,6 +7,7 @@
 // - finance.bank_feed.map: maps an account of an active bank feed connection to a bank account of an entity, or points
 //   an existing mapping at another bank account of the same entity.
 // - finance.bank_feed.unmap: removes a mapping (including on an expired or disconnected connection); the lines it brought in stay, as imported ones do.
+// - finance.bank_feed.disconnect: revokes a bank feed connection, drops its sealed credential, invalidates any webhook address, and prunes cached listed accounts while keeping mapped accounts and imported lines.
 // - finance.bank_feed.accounts: the mappings the caller's entities hold, with their connection's name and status.
 // - finance.bank_feed.connections: live connections (mapped or not) plus revoked connections that still hold a mapping, mapped first then newest first, for the Settings card.
 // - finance.bank_feed.listed: the accounts a connection reaches, as the worker last listed them.
@@ -20,7 +21,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
+import { acquireAdvisoryXactLock, advisoryLockKey } from '@ludy/kernel';
+import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedDisconnect, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { accountNumberDigits, feedAccountDigits } from './account-number.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
@@ -521,5 +523,59 @@ export const bankFeedHook = defineQuery({
   },
 });
 
-export const bankFeedCommands = [bankFeedMap, bankFeedUnmap, bankFeedPruneListed, bankFeedRecordAccounts, bankFeedRecordOutcome, bankFeedRecordPull, bankFeedHookSet];
+// Disconnects a bank feed connection (#4382): owners and admins only. Acquires the channel advisory lock first, rotates
+// any existing webhook key to a discarded hash (dropping waiting notices and retiring the old key hash before revoking),
+// revokes the channel connection (dropping its sealed credential), and prunes cached listed accounts while leaving mapped
+// accounts and imported bank lines untouched.
+export const bankFeedDisconnect = defineCommand({
+  name: 'finance.bank_feed.disconnect',
+  input: zBankFeedDisconnect,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input): Promise<{ connectionId: string; status: 'revoked' }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới ngắt kết nối nguồn giao dịch ngân hàng');
+    const target = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .executeTakeFirst();
+    if (!target || !isBankFeedProviderId(target.provider)) {
+      throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
+    }
+    if (target.status !== 'revoked') {
+      const channelKey = target.external_account_id.trim()
+        ? advisoryLockKey('crove.channel', ctx.orgId, target.provider, target.external_account_id)
+        : `${advisoryLockKey('crove.channel', ctx.orgId, target.provider)}:`;
+      await acquireAdvisoryXactLock(ctx.trx, channelKey);
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
+    let hookInvalidated = false;
+    if (row.status === 'active') {
+      const { rows: hookRows } = await sql<{ created_at: Date | string }>`
+        SELECT created_at FROM ludy_finance.bank_feed_hook_status(${input.connectionId}::uuid)`.execute(ctx.trx);
+      if (hookRows.length > 0) {
+        // Rotate to a freshly generated random hash whose plaintext is discarded immediately: overwrites the stored
+        // SHA-256 and fires bank_feed_hook_rotate_cleanup_trg to drop waiting notices before status becomes revoked.
+        const discardedHash = bankFeedHookKeyHash(bankFeedHookKey());
+        await sql`SELECT ludy_finance.bank_feed_hook_set(${input.connectionId}::uuid, ${discardedHash})`.execute(ctx.trx);
+        hookInvalidated = true;
+      }
+    }
+    const disconnected = await ctx.run<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', { connectionId: input.connectionId });
+    await ctx.run<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: input.connectionId });
+    ctx.audit({ connectionId: input.connectionId, provider: target.provider, previousStatus: row.status, hookInvalidated });
+    return disconnected;
+  },
+});
+
+export const bankFeedCommands = [bankFeedMap, bankFeedUnmap, bankFeedDisconnect, bankFeedPruneListed, bankFeedRecordAccounts, bankFeedRecordOutcome, bankFeedRecordPull, bankFeedHookSet];
 export const bankFeedQueries = [bankFeedAccounts, bankFeedConnections, bankFeedListed, bankFeedPullDue, bankFeedConnection, bankFeedHook];

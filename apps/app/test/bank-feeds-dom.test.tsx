@@ -27,6 +27,8 @@ const testState = vi.hoisted(() => ({
   connectTingeeCalls: [] as Array<Record<string, unknown>>,
   mapCalls: [] as Array<Record<string, unknown>>,
   unmapCalls: [] as Array<Record<string, unknown>>,
+  disconnectCalls: [] as Array<Record<string, unknown>>,
+  disconnectError: null as Error | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -95,6 +97,15 @@ vi.mock('../src/lib/api.ts', async () => {
                   const id = String(input.feedAccountId ?? '');
                   testState.accounts = testState.accounts.filter((a) => a.id !== id);
                   return { feedAccountId: id };
+                }
+                if (route === 'bankFeeds.disconnect') {
+                  testState.disconnectCalls.push(input);
+                  if (testState.disconnectError) throw testState.disconnectError;
+                  const id = String(input.connectionId ?? '');
+                  testState.connections = testState.connections.map((c) => (c.id === id ? { ...c, status: 'revoked' } : c));
+                  testState.accounts = testState.accounts.map((a) => (a.connectionId === id ? { ...a, connectionStatus: 'revoked' } : a));
+                  testState.listedByConnection.delete(id);
+                  return { connectionId: id, status: 'revoked' };
                 }
                 return {};
               },
@@ -203,6 +214,8 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     testState.connectTingeeCalls = [];
     testState.mapCalls = [];
     testState.unmapCalls = [];
+    testState.disconnectCalls = [];
+    testState.disconnectError = null;
   });
 
   afterEach(async () => {
@@ -416,5 +429,121 @@ describe('BankFeedsCard DOM behavior (#2127)', () => {
     await waitUntil(() => container.querySelector(`button[aria-label="${viMessages.bankFeeds.unmapOf.replace('{name}', 'TK Hết Hạn')}"]`) === null, 'expired mapping unmapped');
     expect(testState.unmapCalls[1]).toMatchObject({ feedAccountId: 'm-exp' });
     expect(container.textContent).toContain('Kết nối hết hạn');
+  });
+
+  it('asks confirmation before disconnecting a Tingee connection, manages focus, shows errors, and keeps mapped lines (#4382)', async () => {
+    testState.connections = [{ id: 'c-tingee', provider: 'bank_tingee', displayName: 'Tingee chính', status: 'active', connectedAt: AT }];
+    testState.accounts = [makeAccount('m-tingee', 'c-tingee', '88880001', { provider: 'bank_tingee', connectionName: 'Tingee chính' })];
+    testState.listedByConnection = new Map([
+      [
+        'c-tingee',
+        [
+          { externalAccountId: '88880001', displayName: 'TK BIDV đã gắn', listedAt: AT },
+          { externalAccountId: '88880002', displayName: 'TK BIDV chưa gắn', listedAt: AT },
+        ],
+      ],
+    ]);
+
+    const container = await mountCard('owner', { locale: 'vi', offers: { sandbox: false, tingee: true } });
+    await waitUntil(() => container.textContent.includes('TK BIDV chưa gắn'), 'tingee connection rendered');
+
+    const triggerSelector = `button[aria-label="${viMessages.bankFeeds.disconnectOf.replace('{name}', 'Tingee chính')}"]`;
+    const triggerBtn = container.querySelector(triggerSelector)!;
+    expect(triggerBtn.className).toContain('min-h-11');
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+
+    // First click opens alertdialog confirmation with 44 px buttons and focuses the destructive confirm button.
+    await act(async () => {
+      clickNode(triggerBtn);
+    });
+    const dialog = container.querySelector('[role="alertdialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain(viMessages.bankFeeds.disconnectConfirm.replace('{name}', 'Tingee chính'));
+    expect(dialog.textContent).toContain(viMessages.bankFeeds.disconnectConfirmHook);
+    const buttons = dialog.querySelectorAll('button');
+    const yesBtn = buttons[0]!;
+    const cancelBtn = buttons[1]!;
+    expect(yesBtn.textContent).toContain(viMessages.bankFeeds.disconnectYes);
+    expect(cancelBtn.textContent).toContain(viMessages.bankFeeds.disconnectCancel);
+    expect(yesBtn.className).toContain('min-h-11');
+    expect(cancelBtn.className).toContain('min-h-11');
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(yesBtn);
+
+    // Cancel closes the confirmation without disconnecting and returns focus to the trigger button.
+    await act(async () => {
+      clickNode(cancelBtn);
+    });
+    expect(testState.disconnectCalls).toEqual([]);
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    const triggerAfterCancel = container.querySelector(triggerSelector)!;
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(triggerAfterCancel);
+
+    // Open again and verify Escape closes and restores focus too.
+    await act(async () => {
+      clickNode(triggerAfterCancel);
+    });
+    const dialogBeforeEsc = container.querySelector('[role="alertdialog"]')!;
+    await act(async () => {
+      dialogBeforeEsc.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+    expect(testState.disconnectCalls).toEqual([]);
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    const triggerAfterEsc = container.querySelector(triggerSelector)!;
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(triggerAfterEsc);
+
+    // Open again and simulate a server refusal: error shows inline and confirmation remains open.
+    await act(async () => {
+      clickNode(triggerAfterEsc);
+    });
+    testState.disconnectError = new Error('Không ngắt được kết nối lúc này');
+    await act(async () => {
+      const retryDialog = container.querySelector('[role="alertdialog"]')!;
+      clickNode(retryDialog.querySelectorAll('button')[0]!);
+      await flushAsync();
+    });
+    expect(testState.disconnectCalls).toHaveLength(1);
+    const errorDialog = container.querySelector('[role="alertdialog"]')!;
+    expect(errorDialog.textContent).toContain('Không ngắt được kết nối lúc này');
+
+    // Confirm again after error clears: disconnects, drops unmapped account & webhook block, and leaves mapped account with Unmap.
+    testState.disconnectError = null;
+    await act(async () => {
+      clickNode(errorDialog.querySelectorAll('button')[0]!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.textContent.includes(viMessages.bankFeeds.status.revoked), 'connection became revoked');
+    expect(testState.disconnectCalls).toHaveLength(2);
+    expect(testState.disconnectCalls[1]).toMatchObject({ connectionId: 'c-tingee' });
+    expect(typeof testState.disconnectCalls[1]?.idempotencyKey).toBe('string');
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(container.querySelector(triggerSelector)).toBeNull();
+    expect(container.querySelector(`section[aria-label="${viMessages.bankFeeds.hook.title}"]`)).toBeNull();
+    expect(container.textContent).not.toContain('TK BIDV chưa gắn');
+    expect(container.textContent).not.toContain('88880002');
+    expect(container.textContent).toContain(viMessages.bankFeeds.revokedHint);
+    expect(container.textContent).toContain('88880001');
+    expect(container.querySelector(`button[aria-label="${viMessages.bankFeeds.unmapOf.replace('{name}', '88880001')}"]`)).not.toBeNull();
+  });
+
+  it('removes an unmapped disconnected connection from the list once confirmed (#4382)', async () => {
+    testState.connections = [{ id: 'c-tingee-empty', provider: 'bank_tingee', displayName: 'Tingee chưa gắn', status: 'expired', connectedAt: AT }];
+    testState.accounts = [];
+    testState.listedByConnection = new Map([['c-tingee-empty', []]]);
+
+    const container = await mountCard('owner', { locale: 'en', offers: { sandbox: false, tingee: true } });
+    await waitUntil(() => container.textContent.includes('Tingee chưa gắn'), 'expired tingee connection rendered');
+
+    const triggerBtn = container.querySelector(`button[aria-label="${en.bankFeeds.disconnectOf.replace('{name}', 'Tingee chưa gắn')}"]`)!;
+    await act(async () => {
+      clickNode(triggerBtn);
+    });
+    const dialog = container.querySelector('[role="alertdialog"]')!;
+    await act(async () => {
+      clickNode(dialog.querySelectorAll('button')[0]!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.textContent.includes(en.bankFeeds.noConnections), 'empty connection removed after disconnect');
+    expect(testState.disconnectCalls).toHaveLength(1);
+    expect(testState.disconnectCalls[0]).toMatchObject({ connectionId: 'c-tingee-empty' });
   });
 });
