@@ -431,6 +431,26 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    hrExecutiveDigest: async ({ prompt }) => {
+      const jsonPart = prompt.split('\n\nLocalized numbers reference:')[0] ?? '{}';
+      const parsed = JSON.parse(jsonPart) as {
+        asOfMonth?: string;
+        kpis?: { activeHeadcount?: number; payrollEmployerCostTotal?: string; remainingLeaveDaysTotal?: string };
+        departments?: Array<{ alias: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.alias ?? 'D1';
+      return {
+        output: {
+          summary: `Tháng ${parsed.asOfMonth ?? '2026-10'} có ${parsed.kpis?.activeHeadcount ?? 10} nhân sự đang làm việc.`,
+          highlights: [
+            `Phòng ${deptAlias} dẫn đầu chi phí doanh nghiệp trong kỳ.`,
+            `Tổng chi phí doanh nghiệp là ${parsed.kpis?.payrollEmployerCostTotal ?? '182000000'} đồng.`,
+            `Nghĩa vụ phép năm còn lại là ${parsed.kpis?.remainingLeaveDaysTotal ?? '24'} ngày.`,
+          ],
+        },
+        usage: zeroUsage,
+      };
+    },
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

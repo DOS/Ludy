@@ -10,7 +10,6 @@
 //    deterministic fallback when AI is off/budget/rate-limited, and clean audit trail.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import ExcelJS from 'exceljs';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AiBudgetExhaustedError, type ExecutiveDigestInput } from '@ludy/agent';
@@ -27,7 +26,12 @@ import type {
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
-import { hrCommands, hrQueries, type HrExecutiveDigestSource } from '@ludy/mod-hr';
+import {
+  hrCommands,
+  hrQueries,
+  inspectExecutiveDashboardWorkbook,
+  type HrExecutiveDigestSource,
+} from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
   generateHrExecutiveDigest,
@@ -334,19 +338,10 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
       lang: 'vi',
     });
     expect(xlsxRes.filename).toBe('hr-executive-2026-10-6m.xlsx');
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(Buffer.from(xlsxRes.dataBase64, 'base64'));
-    expect(wb.worksheets).toHaveLength(3);
-    let sawNeutralizedOps = false;
-    wb.worksheets.forEach((ws) => {
-      ws.eachRow((row) => {
-        row.eachCell((cell) => {
-          expect(cell.formula).toBeUndefined();
-          if (cell.value === "'=Vận hành") sawNeutralizedOps = true;
-        });
-      });
-    });
-    expect(sawNeutralizedOps).toBe(true);
+    const wbSummary = await inspectExecutiveDashboardWorkbook(Buffer.from(xlsxRes.dataBase64, 'base64'));
+    expect(wbSummary.sheetNames).toHaveLength(3);
+    expect(wbSummary.formulaCells).toBe(0);
+    expect(wbSummary.stringValues).toContain("'=Vận hành");
 
     const pdfRes = await o.query<HrExecutiveExportResult>(o.admin, 'hr.executive.export', {
       months: 6,

@@ -216,7 +216,7 @@ describe('HR Stage 7C Executive Dashboard UI & i18n (#5380)', () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
-    expect(htmlEn).toContain(en.hrPayroll.executive.title);
+    expect(htmlEn).toContain('Payroll Executive Dashboard');
     expect(htmlEn).toContain(en.hrPayroll.executive.kpiHeadcount);
     expect(htmlEn).toContain(en.hrPayroll.executive.kpiLeaveLiability);
   });

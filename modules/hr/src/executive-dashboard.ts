@@ -768,6 +768,26 @@ export async function buildExecutiveDashboardWorkbook(
   return new Uint8Array(Buffer.concat(chunks));
 }
 
+/** Reads an exported executive dashboard .xlsx workbook and summarizes sheet names, formula count, and string cells. */
+export async function inspectExecutiveDashboardWorkbook(
+  bytes: Uint8Array,
+): Promise<{ sheetNames: string[]; formulaCells: number; stringValues: string[] }> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(bytes) as unknown as Parameters<ExcelJS.Xlsx['load']>[0]);
+  const sheetNames = wb.worksheets.map((ws) => ws.name);
+  let formulaCells = 0;
+  const stringValues: string[] = [];
+  for (const ws of wb.worksheets) {
+    ws.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (cell.formula || cell.type === ExcelJS.ValueType.Formula) formulaCells += 1;
+        if (typeof cell.value === 'string') stringValues.push(cell.value);
+      });
+    });
+  }
+  return { sheetNames, formulaCells, stringValues };
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // PDF Summary Export (reuses Be Vietnam Pro fonts & pure PDF 1.7 writer from ./contract-pdf.ts + ./pdf/)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
