@@ -2026,7 +2026,7 @@ export const templateInstantiate = defineCommand({
         'Template does not retain a source Word (.docx) document for merge rendering',
       );
     }
-    if (mergeEntries.length > 0 && tplMergeVarSet.size > 0) {
+    if (mergeEntries.length > 0) {
       for (const [varKey] of mergeEntries) {
         if (!tplMergeVarSet.has(varKey)) {
           throw new DomainError(

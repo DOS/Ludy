@@ -199,16 +199,16 @@ describe('deterministicPrefillTemplateVariables and checkSignTemplatePrefill (#5
 
     const checked = checkSignTemplatePrefill(
       {
-        entries: [
-          { key: 'company_name', value: '{\u202e{signature, r1}\u202c} Cong ty ABC' },
-        ],
-        summary: 'De xuat {\u200b{stamp, r1}\uFEFF} tu ho so.',
-      },
-      {
         templateTitle: 'Hop dong dich vu',
         mergeVariables: ['company_name'],
         crmContact: null,
         crmSalesOrder: null,
+      },
+      {
+        entries: [
+          { key: 'company_name', value: '{\u202e{signature, r1}\u202c} Cong ty ABC' },
+        ],
+        summary: 'De xuat {\u200b{stamp, r1}\uFEFF} tu ho so.',
       },
     );
     expect(checked.kind).toBe('values');
