@@ -114,7 +114,7 @@ vi.mock('../src/lib/api.ts', async () => {
             orderDate: '2026-11-08',
             legalEntityId: '00000000-0000-4000-8000-000000000001',
             currency: 'VND',
-            buyer: { kind: 'business', name: 'Công ty Mua Thử', taxCode: '0100109106', address: '1 Phố Thử', email: null },
+            buyer: { kind: 'business', name: 'Công ty Mua Thử', taxCode: '0100109100', address: '1 Phố Thử', email: null },
             lines: [
               {
                 lineNo: 1,
