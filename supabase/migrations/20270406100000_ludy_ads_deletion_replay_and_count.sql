@@ -35,6 +35,8 @@ BEGIN
   END IF;
   SELECT r.code INTO v_code FROM ludy_ads.deletion_request r WHERE r.user_hash = p_user_hash AND r.completed_at IS NULL;
   IF FOUND THEN
+    -- This signed request joins the open one: remember it too, so its replay after that one completes is refused (a row holds one hash, the first kept).
+    UPDATE ludy_ads.deletion_request r SET request_hash = p_request_hash WHERE r.code = v_code AND r.request_hash IS NULL;
     RETURN v_code;
   END IF;
   IF (SELECT pg_catalog.count(*) FROM (SELECT 1 FROM ludy_ads.deletion_request LIMIT 100001) s) > 100000 THEN

@@ -53,9 +53,10 @@ export function verifySignedRequest(signedRequest: string, appSecret: string, no
   return typeof userId === 'string' && /^\d{1,32}$/.test(userId) ? userId : null;
 }
 
-// What the Ads side remembers of a signed request to refuse its replay: a SHA-256 of the text as sent. Neither the Meta user id nor the
-// body is kept; the hash cannot be turned back into either, and the same text gives the same hash.
-export const signedRequestHash = (signedRequest: string): string => createHash('sha256').update(signedRequest).digest('hex');
+// What the Ads side remembers of a signed request to refuse its replay: a SHA-256 of its payload part, the text the signature covers byte for byte. The
+// signature part is left out because a lenient base64url decoder lets its last character vary without changing the signature it decodes to, which would
+// make a replay look new. Neither the Meta user id nor the body is kept; the hash cannot be turned back into either.
+export const signedRequestHash = (signedRequest: string): string => createHash('sha256').update(signedRequest.split('.')[1] ?? signedRequest).digest('hex');
 
 export type AdsDeletionOutcome = { status: 200; code: string } | { status: 400; code: 'DELETION_MALFORMED' } | { status: 401; code: 'DELETION_SIGNATURE' } | { status: 503; code: 'DELETION_BACKLOG' };
 
