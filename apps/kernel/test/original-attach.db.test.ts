@@ -675,4 +675,27 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     expect(await remedyOf(users.owner, posted.proposalId)).toMatchObject({ state: 'can_reverse' });
     await expect(remedyOf(userId, posted.proposalId)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
   });
+  it('says the VAT return is filed, and offers no step, when the period the invoice declares in is marked filed, and offers it again once the mark is withdrawn (#2376 B2)', async () => {
+    const pdf = await postPdf('6205', users.owner, undefined, differing('6205'));
+    await readXml('6205');
+    const entity = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
+    // A mark as the VAT screen leaves it, written as a fixture row (the audit row the command writes beside it is not the subject here). The marks are append-only: a later one withdraws it.
+    const mark = (status: 'filed' | 'withdrawn') =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(
+          status === 'filed'
+            ? `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, '2026-Q3', 'filed', 'entered', 0, 0, 0, $3::uuid)`
+            : `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by) VALUES ($1::uuid, $2::uuid, '2026-Q3', 'withdrawn', NULL, NULL, NULL, NULL, $3::uuid)`,
+          [orgId, entity, users.owner],
+        );
+        await c.query('COMMIT');
+      });
+    // The fixture invoice is dated 2026-09-15, in the quarter 2026-Q3.
+    await mark('filed');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toEqual({ state: 'declared', period: '2026-Q3' });
+    await mark('withdrawn');
+    expect(await remedyOf(users.owner, pdf.proposalId)).toMatchObject({ state: 'can_reverse' });
+  });
 });

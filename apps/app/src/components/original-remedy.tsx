@@ -64,7 +64,11 @@ function ReverseForm({ entryId, entryDate, slug }: { entryId: string; entryDate:
         <span className="text-subtle-foreground">{root('reversal.reason')}</span>
         <Input required maxLength={MAX_REASON_LENGTH} value={reason} onChange={(e) => setReason(e.target.value)} className="mt-1" />
       </label>
-      {touched && problem && <p className="text-xs text-destructive">{problem}</p>}
+      {touched && problem && (
+        <p className="text-xs text-destructive" role="alert">
+          {problem}
+        </p>
+      )}
       {request.error !== null && (
         <p className="text-xs break-words text-destructive" role="alert">
           {reversalErrorMessage(request.error, root, locale)}
@@ -92,9 +96,15 @@ function Reread({ fileId, filename, proposalId, slug, canAct }: { fileId: string
         </p>
       ) : canAct ? (
         <>
-          <Button size="sm" variant="outline" loading={reread.isPending} onClick={() => reread.mutate({ fileId, idempotencyKey: crypto.randomUUID() })}>
-            {t('reread')}
-          </Button>
+          {reread.isSuccess ? (
+            <p className="text-sm text-foreground" role="status" data-testid="original-remedy-reread-queued">
+              {t('rereadQueued')}
+            </p>
+          ) : (
+            <Button size="sm" variant="outline" loading={reread.isPending} onClick={() => reread.mutate({ fileId, idempotencyKey: crypto.randomUUID() })}>
+              {t('reread')}
+            </Button>
+          )}
           {reread.error !== null && (
             <p className="text-xs break-words text-destructive" role="alert">
               {t('rereadRefused')}
@@ -143,6 +153,11 @@ export function OriginalRemedy({
       {data.state === 'locked' && (
         <p className="text-sm text-foreground" data-testid="original-remedy-locked">
           {t('locked', { date: f.date(data.lockedThrough) })}
+        </p>
+      )}
+      {data.state === 'declared' && (
+        <p className="text-sm text-foreground" data-testid="original-remedy-declared">
+          {t('declared', { period: data.period })}
         </p>
       )}
       {data.state === 'cannot' && (

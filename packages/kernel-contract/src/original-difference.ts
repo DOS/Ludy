@@ -62,12 +62,14 @@ export type OriginalExplain = z.infer<typeof zOriginalExplain>;
 //   can_reverse       the posting may be reversed: `entryId` is its entry, `entryDate` the entry's date (a reversal is never dated before it)
 //   reversal_pending  a reversal of the entry waits for approval: its proposal
 //   locked            the invoice's date is in a locked period: no button, the accountant decides how to correct it
+//   declared          the VAT return of the period the invoice declares in is marked filed: no button, the accountant decides how to correct it (a supplementary declaration included)
 //   cannot            the posting has no entry to reverse that this screen knows of: no button, the accountant decides
 //   voided            the posting was reversed (the document is voided): each original that needs a look can be read again; `rereadProposalId` is the proposal that reading made, when there is one
 export const zOriginalRemedy = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('can_reverse'), entryId: zId, entryDate: zLocalDate }),
   z.strictObject({ state: z.literal('reversal_pending'), reversalProposalId: zId }),
   z.strictObject({ state: z.literal('locked'), lockedThrough: zLocalDate }),
+  z.strictObject({ state: z.literal('declared'), period: z.string().max(10) }),
   z.strictObject({ state: z.literal('cannot') }),
   z.strictObject({
     state: z.literal('voided'),
