@@ -140,18 +140,34 @@ function FilePreview({
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<unknown>(null);
   const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadUrlRef = useRef<string | null>(null);
+  const downloadReqRef = useRef(0);
   const mountedRef = useRef(true);
+  const clearDownloadObjectUrl = () => {
+    if (revokeTimerRef.current !== null) {
+      clearTimeout(revokeTimerRef.current);
+      revokeTimerRef.current = null;
+    }
+    if (downloadUrlRef.current !== null) {
+      URL.revokeObjectURL(downloadUrlRef.current);
+      downloadUrlRef.current = null;
+    }
+  };
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (revokeTimerRef.current !== null) clearTimeout(revokeTimerRef.current);
+      downloadReqRef.current += 1;
+      clearDownloadObjectUrl();
     };
   }, []);
   useEffect(() => {
+    downloadReqRef.current += 1;
+    setDownloading(false);
     setUrl(null);
     setPreviewError(null);
     setDownloadError(null);
+    clearDownloadObjectUrl();
     if (!isImage && !isPdf) return;
     let revoked: string | null = null;
     let cancelled = false;
@@ -170,26 +186,42 @@ function FilePreview({
       if (revoked) URL.revokeObjectURL(revoked);
     };
   }, [fileId, isImage, isPdf]);
+  const triggerDownload = (href: string) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  };
   const download = async () => {
     if (downloading) return;
-    setDownloading(true);
     setDownloadError(null);
+    if (url) {
+      triggerDownload(url);
+      return;
+    }
+    const reqId = downloadReqRef.current + 1;
+    downloadReqRef.current = reqId;
+    setDownloading(true);
     try {
       const blob = await fetchFile(fileId);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || downloadReqRef.current !== reqId) return;
+      clearDownloadObjectUrl();
       const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      if (revokeTimerRef.current !== null) clearTimeout(revokeTimerRef.current);
-      revokeTimerRef.current = setTimeout(() => URL.revokeObjectURL(blobUrl), FILE_URL_REVOKE_MS);
+      downloadUrlRef.current = blobUrl;
+      triggerDownload(blobUrl);
+      revokeTimerRef.current = setTimeout(() => {
+        if (downloadUrlRef.current === blobUrl) {
+          URL.revokeObjectURL(blobUrl);
+          downloadUrlRef.current = null;
+        }
+        revokeTimerRef.current = null;
+      }, FILE_URL_REVOKE_MS);
     } catch (e) {
-      if (mountedRef.current) setDownloadError(e ?? new Error());
+      if (mountedRef.current && downloadReqRef.current === reqId) setDownloadError(e ?? new Error());
     } finally {
-      if (mountedRef.current) setDownloading(false);
+      if (mountedRef.current && downloadReqRef.current === reqId) setDownloading(false);
     }
   };
   const downloadButton = (
@@ -198,7 +230,7 @@ function FilePreview({
       variant="outline"
       className="min-h-11"
       loading={downloading}
-      aria-label={t('download', { filename })}
+      aria-label={`${t('downloadFile')}: ${filename}`}
       onClick={() => void download()}
     >
       {t('downloadFile')}
@@ -240,7 +272,8 @@ function FilePreview({
             </span>
           ) : null}
         </div>
-        {(previewError !== null || downloadError !== null) && <ErrorText>{errorMessage(previewError ?? downloadError)}</ErrorText>}
+        {previewError !== null && <ErrorText>{errorMessage(previewError)}</ErrorText>}
+        {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
       </div>
     );
   }
@@ -1543,6 +1576,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               {item.readFromFile ? (
                 <div className={embedded ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-1'}>
                   <FilePreview
+                    key={item.readFromFile.id}
                     fileId={item.readFromFile.id}
                     contentType={item.readFromFile.contentType}
                     filename={item.readFromFile.filename}
@@ -1551,6 +1585,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                   />
                   {item.file && (
                     <FilePreview
+                      key={item.file.id}
                       fileId={item.file.id}
                       contentType={item.file.contentType}
                       filename={item.file.filename}
@@ -1561,6 +1596,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 </div>
               ) : item.file ? (
                 <FilePreview
+                  key={item.file.id}
                   fileId={item.file.id}
                   contentType={item.file.contentType}
                   filename={item.file.filename}

@@ -623,8 +623,8 @@ describe('ProposalDetail and InboxDetailPage', () => {
     expect(enHtml).toContain(catalog('en').inboxDetail.firstReadingFileRole);
     expect(enHtml).toContain('hd-5001.xml');
     expect(enHtml).toContain('hd-5001.pdf');
-    expect(enHtml).toContain('aria-label="Download hd-5001.xml"');
-    expect(enHtml).toContain('aria-label="Download hd-5001.pdf"');
+    expect(enHtml).toContain('aria-label="Download: hd-5001.xml"');
+    expect(enHtml).toContain('aria-label="Download: hd-5001.pdf"');
     expect(enHtml).toContain(catalog('en').inboxDetail.xmlHint);
     expect(enHtml).toContain('min-h-11');
     expect(enHtml).not.toContain('data-testid="last-run-failed"');
@@ -632,8 +632,8 @@ describe('ProposalDetail and InboxDetailPage', () => {
     const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
     expect(viHtml).toContain(catalog('vi').inboxDetail.revisedFromFileRole);
     expect(viHtml).toContain(catalog('vi').inboxDetail.firstReadingFileRole);
-    expect(viHtml).toContain('aria-label="Tải hd-5001.xml"');
-    expect(viHtml).toContain('aria-label="Tải hd-5001.pdf"');
+    expect(viHtml).toContain('aria-label="Tải xuống: hd-5001.xml"');
+    expect(viHtml).toContain('aria-label="Tải xuống: hd-5001.pdf"');
 
     // A photo proposal revised by XML also shows both files.
     state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
@@ -643,7 +643,7 @@ describe('ProposalDetail and InboxDetailPage', () => {
     const photoHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
     expect(photoHtml).toContain('hd-5001.png');
     expect(photoHtml).toContain('hd-5001.xml');
-    expect(photoHtml).toContain('aria-label="Download hd-5001.png"');
+    expect(photoHtml).toContain('aria-label="Download: hd-5001.png"');
 
     // A failed XML re-read (version 2 vs proposalVersion 1) surfaces the failure banner on the same file's versions.
     state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {

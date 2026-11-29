@@ -391,6 +391,20 @@ suite('the original XML after the PDF on PostgreSQL (#2269)', () => {
       inFlight: false,
       proposalVersion: 1,
     });
+
+    // Once decided (rejected), re-reading the initial PDF shows that in-flight PDF run with proposalVersion: null.
+    await rt.execute('kernel.proposal.reject', { id: pdf.proposalId, reason: 'x' }, { actor: asUser(users.approver), orgId });
+    const pdfAfterReject = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const duringPdfAfterReject = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(duringPdfAfterReject.extraction).toEqual({
+      version: pdfAfterReject.version,
+      status: 'pending',
+      error: null,
+      inFlight: true,
+      proposalVersion: null,
+    });
   });
 
   it('includes both PDF and XML file histories in kernel.proposal.timeline and enforces org_id + le_scope (#2326)', async () => {

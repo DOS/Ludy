@@ -447,8 +447,11 @@ export const inboxGet = defineQuery({
     const reading = latest?.inFlight === true || originalRun?.inFlight === true;
     // The run the screen reports: the latest run of the file the current revision was read from (the original XML
     // after a PDF->XML upgrade #2269, else the source file), so `version` and `proposalVersion` always belong to the
-    // same file (#2326).
-    const shown = readElsewhere ? originalRun : latest;
+    // same file (#2326). Only when a decided upgraded proposal starts re-reading its initial PDF does it show that
+    // in-flight PDF run (with proposalVersion: null).
+    const pdfReadingAfterDecision = readElsewhere && row.status !== 'pending' && latest?.inFlight === true;
+    const shown = readElsewhere ? (pdfReadingAfterDecision ? latest : originalRun) : latest;
+    const proposalVersion = readElsewhere && pdfReadingAfterDecision ? null : (own?.version ?? null);
     // Reading the source file again is refused only while the proposal waits for a decision; once decided, a new reading of
     // it is allowed as for any proposal.
     const originalHolds = readElsewhere && row.status === 'pending';
@@ -546,7 +549,7 @@ export const inboxGet = defineQuery({
       resubmittedAs,
       resubmittedFrom: row.resubmitted_from,
       extraction: shown
-        ? { version: shown.version, status: shown.status, error: shown.error, inFlight: reading, proposalVersion: own?.version ?? null }
+        ? { version: shown.version, status: shown.status, error: shown.error, inFlight: reading, proposalVersion }
         : null,
       // The same checks kernel.file.reextract makes. An expired file proposal offers both ways back (#876): reading the
       // file again (a new reading, as after a rejection) and asking for it again from the same reading (canResubmit).
