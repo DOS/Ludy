@@ -203,6 +203,7 @@ describe('deterministicPrefillTemplateVariables and checkSignTemplatePrefill (#5
         mergeVariables: ['company_name'],
         crmContact: null,
         crmSalesOrder: null,
+        notes: 'Cong ty ABC r1',
       },
       {
         entries: [
