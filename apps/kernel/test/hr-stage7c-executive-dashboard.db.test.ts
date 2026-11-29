@@ -71,15 +71,14 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
 
     const owner = await person('owner', 'Chủ Doanh Nghiệp');
     const admin = await person('admin', 'Quản Trị Nhân Sự');
-    const scopedAdmin = await person('scopedadmin', 'Quản Trị Chi Nhánh');
     const member = await person('member', 'Nhân Viên Thường');
     const viewer = await person('viewer', 'Người Xem');
 
     const { orgId } = await createOrg(rt, asUser(owner), `Cty Stage 7C ${tag}`);
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
-      [orgId, admin, scopedAdmin, member, viewer],
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+      [orgId, admin, member, viewer],
     );
 
     const defaultEntityId = (
@@ -98,7 +97,7 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     const query = <O>(userId: string, name: string, input: unknown = {}) =>
       rt.query<O>(name, input, { actor: asUser(userId), orgId });
 
-    return { orgId, defaultEntityId, owner, admin, scopedAdmin, member, viewer, exec, query };
+    return { orgId, defaultEntityId, owner, admin, member, viewer, exec, query };
   }
 
   beforeAll(async () => {
@@ -215,7 +214,7 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     });
     await o.exec<HrOvertimeActionResult>(o.admin, 'hr.overtime.approve_final', {
       requestId: otSubmit.requestId,
-      decisionNote: 'Duyệt OT',
+      note: 'Duyệt OT',
     });
 
     // 2. Verify 4 KPIs & 6m/12m trends
@@ -291,7 +290,7 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
       ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     }
 
-    // 4. le_scope & cross-org isolation
+    // 4. Legal entity filtering, scoped-member denial & cross-org isolation
     const branchId = (
       await adminPool.query<{ id: string }>(
         `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
@@ -301,25 +300,35 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     ).rows[0]!.id;
     await addEmp('Vũ Thị Hạnh', undefined, '2026-01-01', '20000000', undefined, branchId);
     await adminPool.query(
-      `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_user_id, status, le_scope)
-       VALUES ($1, 'Quản trị Chi nhánh', 'kernel', 'admin', $2, 'active', $3::text[])`,
-      [o.orgId, o.scopedAdmin, [branchId]],
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [o.orgId, o.member, branchId, o.owner],
     );
 
-    const scopedDefault = await o.query<HrExecutiveDashboardResult>(o.scopedAdmin, 'hr.executive.dashboard', {
+    const branchDash = await o.query<HrExecutiveDashboardResult>(o.admin, 'hr.executive.dashboard', {
+      legalEntityId: branchId,
       months: 6,
       asOfMonth: '2026-10',
     });
-    expect(scopedDefault.legalEntityId).toBe(branchId);
-    expect(scopedDefault.kpis.activeHeadcount).toBe(1);
+    expect(branchDash.legalEntityId).toBe(branchId);
+    expect(branchDash.kpis.activeHeadcount).toBe(1);
 
+    // Even a member holding an entity-scoped role assignment is denied (strictly owner/admin).
     await expect(
-      o.query(o.scopedAdmin, 'hr.executive.dashboard', {
-        legalEntityId: o.defaultEntityId,
+      o.query(o.member, 'hr.executive.dashboard', {
+        legalEntityId: branchId,
         months: 6,
         asOfMonth: '2026-10',
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      o.query(o.owner, 'hr.executive.dashboard', {
+        legalEntityId: randomUUID(),
+        months: 6,
+        asOfMonth: '2026-10',
+      }),
+    ).rejects.toMatchObject({ status: 404 });
 
     // Cross-org isolation: Org 2 cannot query Org 1's legalEntityId
     await expect(
@@ -365,7 +374,7 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
 
     const seenPrompts: string[] = [];
     const okAi: ExecutiveDigestAi = {
-      budget: new DraftBudget(10, 60_000),
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),
       reader: {
         hrExecutiveDigest: async (inp: ExecutiveDigestInput) => {
           const { generateExecutiveDigest } = await import('@ludy/agent');
@@ -403,7 +412,10 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     expect(seenPrompts[0]).not.toContain(empUnassigned);
     expect(seenPrompts[0]).not.toContain('Kinh doanh');
 
-    const offAi: ExecutiveDigestAi = { budget: new DraftBudget(10, 60_000), reader: null };
+    const offAi: ExecutiveDigestAi = {
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),
+      reader: null,
+    };
     const digestOff = await generateHrExecutiveDigest(offAi, ports, o.orgId, o.owner, {
       months: 6,
       asOfMonth: '2026-10',
@@ -413,10 +425,10 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     expect(digestOff.highlights.length).toBeGreaterThanOrEqual(3);
 
     const budgetAi: ExecutiveDigestAi = {
-      budget: new DraftBudget(10, 60_000),
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),
       reader: {
         hrExecutiveDigest: async () => {
-          throw new AiBudgetExhaustedError('exhausted');
+          throw new AiBudgetExhaustedError('module', null);
         },
       },
     };
@@ -428,8 +440,8 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     expect(digestBudget.ai).toEqual({ ok: false, reason: 'budget' });
 
     // Audit rows written cleanly
-    const auditRows = await adminPool.query<{ command: string; facts: Record<string, unknown> }>(
-      `SELECT command, facts FROM ludy_kernel.audit_event
+    const auditRows = await adminPool.query<{ command: string; detail: Record<string, unknown> }>(
+      `SELECT command, detail FROM ludy_kernel.audit_event
        WHERE org_id = $1 AND command IN ('hr.executive.digest.audit', 'hr.executive.dashboard')
        ORDER BY seq DESC`,
       [o.orgId],
