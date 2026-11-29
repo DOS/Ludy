@@ -117,7 +117,7 @@ describe('HR Stage 7D UI & client XLSX parser (#5381)', () => {
     const ocrHtml = wrap(<HrIdOcrAutofill mode="self" onApplyDraft={() => undefined} />, 'en');
     expect(ocrHtml).toContain('hr-id-ocr-panel');
     expect(ocrHtml).toContain('hr-id-ocr-upload');
-    expect(ocrHtml).toContain('ludy-extract');
+    expect(ocrHtml).toContain('PDPL Law 91/2025/QH15');
   });
 
   it('parses client-side .xlsx employee sheets via readFirstSheet without touching server XML parser', async () => {

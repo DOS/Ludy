@@ -426,17 +426,17 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
 
           {commitResult && (
             <p className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm text-foreground" data-testid="hr-bulk-commit-success">
-              {t('commitSuccess', { count: commitResult.importedCount, linked: commitResult.linkedMemberCount })}
+              {t('commitSuccess', { count: String(commitResult.importedCount), linked: String(commitResult.linkedMemberCount) })}
             </p>
           )}
 
           {preview && (
             <div className="space-y-3" data-testid="hr-bulk-preview">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">{t('summaryTotal', { count: preview.totalRows })}</Badge>
-                <Badge variant="success">{t('summaryValid', { count: preview.validCount })}</Badge>
+                <Badge variant="outline">{t('summaryTotal', { count: String(preview.totalRows) })}</Badge>
+                <Badge variant="success">{t('summaryValid', { count: String(preview.validCount) })}</Badge>
                 <Badge variant={preview.errorCount > 0 ? 'destructive' : 'secondary'}>
-                  {t('summaryErrors', { count: preview.errorCount })}
+                  {t('summaryErrors', { count: String(preview.errorCount) })}
                 </Badge>
               </div>
 
@@ -497,7 +497,7 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
                   onClick={() => runCommit.mutate()}
                   data-testid="hr-bulk-commit"
                 >
-                  {t('commitButton', { count: preview.commitRows.length })}
+                  {t('commitButton', { count: String(preview.commitRows.length) })}
                 </Button>
                 {runCommit.error && <ErrorText>{errorMessage(runCommit.error)}</ErrorText>}
               </div>
@@ -612,7 +612,7 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
             </Button>
             {exportedCount !== null && (
               <span className="text-xs text-foreground" data-testid="hr-bulk-export-done">
-                {t('exportDone', { count: exportedCount })}
+                {t('exportDone', { count: String(exportedCount) })}
               </span>
             )}
             {runExport.error && <ErrorText>{errorMessage(runExport.error)}</ErrorText>}
