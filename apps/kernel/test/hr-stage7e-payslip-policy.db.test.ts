@@ -371,7 +371,7 @@ suite('HR Stage 7E payslip publishing & policy acknowledgements (#5382)', () => 
     const sqlClient = await appPool.connect();
     try {
       await sqlClient.query('BEGIN');
-      await enterUser(sqlClient, o.orgId, o.admin);
+      await enterUser(sqlClient, o.admin, o.orgId);
       await expect(
         sqlClient.query(`UPDATE ludy_hr.policy_acknowledgement SET status = 'acknowledged', acknowledged_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`, [
           o.orgId,
@@ -381,7 +381,7 @@ suite('HR Stage 7E payslip publishing & policy acknowledgements (#5382)', () => 
       await sqlClient.query('ROLLBACK');
 
       await sqlClient.query('BEGIN');
-      await enterUser(sqlClient, o.orgId, o.staffA);
+      await enterUser(sqlClient, o.staffA, o.orgId);
       await expect(
         sqlClient.query(`DELETE FROM ludy_hr.payslip_receipt WHERE org_id = $1 AND id = $2`, [o.orgId, recA.id]),
       ).rejects.toMatchObject({ code: '42501' });
