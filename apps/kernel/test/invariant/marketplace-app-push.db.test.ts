@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Invariant suite (Decision 7, #5491 slice 4): the app-level push of Ludy's own marketplace partner app, at the database. `marketplace_app_push_put` is a definer the API login alone may call, with a pinned search_path and
-// no PUBLIC grant; a hook of kind 'app' has NO key (a CHECK pins the key to kind 'key', both ways), so no key lookup, no key put and no owner command can ever reach it; a refusal counted on it does nothing; and the
+// no PUBLIC grant; a hook of kind 'app' has NO key (a CHECK pins the key to kind 'key', both ways), so no key lookup and no key put can ever reach it (the owner's set-key command turns it into a key hook, tested below); a refusal counted on it does nothing; and the
 // raw body stays in the notice table. The fan-out and the route are in apps/kernel/test/marketplace-app-push.db.test.ts.
 // Self-contained under apps/kernel/test/invariant/ (AGENTS.md Protected paths).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.

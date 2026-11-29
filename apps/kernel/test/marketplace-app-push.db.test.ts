@@ -407,6 +407,22 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     expect(await relay()).toEqual({ claimed: 2, tally: { ok: 2, refused: 0, dropped: 0 } });
   });
 
+  it('never converts or purges the key hook of a connection whose channel is not active, whatever the seller and app key say', async () => {
+    await clearNotices();
+    // The connection whose channel expired has a key hook (as a reconnect would leave) and a push waiting for it: a push for its seller must leave both as they are, not turn the hook into an app hook.
+    await rows('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3)', [org1, c.expired, sha('expired-address-key')]);
+    await rows("INSERT INTO ludy_finance.marketplace_hook_notice (org_id, hook_id, dedupe_key, authorization_header, body) SELECT org_id, id, $2, 'x', 'old'::bytea FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1", [c.expired, sha('waiting-on-expired')]);
+    const body = lazadaBody(41);
+    expect((await postApp(app, 'lazada', body, deploymentSign(body))).status).toBe(200);
+    expect(await rows('SELECT kind, key_sha256 IS NOT NULL AS has_key FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [c.expired])).toEqual([{ kind: 'key', has_key: true }]);
+    expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook_notice WHERE dedupe_key = $1', [sha('waiting-on-expired')])).toHaveLength(1);
+    // The active connections of the seller still got the push.
+    expect((await stored()).map((r) => r.connection).sort()).toEqual([c.expired, c.reached1, c.reached2].sort());
+    await clearNotices();
+    await rows('DELETE FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [c.expired]);
+    expect(await relay()).toEqual({ claimed: 0, tally: { ok: 0, refused: 0, dropped: 0 } });
+  });
+
   it('drops a partner push when the deployment\'s app is not the one the connection was authorized with', async () => {
     await clearNotices();
     sent.length = 0;

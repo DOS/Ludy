@@ -88,12 +88,14 @@ BEGIN
      OR (p_request_url IS NOT NULL AND (p_adapter <> 'shopee' OR pg_catalog.char_length(p_request_url) NOT BETWEEN 1 AND 400)) THEN
     RAISE EXCEPTION 'MARKETPLACE_HOOK_INVALID' USING ERRCODE = '22P02';
   END IF;
-  -- Pass 1, no machine lock held: a connection that moved from the seller's own app to the deployment's (a reconnect keeps its row and its key hook) has its key hook turned into an app hook,
+  -- Pass 1, no machine lock held, and only for connections that pass the same gates as pass 2 (active channel, active org, Finance on), so a push never touches an org that is off or suspended: a connection that moved from the seller's own app to the deployment's (a reconnect keeps its row and its key hook) has its key hook turned into an app hook,
   -- so its old address stops and the new push reaches it. The generation moves (the rotate guard), what waited for the old key is dropped, a stop is cleared. Rows are taken in one fixed order.
   FOR r IN
     SELECT h.org_id, h.id
     FROM ludy_finance.marketplace_hook h
     JOIN ludy_finance.marketplace_connection m ON m.org_id = h.org_id AND m.id = h.marketplace_connection_id
+    JOIN ludy_kernel.channel_connection c ON c.org_id = m.org_id AND c.id = m.channel_connection_id AND c.status = 'active'
+    JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
     WHERE h.kind = 'key' AND m.provider = 'marketplace_' || p_adapter AND m.seller_ref = p_seller_ref AND m.app_key = p_public_id
     ORDER BY h.org_id, h.id
     LIMIT 50

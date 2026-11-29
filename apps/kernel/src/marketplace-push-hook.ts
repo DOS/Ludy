@@ -76,11 +76,13 @@ export async function acceptMarketplacePush(
   // Over its budget the hook drops the push and still answers a success: a 429 would count against the platform's success rate.
   if (!budget.take(hook.hookId).allowed) return { status: 200 };
   const requestUrl = adapter === 'shopee' ? marketplaceHookAddress(publicUrl, adapter, request.key) : null;
-  const dedupe = marketplacePushDedupeKey(authorization, request.body);
+  // The verifier reads the signature case-insensitively, so a hex-case variant of the same push must not get a second dedupe key: store and key on the lower-case form (the relay verifies it the same way).
+  const signature = authorization.toLowerCase();
+  const dedupe = marketplacePushDedupeKey(signature, request.body);
   const body = Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength);
   const put = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ put: string }>`
-      SELECT ludy_finance.marketplace_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${dedupe}, ${authorization}, ${body}, ${requestUrl}::text) AS put`.execute(db);
+      SELECT ludy_finance.marketplace_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${dedupe}, ${signature}, ${body}, ${requestUrl}::text) AS put`.execute(db);
     return rows[0]?.put ?? 'gone';
   });
   // 'accepted', 'duplicate' and 'busy' (twenty waiting for the hook, or the machine's backlog full) are all an empty success; 'gone' (stopped, its key rotated since the lookup, its connection closed) is a retired key. A hook stopped in the moment between the lookup and the put is answered 404 as well (the put cannot tell a stop from a rotation): the window is a few statements wide and a push is only a hint.
