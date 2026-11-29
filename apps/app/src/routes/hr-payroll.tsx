@@ -33,6 +33,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from '../components/bank-select.tsx';
+import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
 import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
@@ -1492,6 +1493,7 @@ export function HrPayrollPage() {
         <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
       ) : (
         <>
+          <HrExecutiveDashboard />
           <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
