@@ -58,6 +58,8 @@ export const AI_FEATURES = {
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
+  // The accounting coworker's words on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376): code compared them and the card shows every figure; the model is told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original, and its text is refused as a whole when it holds a digit, a link, a promise, a claim that something was done, advice or a verdict.
+  'finance.original_difference_note': 'finance',
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',

@@ -481,4 +481,102 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     expect(await flaggedEvents(pdf.proposalId)).toEqual([]);
     expect(await flaggedFor(users.admin, pdf.proposalId)).toEqual([]);
   });
+  // What an original says differently from the posted document, worked out by code from the stored rows (#2376).
+  interface Explained {
+    originals: Array<{
+      fileId: string;
+      differs: boolean;
+      signature: { status: string } | null;
+      difference: {
+        currency: { posted: string; read: string } | null;
+        currencyCode: string;
+        fields: Array<{ field: string; posted: string | null; read: string; delta: string | null }>;
+        linesComparison: string;
+        lines: Array<{ lineNo: number; posted: string; read: string; delta: string }>;
+      } | null;
+    }>;
+  }
+  const differenceOf = (userId: string, proposalId: string) => rt.query<Explained | null>('finance.original.difference', { proposalId }, { actor: asUser(userId), orgId });
+
+  it('shows by code which totals and lines of a differing original are not the posted ones, and nothing for one that matches (#2376)', async () => {
+    // The PDF was read with a smaller discount: subtotal 1900000, VAT 190000, total 2090000; the original says 1800000, 180000 and 1980000.
+    const wrong = (number: string) => ({
+      fromText: async () => {
+        const invoice = { ...structuredClone(PARSED), source: 'ai' as const, number, subtotal: '1900000', vatTotal: '190000', total: '2090000' };
+        const discount = invoice.lines.find((l) => l.nature === 'discount');
+        if (discount) discount.amount = '100000';
+        invoice.taxBreakdown = [{ rate: '10%', taxableAmount: '1900000', vatAmount: '190000' }];
+        return invoice;
+      },
+      fromImage: async () => null,
+    });
+    const pdf = await postPdf('6101', users.owner, undefined, wrong('6101'));
+    const xml = await readXml('6101');
+    const before = await ledger('6101');
+    const found = await differenceOf(users.owner, pdf.proposalId);
+    expect(found?.originals).toHaveLength(1);
+    const original = found?.originals[0];
+    expect(original).toMatchObject({ fileId: xml.fileId, differs: true });
+    expect(original?.difference).toEqual({
+      currency: null,
+      currencyCode: 'VND',
+      fields: [
+        { field: 'subtotal', posted: '1900000', read: '1800000', delta: '-100000' },
+        { field: 'vat', posted: '190000', read: '180000', delta: '-10000' },
+        { field: 'total', posted: '2090000', read: '1980000', delta: '-110000' },
+      ],
+      linesComparison: 'same_count',
+      lineCounts: null,
+      // The discount line, as the books keep it (negative); the note line of nothing is no line on either side.
+      lines: [{ lineNo: 3, posted: '-100000', read: '-200000', delta: '-100000' }],
+    });
+    // A read: the books are exactly as they were.
+    expect(await ledger('6101')).toEqual(before);
+
+    // An original that matches the posting lists no difference at all (the lines line up as the books keep them).
+    const same = await postPdf('6102');
+    await readXml('6102');
+    expect((await differenceOf(users.owner, same.proposalId))?.originals[0]).toMatchObject({ differs: false, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'same_count', lines: [] } });
+  });
+
+  it('answers null for a proposal with no original, and not found for a proposal of another entity than a limited member sees (#2376)', async () => {
+    const plain = await postPdf('6103');
+    expect(await differenceOf(users.owner, plain.proposalId)).toBeNull();
+    // A pending proposal has no original either.
+    const { fileId } = await ingest(users.owner, pdfOf('6104'), 'hd-6104.pdf', 'application/pdf');
+    const pending = await extractAndPropose({ runtime: worker, store, extractor: reader('6104') as never, extract, today: () => '2026-10-13' }, orgId, fileId);
+    expect(await differenceOf(users.owner, pending.proposalId as string)).toBeNull();
+
+    const posted = await postPdf('6105', users.owner, branch);
+    await readXml('6105', users.admin, branch);
+    expect((await differenceOf(users.owner, posted.proposalId))?.originals).toHaveLength(1);
+    // Members limited to one entity: the branch's member reads it, a member limited to the default entity does not find it.
+    const [defaultEntity] = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows;
+    const limited = async (subject: string, entity: string) => {
+      const userId = await upsertIdentity(db, { issuer: 'test', subject, email: `${subject}@original-attach.test`, name: null });
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, userId]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, userId, entity, users.owner]);
+      });
+      return userId;
+    };
+    const branchMember = await limited('branch-2376', branch);
+    const defaultMember = await limited('default-2376', defaultEntity?.id as string);
+    expect((await differenceOf(branchMember, posted.proposalId))?.originals).toHaveLength(1);
+    await expect(differenceOf(defaultMember, posted.proposalId)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+  });
+
+  it('answers null once the posting is reversed: the document is voided and there is nothing posted left to compare with (#2376)', async () => {
+    const pdf = await postPdf('6106');
+    await readXml('6106');
+    expect(await differenceOf(users.owner, pdf.proposalId)).not.toBeNull();
+    // A void row as the reversal leaves it; the triggers that tie it to its reversal entry are off for this one statement, which is all this read looks at.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason) SELECT org_id, id, $2, 'Hủy hóa đơn' FROM ludy_finance.purchase_document WHERE org_id = $1 AND proposal_id = $3`, [orgId, randomUUID(), pdf.proposalId]);
+      await c.query('COMMIT');
+    });
+    expect(await differenceOf(users.owner, pdf.proposalId)).toBeNull();
+  });
 });

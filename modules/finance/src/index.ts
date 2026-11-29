@@ -70,6 +70,7 @@ import { einvoiceCommands, einvoiceQueries } from './einvoice-drafts.ts';
 import { marketplaceBalanceQueries } from './marketplace-balance.ts';
 import { marketplaceFactsQueries } from './marketplace-facts.ts';
 import { marketplaceProposalFactsQueries } from './marketplace-proposal-facts.ts';
+import { originalDifferenceQueries } from './original-difference.ts';
 import { marketplaceWorklistQueries } from './marketplace-worklist.ts';
 import { marketplaceIncomeCommands, marketplaceIncomeQueries } from './marketplace-income.ts';
 import { marketplaceRetentionCommands, marketplaceRetentionQueries } from './marketplace-retention.ts';
@@ -184,6 +185,7 @@ export { createMarketplaceFeeClearingCommands } from './marketplace-fee-clearing
 export { createMarketplaceWorklist } from './marketplace-worklist.ts';
 export { MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 export type { MarketplaceProposalFacts } from './marketplace-proposal-facts.ts';
+export type { OriginalsFacts } from './original-difference.ts';
 export { readMarketplaceIncomeFile, recordMarketplaceIncomeReadFailure, type MarketplaceIncomeFileDeps } from './marketplace-income.ts';
 export { NOT_A_STATEMENT, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
 export {
@@ -423,6 +425,7 @@ export const financeQueries = [
   ...marketplaceFactsQueries,
   ...marketplaceWorklistQueries,
   ...marketplaceProposalFactsQueries,
+  ...originalDifferenceQueries,
   ...marketplaceRetentionQueries,
   financeToday,
   searchQuery,
