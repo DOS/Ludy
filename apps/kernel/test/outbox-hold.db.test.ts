@@ -391,6 +391,19 @@ suite('parked events of an app that is off (ADR-0053, C3b)', () => {
     expect(directHealth.outbox_oldest_age_seconds).toBeLessThan(10);
     await admin((c) => c.query('DELETE FROM ludy_kernel.outbox_pending'));
 
+    // A future-skewed enqueued_at clamps outbox_oldest_age_seconds to 0 instead of returning a negative age, and an empty queue stays null.
+    const futureId = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.outbox_event (org_id, id, type, payload) VALUES ($1, $2, 'ads.launch.queued', '{}')`, [a, futureId]);
+      await c.query(`INSERT INTO ludy_kernel.outbox_pending (org_id, event_id, enqueued_at) VALUES ($1, $2, now() + interval '5 minutes')`, [a, futureId]);
+    });
+    const clampedHealth = await readHealth(proberUrl, 3600);
+    expect(clampedHealth.outbox_pending).toBe(1);
+    expect(clampedHealth.outbox_oldest_age_seconds).toBe(0);
+    await admin((c) => c.query('DELETE FROM ludy_kernel.outbox_pending'));
+    expect((await readHealth(proberUrl, 3600)).outbox_oldest_age_seconds).toBeNull();
+    await expect(appPool.query("SELECT ludy_kernel.outbox_release($1::uuid, 'social', 10)", [a])).rejects.toMatchObject({ code: '42501' });
+
     // An event created 5 days ago, parked in outbox_held, and released via outbox_release measures seconds of lag (not 5 days).
     const agedId = await emit(a, 'ads.launch.queued');
     await admin(async (c) => {
