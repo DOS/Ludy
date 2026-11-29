@@ -110,7 +110,9 @@ suite('mcp_wake bound timestamp predicates and concurrent clear/disable guards (
     racePool: pg.Pool,
     call: () => Promise<unknown>,
   ): Promise<void> {
-    const [{ pid }] = (await racePool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows;
+    const pidRow = (await racePool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0];
+    expect(pidRow).toBeDefined();
+    const pid = (pidRow as { pid: number }).pid;
     const blocker = new pg.Client({ connectionString: adminUrl });
     await blocker.connect();
     try {
