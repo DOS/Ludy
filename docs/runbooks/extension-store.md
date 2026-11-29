@@ -149,7 +149,7 @@ Cách hoạt động
 
 Quyền riêng tư
 - Tiện ích chỉ ghi tab bạn đang mở khi bấm "Bắt đầu ghi" và chỉ đọc trang web khi bạn chủ động bật Web Clipper rồi bấm nút cắt; không chạy nền trên các trang bạn duyệt, không có theo dõi hay quảng cáo.
-- Mọi yêu cầu mạng chỉ đi đến Ludy Cloud (api.ludy.vn).
+- Các yêu cầu API chỉ đi đến Ludy Cloud (api.ludy.vn); trang đăng nhập mở trên app.ludy.vn và bản ghi có thể được tải thẳng lên kho lưu trữ do máy chủ cấp quyền theo phiên tải lên.
 - Bạn có thể thu hồi tiện ích bất cứ lúc nào ở Cài đặt, mục thiết bị đã kết nối, trong Ludy.
 - Mã nguồn mở theo giấy phép AGPL-3.0.
 
@@ -174,7 +174,7 @@ How it works
 
 Privacy
 - The extension records only the tab you have open when you click "Start recording" and reads a web page only when you explicitly turn on Web Clipper and click Clip; no background content scripts run and it has no tracking or advertising.
-- Every network request goes only to Ludy Cloud (api.ludy.vn).
+- API requests go only to Ludy Cloud (api.ludy.vn); sign-in opens on app.ludy.vn and recordings may upload directly to a server-granted storage destination.
 - You can revoke the extension at any time in Ludy under Settings, connected devices.
 - Open source under the AGPL-3.0 licence.
 
