@@ -239,7 +239,10 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     const db = {
       getExecutor: () => ({
         transformQuery: (node: unknown) => node,
-        compileQuery: (node: unknown) => compiler.compileQuery(node as never),
+        compileQuery: (
+          node: Parameters<PostgresQueryCompiler['compileQuery']>[0],
+          queryId: Parameters<PostgresQueryCompiler['compileQuery']>[1],
+        ) => compiler.compileQuery(node, queryId),
         executeQuery: async (compiled: { parameters: readonly unknown[] }) => {
           const keys = (compiled.parameters[0] as string[] | undefined) ?? [];
           calls.push([...keys]);
