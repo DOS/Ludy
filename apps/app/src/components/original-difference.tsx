@@ -42,13 +42,13 @@ function Difference({ original }: { original: Explained }) {
       {difference.linesComparison === 'same_count' && difference.lines.length > 0 && (
         <ul className="list-disc space-y-0.5 pl-5 text-sm text-foreground" data-testid="original-difference-lines">
           {difference.lines.map((l) => (
-            <li key={l.lineNo}>{t('lineRow', { no: l.lineNo, posted: f.money(l.posted, difference.currencyCode), read: f.money(l.read, difference.currencyCode), delta: signed(l.delta) ?? '' })}</li>
+            <li key={l.lineNo}>{t('lineRow', { no: String(l.lineNo), posted: f.money(l.posted, difference.currencyCode), read: f.money(l.read, difference.currencyCode), delta: signed(l.delta) ?? '' })}</li>
           ))}
         </ul>
       )}
       {difference.linesComparison === 'count' && difference.lineCounts !== null && (
         <p className="text-sm text-foreground" data-testid="original-difference-line-count">
-          {t('linesCount', { posted: difference.lineCounts.posted, read: difference.lineCounts.read })}
+          {t('linesCount', { posted: f.number(difference.lineCounts.posted), read: f.number(difference.lineCounts.read) })}
         </p>
       )}
       {difference.linesComparison === 'not_compared' && difference.currency === null && <p className="text-xs text-muted-foreground">{t('linesNotCompared')}</p>}
