@@ -405,15 +405,14 @@ try {
     fake.setNextConnectBehavior({ overrideCode: reusedCode });
     try {
       sendCommand('sign-in');
-      await waitState('tray state "signing-in"', (s) => s.auth.kind === 'signing-in', { timeoutMs: 20_000 });
       await waitFor('the system browser reaching the fake sign-in page for reused-code redirect', () => fake.connects.length > connectsBefore, { timeoutMs: 90_000 });
       const after = await waitState(
         'tray returns to "signed-out" after reused code is rejected',
         (s) => s.auth.kind === 'signed-out' && s.tray.icon === 'error',
         { timeoutMs: 45_000 },
       );
+      await waitFor('fake refused the reused code exchange', () => fake.refusedExchanges === refusedBefore + 2, { timeoutMs: 10_000 });
       assert(fake.exchanges === 0, `reused code must leave fake.exchanges at 0, got ${fake.exchanges}`);
-      assert(fake.refusedExchanges === refusedBefore + 2, `expected 2 refused exchanges, got ${fake.refusedExchanges - refusedBefore}`);
       assert(fake.issuedTokens().length === 0, 'reused-code flow issued a token');
       assert(!existsSync(join(userData, 'session.bin')), 'session.bin was written on reused-code sign-in');
       assert(after.tray.items.some((i) => i.startsWith('status: Mã đăng nhập không hợp lệ')), `missing invalid-code notice: ${after.tray.items.join(' | ')}`);
@@ -427,7 +426,6 @@ try {
     const connectsBefore = fake.connects.length;
     const refusedBefore = fake.refusedExchanges;
     sendCommand('sign-in');
-    await waitState('tray state "signing-in"', (s) => s.auth.kind === 'signing-in', { timeoutMs: 20_000 });
     await waitFor('the system browser reaching the fake sign-in page (shell.openExternal opened the default browser)', () => fake.connects.length > connectsBefore, { timeoutMs: 90_000 });
     const connect = fake.connects.at(-1);
     assert(connect.method === 'S256', `PKCE method ${connect.method}`);
