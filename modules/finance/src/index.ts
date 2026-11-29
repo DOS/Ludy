@@ -119,6 +119,7 @@ import { householdS2eQueries } from './household-s2e.ts';
 import { stockReportQueries } from './stock-report.ts';
 import { stockLowQueries } from './stock-low.ts';
 export { buildLowStockItemsQuery } from './stock-low.ts';
+export { buildMarketplaceColumnsFilesQuery } from './marketplace-columns.ts';
 export type { ReorderSource, SuggestSource } from './stock-low.ts';
 export type { MarketplaceSuggestSource } from './marketplace-orders.ts';
 export type { EInvoiceSuggestSource, EInvoiceSuggestParty, RateCount } from './einvoice-suggest.ts';
