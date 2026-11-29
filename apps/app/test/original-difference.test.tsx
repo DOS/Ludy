@@ -89,8 +89,17 @@ describe('the original difference card', () => {
     expect(currency).toContain('Loại tiền khác nhau');
   });
 
-  it('shows nothing for an original with no difference to show and no words', () => {
+  it('names an original whose figures match but whose signature is not verified, with its signature state and that the figures match, not only the note', () => {
     const first = ANSWER.originals[0] as OriginalExplain['originals'][number];
-    expect(card(DIFFERING, { ai: 'off', note: '', originals: [{ ...first, differs: false, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'same_count', lineCounts: null, lines: [] } }] })).toBe('');
+    const html = card(DIFFERING, { ...ANSWER, originals: [{ ...first, differs: false, difference: { currency: null, currencyCode: 'VND', fields: [], linesComparison: 'same_count', lineCounts: null, lines: [] } }] });
+    expect(html).toContain('hd-1234.xml');
+    expect(html).toContain('data-testid="original-difference-signature"');
+    expect(html).toContain('data-testid="original-difference-matches"');
+    expect(html).not.toContain('original-difference-fields');
+    // One that cannot be compared still names its file and its signature.
+    const unread = card(DIFFERING, { ...ANSWER, note: '', originals: [{ ...first, differs: false, difference: null }] });
+    expect(unread).toContain('hd-1234.xml');
+    expect(unread).toContain('data-testid="original-difference-signature"');
+    expect(unread).not.toContain('original-difference-matches');
   });
 });
