@@ -306,8 +306,9 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
          WHERE p.polrelid = 'ludy_kernel.inbound_message'::regclass AND p.polname = 'inbound_message_read'`,
       ),
     );
-    const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
-    expect(rows).toEqual([{ name: 'inbound_message_read', permissive: false, cmd: 'r', roles: [tenantRole] }]);
+    // createDbClient canonicalizes role names in query outputs back to crove_*.
+    const canonicalTenantRole = dbIds ? dbIds.toCanonicalRole(dbIds.roleName('ludy_tenant')) : 'ludy_tenant';
+    expect(rows).toEqual([{ name: 'inbound_message_read', permissive: false, cmd: 'r', roles: [canonicalTenantRole] }]);
   });
 
   it('blocks raw DB reads by viewers, entity-limited members, sealed contexts, unauthenticated roles, and foreign orgs', async () => {
