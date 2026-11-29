@@ -981,6 +981,9 @@ export async function checkVerifyMarker(settings: NonNullable<ProberConfig['arch
     // must keep happening (#2121), or a full pass the database owner keeps stopping would hide behind the nightly runs.
     if (!state.key || !state.incremental) return null;
     const fullLimit = FULL_VERIFY_ALERT_DAYS * 86_400;
+    if (state.fullPassAt && state.fullPassAt.getTime() > now.getTime() + 3_600_000) {
+      return finding(null, `the newest WORM verification marker ${state.key} cannot be trusted: it records a full pass in the future`);
+    }
     const fullAge = state.fullPassAt ? Math.max(Math.floor((now.getTime() - state.fullPassAt.getTime()) / 1000), 0) : null;
     if (fullAge !== null && fullAge <= fullLimit) return null;
     const message =

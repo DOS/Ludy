@@ -76,8 +76,10 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ts-next" typescript@next --no-fund --no-audit
           "$RUNNER_TEMP/ts-next/node_modules/.bin/tsc" --version
 
+      # One package at a time (#4023, #4063): apps/kernel and apps/app each use several GB of memory under tsc, so
+      # pnpm's default workspace concurrency of 4 can exhaust a 16 GB runner.
       - name: Typecheck every package with typescript@next
-        run: pnpm -r --filter="!@ludy/web" exec "$RUNNER_TEMP/ts-next/node_modules/.bin/tsc" --noEmit -p tsconfig.json
+        run: pnpm -r --workspace-concurrency=1 --filter="!@ludy/web" exec "$RUNNER_TEMP/ts-next/node_modules/.bin/tsc" --noEmit -p tsconfig.json
 
       - name: Lockfile is unchanged
         run: git diff --exit-code -- pnpm-lock.yaml package.json

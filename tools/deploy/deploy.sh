@@ -3613,14 +3613,20 @@ roll_services() {
       log 'rolling the API'
       up api || return 1
     fi
-  elif has_service ludy; then
-    remove_orphan_service crove || return 1
-    log 'rolling ludy (api and worker in one container)'
-    up ludy || return 1
   else
-    remove_orphan_service ludy || return 1
-    log 'rolling crove (api and worker in one container)'
-    up crove || return 1
+    # Going back from the pilot split layout to one container (#2162): `api` and `worker` leave COMPOSE_FILE with
+    # compose.pilot.yml, so remove any leftover split containers by their Compose project/service labels before
+    # rolling the all-in-one service (otherwise `api` keeps the API port and `worker` keeps running jobs).
+    local target=crove other=ludy
+    if has_service ludy; then
+      target=ludy
+      other=crove
+    fi
+    remove_orphan_service "$other" || return 1
+    if ! has_service api; then remove_orphan_service api || return 1; fi
+    if ! has_service worker; then remove_orphan_service worker || return 1; fi
+    log "rolling $target (api and worker in one container)"
+    up "$target" || return 1
   fi
   url="$(local_url)" || {
     err 'cannot find the API port'

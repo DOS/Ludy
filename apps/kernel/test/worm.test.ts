@@ -7,10 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GetObjectCommand, GetObjectLockConfigurationCommand, ListObjectVersionsCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3';
 import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type DatabaseConnection, type QueryResult } from 'kysely';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '@ludy/db';
+import { memoryAlertGate } from '../src/alert-gate.ts';
+import { EXIT, probeOnce, type HealthSnapshot, type ProberConfig } from '../src/prober.ts';
 import {
   ArchiveObjectExistsError,
+  FULL_VERIFY_ALERT_DAYS,
+  FULL_VERIFY_DAYS,
+  FULL_VERIFY_WINDOW_DAYS,
   GENESIS_SHA256,
   LocalArchiveStore,
   S3ArchiveStore,
@@ -32,6 +37,7 @@ import {
   verifyArchive,
   verifyMarkerExpired,
   verifyMarkerKey,
+  verifyMarkerTime,
   writeArchive,
   writeVerifyMarker,
   type ArchiveBatch,
@@ -1269,6 +1275,41 @@ describe('series highs and the restore report (#2007)', () => {
       expect(result).toMatchObject({ ok: true, mode: 'full', batchesRead: 2, excused: lost.length });
     });
 
+    // A store whose seeded markers carry their key's time (unless overridden) and whose puts stamp from `clock`.
+    function markerStore(
+      batches: ArchiveBatch[],
+      markers: Record<string, unknown>,
+      opts: { clock?: () => Date; writtenTimes?: Record<string, Date> } = {},
+    ): ArchiveStore & { objects: Map<string, Uint8Array>; times: Map<string, Date> } {
+      const objects = new Map<string, Uint8Array>([
+        ...batches.map((b): [string, Uint8Array] => [archiveKey(b.seq), new TextEncoder().encode(JSON.stringify(b))]),
+        ...Object.entries(markers).map(([k, v]): [string, Uint8Array] => [k, new TextEncoder().encode(typeof v === 'string' ? v : JSON.stringify(v))]),
+      ]);
+      const times = new Map<string, Date>();
+      for (const k of objects.keys()) {
+        if (opts.writtenTimes?.[k]) times.set(k, opts.writtenTimes[k]);
+        else if (k.startsWith(VERIFY_MARKER_PREFIX)) times.set(k, verifyMarkerTime(k) ?? new Date(Date.UTC(2026, 9, 22)));
+        else times.set(k, new Date(Date.UTC(2026, 9, 21)));
+      }
+      let lastPut = -Infinity;
+      return {
+        objects,
+        times,
+        put: async (key, bytes) => {
+          if (objects.has(key)) throw new ArchiveObjectExistsError(key);
+          objects.set(key, bytes);
+          const atMs = Math.max((opts.clock ?? (() => new Date('2026-11-15T03:10:00Z')))().getTime(), lastPut + 1);
+          lastPut = atMs;
+          times.set(key, new Date(atMs));
+        },
+        get: async (key) => objects.get(key) ?? null,
+        list: async (prefix) => [...objects.keys()].filter((k) => k.startsWith(prefix)).sort(),
+        writtenAt: async (key) => times.get(key) ?? null,
+        writtenTimes: async (prefix) => new Map([...times.entries()].filter(([k]) => k.startsWith(prefix))),
+        describe: () => 'memory',
+      };
+    }
+
     describe('the nightly job (#2121)', () => {
       const now = new Date('2026-11-15T03:10:00Z');
       const batches = five();
@@ -1284,7 +1325,8 @@ describe('series highs and the restore report (#2007)', () => {
       // A row of batch 2, an old batch, changed in the database.
       const edited = () =>
         dbOf({ batches, recorded: 5, present: { [EPOCH]: entryOf(batches, 1), [at(1)]: [[entryOf(batches, 2)[0]![0], hash('f')]], [at(2)]: entryOf(batches, 3), [at(3)]: entryOf(batches, 4), [at(4)]: entryOf(batches, 5) } });
-      function night(db: Db, store: ReturnType<typeof writableStore>, forceFull = false) {
+
+      function night(db: Db, store: ArchiveStore, forceFull = false, clock: () => Date = () => now, random?: () => number) {
         const alerts: string[] = [];
         const lines: string[] = [];
         const failures: string[] = [];
@@ -1295,13 +1337,14 @@ describe('series highs and the restore report (#2007)', () => {
           opsAlert: (line) => alerts.push(line),
           log: (line) => lines.push(line),
           logFailure: (elapsed, message) => failures.push(`[archive] ALERT after ${elapsed}: ${message}`),
-          now: () => now,
+          now: clock,
+          ...(random ? { random } : {}),
         });
         return { run, alerts, lines, failures };
       }
 
       it('runs an incremental pass on an ordinary night and writes its marker, with no alert', async () => {
-        const store = writableStore(batches, { 'verify/v1/20261114T031500Z.json': body('2026-11-14') });
+        const store = markerStore(batches, { 'verify/v1/20261114T031500Z.json': body('2026-11-14') });
         const ran = night(good(), store);
         await ran.run;
         expect(ran.alerts).toEqual([]);
@@ -1313,7 +1356,7 @@ describe('series highs and the restore report (#2007)', () => {
 
       it('on a full-pass night, writes the quick pass marker first, and posts the alert at once when the full pass finds a mismatch', async () => {
         // The last full pass was 36 days ago: due tonight.
-        const store = writableStore(batches, { 'verify/v1/20261010T031500Z.json': body('2026-10-10') });
+        const store = markerStore(batches, { 'verify/v1/20261010T031500Z.json': body('2026-10-10') });
         const ran = night(edited(), store);
         await expect(ran.run).rejects.toThrow(/ARCHIVE_MISMATCH: 1 problem\(s\) over 5 batch\(es\): row_changed/);
         // The quick pass ran and held, and wrote a fresh heartbeat marker (which is what hides the failure from the prober).
@@ -1331,7 +1374,7 @@ describe('series highs and the restore report (#2007)', () => {
       });
 
       it('writes the full pass marker after the quick one when both pass, a forced full pass runs alone, and a failed quick pass stops the night', async () => {
-        const store = writableStore(batches, { 'verify/v1/20261010T031500Z.json': body('2026-10-10') });
+        const store = markerStore(batches, { 'verify/v1/20261010T031500Z.json': body('2026-10-10') });
         await night(good(), store).run;
         const keys = (await store.list(VERIFY_MARKER_PREFIX)).filter((k) => k !== 'verify/v1/20261010T031500Z.json');
         // Both ended in the same (frozen) second: the full pass's marker took the next one, and it is the newest.
@@ -1340,18 +1383,167 @@ describe('series highs and the restore report (#2007)', () => {
         expect(await planVerification(store, new Date(now.getTime() + 86_400_000))).toMatchObject({ mode: 'incremental' });
 
         // A job queued with {"full": true} reads every batch even on an ordinary night.
-        const recent = writableStore(batches, { 'verify/v1/20261114T031500Z.json': body('2026-11-14') });
+        const recent = markerStore(batches, { 'verify/v1/20261114T031500Z.json': body('2026-11-14') });
         const forced = night(good(), recent, true);
         await forced.run;
         expect(forced.lines[0]).toBe('[archive] full verification: requested by the job');
         expect(forced.lines[1]).toMatch(/^\[archive\] verified \(full\) 5 of 5 batch\(es\)/);
 
         // A checkpoint the store's batch no longer matches fails the quick pass, which stops the night before the full one.
-        const rewritten = writableStore(batches, { 'verify/v1/20261010T031500Z.json': { ...body('2026-10-10'), chainSha256: hash('e') } });
+        const rewritten = markerStore(batches, { 'verify/v1/20261010T031500Z.json': { ...body('2026-10-10'), chainSha256: hash('e') } });
         const broken = night(good(), rewritten);
         await expect(broken.run).rejects.toThrow(/chain_broken/);
         expect(broken.alerts).toEqual([expect.stringMatching(/ARCHIVE_MISMATCH.*chain_broken/)]);
         expect(await rewritten.list(VERIFY_MARKER_PREFIX)).toEqual(['verify/v1/20261010T031500Z.json']);
+      });
+
+      it('drives the full-night order (quick pass, then full pass) through the prober end to end (#2171)', async () => {
+        const DAY = 86_400_000;
+        let current = new Date('2026-10-16T03:15:00Z');
+        const store = markerStore(batches, { 'verify/v1/20261016T031500Z.json': body('2026-10-16') }, { clock: () => current });
+        // Seed yesterday's incremental marker (day 29, 2026-11-14) so day 30 starts with an active checkpoint.
+        current = new Date('2026-11-14T03:10:00Z');
+        await night(good(), store, false, () => current, () => 0.999).run;
+
+        const hookCalls: Array<Record<string, unknown>> = [];
+        const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+          hookCalls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+          return new Response('', { status: 200 });
+        }) as unknown as typeof fetch;
+        const proberConfig: ProberConfig = {
+          databaseUrl: 'postgres://ludy_prober:pw@db:5432/postgres',
+          webhookUrl: 'https://hooks.example.test/services/T000/B000/token',
+          webhookFormat: 'generic',
+          telegramChatId: undefined,
+          repeatSeconds: 3600,
+          instance: 'crove.example.test',
+          thresholds: { outboxAgeSeconds: 300, jobAgeSeconds: 900, heartbeatAgeSeconds: 120, deadLetters: 0, notifyQueuePercent: 50 },
+          deadLetterWindowSeconds: 300,
+          archiveMarker: { maxAgeSeconds: 93_600, store: { kind: 'local', dir: '/data/archive' } },
+        };
+        const healthySnapshot: HealthSnapshot = {
+          checked_at: '2026-11-15 03:10:00+00',
+          outbox_pending: 0,
+          outbox_oldest_age_seconds: null,
+          inbound_pending: 0,
+          inbound_oldest_age_seconds: null,
+          jobs_schema_present: true,
+          jobs_queued: 0,
+          job_oldest_queued_age_seconds: null,
+          dead_letter_count: 0,
+          worker_heartbeat_age_seconds: 10,
+          notify_queue_usage: 0,
+          archive_verify_age_seconds: null,
+          archive_lag_seconds: null,
+          extraction_service_failures: 0,
+          extraction_document_failures: 0,
+        };
+        const markerGate = memoryAlertGate(3600);
+        const probeAt = (atTime: Date) =>
+          probeOnce(proberConfig, {
+            fetch: fetchMock,
+            readHealth: async () => healthySnapshot,
+            now: () => atTime,
+            archiveStore: store,
+            gate: memoryAlertGate(3600),
+            markerGate,
+            log: () => {},
+            error: () => {},
+          });
+
+        // 1) Failing full-pass night on day 30 (2026-11-15): quick pass passes and writes its marker, then full pass
+        // fails and alerts immediately; prober stays quiet on day 30 (quick heartbeat < 26h, fullAge = 30d <= 32d).
+        current = new Date('2026-11-15T03:10:00Z');
+        const failedNight = night(edited(), store, false, () => current);
+        await expect(failedNight.run).rejects.toThrow(/ARCHIVE_MISMATCH/);
+        expect(failedNight.alerts).toEqual([expect.stringMatching(/ARCHIVE_MISMATCH/)]);
+        expect(await readVerifyMarker(store, new Date(current.getTime() + 3_600_000))).toMatchObject({
+          key: verifyMarkerKey(current),
+          incremental: true,
+          fullPassAt: new Date('2026-10-16T03:15:00.000Z'),
+        });
+        expect(await probeAt(new Date(current.getTime() + 3_600_000))).toBe(EXIT.ok);
+        expect(hookCalls).toHaveLength(0);
+
+        // 2) Full pass keeps failing for 3 more nights (days 31..33): quick pass keeps heartbeat fresh, but fullAge
+        // crosses FULL_VERIFY_ALERT_DAYS (32) on 2026-11-18T12:00:00Z, so the prober alerts on archive_marker.
+        for (const day of ['2026-11-16', '2026-11-17', '2026-11-18']) {
+          current = new Date(`${day}T03:10:00Z`);
+          await expect(night(edited(), store, false, () => current).run).rejects.toThrow(/ARCHIVE_MISMATCH/);
+        }
+        const day33Probe = new Date('2026-11-18T12:00:00Z');
+        expect(await probeAt(day33Probe)).toBe(EXIT.unhealthy);
+        expect(hookCalls).toHaveLength(1);
+        expect((hookCalls[0]!.ludy as { findings: Array<{ check: string; message: string }> }).findings).toEqual([
+          expect.objectContaining({
+            check: 'archive_marker',
+            message: expect.stringContaining('last full WORM verification pass was 33 days ago (limit 32)'),
+          }),
+        ]);
+
+        // 3) Next night (2026-11-19) DB is clean again: full-night order runs quick pass, then full pass, writes the
+        // full marker after the quick marker; prober reads the full marker and resolves the alert.
+        current = new Date('2026-11-19T03:10:00Z');
+        const recovered = night(good(), store, false, () => current);
+        await recovered.run;
+        expect(recovered.alerts).toEqual([]);
+        expect(recovered.lines).toEqual([
+          '[archive] full verification: the last full pass was on 2026-10-16',
+          expect.stringMatching(/^\[archive\] verified \(incremental\)/),
+          expect.stringMatching(/^\[archive\] verified \(full\) 5 of 5/),
+        ]);
+        const fullKey = verifyMarkerKey(new Date(current.getTime() + 1000));
+        expect(await readVerifyMarker(store, new Date(current.getTime() + 3_600_000))).toMatchObject({
+          key: fullKey,
+          incremental: false,
+          fullPassAt: store.times.get(fullKey),
+        });
+        expect(await probeAt(new Date(current.getTime() + 3_600_000))).toBe(EXIT.ok);
+        expect(hookCalls).toHaveLength(2);
+        expect(hookCalls[1]!.ludy).toMatchObject({ kind: 'resolved', previous: ['archive_marker'] });
+
+        // 4) Following incremental night (2026-11-20): carries forward lastFullAt from the store write time of
+        // 2026-11-19's full pass, and prober stays healthy.
+        current = new Date('2026-11-20T03:10:00Z');
+        await night(good(), store, false, () => current).run;
+        const incKey = verifyMarkerKey(current);
+        expect(JSON.parse(new TextDecoder().decode(store.objects.get(incKey)!))).toMatchObject({
+          incremental: true,
+          lastFullAt: store.times.get(fullKey)!.toISOString(),
+        });
+        expect(await probeAt(new Date(current.getTime() + 6 * 3_600_000))).toBe(EXIT.ok);
+        expect(hookCalls).toHaveLength(2);
+        // Also verify a forward-skewed marker key from an earlier full pass cannot suppress the 32-day prober alert.
+        const skewedAt = new Date('2026-10-10T03:15:00Z');
+        const skewedStore = markerStore(
+          batches,
+          {
+            'verify/v1/20261025T031500Z.json': body('2026-10-25'),
+            'verify/v1/20261111T031000Z.json': body('2026-11-11', { incremental: true, lastFullAt: skewedAt.toISOString() }),
+          },
+          {
+            clock: () => new Date('2026-11-12T03:10:00Z'),
+            writtenTimes: {
+              'verify/v1/20261025T031500Z.json': skewedAt,
+              'verify/v1/20261111T031000Z.json': new Date('2026-11-11T03:10:00Z'),
+            },
+          },
+        );
+        await expect(night(edited(), skewedStore, false, () => new Date('2026-11-12T03:10:00Z')).run).rejects.toThrow(/ARCHIVE_MISMATCH/);
+        const skewedLatest = JSON.parse(new TextDecoder().decode(skewedStore.objects.get('verify/v1/20261112T031000Z.json')!)) as { lastFullAt: string };
+        expect(skewedLatest.lastFullAt).toBe(skewedAt.toISOString());
+        expect(
+          await probeOnce(proberConfig, {
+            fetch: fetchMock,
+            readHealth: async () => healthySnapshot,
+            now: () => new Date(skewedAt.getTime() + 33 * DAY),
+            archiveStore: skewedStore,
+            gate: memoryAlertGate(3600),
+            markerGate: memoryAlertGate(3600),
+            log: () => {},
+            error: () => {},
+          }),
+        ).toBe(EXIT.unhealthy);
       });
     });
 
@@ -1367,7 +1559,8 @@ describe('series highs and the restore report (#2007)', () => {
         ...extra,
       });
       const markerKey = (day: string) => `verify/v1/${day.replaceAll('-', '')}T031500Z.json`;
-      const planOf = (markers: Record<string, unknown>) => planVerification(writableStore(batches, markers), now);
+      const planOf = (markers: Record<string, unknown>, opts: { random?: () => number; writtenTimes?: Record<string, Date> } = {}) =>
+        planVerification(markerStore(batches, markers, opts.writtenTimes ? { writtenTimes: opts.writtenTimes } : {}), now, opts.random ? { random: opts.random } : {});
 
       it('starts from the newest marker while a full pass is recent, and says full when there is none, or it is old', async () => {
         expect(await planOf({})).toMatchObject({ mode: 'full', checkpoint: null, lastFullAt: null, reason: 'no verification marker yet' });
@@ -1398,16 +1591,110 @@ describe('series highs and the restore report (#2007)', () => {
         expect(await planOf({ [markerKey('2026-11-01')]: marker('2026-11-01', {}, 2), [markerKey('2026-12-30')]: marker('2026-12-30', { incremental: true }) })).toMatchObject({ mode: 'full', reason: expect.stringContaining('no credible time') });
       });
 
-      it('falls due after about 30 days, counted from the marker a run stamps when it ends', async () => {
-        // 03:15 on the 16th of October to 03:10 on the 15th of November: 29 days and 23 hours and 55 minutes.
-        const edge = { [markerKey('2026-10-16')]: marker('2026-10-16') };
-        expect(await planOf(edge)).toMatchObject({ mode: 'full', reason: 'the last full pass was on 2026-10-16' });
-        expect(await planOf({ [markerKey('2026-10-17')]: marker('2026-10-17') })).toMatchObject({ mode: 'incremental' });
+      it('dates and orders markers by store write time so a forward-skewed worker clock cannot hide a stopped full pass (#2171)', async () => {
+        // Worker clock ran 35 days ahead when writing the full pass on 2026-10-10 (key says 2026-11-14, store write
+        // time is 2026-10-10); later incremental passes ran after the clock was fixed (2026-11-13, 2026-11-14).
+        const skewedKey = 'verify/v1/20261114T031500Z.json';
+        const incKey = 'verify/v1/20261114T031000Z.json';
+        const store = markerStore(
+          batches,
+          {
+            [skewedKey]: marker('2026-11-14', {}, 2),
+            [incKey]: marker('2026-11-14', { incremental: true }, 5),
+          },
+          {
+            writtenTimes: {
+              [skewedKey]: new Date('2026-10-10T03:15:00Z'),
+              [incKey]: new Date('2026-11-14T03:10:00Z'),
+            },
+          },
+        );
+        // Checkpoint comes from the newest write time (incKey, seq 5), and lastFullAt comes from skewedKey's store
+        // write time (2026-10-10), so full verification triggers immediately instead of hiding for 35 extra days.
+        expect(await planVerification(store, now)).toEqual({
+          mode: 'full',
+          checkpoint: checkpointOf(batches, 5),
+          lastFullAt: '2026-10-10T03:15:00.000Z',
+          reason: 'the last full pass was on 2026-10-10',
+        });
+
+        // Also when the store implements only writtenAt (not writtenTimes).
+        const { writtenTimes: _omit, ...writtenAtOnly } = store;
+        expect(await planVerification(writtenAtOnly, now)).toEqual({
+          mode: 'full',
+          checkpoint: checkpointOf(batches, 5),
+          lastFullAt: '2026-10-10T03:15:00.000Z',
+          reason: 'the last full pass was on 2026-10-10',
+        });
+
+        // readVerifyMarker also distrusts an incremental marker whose lastFullAt is later than its store write time.
+        const forgedStore = markerStore(
+          batches,
+          { [incKey]: marker('2026-11-14', { incremental: true, lastFullAt: '2026-11-20T03:15:00.000Z' }, 5) },
+          { writtenTimes: { [incKey]: new Date('2026-11-14T03:10:00Z') } },
+        );
+        expect(await readVerifyMarker(forgedStore, now)).toMatchObject({
+          key: incKey,
+          problem: 'it records a full pass later than its own write time',
+          fullPassAt: null,
+        });
+      });
+
+      it('randomizes the full-pass day within a bounded window [20, 30] days and never exceeds the ceiling (#2171)', async () => {
+        // Below the window floor (< 20 days): always incremental regardless of random().
+        expect(await planOf({ [markerKey('2026-10-27')]: marker('2026-10-27') }, { random: () => 0 })).toMatchObject({ mode: 'incremental' });
+        // At or above the ceiling (>= 29 days, e.g. 2026-10-16 03:15 to 2026-11-15 03:10): always full regardless of random().
+        expect(await planOf({ [markerKey('2026-10-16')]: marker('2026-10-16') }, { random: () => 0.999999 })).toMatchObject({
+          mode: 'full',
+          reason: 'the last full pass was on 2026-10-16',
+        });
+        // Inside the window (day 21..29): randomized by remaining nights (e.g. 28d 23h 55m has 2 nights left -> 50%).
+        expect(await planOf({ [markerKey('2026-10-17')]: marker('2026-10-17') }, { random: () => 0.49 })).toMatchObject({ mode: 'full' });
+        expect(await planOf({ [markerKey('2026-10-17')]: marker('2026-10-17') }, { random: () => 0.51 })).toMatchObject({ mode: 'incremental' });
+
+        // Simulate 80 full-pass cycles night by night using the real CSPRNG: every interval stays within
+        // [FULL_VERIFY_DAYS - FULL_VERIFY_WINDOW_DAYS, FULL_VERIFY_DAYS] and spreads across multiple day buckets.
+        let simNow = new Date('2026-01-01T03:10:00Z');
+        let lastFullDay = 0;
+        let currentDay = 0;
+        const simStore = markerStore(batches, {}, { clock: () => new Date(simNow.getTime() + 5 * 60_000) });
+        await simStore.put(verifyMarkerKey(new Date(simNow.getTime() + 5 * 60_000)), new TextEncoder().encode(JSON.stringify(marker('2026-01-01'))));
+        const buckets = new Set<number>();
+        const gaps: number[] = [];
+        while (gaps.length < 80) {
+          currentDay++;
+          simNow = new Date(Date.UTC(2026, 0, 1 + currentDay, 3, 10, 0));
+          const plan = await planVerification(simStore, simNow);
+          const endAt = new Date(simNow.getTime() + 5 * 60_000);
+          if (plan.mode === 'full') {
+            const gap = currentDay - lastFullDay;
+            gaps.push(gap);
+            buckets.add(gap);
+            lastFullDay = currentDay;
+            await simStore.put(
+              verifyMarkerKey(endAt),
+              new TextEncoder().encode(JSON.stringify({ format: 'crove-verify-marker', version: 1, verifiedAt: endAt.toISOString(), batches: 5, chainSha256: batches[4]!.chainSha256 })),
+            );
+          } else {
+            await simStore.put(
+              verifyMarkerKey(endAt),
+              new TextEncoder().encode(
+                JSON.stringify({ format: 'crove-verify-marker', version: 1, verifiedAt: endAt.toISOString(), batches: 5, chainSha256: batches[4]!.chainSha256, incremental: true, lastFullAt: plan.lastFullAt }),
+              ),
+            );
+          }
+        }
+        const minExpected = FULL_VERIFY_DAYS - FULL_VERIFY_WINDOW_DAYS;
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(minExpected);
+        expect(Math.max(...gaps)).toBeLessThanOrEqual(FULL_VERIFY_DAYS);
+        expect(Math.max(...gaps)).toBeLessThan(FULL_VERIFY_ALERT_DAYS);
+        expect(buckets.size).toBeGreaterThanOrEqual(5);
       });
 
       it('writes the incremental flag on the marker of an incremental run, and nothing new on a full one', async () => {
         const db = holding(batches, 5, [1, 2, 3, 4, 5]);
-        const store = writableStore(batches);
+        let writeTime = now;
+        const store = markerStore(batches, {}, { clock: () => writeTime });
         const nightly = await verifyArchive(db, store, { from: checkpointOf(batches, 3) });
         const key = await writeVerifyMarker(store, nightly, now);
         expect(JSON.parse(new TextDecoder().decode(store.objects.get(key!)!))).toEqual({
@@ -1420,19 +1707,22 @@ describe('series highs and the restore report (#2007)', () => {
           lastFullAt: null,
         });
         // It records the full pass the plan found, which the prober reads from the newest marker alone.
-        const noted = await writeVerifyMarker(store, nightly, new Date(now.getTime() + 3_600_000), { lastFullAt: '2026-11-01T03:15:00.000Z' });
+        writeTime = new Date(now.getTime() + 3_600_000);
+        const noted = await writeVerifyMarker(store, nightly, writeTime, { lastFullAt: '2026-11-01T03:15:00.000Z' });
         expect(JSON.parse(new TextDecoder().decode(store.objects.get(noted!)!))).toMatchObject({ incremental: true, lastFullAt: '2026-11-01T03:15:00.000Z' });
         expect(await readVerifyMarker(store, now)).toMatchObject({ key: noted, incremental: true, fullPassAt: new Date('2026-11-01T03:15:00.000Z') });
         // The prober reads it like any marker.
         expect((await readVerifyMarker(store, now)).problem).toBeNull();
         const full = await verifyArchive(db, writableStore(batches));
-        const fullKey = await writeVerifyMarker(store, full, new Date(now.getTime() + 86_400_000));
+        writeTime = new Date(now.getTime() + 86_400_000);
+        const fullKey = await writeVerifyMarker(store, full, writeTime);
         expect(Object.keys(JSON.parse(new TextDecoder().decode(store.objects.get(fullKey!)!)))).toEqual(['format', 'version', 'verifiedAt', 'batches', 'chainSha256']);
       });
 
       it('gives the full pass of a night its own marker even when the quick run ended in the same second', async () => {
         const db = holding(batches, 5, [1, 2, 3, 4, 5]);
-        const store = writableStore(batches);
+        let tick = 0;
+        const store = markerStore(batches, {}, { clock: () => new Date(now.getTime() + ++tick) });
         const quick = await verifyArchive(db, store, { from: checkpointOf(batches, 3) });
         const full = await verifyArchive(db, store);
         const first = await writeVerifyMarker(store, quick, now, { lastFullAt: null, distinct: true });

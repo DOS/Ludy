@@ -78,6 +78,14 @@ describe('configuration guards', () => {
     const tingee = { ...base, BANK_FEED_TINGEE: 'true', BANK_FEED_TINGEE_UAT: 'true', CREDENTIAL_KEY: Buffer.alloc(32, 7).toString('base64') };
     expect(() => loadConfig(tingee)).not.toThrow();
     expect(() => loadConfig({ ...tingee, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' })).toThrow(/BANK_FEED_TINGEE_UAT/);
+    // The SePay bank feed (S2 of #5492): off by default; it seals each org's token, so it needs the credential key; its sandbox host is for the UAT run, never a public deployment.
+    expect(loadConfig({ ...base }).BANK_FEED_SEPAY).toBe('false');
+    expect(() => loadConfig({ ...base, BANK_FEED_SEPAY: 'true' })).toThrow(/CREDENTIAL_KEY/);
+    expect(() => loadConfig({ ...base, BANK_FEED_SEPAY: 'true', CREDENTIAL_KEY: Buffer.alloc(32, 7).toString('base64') })).not.toThrow();
+    expect(() => loadConfig({ ...base, BANK_FEED_SEPAY_SANDBOX: 'true' })).toThrow(/BANK_FEED_SEPAY_SANDBOX/);
+    const sepay = { ...base, BANK_FEED_SEPAY: 'true', BANK_FEED_SEPAY_SANDBOX: 'true', CREDENTIAL_KEY: Buffer.alloc(32, 7).toString('base64') };
+    expect(() => loadConfig(sepay)).not.toThrow();
+    expect(() => loadConfig({ ...sepay, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' })).toThrow(/BANK_FEED_SEPAY_SANDBOX/);
     // The sandbox ad platform (ADR-0040): made-up ad spend next to the real books, never on a deployment others reach that
     // runs the ads module. Unset, it is off on a public URL.
     const publicUrl = { PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' };
@@ -170,23 +178,68 @@ describe('configuration guards', () => {
     expect(() => assertSplitRoles(loadConfig({ ...base, ...worker, PUBLIC_URL: 'http://127.0.0.1:8080' }), 'api')).not.toThrow();
   });
 
-  // #2162: the other logins the API must not hold on a public PUBLIC_URL: the postgres login, and a LISTEN connection on the worker's login.
-  it('refuses the api role on a public PUBLIC_URL when it holds the admin login, or a LISTEN url on the worker login, and only then', () => {
+  // #2162: the other logins the API must not hold on a public PUBLIC_URL: the postgres login, and a DATABASE_URL or LISTEN connection on the worker's or postgres login.
+  it('refuses the api role on a public PUBLIC_URL when it holds the admin login, or a DATABASE_URL / LISTEN url on the worker or postgres login, and only then', () => {
     const publicConfig = (extra: Record<string, string> = {}) => loadConfig({ ...base, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1', ...extra });
     const admin = { ADMIN_DATABASE_URL: 'postgres://postgres:admin-ref@db:5432/postgres' };
+    const dbPostgres = { DATABASE_URL: 'postgres://postgres:db-pg-ref@db:5432/postgres' };
+    const dbPostgresQuery = { DATABASE_URL: 'postgres://db:5432/postgres?user=postgres&password=db-pgq-ref' };
+    const dbOverrideQuery = { DATABASE_URL: 'postgres://ludy_app:db-ov-ref@db:5432/postgres?user=postgres' };
+    const dbDuplicateQuery = { DATABASE_URL: 'postgres://ludy_app:db-dup-ref@db:5432/postgres?user=ludy_app&user=postgres' };
+    const dbDuplicateWorker = { DATABASE_URL: 'postgres://ludy_app:db-dupw-ref@db:5432/postgres?user=ludy_app&user=ludy_worker' };
+    const dbEncodedPostgres = { DATABASE_URL: 'postgres://%70ostgres:db-enc-ref@db:5432/postgres' };
+    const dbSchemeless = { DATABASE_URL: 'postgres?user=postgres&host=db&password=db-rel-ref' };
+    const dbUnixSocket = { DATABASE_URL: 'postgres://postgres:db-sock-ref@/postgres?host=/var/run/postgresql' };
+    const dbInvalid = { DATABASE_URL: 'postgres://ludy_app:db-bad-ref@:5432/postgres' };
+    const dbWorker = { DATABASE_URL: 'postgres://ludy_worker:db-wrk-ref@db:5432/postgres' };
+    const dbApp = { DATABASE_URL: 'postgres://ludy_app:db-app-ref@db:5432/postgres' };
     const listenWorker = { DATABASE_LISTEN_URL: 'postgres://ludy_worker:listen-ref@db:5432/postgres' };
+    const listenOverrideWorker = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-ov-ref@db:5432/postgres?user=ludy_worker' };
+    const listenPostgres = { DATABASE_LISTEN_URL: 'postgres://postgres:listen-pg-ref@db:5432/postgres' };
+    const listenUnixSocket = { DATABASE_LISTEN_URL: 'postgres://postgres:listen-sock-ref@/postgres?host=/var/run/postgresql' };
+    const listenInvalid = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-bad-ref@:5432/postgres' };
     const listenApp = { DATABASE_LISTEN_URL: 'postgres://ludy_app:listen-ref@db:5432/postgres' };
     expect(() => assertSplitRoles(publicConfig(admin), 'api')).toThrow(/api role must not hold ADMIN_DATABASE_URL/);
+    for (const extra of [dbPostgres, dbPostgresQuery, dbOverrideQuery, dbDuplicateQuery, dbEncodedPostgres, dbSchemeless, dbUnixSocket]) {
+      expect(() => assertSplitRoles(publicConfig(extra), 'api')).toThrow(/postgres login in DATABASE_URL/);
+    }
+    for (const extra of [dbWorker, dbDuplicateWorker]) {
+      expect(() => assertSplitRoles(publicConfig(extra), 'api')).toThrow(/worker login in DATABASE_URL/);
+    }
+    expect(() => assertSplitRoles(publicConfig(dbInvalid), 'api')).toThrow(/api role requires a valid DATABASE_URL/);
     expect(() => assertSplitRoles(publicConfig(listenWorker), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the worker login/);
+    expect(() => assertSplitRoles(publicConfig(listenOverrideWorker), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the worker login/);
+    expect(() => assertSplitRoles(publicConfig(listenPostgres), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the postgres login/);
+    expect(() => assertSplitRoles(publicConfig(listenUnixSocket), 'api')).toThrow(/api role must not hold a DATABASE_LISTEN_URL on the postgres login/);
+    expect(() => assertSplitRoles(publicConfig(listenInvalid), 'api')).toThrow(/api role requires a valid DATABASE_LISTEN_URL/);
     // The message names the setting and never a value.
-    for (const extra of [admin, listenWorker]) expect(() => assertSplitRoles(publicConfig(extra), 'api')).not.toThrow(/-ref/);
-    // A LISTEN url on the app login is the API's own (the SSE stream), and an empty value (a compose `${VAR:-}`) is unset.
-    expect(() => assertSplitRoles(publicConfig(listenApp), 'api')).not.toThrow();
+    for (const extra of [
+      admin,
+      dbPostgres,
+      dbPostgresQuery,
+      dbOverrideQuery,
+      dbDuplicateQuery,
+      dbDuplicateWorker,
+      dbEncodedPostgres,
+      dbSchemeless,
+      dbUnixSocket,
+      dbInvalid,
+      dbWorker,
+      listenWorker,
+      listenOverrideWorker,
+      listenPostgres,
+      listenUnixSocket,
+      listenInvalid,
+    ]) {
+      expect(() => assertSplitRoles(publicConfig(extra), 'api')).not.toThrow(/-ref/);
+    }
+    // App login in DATABASE_URL / DATABASE_LISTEN_URL stays allowed (SSE stream), and an empty value (a compose `${VAR:-}`) is unset.
+    expect(() => assertSplitRoles(publicConfig({ ...dbApp, ...listenApp }), 'api')).not.toThrow();
     expect(() => assertSplitRoles(publicConfig({ ADMIN_DATABASE_URL: '', DATABASE_LISTEN_URL: '' }), 'api')).not.toThrow();
     // Not for the worker, not for the all role with its opt-in, and not on a laptop.
-    expect(() => assertSplitRoles(publicConfig({ ...admin, ...listenWorker }), 'worker')).not.toThrow();
-    expect(() => assertSplitRoles(publicConfig({ ...admin, ...listenWorker, LUDY_ALLOW_ALL_IN_ONE: 'true' }), 'all')).not.toThrow();
-    expect(() => assertSplitRoles(loadConfig({ ...base, ...admin, ...listenWorker }), 'api')).not.toThrow();
+    expect(() => assertSplitRoles(publicConfig({ ...admin, ...dbPostgres, ...listenWorker }), 'worker')).not.toThrow();
+    expect(() => assertSplitRoles(publicConfig({ ...admin, ...dbPostgres, ...listenWorker, ...listenPostgres, LUDY_ALLOW_ALL_IN_ONE: 'true' }), 'all')).not.toThrow();
+    expect(() => assertSplitRoles(loadConfig({ ...base, ...admin, ...dbPostgres, ...dbWorker, ...listenWorker, ...listenPostgres }), 'api')).not.toThrow();
   });
 
   // #2119: how many extract jobs the worker runs at once, and how often an AI call is sent again.
