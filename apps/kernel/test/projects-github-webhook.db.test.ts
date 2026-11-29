@@ -2864,6 +2864,19 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
   });
 
   it('enforces #5177 Slice 1 polish: active/offboarding installation targets, PAT off-app no-decrypt, and connectApp publicUrl 503 guard', async () => {
+    const polishOwner: Person = {
+      subject: `gh-polish-owner-${randomUUID()}`,
+      email: 'gh-polish-owner@ludy.test',
+      session: randomUUID(),
+      userId: '',
+    };
+    polishOwner.userId = await upsertIdentity(appDb, {
+      issuer: ISSUER,
+      subject: polishOwner.subject,
+      email: polishOwner.email,
+      name: 'GH Polish Owner',
+    });
+
     const appConnUrl = (() => {
       const u = new URL(adminUrl);
       u.username = 'ludy_app';
@@ -2892,18 +2905,18 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       channels: { broker: vault, sandbox: false, github: githubClient },
     });
 
-    const polishOrg = await createOrg(runtime, asUser(owner.userId), 'Cong ty Polish 5177');
+    const polishOrg = await createOrg(runtime, asUser(polishOwner.userId), 'Cong ty Polish 5177');
     const { projectId: polishProj } = await runtime.execute<{ projectId: string }>(
       'projects.project.create',
       { name: 'Polish 5177 Project', visibility: 'org' },
-      { actor: asUser(owner.userId), orgId: polishOrg.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(polishOwner.userId), orgId: polishOrg.orgId, idempotencyKey: randomUUID() },
     );
 
-    const startNoUrl = await rpc(appNoPublicUrl, 'projects/github/appOAuthStart', owner, { projectId: polishProj }, polishOrg.slug);
+    const startNoUrl = await rpc(appNoPublicUrl, 'projects/github/appOAuthStart', polishOwner, { projectId: polishProj }, polishOrg.slug);
     expect(startNoUrl.status).toBe(503);
     expect(startNoUrl.body?.code).toBe('GITHUB_APP_NOT_CONFIGURED');
 
-    const oauthStart = await rpc(app, 'projects/github/appOAuthStart', owner, { projectId: polishProj }, polishOrg.slug);
+    const oauthStart = await rpc(app, 'projects/github/appOAuthStart', polishOwner, { projectId: polishProj }, polishOrg.slug);
     expect(oauthStart.status).toBe(200);
     const oauthState = String(oauthStart.body?.state ?? '');
 
@@ -2911,7 +2924,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     const connectNoUrl = await rpc(
       appNoPublicUrl,
       'projects/github/connectApp',
-      owner,
+      polishOwner,
       { projectId: polishProj, state: oauthState, code: 'code-install-777', installationId: '777', idempotencyKey: randomUUID() },
       polishOrg.slug,
     );
@@ -2923,7 +2936,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     const connectOk = await rpc(
       app,
       'projects/github/connectApp',
-      owner,
+      polishOwner,
       { projectId: polishProj, state: oauthState, code: 'code-install-777', installationId: '777', idempotencyKey: randomUUID() },
       polishOrg.slug,
     );
@@ -2941,7 +2954,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     await runtime.execute(
       'kernel.org.offboard',
       { confirmSlug: polishOrg.slug },
-      { actor: asMfa(owner.userId), orgId: polishOrg.orgId },
+      { actor: asMfa(polishOwner.userId), orgId: polishOrg.orgId },
     );
     const offboardingTargets = await workerDb.executeQuery(
       sql<{ org_id: string; channel_connection_id: string }>`
@@ -2983,18 +2996,18 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       githubWebhookLimits: { address: new RateLimiter({ perMinute: 1000 }), hook: new RateLimiter({ perMinute: 1000 }) },
     });
 
-    const patOffOrg = await createOrg(patRuntime, asUser(owner.userId), 'Cong ty PAT Off No Decrypt');
+    const patOffOrg = await createOrg(patRuntime, asUser(polishOwner.userId), 'Cong ty PAT Off No Decrypt');
     patEntitledOrgs.add(patOffOrg.orgId);
 
     const { projectId: patOffProj } = await patRuntime.execute<{ projectId: string }>(
       'projects.project.create',
       { name: 'PAT Off Project', visibility: 'org' },
-      { actor: asUser(owner.userId), orgId: patOffOrg.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(polishOwner.userId), orgId: patOffOrg.orgId, idempotencyKey: randomUUID() },
     );
     const patOffConn = await rpc(
       patApp,
       'projects/github/connectPat',
-      owner,
+      polishOwner,
       {
         projectId: patOffProj,
         accessToken: 'github_pat_fake_off_decrypt',
@@ -3009,7 +3022,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     const patOffBind = await rpc(
       patApp,
       'projects/github/repoBind',
-      owner,
+      polishOwner,
       {
         projectId: patOffProj,
         githubRepoId: '1001',
