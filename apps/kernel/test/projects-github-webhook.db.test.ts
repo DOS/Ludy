@@ -3528,11 +3528,17 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     });
     const unentOrgCount = OUTBOUND_SWEEP_MAX_PASSES + 1;
     for (let i = 0; i < unentOrgCount; i++) {
-      const uOrg = await createOrg(runtime, asUser(raceOwner.userId), `Unentitled Sweep Org ${i}`);
+      const uOwnerId = await upsertIdentity(appDb, {
+        issuer: ISSUER,
+        subject: `gh-5223-unent-${i}-${randomUUID()}`,
+        email: `gh-5223-unent-${i}@ludy.test`,
+        name: `Unentitled Owner ${i}`,
+      });
+      const uOrg = await createOrg(runtime, asUser(uOwnerId), `Unentitled Sweep Org ${i}`);
       const { projectId: uProjId } = await runtime.execute<{ projectId: string }>(
         'projects.project.create',
         { name: `Unentitled Project ${i}`, visibility: 'org' },
-        { actor: asUser(raceOwner.userId), orgId: uOrg.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(uOwnerId), orgId: uOrg.orgId, idempotencyKey: randomUUID() },
       );
       await rows(
         `INSERT INTO ludy_projects.github_sync_delivery (
