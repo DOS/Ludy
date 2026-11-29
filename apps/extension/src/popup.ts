@@ -3,7 +3,7 @@
 // Every string is set as text, never as markup. Nothing here reads a page in the background: tab audio or active page
 // capture runs only after explicit opt-in and click.
 import { ENGLISH, T } from './strings.ts';
-import { activeAccount, createCaptureDraftStore, loadState, saveState, withAccount, withFeature, withoutAccount, type State } from './state.ts';
+import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddressMatches, withAccount, withFeature, withoutAccount, type State } from './state.ts';
 import { permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { AGENDA_SCOPE, agendaLine, type AgendaNext } from './agenda.ts';
 import { connectUrl, deviceName, newPkce, parseConnectResult, resolveSignInScopes } from './auth.ts';
@@ -113,7 +113,7 @@ function recordingScopeMatch(
   const verifiedTokenId = me?.tokenId ?? account?.tokenId;
   if (!verifiedOrgId || !account) return 'other';
   if (item.orgId && item.orgId !== verifiedOrgId) return 'other';
-  if (item.address && item.address !== state.apiAddress) return 'other';
+  if (item.address && !scopeAddressMatches(item.address, state)) return 'other';
   if (!item.orgId || !item.address || !item.tokenId) return 'unverified';
   if (!verifiedTokenId) return 'unverified';
   return item.tokenId === verifiedTokenId ? 'same' : 'other';
@@ -208,8 +208,8 @@ async function renderRecoveryBanners(
     const scopeKey = pendingScopeKey(lost.meetingId);
     const pendingScope = readPendingScope((await area.get(scopeKey))[scopeKey]);
     const wrongOrigin =
-      (pendingScope && pendingScope.address !== state.apiAddress) ||
-      (lost.address && lost.address !== state.apiAddress) ||
+      (pendingScope && !scopeAddressMatches(pendingScope.address, state)) ||
+      (lost.address && !scopeAddressMatches(lost.address, state)) ||
       (lost.orgId && lost.orgId !== me.orgId);
     if (!wrongOrigin && token && me.scopes.includes('meetings')) {
       const owned = await createClient(state.apiAddress, token).extensionMeetingOwned(lost.meetingId, {

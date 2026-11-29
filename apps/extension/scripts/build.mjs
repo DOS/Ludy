@@ -5,7 +5,7 @@
 // --app-origin / --api-origin) into ludy-address.js and manifest.json.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_API_ADDRESS, DEFAULT_APP_ADDRESS, originPattern, parseAddress } from '../src/ludy-address.ts';
 
@@ -73,6 +73,16 @@ function stampAddresses(code) {
   return code
     .replace(appRe, `$1${JSON.stringify(appOrigin)};`)
     .replace(apiRe, `$1${JSON.stringify(apiOrigin)};`);
+}
+
+const repoRoot = resolve(root, '..', '..');
+const isSameOrAncestor = (candidate, target) => {
+  const rel = relative(candidate, target);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
+const protectedTargets = [repoRoot, root, src, join(root, 'icons'), ...Object.values(PACKAGES)];
+if (dist === dirname(dist) || protectedTargets.some((target) => isSameOrAncestor(dist, target))) {
+  throw new Error(`Refusing to write build output into "${dist}": path is a filesystem root or contains repository or build inputs`);
 }
 
 rmSync(dist, { recursive: true, force: true });
