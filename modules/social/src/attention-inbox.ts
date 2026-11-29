@@ -1,6 +1,7 @@
 // Social work that needs a person, in the kernel inbox (#771): channels whose sign-in expired or broke, and posts a
 // channel of which failed, needs a person to settle an unclear outcome, or waits paused on such a channel. Each opens
 // where it is fixed. Owners and admins fix them (reconnect, retry, resolve), so members and viewers get an empty list.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
@@ -12,6 +13,11 @@ export const ATTENTION_INBOX_MAX = 50;
 const ATTENTION_SCAN_MAX = 500;
 // Channels whose sign-in expired or broke: a person reconnects them. The multi-client home counts the same (#1261).
 export const ATTENTION_CHANNEL_STATUSES = ['expired', 'error'] as const;
+// The connections of other modules, which are not Social channels to reconnect: bank feeds, ad accounts, e-invoice providers, accounting integrations and GitHub. One list for the three
+// places that count or list the channels to reconnect (this inbox, the Today flag and the multi-client home), so they cannot drift (#2565). It is a LIKE pattern list: `\_` is a literal underscore.
+const NON_SOCIAL_PROVIDER_PATTERNS = ['bank\\_%', '%\\_ads', 'einvoice\\_%', 'accounting\\_%', 'github\\_%'] as const;
+// A `where` for a query on ludy_kernel.channel_connection alone: true for the provider of a Social or messaging channel.
+export const socialChannelProvider = sql<boolean>`provider NOT LIKE ALL (${sql.val([...NON_SOCIAL_PROVIDER_PATTERNS])}::text[])`;
 
 export interface AttentionChannel {
   connectionId: string;
@@ -43,10 +49,8 @@ export const attentionInbox = defineQuery({
       .select(['id', 'provider', 'display_name', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('status', 'in', ATTENTION_CHANNEL_STATUSES)
-      // An e-invoice provider's or GitHub integration's connection belongs to finance/projects, not Social attention.
-      .where('provider', 'not like', 'einvoice\\_%')
-      .where('provider', 'not like', 'accounting\\_%')
-      .where('provider', 'not like', 'github\\_%')
+      // Social and messaging channels only: bank feeds, ads, e-invoice, accounting and GitHub connections belong to other modules.
+      .where(socialChannelProvider)
       .orderBy('updated_at', 'asc')
       .limit(ATTENTION_INBOX_MAX)
       .execute();

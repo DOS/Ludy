@@ -18,7 +18,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import type { TodayItem } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { ATTENTION_CHANNEL_STATUSES } from './attention-inbox.ts';
+import { ATTENTION_CHANNEL_STATUSES, socialChannelProvider } from './attention-inbox.ts';
 import { channelScope, connectionInScope } from './channel-access.ts';
 import { SOCIAL_FIGURE_MAX } from './client-overview.ts';
 import { postFilterQuery } from './post-filter.ts';
@@ -77,12 +77,8 @@ export const socialToday = defineQuery({
         .select(sql<string>`count(*)`.as('n'))
         .where('org_id', '=', ctx.orgId)
         .where('status', 'in', [...ATTENTION_CHANNEL_STATUSES])
-        // Social and messaging channels only: ads, bank feeds, e-invoice, and GitHub connections belong to other modules.
-        .where('provider', 'not like', 'bank\\_%')
-        .where('provider', 'not like', '%\\_ads')
-        .where('provider', 'not like', 'einvoice\\_%')
-        .where('provider', 'not like', 'accounting\\_%')
-        .where('provider', 'not like', 'github\\_%')
+        // Social and messaging channels only: ads, bank feeds, e-invoice, accounting and GitHub connections belong to other modules.
+        .where(socialChannelProvider)
         .executeTakeFirstOrThrow();
       const n = Number(channels.n);
       if (n > 0) items.push({ kind: 'flag', app: 'social', id: 'channels', title: { key: 'social.channels', params: { count: n } }, count: n, severity: 'warn', href: '/social/channels' });
