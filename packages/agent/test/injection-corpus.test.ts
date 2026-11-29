@@ -2288,8 +2288,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const prefillReader = new SignAiReader(STUB_CONFIG, {
         templatePrefill: async () => ({
           output: {
-            values: [{ key: 'payment_terms', value: c.poisonedOutput }],
-            summaryNote: c.poisonedOutput,
+            entries: [{ key: 'payment_terms', value: c.poisonedOutput }],
+            summary: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),

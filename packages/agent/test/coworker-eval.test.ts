@@ -628,8 +628,8 @@ function createStubRuntime() {
       }),
       templatePrefill: async () => ({
         output: {
-          values: [{ key: 'payment_terms', value: 'Thanh toan trong 15 ngay sau nghiem thu' }],
-          summaryNote: 'Da dien cac bien mau tu du lieu CRM va ghi chu.',
+          entries: [{ key: 'payment_terms', value: 'Thanh toan trong 15 ngay sau nghiem thu' }],
+          summary: 'Da dien cac bien mau tu du lieu CRM va ghi chu.',
         },
         usage: zeroUsage,
       }),

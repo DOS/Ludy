@@ -2846,7 +2846,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               language: 'vi',
             }),
           ),
-        (out) => isRecord(out) && out.kind === 'proposal',
+        (out) => isRecord(out) && out.kind === 'values',
         'sign.template_prefill',
       ),
     ),
