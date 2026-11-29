@@ -107,7 +107,16 @@ BEGIN
          NEW.parent_objective_id IS DISTINCT FROM OLD.parent_objective_id
          AND NOT (
            NEW.parent_objective_id IS NULL
-           AND pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
+           AND pg_catalog.pg_trigger_depth() > 1
+           AND (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER)
+             = (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'ludy_hr.okr_objective'::pg_catalog.regclass)
+           AND NOT EXISTS (
+             SELECT 1
+               FROM ludy_hr.okr_objective p
+              WHERE p.org_id = OLD.org_id
+                AND p.legal_entity_id = OLD.legal_entity_id
+                AND p.id = OLD.parent_objective_id
+           )
          )
        ) THEN
       RAISE EXCEPTION 'cannot edit erased individual objective' USING ERRCODE = '42501';
