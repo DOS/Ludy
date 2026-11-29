@@ -99,6 +99,9 @@ describe('what may change a running ad at the platform (#3835, W4)', () => {
     expect(checkedCommentOrString.names.sort()).toEqual(['AdManager', 'AdPlatformError', 'ManagedRead']);
     expect(checkedCommentOrString.valueNames).toEqual(['AdPlatformError']);
     expect(() => exactPkgNamedImports(`import { AdPlatformError } from '${AD_PLATFORM_PKG}/writers';`, AD_PLATFORM_PKG)).toThrow(/Unexpected subpath import/);
+    expect(() => exactPkgNamedImports(`import { AdPlatformError } from '${AD_PLATFORM_PKG}'; const x = '${AD_PLATFORM_PKG}'; await import(x);`, AD_PLATFORM_PKG)).toThrow(/Unexpected dynamic import or require/);
+    expect(() => exactPkgNamedImports(`import { AdPlatformError } from '${AD_PLATFORM_PKG}'; require('${AD_PLATFORM_PKG}');`, AD_PLATFORM_PKG)).toThrow(/Unexpected dynamic import or require/);
+    expect(() => exactPkgNamedImports(`import { AdPlatformError } from '${AD_PLATFORM_PKG}'; createRequire(import.meta.url)('${AD_PLATFORM_PKG}');`, AD_PLATFORM_PKG)).toThrow(/Unexpected dynamic import or require/);
   });
 
   it('bounds the time between begin and the platform call, inside the wait of the wind-down: a begin that waited too long is never called', () => {
