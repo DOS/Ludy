@@ -66,7 +66,7 @@ const listedAccounts = [
   { externalAccountId: 'SBX-002', displayName: 'Tài khoản tiết kiệm', listedAt: at },
 ];
 
-const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;');
+const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;').replace(/"/g, '&quot;');
 const rx = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function controlByLabel(html: string, label: string): string {
   const id = new RegExp(`<label[^>]*\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html)?.[1];
