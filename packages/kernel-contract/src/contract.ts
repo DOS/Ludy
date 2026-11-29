@@ -381,6 +381,17 @@ import {
   zHrEmploymentAdd,
   zHrWritten,
 } from './hr.ts';
+import {
+  zHrBulkExportInput,
+  zHrBulkFileExportResult,
+  zHrBulkImportCommitInput,
+  zHrBulkImportCommitResult,
+  zHrBulkImportPreviewInput,
+  zHrBulkImportPreviewResult,
+  zHrBulkTemplateAsk,
+  zHrIdOcrAutofillInput,
+  zHrIdOcrAutofillResult,
+} from './hr-bulk.ts';
 import { zPayrollSettlement, zPayrollSettlementRef, zHrCoworkerAsk, zHrCoworkerExplained, zHrCoworkerFlagged, zHrCoworkerPayslipAsk, zHrCoworkerPrepared, zHrLineAdjust, zHrLineInputsSet, zHrPayrollDiffExplainAsk, zHrPayrollDiffExplained, zHrPayrollPreviewDiff, zHrPayrollPreviewDiffAsk, zHrPayslip, zHrPaymentRequest, zHrPostingRequest, zHrPayslipRef, zHrRunApplyThirteenthMonth, zHrRunApprove, zHrRunImportTimekeeping, zHrRunList, zHrRunOpen, zHrRunRecalculate, zHrRunRef, zHrRunSheet, zHrRunSummary, zHrRunSyncStage6b, zHrRunThirteenthMonthPreview, zHrRunWritten, zHrThirteenthMonthPreviewResult } from './hr-payroll.ts';
 import { zHrBankTemplate, zHrBankTemplateCreate, zHrBankTemplateEdit, zHrBankTemplateList, zHrBankTemplateRef, zHrBankTemplateWritten } from './hr-bank-template.ts';
 import {
@@ -1689,6 +1700,7 @@ export const contract = {
         get: oc.input(z.strictObject({})).output(zHrSelfOnboardingState),
         submit: oc.input(zHrSelfOnboardingSubmit).output(zHrSelfOnboardingSubmitResult),
         cancel: oc.input(zHrOnboardingSubmissionRef).output(zHrOnboardingCancelResult),
+        ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
       },
       overtime: {
         list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
@@ -1836,6 +1848,11 @@ export const contract = {
         erase: oc.input(zHrEmployeeRef).output(zHrEmployeeErased),
         severance: oc.input(zHrEmployeeSeveranceAsk).output(zHrEmployeeSeveranceResult),
         job_loss: oc.input(zHrEmployeeJobLossAsk).output(zHrEmployeeJobLossResult),
+        bulkTemplate: oc.input(zHrBulkTemplateAsk).output(zHrBulkFileExportResult),
+        bulkPreview: oc.input(zHrBulkImportPreviewInput).output(zHrBulkImportPreviewResult),
+        bulkCommit: oc.input(zHrBulkImportCommitInput).output(zHrBulkImportCommitResult),
+        bulkExport: oc.input(zHrBulkExportInput).output(zHrBulkFileExportResult),
+        ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
       },
       // The saved layouts of the banks' bulk-salary files (#2893), owners and admins: list, create, edit and delete; the export applies one.
       bankTemplates: {

@@ -18,6 +18,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { cn } from '@ludy/ui/lib/utils';
 import { BankSelect } from './bank-select.tsx';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
+import { HrIdOcrAutofill } from './hr-id-ocr-autofill.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -155,6 +156,16 @@ export function HrSelfOnboardingCard() {
       )}
 
       <form noValidate onSubmit={onSubmit} className="mt-4 space-y-3 border-t pt-4">
+        <HrIdOcrAutofill
+          mode="self"
+          disabled={hasPendingSubmission}
+          onApplyDraft={(draft) => {
+            if (draft.address) setAddress(draft.address);
+            if (draft.birthDate) setBirthDate(draft.birthDate);
+            if (draft.idNumber) setIdentityNumber(draft.idNumber);
+            if (draft.socialInsuranceNo) setInsuranceNumber(draft.socialInsuranceNo);
+          }}
+        />
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
             <input

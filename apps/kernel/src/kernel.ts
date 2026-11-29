@@ -121,6 +121,7 @@ import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
+import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
 import { createCredentialBroker, noCredentialBroker } from './credentials.ts';
 import { mediaAudioExtractorFor } from './meetings-extract.ts';
 import { mediaMeasurerFor } from './meetings-measure.ts';
@@ -927,6 +928,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           undefined,
           resolved.partyTaxLookup,
         );
+        if (extractUrl) {
+          registerRuntimeExtractClient(
+            runtime,
+            createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
+          );
+        }
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'denied');

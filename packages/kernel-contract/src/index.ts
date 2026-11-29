@@ -168,6 +168,7 @@ export * from './hr-okr.ts';
 export * from './hr-declarations.ts';
 export * from './hr-recruiting.ts';
 export * from './hr-bank-template.ts';
+export * from './hr-bulk.ts';
 export * from './hr-executive.ts';
 export * from './notes.ts';
 export * from './notes-import.ts';
