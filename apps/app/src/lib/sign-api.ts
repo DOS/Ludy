@@ -1439,7 +1439,7 @@ export interface SignTemplateFieldRecord {
   id: string;
   templateRoleId: string;
   roleKey: string;
-  docIndex?: number;
+  docIndex?: number | undefined;
   fieldType: SignFieldType;
   pageNumber: number;
   xNorm: number;
@@ -1458,9 +1458,9 @@ export interface SignTemplateDocumentSummary {
   title: string;
   fileId: string;
   sourceSha256: string;
-  sourceDocxFileId?: string | null;
-  sourceDocxSha256?: string | null;
-  mergeVariables?: string[];
+  sourceDocxFileId?: string | null | undefined;
+  sourceDocxSha256?: string | null | undefined;
+  mergeVariables?: string[] | undefined;
   inspectStatus: SignInspectStatus;
   inspectError: string | null;
   pageCount: number | null;
@@ -1496,7 +1496,7 @@ export interface SignTemplateSummary {
   inspectStatus: SignInspectStatus;
   inspectError: string | null;
   pageCount: number | null;
-  documentCount?: number;
+  documentCount?: number | undefined;
   roleCount: number;
   nonCcRoleCount: number;
   fieldCount: number;
@@ -1545,7 +1545,7 @@ export interface SignTemplateDetail {
     createdAt: string;
     updatedAt: string;
   };
-  documents?: SignTemplateDocumentSummary[];
+  documents?: SignTemplateDocumentSummary[] | undefined;
   roles: SignTemplateRoleRecord[];
   fields: SignTemplateFieldRecord[];
   directLink: SignTemplateDirectLinkDetail | null;

@@ -251,7 +251,11 @@ export function SignTemplatePacketManager({
 
         {canEdit && documents.length < SIGN_MAX_PACKET_DOCS ? (
           <div>
+            <label htmlFor="sign-tpl-packet-file-input" className="sr-only">
+              {t('addButton')}
+            </label>
             <input
+              id="sign-tpl-packet-file-input"
               ref={fileInputRef}
               type="file"
               accept={SIGN_UPLOAD_ACCEPT}
