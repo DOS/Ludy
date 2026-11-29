@@ -9151,6 +9151,8 @@ export const en = {
     platform: 'Marketplace',
     entity: 'Legal entity',
     fieldsNote: 'What you type is encrypted as soon as it is sent, never shown again and used only to read orders from the marketplace.',
+    partnerAppNote: 'Ludy connects with its own app, so there is nothing to type here. Press Connect, then Authorize and sign in to your shop on the marketplace.',
+    partnerPollNote: 'Orders are read every 15 minutes.',
     connect: 'Connect',
     test: 'Test connection',
     pollNow: 'Pull orders now',

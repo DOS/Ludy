@@ -9149,6 +9149,8 @@ export const vi = {
     platform: 'Sàn',
     entity: 'Pháp nhân',
     fieldsNote: 'Thông tin vừa nhập được mã hóa ngay khi gửi đi, không hiển thị lại và chỉ dùng để đọc đơn hàng từ sàn.',
+    partnerAppNote: 'Ludy kết nối bằng ứng dụng riêng của Ludy nên bạn không cần nhập khóa nào ở đây. Bấm Kết nối, rồi bấm Cấp quyền và đăng nhập cửa hàng của bạn trên sàn.',
+    partnerPollNote: 'Đơn hàng được lấy mỗi 15 phút một lần.',
     connect: 'Kết nối',
     test: 'Kiểm tra kết nối',
     pollNow: 'Lấy đơn ngay',

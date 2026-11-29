@@ -19,7 +19,9 @@ export type MarketplacePollState = z.infer<typeof zMarketplacePollState>;
 
 // An adapter this deployment offers: its id, whether it is the offline one (no host, nothing sent), the fields its connect form asks for (their names) and the platforms it serves. `push`: this deployment can give the
 // seller a push address for it (the adapter takes pushes, it is not the offline one, the API's public URL is set and a credential broker runs), so the connection card shows the push address only then (#4348).
-export const zMarketplaceAdapterInfo = z.object({ id: z.string(), offline: z.boolean(), push: z.boolean(), connectFields: z.array(z.string()), platforms: z.array(zMarketplacePlatform) });
+// `partnerApp` (#5491): this deployment runs the platform on Ludy's own partner app, so the connect form asks for no key (the seller only presses Authorize) and the connection card says the orders are read every 15 minutes
+// (no push address for these connections yet). Absent on a deployment where the seller brings their own app.
+export const zMarketplaceAdapterInfo = z.object({ id: z.string(), offline: z.boolean(), push: z.boolean(), connectFields: z.array(z.string()), partnerApp: z.boolean().optional(), platforms: z.array(zMarketplacePlatform) });
 export type MarketplaceAdapterInfo = z.infer<typeof zMarketplaceAdapterInfo>;
 
 // Every platform Ludy reads, whether an adapter serves it on this deployment or not. `adapter: false` means the org brings the platform's report as a file (the screen says "nhập file báo cáo").
