@@ -182,6 +182,7 @@ const pendingDetail = (id: string, sellerName: string) => ({
   engage: null,
   extraction: null,
   file: null,
+  readFromFile: null,
   originals: [],
   result: null,
   payload: {
@@ -601,5 +602,68 @@ describe('ProposalDetail and InboxDetailPage', () => {
     state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], saleDetail);
     const saleHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
     expect(saleHtml).not.toContain(catalog('en').inboxDetail.saveDueDate);
+  });
+
+  it('offers both the original XML and initial PDF/photo on an upgraded proposal with accessible 44px controls and consistent version state (#2326)', () => {
+    seedInboxBase();
+    const upgraded = {
+      ...pendingDetail('p1', 'NCC Alpha'),
+      revision: 2,
+      file: { id: 'f-pdf', filename: 'hd-5001.pdf', contentType: 'application/pdf', sizeBytes: '12345' },
+      readFromFile: { id: 'f-xml', filename: 'hd-5001.xml', contentType: 'application/xml', sizeBytes: '6789' },
+      extraction: { version: 1, status: 'done', error: null, inFlight: false, proposalVersion: 1 },
+    };
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], upgraded);
+
+    const enHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(enHtml).toContain('data-testid="proposal-files-card"');
+    expect(enHtml).toContain('data-testid="proposal-read-from-file"');
+    expect(enHtml).toContain('data-testid="proposal-source-file"');
+    expect(enHtml).toContain(catalog('en').inboxDetail.revisedFromFileRole);
+    expect(enHtml).toContain(catalog('en').inboxDetail.firstReadingFileRole);
+    expect(enHtml).toContain('hd-5001.xml');
+    expect(enHtml).toContain('hd-5001.pdf');
+    expect(enHtml).toContain('aria-label="Download hd-5001.xml"');
+    expect(enHtml).toContain('aria-label="Download hd-5001.pdf"');
+    expect(enHtml).toContain(catalog('en').inboxDetail.xmlHint);
+    expect(enHtml).toContain('min-h-11');
+    expect(enHtml).not.toContain('data-testid="last-run-failed"');
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.revisedFromFileRole);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.firstReadingFileRole);
+    expect(viHtml).toContain('aria-label="Tải hd-5001.xml"');
+    expect(viHtml).toContain('aria-label="Tải hd-5001.pdf"');
+
+    // A photo proposal revised by XML also shows both files.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...upgraded,
+      file: { id: 'f-img', filename: 'hd-5001.png', contentType: 'image/png', sizeBytes: '23456' },
+    });
+    const photoHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(photoHtml).toContain('hd-5001.png');
+    expect(photoHtml).toContain('hd-5001.xml');
+    expect(photoHtml).toContain('aria-label="Download hd-5001.png"');
+
+    // A failed XML re-read (version 2 vs proposalVersion 1) surfaces the failure banner on the same file's versions.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...upgraded,
+      extraction: { version: 2, status: 'failed', error: 'XML malformed', inFlight: false, proposalVersion: 1 },
+    });
+    const failedHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(failedHtml).toContain('data-testid="last-run-failed"');
+    expect(failedHtml).toContain('The last reading (reading 2) failed: XML malformed.');
+    expect(failedHtml).toContain(catalog('en').inboxDetail.lastRunKept);
+
+    // Without an upgrade (readFromFile: null), only the single source file box renders.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...pendingDetail('p1', 'NCC Alpha'),
+      file: { id: 'f-pdf', filename: 'hd-single.pdf', contentType: 'application/pdf', sizeBytes: '12345' },
+      readFromFile: null,
+    });
+    const singleHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(singleHtml).toContain('data-testid="proposal-source-file"');
+    expect(singleHtml).not.toContain('data-testid="proposal-read-from-file"');
+    expect(singleHtml).not.toContain(catalog('en').inboxDetail.revisedFromFileRole);
   });
 });

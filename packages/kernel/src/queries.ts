@@ -32,7 +32,7 @@ import {
   isEngageProposalKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, latestExtraction, voidedProposals } from './extraction.ts';
@@ -391,6 +391,16 @@ export const inboxList = defineQuery({
   },
 });
 
+async function readInboxFile(ctx: QueryContext, fileId: string) {
+  const f = await ctx.trx
+    .selectFrom('ludy_kernel.file')
+    .select(['id', 'filename', 'content_type', 'size_bytes'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', fileId)
+    .executeTakeFirst();
+  return f ? { id: f.id, filename: f.filename, contentType: f.content_type, sizeBytes: f.size_bytes } : null;
+}
+
 export const inboxGet = defineQuery({
   name: 'kernel.inbox.get',
   input: z.object({ id: zId }),
@@ -403,14 +413,7 @@ export const inboxGet = defineQuery({
       .where('id', '=', input.id)
       .executeTakeFirst();
     if (!row) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất');
-    const file = row.source_file_id
-      ? await ctx.trx
-          .selectFrom('ludy_kernel.file')
-          .select(['id', 'filename', 'content_type', 'size_bytes'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.source_file_id)
-          .executeTakeFirst()
-      : undefined;
+    const file = row.source_file_id ? await readInboxFile(ctx, row.source_file_id) : null;
     const result = row.result as {
       documentId?: string;
       journalEntryId?: string;
@@ -438,12 +441,14 @@ export const inboxGet = defineQuery({
     // The revision was read from another file than the source file: the original XML of an invoice first read from a PDF
     // took the proposal's place (#2269). That file's re-reading holds decisions too, and reading the source file again is
     // refused, so it is not offered.
-    const readElsewhere = own !== undefined && file !== undefined && own.file_id !== file.id;
+    const readElsewhere = own !== undefined && file !== null && own.file_id !== file.id;
+    const readFromFile = readElsewhere ? await readInboxFile(ctx, own.file_id) : null;
     const originalRun = readElsewhere ? await latestExtraction(ctx, own.file_id) : undefined;
     const reading = latest?.inFlight === true || originalRun?.inFlight === true;
-    // The run the screen reports: the original's while it is the one being read again, so the version and the state shown
-    // are the run's in progress and not the source file's.
-    const shown = originalRun?.inFlight === true ? originalRun : latest;
+    // The run the screen reports: the latest run of the file the current revision was read from (the original XML
+    // after a PDF->XML upgrade #2269, else the source file), so `version` and `proposalVersion` always belong to the
+    // same file (#2326).
+    const shown = readElsewhere ? originalRun : latest;
     // Reading the source file again is refused only while the proposal waits for a decision; once decided, a new reading of
     // it is allowed as for any proposal.
     const originalHolds = readElsewhere && row.status === 'pending';
@@ -510,7 +515,8 @@ export const inboxGet = defineQuery({
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,
       error: null,
-      file: file ? { id: file.id, filename: file.filename, contentType: file.content_type, sizeBytes: file.size_bytes } : null,
+      file,
+      readFromFile,
       decidedAt: row.decided_at ? row.decided_at.toISOString() : null,
       decisionNote: row.decision_note,
       result: result?.journalEntryId
