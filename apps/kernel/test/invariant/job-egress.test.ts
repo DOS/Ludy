@@ -775,4 +775,50 @@ describe('job egress (#1653)', () => {
       `${at(6)}: computed member access (alias as any)[k] on a command or runtime context`,
     ]);
   }, 30_000);
+
+  it('catches parameter destructuring, nested patterns, spread/assign copies, wrappers, default/IIFE params, and Reflect.get without false positives (#2181)', () => {
+    const planted = new Sources({
+      'modules/planted/src/r4.ts': [
+        "import type { CommandContext } from '@ludy/kernel-runtime';",
+        "export const emitter = defineCommand({ name: 'planted.emit', risk: 'R2', sideEffect: 'external', handler: async (ctx) => ctx.emit('planted.fed', {}) });",
+        "function restParam({ ...copy }, m) { return (copy as any)[m]('planted.emit', {}); }",
+        "export function typedRestParam({ ...copy }: CommandContext, m: string) { return (copy as any)[m]('planted.emit', {}); }",
+        "export function depsRuntimeParam({ runtime }: WorkerDeps, m: string) { return runtime[m]('x', {}); }",
+        "export function depsNestedRuntime({ runtime: { [k]: go } }: WorkerDeps, k: string) { return go('x', {}); }",
+        "export async function depsNestedVar(deps: WorkerDeps, k: string) { const { runtime: { [k]: go } } = deps; return go('x', {}); }",
+        "export const typedPatternVar = defineCommand({ sideEffect: 'none', name: 'planted.typed_pat', risk: 'R1', handler: async () => { const k = 'run'; const { [k]: go }: CommandContext = getCtx(); return go('planted.emit', {}); } });",
+        "export const nestedRestPattern = defineCommand({ sideEffect: 'none', name: 'planted.nested_rest_pat', risk: 'R1', handler: async (ctx) => { const k = 'run'; const { ...{ [k]: go } } = ctx; return go('planted.emit', {}); } });",
+        "export const spreadAndAssign = defineCommand({ sideEffect: 'none', name: 'planted.spread_assign', risk: 'R1', handler: async (ctx) => { const k = 'run'; const a = { ...ctx }; const b = Object.assign({}, ctx); return [(a as any)[k]('planted.emit', {}), ({ ...ctx } as any)[k]('planted.emit', {}), (b as any)[k]('planted.emit', {})]; } });",
+        "export const wrappers = defineCommand({ sideEffect: 'none', name: 'planted.wrappers', risk: 'R1', handler: async (ctx, input: { f: boolean; o: Record<string, any> }) => { const k = 'run'; const c1 = input.f ? ctx : input.o; const c2 = input.o || ctx; const c3 = await ctx; return [(c1 as any)[k]('planted.emit', {}), (c2 as any)[k]('planted.emit', {}), (c3 as any)[k]('planted.emit', {})]; } });",
+        "export const letDestrAndRestAssign = defineCommand({ sideEffect: 'none', name: 'planted.let_destr', risk: 'R1', handler: async (ctx, input: { o: Record<string, any> }) => { const k = 'run'; let { a } = input.o; a = ctx; let b: unknown; ({ ...b } = ctx); let { trx, ...restCopy } = ctx; trx = restCopy; return [(a as any)[k]('planted.emit', {}), (b as any)[k]('planted.emit', {}), (trx as any)[k]('planted.emit', {})]; } });",
+        "export const defIifeReflect = defineCommand({ sideEffect: 'none', name: 'planted.def_iife_reflect', risk: 'R1', handler: async (ctx) => { const k = 'run'; function defParam(c = ctx, m: string) { return (c as any)[m]('planted.emit', {}); } return [restParam(ctx, k), defParam(undefined, k), ((c) => (c as any)[k]('planted.emit', {}))(ctx), Reflect.get(ctx, k)('planted.emit', {})]; } });",
+        "// Negative controls: && right-hand non-context, typed non-context destructuring, WorkerDeps non-runtime field, and Reflect.get('trx').",
+        'export function safeWorker({ connectionString }: WorkerDeps, k: string) { return (connectionString as any)[k]; }',
+        "export const safe = defineCommand({ sideEffect: 'none', name: 'planted.safe', risk: 'R1', handler: async (ctx, input: { k: string; o: Record<string, any> }) => { const guarded = ctx && input.o; const { trx }: CommandContext = ctx; return [guarded[input.k], (trx as any)[input.k], Reflect.get(ctx, 'trx')]; } });",
+      ].join('\n'),
+    });
+    const result = emittersOf(['planted.fed'], planted, known, ['modules/planted']);
+    const at = (line: number) => `modules/planted/src/r4.ts:${line}`;
+    expect(result.problems).toEqual([
+      `${at(3)}: computed member access (copy as any)[m] on a command or runtime context`,
+      `${at(4)}: computed member access (copy as any)[m] on a command or runtime context`,
+      `${at(5)}: computed member access runtime[m] on a command or runtime context`,
+      `${at(6)}: computed destructuring [k]: go on a command or runtime context`,
+      `${at(7)}: computed destructuring [k]: go on a command or runtime context`,
+      `${at(8)}: computed destructuring [k]: go on a command or runtime context`,
+      `${at(9)}: computed destructuring [k]: go on a command or runtime context`,
+      `${at(10)}: computed member access (a as any)[k] on a command or runtime context`,
+      `${at(10)}: computed member access ({ ...ctx } as any)[k] on a command or runtime context`,
+      `${at(10)}: computed member access (b as any)[k] on a command or runtime context`,
+      `${at(11)}: computed member access (c1 as any)[k] on a command or runtime context`,
+      `${at(11)}: computed member access (c2 as any)[k] on a command or runtime context`,
+      `${at(11)}: computed member access (c3 as any)[k] on a command or runtime context`,
+      `${at(12)}: computed member access (a as any)[k] on a command or runtime context`,
+      `${at(12)}: computed member access (b as any)[k] on a command or runtime context`,
+      `${at(12)}: computed member access (trx as any)[k] on a command or runtime context`,
+      `${at(13)}: computed member access (c as any)[m] on a command or runtime context`,
+      `${at(13)}: computed member access (c as any)[k] on a command or runtime context`,
+      `${at(13)}: Reflect.get on a command or runtime context`,
+    ]);
+  }, 30_000);
 });

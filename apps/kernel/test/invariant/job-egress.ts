@@ -920,6 +920,7 @@ const NOT_RUN_VALUES: ReadonlySet<string> = new Set([
 ]);
 
 const CONTEXT_TYPE_NAMES: ReadonlySet<string> = new Set(['CommandContext', 'Runtime']);
+const WORKER_DEPS_TYPE_NAMES: ReadonlySet<string> = new Set(['WorkerDeps']);
 const TYPE_WRAPPERS: ReadonlySet<string> = new Set(['Pick', 'Omit', 'Readonly', 'Partial', 'Required']);
 
 const unwrapCallee = (e: N): N =>
@@ -964,18 +965,30 @@ const typeRefName = (typeName: N | undefined): string | null =>
       ? typeName.right.name
       : null;
 
-function typeReferencesContext(typeNode: N | undefined): boolean {
+function typeReferencesNames(typeNode: N | undefined, names: ReadonlySet<string>): boolean {
   if (!typeNode) return false;
-  if (typeNode.type === 'TSTypeAnnotation' || typeNode.type === 'TSParenthesizedType') return typeReferencesContext(typeNode.typeAnnotation);
+  if (typeNode.type === 'TSTypeAnnotation' || typeNode.type === 'TSParenthesizedType') return typeReferencesNames(typeNode.typeAnnotation, names);
   // CommandContext['trx'] and CommandContext['actor'] are field types, not CommandContext itself.
   if (typeNode.type === 'TSIndexedAccessType') return false;
-  if (typeNode.type === 'TSUnionType' || typeNode.type === 'TSIntersectionType') return (typeNode.types as N[]).some(typeReferencesContext);
+  if (typeNode.type === 'TSUnionType' || typeNode.type === 'TSIntersectionType') return (typeNode.types as N[]).some((t) => typeReferencesNames(t, names));
   if (typeNode.type === 'TSTypeReference') {
     const name = typeRefName(typeNode.typeName);
-    if (name && CONTEXT_TYPE_NAMES.has(name)) return true;
-    if (name && TYPE_WRAPPERS.has(name)) return typeReferencesContext(typeNode.typeArguments?.params?.[0]);
+    if (name && names.has(name)) return true;
+    if (name && TYPE_WRAPPERS.has(name)) return typeReferencesNames(typeNode.typeArguments?.params?.[0], names);
   }
   return false;
+}
+
+const typeReferencesContext = (typeNode: N | undefined): boolean => typeReferencesNames(typeNode, CONTEXT_TYPE_NAMES);
+const typeReferencesWorkerDeps = (typeNode: N | undefined): boolean => typeReferencesNames(typeNode, WORKER_DEPS_TYPE_NAMES);
+
+function enclosingVariableDeclarator(node: N): N | null {
+  for (let cur = node, p = parentOf(cur); p; cur = p, p = parentOf(cur)) {
+    if (p.type === 'VariableDeclarator' && p.id === cur) return p;
+    if (p.type === 'AssignmentPattern' || p.type === 'RestElement' || p.type === 'Property' || p.type === 'ObjectPattern' || p.type === 'ArrayPattern') continue;
+    return null;
+  }
+  return null;
 }
 
 const isCommandDef = (obj: N): boolean => {
@@ -1134,119 +1147,168 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
     });
     return found;
   };
-  const contextDeclCache = new Map<N, boolean>();
-  const isContextParam = (decl: N, state: { seen: Set<N>; cycled: boolean }): boolean => {
-    if (contextDeclCache.has(decl)) return contextDeclCache.get(decl) as boolean;
-    const p = parentOf(decl);
-    if (typeReferencesContext(decl.typeAnnotation) || (p?.type === 'AssignmentPattern' && p.left === decl && typeReferencesContext(p.typeAnnotation))) {
-      contextDeclCache.set(decl, true);
-      return true;
-    }
-    const owned = topParamOf(decl);
-    if (!owned) return false;
-    if (owned.index === 0 && isCommandHandler(owned.fn)) {
-      contextDeclCache.set(decl, true);
-      return true;
-    }
-    if (!decl.typeAnnotation && decl.type === 'Identifier' && (decl.name === 'ctx' || decl.name === 'runtime')) {
-      contextDeclCache.set(decl, true);
-      return true;
-    }
-    const holder = functionHolder(owned.fn);
-    if (!holder) return false;
-    const defined = fileOf(holder);
-    const searchFiles = isExported(holder, sources) ? files : [defined];
-    for (const searchFile of searchFiles) {
-      const source = sources.get(searchFile);
-      if (searchFile !== defined && !source.text.includes(holder.id.name)) continue;
-      let passed = false;
-      eachReference(source.program, (id) => {
-        if (passed) return;
-        const target = declarationOf(id);
-        const matches =
-          target === holder ||
-          (target?.type === 'ImportSpecifier' && importTarget(target).name === holder.id.name && (importTarget(target).path === null || importTarget(target).path === defined));
-        if (!matches) return;
-        const call = parentOf(id);
-        const arg = call?.type === 'CallExpression' && call.callee === id ? (call.arguments[owned.index] as N | undefined) : undefined;
-        if (arg && isContextExpr(arg, state)) passed = true;
-      });
-      if (passed) {
-        contextDeclCache.set(decl, true);
-        return true;
-      }
-    }
-    if (!state.cycled) contextDeclCache.set(decl, false);
+  const contextNodeCache = new Map<N, boolean>();
+  const isWorkerDepsPattern = (pattern: N): boolean => {
+    if (typeReferencesWorkerDeps(pattern.typeAnnotation)) return true;
+    const p = parentOf(pattern);
+    if (p?.type === 'AssignmentPattern' && p.left === pattern && typeReferencesWorkerDeps(p.typeAnnotation)) return true;
+    if (p?.type === 'VariableDeclarator' && p.id === pattern && p.init && depsPath(p.init)?.length === 0) return true;
     return false;
   };
+  const patternAssignsBinding = (pat: N, varDecl: N, targetName: string, isCtx: boolean, isRuntimeHolder: boolean): boolean => {
+    if (pat.type === 'AssignmentPattern') return patternAssignsBinding(pat.left, varDecl, targetName, isCtx, isRuntimeHolder);
+    if (pat.type === 'Identifier') return isCtx && declarationOf(pat) === varDecl && pat.name === targetName;
+    if (pat.type !== 'ObjectPattern') return false;
+    for (const prop of pat.properties as N[]) {
+      if (prop.type === 'RestElement') {
+        if (isCtx && patternAssignsBinding(prop.argument, varDecl, targetName, true, isRuntimeHolder)) return true;
+        continue;
+      }
+      if (prop.type === 'Property' && isRuntimeHolder && staticKeyName(prop.key, prop.computed) === 'runtime') {
+        if (patternAssignsBinding(prop.value, varDecl, targetName, true, true)) return true;
+      }
+    }
+    return false;
+  };
+  const isBindingContext = (bindingNode: N, state: { seen: Set<N>; cycled: boolean }): boolean => {
+    if (contextNodeCache.has(bindingNode)) return contextNodeCache.get(bindingNode) as boolean;
+    if (state.seen.has(bindingNode)) {
+      state.cycled = true;
+      return false;
+    }
+    state.seen.add(bindingNode);
+    try {
+      let result = false;
+      const directParent = parentOf(bindingNode);
+      const effectiveNode = directParent?.type === 'AssignmentPattern' && directParent.left === bindingNode ? directParent : bindingNode;
+      const outer = parentOf(effectiveNode);
+      if (
+        typeReferencesContext(bindingNode.typeAnnotation) ||
+        (effectiveNode !== bindingNode && (typeReferencesContext(effectiveNode.typeAnnotation) || isContextExpr(effectiveNode.right, state)))
+      ) {
+        result = true;
+      } else if (outer?.type === 'RestElement' && outer.argument === effectiveNode) {
+        const outerPattern = parentOf(outer);
+        if (outerPattern?.type === 'ObjectPattern' && isBindingContext(outerPattern, state)) result = true;
+      } else if (outer?.type === 'Property' && outer.value === effectiveNode) {
+        const outerPattern = parentOf(outer);
+        if (
+          outerPattern?.type === 'ObjectPattern' &&
+          staticKeyName(outer.key, outer.computed) === 'runtime' &&
+          (isBindingContext(outerPattern, state) || isWorkerDepsPattern(outerPattern))
+        ) {
+          result = true;
+        }
+      } else if (outer?.type === 'VariableDeclarator' && outer.id === effectiveNode) {
+        if (outer.init && isContextExpr(outer.init, state)) result = true;
+      } else if (outer?.type === 'AssignmentExpression' && outer.left === effectiveNode && ['=', '??=', '||=', '&&='].includes(outer.operator)) {
+        if (isContextExpr(outer.right, state)) result = true;
+      }
+
+      if (!result && bindingNode.type === 'Identifier') {
+        const varDecl = enclosingVariableDeclarator(bindingNode);
+        if (varDecl && parentOf(varDecl)?.kind !== 'const') {
+          let scope = parentOf(varDecl) as N;
+          while (!['Program', 'BlockStatement', 'StaticBlock', 'SwitchCase'].includes(scope.type)) scope = parentOf(scope) as N;
+          each(scope, (n) => {
+            if (result || n.type !== 'AssignmentExpression') return;
+            if (['=', '??=', '||=', '&&='].includes(n.operator) && n.left.type === 'Identifier' && declarationOf(n.left) === varDecl && n.left.name === bindingNode.name) {
+              if (isContextExpr(n.right, state)) result = true;
+            } else if (n.operator === '=' && n.left.type === 'ObjectPattern') {
+              const rhsCtx = isContextExpr(n.right, state);
+              const rhsRuntime = rhsCtx || depsPath(n.right)?.length === 0;
+              if ((rhsCtx || rhsRuntime) && patternAssignsBinding(n.left, varDecl, bindingNode.name, rhsCtx, rhsRuntime)) result = true;
+            }
+          });
+        }
+      }
+
+      if (!result) {
+        const owned = topParamOf(bindingNode);
+        if (owned) {
+          if (owned.index === 0 && isCommandHandler(owned.fn)) {
+            result = true;
+          } else if (bindingNode.type === 'Identifier' && !bindingNode.typeAnnotation && (bindingNode.name === 'ctx' || bindingNode.name === 'runtime')) {
+            result = true;
+          } else {
+            // Check inline IIFE calls such as ((c) => c[k](...))(ctx).
+            let cur = owned.fn;
+            for (let p = parentOf(cur); p; cur = p, p = parentOf(cur)) {
+              if (p.type === 'ParenthesizedExpression' || VALUE_TS.has(p.type)) continue;
+              if (p.type === 'CallExpression' && p.callee === cur) {
+                const arg = p.arguments[owned.index] as N | undefined;
+                if (arg && isContextExpr(arg, state)) result = true;
+              }
+              break;
+            }
+            if (!result) {
+              const holder = functionHolder(owned.fn);
+              if (holder) {
+                const defined = fileOf(holder);
+                const searchFiles = isExported(holder, sources) ? files : [defined];
+                for (const searchFile of searchFiles) {
+                  const source = sources.get(searchFile);
+                  if (searchFile !== defined && !source.text.includes(holder.id.name)) continue;
+                  eachReference(source.program, (id) => {
+                    if (result) return;
+                    const target = declarationOf(id);
+                    const matches =
+                      target === holder ||
+                      (target?.type === 'ImportSpecifier' && importTarget(target).name === holder.id.name && (importTarget(target).path === null || importTarget(target).path === defined));
+                    if (!matches) return;
+                    const call = parentOf(id);
+                    const arg = call?.type === 'CallExpression' && call.callee === id ? (call.arguments[owned.index] as N | undefined) : undefined;
+                    if (arg && isContextExpr(arg, state)) result = true;
+                  });
+                  if (result) break;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (result || !state.cycled) contextNodeCache.set(bindingNode, result);
+      return result;
+    } finally {
+      state.seen.delete(bindingNode);
+    }
+  };
   const isContextExpr = (expr: N, outerState?: { seen: Set<N>; cycled: boolean }): boolean => {
+    const state = outerState ?? { seen: new Set<N>(), cycled: false };
     const e = unwrapCallee(expr);
+    if (e.type === 'AwaitExpression') return isContextExpr(e.argument, state);
+    if (e.type === 'AssignmentExpression' && ['=', '??=', '||=', '&&='].includes(e.operator)) return isContextExpr(e.right, state);
+    if (e.type === 'ConditionalExpression') return isContextExpr(e.consequent, state) || isContextExpr(e.alternate, state);
+    if (e.type === 'LogicalExpression') {
+      if (e.operator === '&&') return isContextExpr(e.right, state);
+      if (e.operator === '||' || e.operator === '??') return isContextExpr(e.left, state) || isContextExpr(e.right, state);
+      return false;
+    }
+    if (e.type === 'ObjectExpression') return (e.properties as N[]).some((p) => p.type === 'SpreadElement' && isContextExpr(p.argument, state));
+    if (e.type === 'CallExpression') {
+      const callee = unwrapCallee(e.callee);
+      if (
+        callee.type === 'MemberExpression' &&
+        unwrapCallee(callee.object).type === 'Identifier' &&
+        unwrapCallee(callee.object).name === 'Object' &&
+        memberName(callee) === 'assign'
+      ) {
+        return (e.arguments as N[]).some((arg) => (arg.type === 'SpreadElement' ? isContextExpr(arg.argument, state) : isContextExpr(arg, state)));
+      }
+      return false;
+    }
     if (e.type === 'MemberExpression') return memberName(e) === 'runtime';
     if (e.type !== 'Identifier') return false;
     const decl = declarationOf(e);
     if (!decl) return false;
-    if (contextDeclCache.has(decl)) return contextDeclCache.get(decl) as boolean;
-    const state = outerState ?? { seen: new Set<N>(), cycled: false };
-    if (state.seen.has(decl)) {
-      state.cycled = true;
-      return false;
+    if (decl.type === 'VariableDeclarator') {
+      const bindingNode = decl.id.type === 'Identifier' ? decl.id : patternNames(decl.id).find((id) => id.name === e.name);
+      return bindingNode ? isBindingContext(bindingNode, state) : false;
     }
-    state.seen.add(decl);
-    try {
-      let result = false;
-      if (decl.type === 'VariableDeclarator') {
-        if (decl.id.type === 'Identifier') {
-          if (typeReferencesContext(decl.id.typeAnnotation) || (decl.init && isContextExpr(decl.init, state))) {
-            result = true;
-          } else if (parentOf(decl)?.kind !== 'const') {
-            let scope = parentOf(decl) as N;
-            while (!['Program', 'BlockStatement', 'StaticBlock', 'SwitchCase'].includes(scope.type)) scope = parentOf(scope) as N;
-            each(scope, (n) => {
-              if (
-                !result &&
-                n.type === 'AssignmentExpression' &&
-                ['=', '??=', '||=', '&&='].includes(n.operator) &&
-                n.left.type === 'Identifier' &&
-                declarationOf(n.left) === decl &&
-                isContextExpr(n.right, state)
-              ) {
-                result = true;
-              }
-            });
-          }
-        } else if (decl.id.type === 'ObjectPattern' && decl.init) {
-          const initIsContext = typeReferencesContext(decl.id.typeAnnotation) || isContextExpr(decl.init, state);
-          const initIsRuntimeHolder = initIsContext || depsPath(decl.init)?.length === 0;
-          for (const prop of decl.id.properties as N[]) {
-            if (prop.type === 'RestElement') {
-              if (initIsContext && prop.argument.type === 'Identifier' && prop.argument.name === e.name) {
-                result = true;
-                break;
-              }
-              continue;
-            }
-            if (prop.type !== 'Property' || !initIsRuntimeHolder) continue;
-            const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
-            if (val.type === 'Identifier' && val.name === e.name && staticKeyName(prop.key, prop.computed) === 'runtime') {
-              result = true;
-              break;
-            }
-          }
-        }
-        if (decl.id.type === 'Identifier' && (result || !state.cycled)) contextDeclCache.set(decl, result);
-        return result;
-      }
-      return isContextParam(decl, state);
-    } finally {
-      state.seen.delete(decl);
-    }
+    return isBindingContext(decl, state);
   };
-  const isContextPattern = (pattern: N): boolean => {
-    const p = parentOf(pattern);
-    if (p?.type === 'VariableDeclarator' && p.id === pattern && p.init) return isContextExpr(p.init);
-    if (p?.type === 'AssignmentExpression' && p.left === pattern) return isContextExpr(p.right);
-    return isContextParam(pattern, { seen: new Set<N>(), cycled: false });
-  };
+  const isContextPattern = (pattern: N): boolean => isBindingContext(pattern, { seen: new Set<N>(), cycled: false });
   const usedNotRuns = new Set<string>();
   const usedNotRunValues = new Set<string>();
   for (const file of files) {
@@ -1274,6 +1336,22 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
       if (node.type === 'MemberExpression' && node.computed && staticKeyName(node.property, true) === null && isContextExpr(node.object)) {
         problems.push(`${at(node)}: computed member access ${textOf(node)} on a command or runtime context`);
         return;
+      }
+      if (
+        node.type === 'CallExpression' &&
+        node.callee.type === 'MemberExpression' &&
+        unwrapCallee(node.callee.object).type === 'Identifier' &&
+        unwrapCallee(node.callee.object).name === 'Reflect' &&
+        memberName(node.callee) === 'get' &&
+        node.arguments.length >= 2 &&
+        isContextExpr(node.arguments[0] as N)
+      ) {
+        const keyArg = node.arguments[1] as N;
+        const staticKey = staticKeyName(keyArg, true);
+        if (staticKey === null || RUNS.has(staticKey) || staticKey === 'emit') {
+          problems.push(`${at(node)}: Reflect.get on a command or runtime context`);
+          return;
+        }
       }
       const member = memberName(node);
       if (member && RUNS.has(member) && !isCallee(node)) {
