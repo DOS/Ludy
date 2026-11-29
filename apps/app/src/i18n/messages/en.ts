@@ -22338,6 +22338,7 @@ export const en = {
       docx_merge: {
         complete: 'Record sandbox .docx merge-to-PDF result from worker',
         payload: 'Read pending merge variable values for a signing envelope (system)',
+        pending: 'List pending template .docx merge envelopes for worker queue recovery (system)',
       },
       drafter: {
         ai_source: 'Check AI status before proposing starter contract clauses',

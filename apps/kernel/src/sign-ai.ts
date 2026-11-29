@@ -1561,6 +1561,10 @@ export async function prefillSignTemplateVariables(
   params: PrefillSignTemplateVariablesParams,
 ): Promise<SignTemplatePrefillResult> {
   const { ai, runtime, orgId, actor, input } = params;
+  // Check SIGN_WRITERS authorization via sign.drafter.ai_source BEFORE reading the template so viewers
+  // always receive 403 and cannot probe whether a template has no_vars vs active merge variables.
+  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+
   type TemplateDetail = z.infer<typeof zSignTemplateDetail>;
   const detail = await runtime.query<TemplateDetail>(
     'sign.template.get',
@@ -1578,8 +1582,6 @@ export async function prefillSignTemplateVariables(
       costDisplay: null,
     };
   }
-
-  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
 
   let crmContact: SignTemplatePrefillContactContext | null = null;
   let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;

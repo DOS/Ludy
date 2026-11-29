@@ -142,7 +142,7 @@ export const DOCX_RESERVED_SIGNING_TAG_NAMES = new Set([
 
 export function isReservedSigningTagKey(key: string): boolean {
   if (DOCX_RESERVED_SIGNING_TAG_NAMES.has(key)) return true;
-  return /^(?:signature|sig|initials?|stamp|date|text|checkbox|check|dropdown|select|radio|attachment|file)_r(?:[1-9]|[1-4]\d|50)$/.test(
+  return /^(?:signature|sig|initial|initials|stamp|date|text|checkbox|check|dropdown|select|radio|attachment|file)_r\d+$/.test(
     key,
   );
 }

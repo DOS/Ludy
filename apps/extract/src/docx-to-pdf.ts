@@ -1913,10 +1913,45 @@ function isWantedDocxEntry(
   return (lower.startsWith('word/header') || lower.startsWith('word/footer')) && lower.endsWith('.xml');
 }
 
+// Match PdfFontContext.normalizeControlChars plus Unicode Cc/Cf (excluding \t/\n/\r) so zero-width,
+// bidi, or control chars cannot hide `{{` / `}}` during merge neutralization and re-form in PDF rendering.
+const STRIPPED_INVISIBLE_CHAR_SINGLE_RE =
+  /^(?:(?![\t\n\r])\p{Cc}|\p{Cf}|[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF])$/u;
+const STRIPPED_INVISIBLE_CHARS_GLOBAL_RE =
+  /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
+
+export function stripInvisibleMergeChars(raw: string): string {
+  return raw.normalize('NFC').replace(STRIPPED_INVISIBLE_CHARS_GLOBAL_RE, '');
+}
+
+function prevSignificantChar(s: string, beforeIdx: number): string | undefined {
+  for (let i = beforeIdx - 1; i >= 0; i -= 1) {
+    const ch = s[i]!;
+    if (!STRIPPED_INVISIBLE_CHAR_SINGLE_RE.test(ch)) return ch;
+  }
+  return undefined;
+}
+
+function nextSignificantChar(s: string, fromIdx: number): string | undefined {
+  for (let i = fromIdx; i < s.length; i += 1) {
+    const ch = s[i]!;
+    if (!STRIPPED_INVISIBLE_CHAR_SINGLE_RE.test(ch)) return ch;
+  }
+  return undefined;
+}
+
+function lastSignificantCharOfRuns(runs: readonly RawRun[]): string | undefined {
+  for (let r = runs.length - 1; r >= 0; r -= 1) {
+    const found = prevSignificantChar(runs[r]!.text, runs[r]!.text.length);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 export function neutralizeMergeDoubleBraces(raw: string): string {
-  // Loop until no contiguous `{{` or `}}` remain (handles `{{{`, `}}}}`, etc.) so substituted user/CRM
-  // text can never inject a signing placeholder tag into the merged PDF.
-  let out = raw;
+  // Strip invisible/control chars before checking `{{` and `}}` so interleaved zero-width or C0/C1
+  // characters cannot survive until PdfFontContext strips them and re-form a signing tag.
+  let out = stripInvisibleMergeChars(raw);
   while (out.includes('{{')) out = out.replace(/\{\{/g, '{ {');
   while (out.includes('}}')) out = out.replace(/\}\}/g, '} }');
   return out;
@@ -1974,10 +2009,10 @@ function substituteParagraphVariables(
   const replacements = spans.map((span) => {
     const rawVal = Object.hasOwn(variables, span.key) ? (variables[span.key] ?? '') : '';
     let safeVal = neutralizeMergeDoubleBraces(rawVal);
-    if (span.start > 0 && fullText[span.start - 1] === '{' && safeVal.startsWith('{')) {
+    if (prevSignificantChar(fullText, span.start) === '{' && safeVal.startsWith('{')) {
       safeVal = ` ${safeVal}`;
     }
-    if (span.end < fullText.length && fullText[span.end] === '}' && safeVal.endsWith('}')) {
+    if (nextSignificantChar(fullText, span.end) === '}' && safeVal.endsWith('}')) {
       safeVal = `${safeVal} `;
     }
     return { start: span.start, end: span.end, value: safeVal };
@@ -1987,16 +2022,15 @@ function substituteParagraphVariables(
   const pushRun = (text: string, bold: boolean, fontSizePt: number): void => {
     if (!text) return;
     let safeText = text;
+    const prevTail = lastSignificantCharOfRuns(nextRuns);
+    const nextHead = nextSignificantChar(safeText, 0);
+    if ((prevTail === '{' && nextHead === '{') || (prevTail === '}' && nextHead === '}')) {
+      safeText = ` ${safeText}`;
+    }
     const prev = nextRuns[nextRuns.length - 1];
-    if (prev) {
-      const prevTail = prev.text[prev.text.length - 1];
-      if ((prevTail === '{' && safeText[0] === '{') || (prevTail === '}' && safeText[0] === '}')) {
-        safeText = ` ${safeText}`;
-      }
-      if (prev.bold === bold && prev.fontSizePt === fontSizePt) {
-        prev.text += safeText;
-        return;
-      }
+    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
+      prev.text += safeText;
+      return;
     }
     nextRuns.push({ text: safeText, bold, fontSizePt });
   };

@@ -3744,19 +3744,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   signKycRecoveryError = error;
                   console.error('[relay] sign pending kyc on apps_changed', error);
                 });
-                await deps.runtime.query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
-                  'sign.docx_convert.pending',
-                  {},
-                  { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
-                )
-                  .then((pendingDocx) =>
-                    Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
-                  )
-                  .catch((error: unknown) => {
-                    // sign.docx_convert_queued is not parked while sign is off, so preserve failure to retry after releaseHeldOfOrg.
-                    signDocxRecoveryError = error;
-                    console.error('[relay] sign pending docx on apps_changed', error);
-                  });
+                await Promise.all([
+                  deps.runtime
+                    .query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
+                      'sign.docx_convert.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
+                    )
+                    .then((pendingDocx) =>
+                      Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
+                    ),
+                  deps.runtime
+                    .query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind' | 'mergeValues'>>>(
+                      'sign.docx_merge.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: row.org_id },
+                    )
+                    .then((pendingMerges) =>
+                      Promise.all(pendingMerges.map((item) => enqueueSignDocxMerge(boss, row.org_id, item))),
+                    ),
+                ]).catch((error: unknown) => {
+                  // sign.docx_convert_queued / sign.docx_merge.queued skipped while sign is off are re-queued here on re-enable.
+                  signDocxRecoveryError = error;
+                  console.error('[relay] sign pending docx on apps_changed', error);
+                });
               }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.

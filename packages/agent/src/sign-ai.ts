@@ -4938,7 +4938,7 @@ const zTemplatePrefillModelOutput = z.strictObject({
 });
 
 export function neutralizeSignTemplateValue(raw: string): string {
-  let out = raw;
+  let out = stripFormatControl(raw);
   while (out.includes('{{')) out = out.replace(/\{\{/g, '{ {');
   while (out.includes('}}')) out = out.replace(/\}\}/g, '} }');
   return out;
@@ -4946,7 +4946,7 @@ export function neutralizeSignTemplateValue(raw: string): string {
 
 function formatDeterministicPrefillValue(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = oneLine(neutralizeSignTemplateValue(raw), SIGN_TEMPLATE_PREFILL_VALUE_MAX);
+  const cleaned = cut(neutralizeSignTemplateValue(oneLine(raw, SIGN_TEMPLATE_PREFILL_VALUE_MAX)), SIGN_TEMPLATE_PREFILL_VALUE_MAX).trim();
   return cleaned.length > 0 ? cleaned : null;
 }
 
@@ -5206,7 +5206,7 @@ export function checkSignTemplatePrefill(
       droppedCount += 1;
       continue;
     }
-    const clean = oneLine(neutralizeSignTemplateValue(entry.value), SIGN_TEMPLATE_PREFILL_VALUE_MAX);
+    const clean = cut(neutralizeSignTemplateValue(oneLine(entry.value, SIGN_TEMPLATE_PREFILL_VALUE_MAX)), SIGN_TEMPLATE_PREFILL_VALUE_MAX).trim();
     if (!clean) continue;
     if (
       hasUnsourcedLinkOrEmail(clean, sourceAddresses) ||
@@ -5226,7 +5226,7 @@ export function checkSignTemplatePrefill(
 
   let summary: string | null = null;
   if (typeof raw.summary === 'string' && raw.summary.trim().length > 0) {
-    const cleanSummary = oneLine(neutralizeSignTemplateValue(raw.summary), 400);
+    const cleanSummary = cut(neutralizeSignTemplateValue(oneLine(raw.summary, 400)), 400).trim();
     if (
       cleanSummary &&
       !hasPromptMarkupLeak(raw.summary) &&

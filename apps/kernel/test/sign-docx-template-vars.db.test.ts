@@ -461,11 +461,26 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     );
     expect(mergeOutbox.rows).toHaveLength(1);
 
+    // Pending recovery query finds the pending docx_merge envelope (used on sign re-enable after skipped_app_off).
+    const pendingRecoveries = await workerRt.query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>>>(
+      'sign.docx_merge.pending',
+      {},
+      { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: o.orgId },
+    );
+    expect(pendingRecoveries.map((r) => r.envelopeId)).toContain(inst.envelopeId);
+
     const mergeDone = await runSignDocxMergeJob(
       { runtime: workerRt, store, extract: realExtractClient },
       { orgId: o.orgId, targetKind: 'docx_merge', ...mergeOutbox.rows[0]!.payload },
     );
     expect(mergeDone.status).toBe('completed');
+
+    const afterRecoveries = await workerRt.query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>>>(
+      'sign.docx_merge.pending',
+      {},
+      { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: o.orgId },
+    );
+    expect(afterRecoveries.map((r) => r.envelopeId)).not.toContain(inst.envelopeId);
 
     const envRow = await withAdmin((c) =>
       c.query<{

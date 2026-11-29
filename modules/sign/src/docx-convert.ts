@@ -59,6 +59,10 @@ export const zSignDocxConvertStatusInput = z.strictObject({
 
 export const zSignDocxConvertPendingInput = z.strictObject({});
 
+export const zSignDocxMergePendingInput = z.strictObject({
+  minAgeSeconds: z.number().int().min(0).max(86_400).optional(),
+});
+
 export interface SignDocxConvertStatus {
   status: 'pending' | 'completed' | 'failed';
   jobId: string;
@@ -78,6 +82,15 @@ export interface SignDocxConvertPendingJob {
   storageKey: string;
   sha256: string;
   sizeBytes: number;
+}
+
+export interface SignDocxMergePendingJob {
+  envelopeId: string;
+  templateId: string;
+  sourceDocxFileId: string;
+  sourceDocxStorageKey: string;
+  sourceDocxGeneration: string;
+  sourceDocxSha256: string;
 }
 
 function parseWarningsJson(raw: unknown): DocxToPdfWarning[] {
@@ -391,5 +404,82 @@ export async function verifySourceDocxProvenance(
   };
 }
 
+export const signDocxMergePending = defineQuery({
+  name: 'sign.docx_merge.pending',
+  input: zSignDocxMergePendingInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<SignDocxMergePendingJob[]> => {
+    assertSystemQuery(ctx);
+    const minAgeSeconds = input.minAgeSeconds ?? 0;
+    const res = await sql<{
+      envelope_id: string | null;
+      template_id: string | null;
+      source_docx_file_id: string | null;
+      source_docx_storage_key: string | null;
+      source_docx_generation: string | null;
+      source_docx_sha256: string | null;
+    }>`
+      SELECT
+        e.id::text AS envelope_id,
+        t.id::text AS template_id,
+        t.source_docx_file_id::text AS source_docx_file_id,
+        t.source_docx_storage_key AS source_docx_storage_key,
+        t.source_docx_generation AS source_docx_generation,
+        t.source_docx_sha256 AS source_docx_sha256
+      FROM ludy_sign.envelope e
+      JOIN ludy_sign.template t
+        ON t.org_id = e.org_id
+       AND t.id = e.source_template_id
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'draft'
+        AND e.inspect_status = 'pending'
+        AND e.updated_at <= pg_catalog.now() - pg_catalog.make_interval(secs => ${minAgeSeconds}::integer)
+        AND t.source_docx_file_id IS NOT NULL
+        AND t.source_docx_storage_key IS NOT NULL
+        AND t.source_docx_generation IS NOT NULL
+        AND t.source_docx_sha256 IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM ludy_sign.signing_event ev
+          WHERE ev.org_id = e.org_id
+            AND ev.envelope_id = e.id
+            AND ev.event_type = 'envelope_created'
+            AND ev.payload_json ->> 'pendingDocxMerge' = 'true'
+        )
+      ORDER BY e.updated_at ASC, e.id ASC
+      LIMIT 50
+    `.execute(ctx.trx);
+
+    const out: SignDocxMergePendingJob[] = [];
+    for (const row of res.rows) {
+      if (
+        !row.envelope_id ||
+        !row.template_id ||
+        !row.source_docx_file_id ||
+        !row.source_docx_storage_key ||
+        !row.source_docx_generation ||
+        !row.source_docx_sha256 ||
+        !SIGN_SHA256_HEX_PATTERN.test(row.source_docx_sha256)
+      ) {
+        continue;
+      }
+      out.push({
+        envelopeId: row.envelope_id,
+        templateId: row.template_id,
+        sourceDocxFileId: row.source_docx_file_id,
+        sourceDocxStorageKey: row.source_docx_storage_key,
+        sourceDocxGeneration: row.source_docx_generation,
+        sourceDocxSha256: row.source_docx_sha256,
+      });
+    }
+    return out;
+  },
+});
+
 export const signDocxConvertCommands = [signDocxConvertRequest, signDocxConvertComplete];
-export const signDocxConvertQueries = [signDocxConvertAuthorize, signDocxConvertStatus, signDocxConvertPending];
+export const signDocxConvertQueries = [
+  signDocxConvertAuthorize,
+  signDocxConvertStatus,
+  signDocxConvertPending,
+  signDocxMergePending,
+];

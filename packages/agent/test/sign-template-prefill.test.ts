@@ -178,4 +178,43 @@ describe('deterministicPrefillTemplateVariables and checkSignTemplatePrefill (#5
     expect(bodies[0]).not.toHaveProperty('tools');
     expect(bodies[0]).not.toHaveProperty('tool_choice');
   });
+
+  it('strips zero-width and C0/C1 control characters before neutralizing {{}} braces', () => {
+    const deterministic = deterministicPrefillTemplateVariables({
+      mergeVariables: ['company_name', 'address'],
+      crmContact: {
+        id: '01900000-0000-7000-8000-000000000099',
+        kind: 'organization',
+        name: 'Cong ty {\u200b{signature, r1}\uFEFF}',
+        companyName: null,
+        taxCode: null,
+        address: 'So 1 {\u0007{text, r1}\u0085}',
+        email: null,
+        phone: null,
+      },
+      crmSalesOrder: null,
+    });
+    expect(deterministic.company_name).toBe('Cong ty { {signature, r1} }');
+    expect(deterministic.address).toBe('So 1 { {text, r1} }');
+
+    const checked = checkSignTemplatePrefill(
+      {
+        entries: [
+          { key: 'company_name', value: '{\u202e{signature, r1}\u202c} Cong ty ABC' },
+        ],
+        summary: 'De xuat {\u200b{stamp, r1}\uFEFF} tu ho so.',
+      },
+      {
+        templateTitle: 'Hop dong dich vu',
+        mergeVariables: ['company_name'],
+        crmContact: null,
+        crmSalesOrder: null,
+      },
+    );
+    expect(checked.kind).toBe('values');
+    if (checked.kind === 'values') {
+      expect(checked.values.company_name).toBe('{ {signature, r1} } Cong ty ABC');
+      expect(checked.summary).toBe('De xuat { {stamp, r1} } tu ho so.');
+    }
+  });
 });

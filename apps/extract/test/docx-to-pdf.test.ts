@@ -633,6 +633,40 @@ describe('docx_to_pdf detectedVariables and docx_merge_to_pdf (#5436)', () => {
     }
   });
 
+  it('neutralizes interleaved zero-width and control characters around braces during merge', async () => {
+    for (const tricky of [
+      '{\u200b{signature, r1}\u200b}',
+      '{\uFEFF{text, r1}\uFEFF}',
+      '{\u0007{date, r1}\u0007}',
+      '{\u0085{stamp, r1}\u0085}',
+      '{\u202e{checkbox, r1}\u202c}',
+    ]) {
+      expect(neutralizeMergeDoubleBraces(tricky)).not.toMatch(/\{\{|\}\}/);
+    }
+
+    const docx = buildDocx({
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body>',
+        '<w:p><w:r><w:t>{\u200b</w:t></w:r><w:r><w:t>{{company_name}}</w:t></w:r><w:r><w:t>\uFEFF}</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>Chữ ký thật: {{signature, r1}}</w:t></w:r></w:p>',
+        '</w:body></w:document>',
+      ].join(''),
+    });
+
+    const mergedPayload = encodeDocxMergeToPdfInput({
+      docxBase64: Buffer.from(docx).toString('base64'),
+      variables: {
+        company_name: '{signature, r2\u200b}\u0007 {\u200b{signature, r2}\uFEFF}',
+      },
+    });
+    const res = await mergeDocxToPdf(mergedPayload);
+    expect(res.ok).toBe(true);
+    expect(res.detectedVariables).toEqual(['company_name']);
+    expect(res.detectedTags.map((t) => [t.fieldType, t.roleKey])).toEqual([['signature', 'r1']]);
+  });
+
   it('fails closed on Track Changes or hidden text during docx_merge_to_pdf', async () => {
     const trackedDocx = buildDocx({
       'word/document.xml': [
