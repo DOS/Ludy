@@ -11661,6 +11661,122 @@ function buildPrecomputedNotesScan(text: string, prePrimary?: ScanSourceResult):
   };
 }
 
+const NON_TAG_TEMPLATE_PREV_IDENTS = new Set([
+  'return',
+  'throw',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'case',
+  'else',
+  'do',
+  'export',
+  'default',
+  'in',
+  'instanceof',
+  'of',
+  'as',
+  'satisfies',
+  'extends',
+]);
+
+function hasUnhandledMeteredInScan(
+  text: string,
+  primary: ScanSourceResult,
+  resolvedParenStarts: ReadonlySet<number>,
+  handledUnresolvedParenStarts: ReadonlySet<number>,
+): boolean {
+  const hasRawWord = /\bmetered\b/.test(text);
+  if (!hasRawWord && (primary.tokenFlags & SCAN_FLAG_METERED_MATCH) === 0) return false;
+  if ((primary.tokenFlags & SCAN_FLAG_INVALID) !== 0 || /<[A-Za-z>]/.test(text)) return true;
+
+  const tokens = primary.tokens;
+  const taggedStack: boolean[] = [];
+  let activeTagCount = 0;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok.kind === 'template_head') {
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const isTag = Boolean(
+        prev &&
+          ((prev.kind === 'ident' && !NON_TAG_TEMPLATE_PREV_IDENTS.has(prev.value)) ||
+            (prev.kind === 'punct' && (prev.value === ')' || prev.value === ']')) ||
+            prev.kind === 'template' ||
+            prev.kind === 'template_tail' ||
+            prev.kind === 'num' ||
+            prev.kind === 'string' ||
+            prev.kind === 'regex'),
+      );
+      taggedStack.push(isTag);
+      if (isTag) activeTagCount += 1;
+      continue;
+    }
+    if (tok.kind === 'template_tail') {
+      if (taggedStack.length > 0 && taggedStack.pop()) {
+        activeTagCount -= 1;
+      }
+      continue;
+    }
+    if (tok.kind === 'regex') {
+      if (/\bmetered\b|\\u006[dD]|\\u\{6[dD]\}/.test(text.slice(tok.start, tok.end))) return true;
+      continue;
+    }
+    if ((tok.kind === 'string' || tok.kind === 'template') && tok.value === 'metered') {
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const next = tokens[i + 1];
+      if (prev?.kind === 'punct' && prev.value === '[') {
+        if (next?.kind === 'punct' && next.value === ']') {
+          let callIdx = i + 2;
+          while (callIdx < tokens.length && tokens[callIdx]?.kind === 'punct' && tokens[callIdx]?.value === ')') {
+            callIdx += 1;
+          }
+          const callTok = tokens[callIdx];
+          if (
+            callTok?.kind === 'punct' &&
+            callTok.value === '(' &&
+            (resolvedParenStarts.has(callTok.start) || handledUnresolvedParenStarts.has(callTok.start))
+          ) {
+            continue;
+          }
+        }
+        return true;
+      }
+      if (next?.kind === 'ident' && next.value === 'as' && prev?.kind === 'punct' && (prev.value === '{' || prev.value === ',')) {
+        return true;
+      }
+      continue;
+    }
+    if (tok.kind === 'ident' && tok.value === 'metered') {
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const next = tokens[i + 1];
+      const inUntaggedTemplateHole =
+        (prev?.kind === 'template_head' || prev?.kind === 'template_middle') &&
+        (next?.kind === 'template_tail' || next?.kind === 'template_middle') &&
+        activeTagCount === 0 &&
+        taggedStack.length > 0;
+      if (inUntaggedTemplateHole) continue;
+      let k = i + 1;
+      while (k < tokens.length && tokens[k]?.kind === 'punct' && tokens[k]?.value === ')') {
+        k += 1;
+      }
+      const callTok = tokens[k];
+      if (
+        callTok?.kind === 'punct' &&
+        callTok.value === '(' &&
+        (resolvedParenStarts.has(callTok.start) || handledUnresolvedParenStarts.has(callTok.start))
+      ) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectMeteredNotes(
   text: string,
   options?: { includeUnresolved?: boolean },
@@ -11732,7 +11848,11 @@ function collectMeteredNotes(
       }
     }
   }
-  if (astData.hadRangeError && resolvedOpts.includeUnresolved && /\bmetered\b/.test(text)) {
+  if (
+    astData.hadRangeError &&
+    resolvedOpts.includeUnresolved &&
+    hasUnhandledMeteredInScan(text, primary, resolvedParenStarts, handledUnresolvedParenStarts)
+  ) {
     found.add('unresolved metered key (excessive nesting)');
   }
   return [...found];
@@ -18941,12 +19061,32 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
 
     // Wave 6 #5244 (#5106 / #5221 / Platform PO 24h) regressions:
     // N3: boolean JSX `require` attributes with adjacent boolean/spread props must not trigger false positives, while value props still flag.
-    expect(memberVyViolations('export const C = () => <Comp require disabled />;')).toEqual([]);
-    expect(memberVyViolations('export const C = (p: object) => <Comp require {...p} />;')).toEqual([]);
-    expect(memberVyViolations('export const C = () => <Comp x={require} />;')).toContain(
+    expect(memberVyViolations('export const C = () => <Comp require disabled />;', 'packages/agent/src/member-vy/c.tsx')).toEqual([]);
+    expect(
+      memberVyViolations('export const C = (p: object) => <Comp require {...p} />;', 'packages/agent/src/member-vy/c.tsx'),
+    ).toEqual([]);
+    expect(
+      memberVyViolations("export const C = () => <Comp a='1' require />;", 'packages/agent/src/member-vy/c.tsx'),
+    ).toEqual([]);
+    expect(
+      workspaceAdapterLeakViolations(
+        "import { AiBudgetExhaustedError } from '@ludy/agent';\nexport const C = (p: object) => <Comp require disabled {...p} />;",
+        DEFAULT_ADAPTER_EXPORTS,
+        'apps/web/src/C.tsx',
+      ),
+    ).toEqual([]);
+    expect(memberVyViolations('export const C = () => <Comp x={require} />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
       'uses require alias or bare require reference',
     );
-    expect(memberVyViolations('export const C = () => <Comp x={require("pg")} />;')).toContain('imports pg');
+    expect(memberVyViolations('export const C = () => <Comp a=require />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'uses require alias or bare require reference',
+    );
+    expect(memberVyViolations('export const C = () => <Comp {...require} />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'uses require alias or bare require reference',
+    );
+    expect(memberVyViolations('export const C = () => <Comp x={require("pg")} />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'imports pg',
+    );
 
     // P3-R2-1: re-expand mem.host conditional/logical branches inside AST_GLOBAL_ALIAS_MEMBERS peel loops.
     expect(
@@ -19065,7 +19205,15 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     ).toEqual([]);
 
     // Platform PO 24h note (#5147): standalone disallowedMeteredNotes fails closed on non-JSX RangeError inputs too.
-    const nonJsxDeep = `${'('.repeat(15_000)}metered(dynKey, fn)${')'.repeat(15_000)}`;
-    expect(disallowedMeteredNotes('other.ts', nonJsxDeep)).toContain('unresolved metered key (excessive nesting)');
+    const nonJsxReflectDeep = `${'('.repeat(15_000)}Reflect.apply(metered, null, [dynKey, fn])${')'.repeat(15_000)}`;
+    const nonJsxBindDeep = `${'('.repeat(15_000)}(() => { const b = (() => {}).bind; const m = b.call(metered, null); return m(dynKey, fn); })()${')'.repeat(15_000)}`;
+    const nonJsxCondDeep = `${'('.repeat(15_000)}(flag ? metered : other)(dynKey, fn)${')'.repeat(15_000)}`;
+    const nonJsxTaggedDeep = `${'('.repeat(15_000)}tag\`\${metered}\`${')'.repeat(15_000)}`;
+    const nonJsxDirectDeep = `${'('.repeat(15_000)}metered(dynKey, fn)${')'.repeat(15_000)}`;
+    expect(disallowedMeteredNotes('other.ts', nonJsxReflectDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxBindDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxCondDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxTaggedDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxDirectDeep)).toContain('unresolved metered key (dynKey)');
   }, 30_000);
 });
