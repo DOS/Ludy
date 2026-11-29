@@ -5,7 +5,9 @@
 // listing the conversation tables. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { platformUserHash } from '@ludy/ad-platform';
 import { sandboxNoticeBody } from '@ludy/channel';
@@ -13,7 +15,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { EXPORT_TABLE_NAMES, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { ConversationDetail, ConversationEvent, ConversationRetention } from '@ludy/kernel-contract';
-import { CredentialVault, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, defineCommand, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { purgeExpiredConversations, runConversationDeletions, runConversationIntake } from '../src/conversations-worker.ts';
 import { acceptMetaDeletion, metaDeletionStatus, renderMetaDeletionStatus } from '../src/meta-deletion.ts';
 import { createAuthenticator } from '../src/auth.ts';
@@ -26,6 +28,34 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 const SECRET = 'meta-pages-app-secret-for-the-test';
+
+// Test-only commands that touch the guarded database objects from inside an org context (#2355): a raw tombstone write as whoever is acting, and the
+// orgless relay definers called inside an org.
+const markErasedTest = defineCommand({
+  sideEffect: 'none',
+  name: 'kernel.conversation_test.mark_erased',
+  input: z.object({ identityId: z.string().uuid() }),
+  risk: 'R1',
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx, input) => {
+    await sql`UPDATE ludy_kernel.conversation_identity SET erased_at = pg_catalog.now() WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.identityId}::uuid`.execute(ctx.trx);
+    return { done: true };
+  },
+});
+const relayInOrgTest = defineCommand({
+  sideEffect: 'none',
+  name: 'kernel.conversation_test.relay_in_org',
+  input: z.object({ which: z.enum(['purge_due', 'deletion_claim']) }),
+  risk: 'R1',
+  access: 'system',
+  handler: async (ctx, input) => {
+    const { rows } =
+      input.which === 'purge_due'
+        ? await sql`SELECT * FROM ludy_kernel.conversation_purge_due(10::int)`.execute(ctx.trx)
+        : await sql`SELECT * FROM ludy_kernel.conversation_deletion_claim(10::int)`.execute(ctx.trx);
+    return { rows: rows.length };
+  },
+});
 
 class MemoryStore implements BlobStore {
   private readonly blobs = new Map<string, Uint8Array>();
@@ -131,7 +161,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     workerPool = createPool({ connectionString: w.toString(), max: 2 });
     workerDb = createDb(workerPool);
     vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
-    const registered = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
+    const registered = { commands: [...kernelCommands, markErasedTest, relayInOrgTest], queries: [...kernelQueries({ inboundDomain: null })] };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
   });
@@ -596,6 +626,27 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       const body = (await ok.json()) as { confirmation_code: string };
       // The request is queued under the hash a Threads connection carries: keyed with the Threads app's secret.
       expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request WHERE code = $1 AND user_hash = $2', [body.confirmation_code, platformUserHash(THREADS_SECRET, '9002')])).toHaveLength(1);
+    });
+
+    it('changes an erase tombstone only for the system or an owner or admin of the org, and refuses the relay definers inside an org context (#2355)', async () => {
+      const o = await org();
+      await thread(o, 'guard-1', 'xin chào', 'u-guard');
+      const [identity] = await rows<{ id: string }>("SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND external_user_id = 'u-guard'", [o.orgId]);
+      const identityId = (identity as { id: string }).id;
+      const tombstone = async () => (await rows<{ erased: boolean }>('SELECT erased_at IS NOT NULL AS erased FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, identityId]))[0]?.erased;
+      // A member (and a viewer) cannot write the tombstone, whatever the column grant says; nothing changed.
+      await expect(rt.execute('kernel.conversation_test.mark_erased', { identityId }, { actor: asUser(o.lan), orgId: o.orgId })).rejects.toBeDefined();
+      await expect(rt.execute('kernel.conversation_test.mark_erased', { identityId }, { actor: asUser(o.viewer), orgId: o.orgId })).rejects.toBeDefined();
+      expect(await tombstone()).toBe(false);
+      // An admin can (the erase command); the system's own clearing of old tombstones is exercised by the retention test above.
+      await rt.execute('kernel.conversation_test.mark_erased', { identityId }, { actor: asUser(o.admin), orgId: o.orgId });
+      expect(await tombstone()).toBe(true);
+      // The two relay definers are orgless: a worker login inside an org context is refused, outside one they answer.
+      for (const which of ['purge_due', 'deletion_claim'] as const) {
+        await expect(worker.execute('kernel.conversation_test.relay_in_org', { which }, { actor: { type: 'system', component: 'test' }, orgId: o.orgId })).rejects.toBeDefined();
+      }
+      await expect(workerPool.query('SELECT * FROM ludy_kernel.conversation_purge_due(10)')).resolves.toBeDefined();
+      await expect(workerPool.query('SELECT * FROM ludy_kernel.conversation_deletion_claim(10)')).resolves.toBeDefined();
     });
 
     it('keeps the deletion tables out of every tenant role’s reach, and the worker’s definers off the API login', async () => {
