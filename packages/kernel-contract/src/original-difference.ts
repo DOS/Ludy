@@ -47,7 +47,7 @@ export const zOriginalExplained = z.strictObject({
 });
 
 export const zOriginalExplain = z.strictObject({
-  // used: the model's words are in `note`; off: no model, nothing to word or the finance coworker is stopped; busy: asked too often; budget: the AI budget is spent; failed: a failed call or a refused text.
+  // used: the model's words are in `note`; off: no model, or nothing to word; busy: asked too often; budget: the AI budget is spent or the finance coworker is stopped (the meter refuses both at its reserve); failed: a failed call or a refused text.
   ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
   // The originals that arrived after the posting, those that differ or are not verified first, at most 20 (as the proposal's `originals`).
   originals: z.array(zOriginalExplained).max(20),
