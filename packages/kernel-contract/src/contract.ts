@@ -578,6 +578,24 @@ import {
   zHrShiftTemplateView,
 } from './hr-shifts.ts';
 import {
+  zHrPayslipDisputeResolve,
+  zHrPayslipPublish,
+  zHrPayslipPublishResult,
+  zHrPayslipReceiptList,
+  zHrPayslipReceiptView,
+  zHrPolicyAcknowledgementList,
+  zHrPolicyAcknowledgementView,
+  zHrPolicyNotesListResult,
+  zHrPolicyPublish,
+  zHrPolicyPublishResult,
+  zHrSelfPayslipDispute,
+  zHrSelfPayslipReceiptRef,
+  zHrSelfPayslipReceiptView,
+  zHrSelfPolicyAcknowledge,
+  zHrSelfPolicyAcknowledgementView,
+  zHrSelfPolicyList,
+} from './hr-stage7e.ts';
+import {
   zHrAbsenceCoverageAsk,
   zHrAbsenceCoverageBrief,
   zHrTeamAbsencesAsk,
@@ -1703,6 +1721,15 @@ export const contract = {
       payslips: {
         list: oc.input(zHrSelfPayslipsList).output(z.array(zHrSelfPayslipSummary)),
         get: oc.input(zHrPayslipRef).output(zHrPayslip),
+        receipts: oc.input(z.strictObject({})).output(z.array(zHrSelfPayslipReceiptView)),
+        markViewed: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
+        confirm: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
+        dispute: oc.input(zHrSelfPayslipDispute).output(zHrSelfPayslipReceiptView),
+        explain: oc.input(zHrCoworkerPayslipAsk).output(zHrCoworkerExplained),
+      },
+      policies: {
+        list: oc.input(zHrSelfPolicyList).output(z.array(zHrSelfPolicyAcknowledgementView)),
+        acknowledge: oc.input(zHrSelfPolicyAcknowledge).output(zHrSelfPolicyAcknowledgementView),
       },
       attendance: {
         checkIn: oc.input(zHrSelfAttendanceCheckIn).output(zHrAttendanceLogView),
@@ -1929,6 +1956,16 @@ export const contract = {
         explain: oc.input(zHrCoworkerPayslipAsk).output(zHrCoworkerExplained),
         explainDiff: oc.input(zHrPayrollDiffExplainAsk).output(zHrPayrollDiffExplained),
       },
+      payslips: {
+        publish: oc.input(zHrPayslipPublish).output(zHrPayslipPublishResult),
+        receipts: oc.input(zHrPayslipReceiptList).output(z.array(zHrPayslipReceiptView)),
+        resolveDispute: oc.input(zHrPayslipDisputeResolve).output(zHrPayslipReceiptView),
+      },
+    },
+    policies: {
+      notes: oc.input(z.strictObject({})).output(zHrPolicyNotesListResult),
+      publish: oc.input(zHrPolicyPublish).output(zHrPolicyPublishResult),
+      acknowledgements: oc.input(zHrPolicyAcknowledgementList).output(z.array(zHrPolicyAcknowledgementView)),
     },
     // Lightweight recruiting (#3425, Stage 3 slice 3b-2): openings, candidate pipeline, calendar interviews,
     // 1-click hire to payroll employee + initial employment, and Ly pseudonymized screening brief.

@@ -162,6 +162,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_tax_lookup_cache.sql',
       // #5326 (cash forecast items): org_purge restates the full table list with ludy_finance.cash_forecast_item added.
       'ludy_kernel_org_purge_cash_forecast_item.sql',
+      // #5382 (HR Stage 7E): org_purge restates the full table list with ludy_hr.payslip_receipt and ludy_hr.policy_acknowledgement added.
+      'ludy_kernel_org_purge_stage7e_payslip_policy.sql',
     ]);
   });
 });
