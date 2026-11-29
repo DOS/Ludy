@@ -33,7 +33,7 @@ import { randomBytes } from 'node:crypto';
 import { applyAuthGrants, installDdlWatch, migrate, setRolePasswords } from '@ludy/db/migrate';
 import { assertNoRetiredMigrateCredentials, liveAuthUrl, loadConfig, type Config } from './config.ts';
 import { installJsonLogs, parseLogFormat } from './log.ts';
-import { createKernel, defaultAdapters, type ServerRole } from './kernel.ts';
+import { createKernel, defaultAdapters, singleShutdown, type ServerRole } from './kernel.ts';
 import { describeMailer } from './mail.ts';
 import { runPilotCheck } from './pilot-check.ts';
 import { runProber } from './prober.ts';
@@ -135,10 +135,10 @@ VAPID_PRIVATE_KEY=${keys.privateKey}`);
   const kernel = createKernel(config, defaultAdapters(config));
   const stop = await kernel.start(role);
 
-  const shutdown = async () => {
+  const shutdown = singleShutdown(async () => {
     await stop();
     process.exit(0);
-  };
+  });
   process.on('SIGTERM', () => void shutdown());
   process.on('SIGINT', () => void shutdown());
 }

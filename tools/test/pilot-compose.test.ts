@@ -20,6 +20,7 @@ const hasCompose = version.status === 0 && (major > 2 || (major === 2 && minor >
 interface Service {
   image?: string;
   command?: string[];
+  stop_grace_period?: string;
   profiles?: string[];
   ports?: unknown[];
   networks?: Record<string, unknown>;
@@ -317,5 +318,19 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     })['auth'];
     expect(custom?.environment?.['GOTRUE_MAILER_TEMPLATES_CONFIRMATION']).toBe('https://mail.example.com/confirm.html');
     expect(custom?.environment?.['GOTRUE_MAILER_SUBJECTS_CONFIRMATION']).toBe('Custom Confirm');
+  });
+
+  it('sets stop_grace_period to 20s on ludy, api and worker so drain (boss.stop + alert flush) finishes (#3981)', () => {
+    expect(config(['docker-compose.yml'])['ludy']?.stop_grace_period).toBe('20s');
+
+    const pilot = config(['docker-compose.yml', 'compose.pilot.yml', 'docker-compose.override.yml']);
+    expect(pilot['api']?.stop_grace_period).toBe('20s');
+    expect(pilot['worker']?.stop_grace_period).toBe('20s');
+    expect(config(['docker-compose.yml', 'compose.pilot.yml'], {}, ['all-in-one'])['ludy']?.stop_grace_period).toBe('20s');
+
+    const split = config(['docker-compose.yml', 'docker-compose.split.yml']);
+    expect(split['api']?.stop_grace_period).toBe('20s');
+    expect(split['worker']?.stop_grace_period).toBe('20s');
+    expect(config(['docker-compose.yml', 'docker-compose.split.yml'], {}, ['all-in-one'])['ludy']?.stop_grace_period).toBe('20s');
   });
 });
