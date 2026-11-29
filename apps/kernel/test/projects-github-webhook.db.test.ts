@@ -2938,7 +2938,11 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     );
     expect(activeTargets.rows).toEqual([{ org_id: polishOrg.orgId, channel_connection_id: polishConnId }]);
 
-    await rows(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [polishOrg.orgId]);
+    await runtime.execute(
+      'kernel.org.offboard',
+      { confirmSlug: polishOrg.slug },
+      { actor: asMfa(owner.userId), orgId: polishOrg.orgId },
+    );
     const offboardingTargets = await workerDb.executeQuery(
       sql<{ org_id: string; channel_connection_id: string }>`
         SELECT org_id, channel_connection_id
