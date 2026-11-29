@@ -162,6 +162,7 @@ import { WORKER_LAG_EXIT_MS, WORKER_LAG_SUSTAIN_MS, startLagWatchdog } from './b
 import { bankFeedHostedProviders, bankFeedProviders, type BankFeedProvider } from '@ludy/bank-feed';
 import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
+import { partnerAppRefresher, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from './marketplace-shopee.ts';
 import { withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
 import { shopeeFinance } from './marketplace-shopee-finance.ts';
@@ -480,7 +481,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -593,8 +594,16 @@ export function misaAspClientOf(config: Pick<Config, 'MISA_ASP_CLIENT_ID'>, tran
 
 // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the ones MARKETPLACE_PROVIDERS names. `sandbox` is the offline provider. A real adapter is
 // added here with its own entry when it is built; an id this build does not know is left out, so a typo offers nothing.
+// Ludy's own Lazada partner app (#5491): the deployment's key and secret, both or neither (config.ts refuses one without the other). The key is the app's public id (the consent page's `client_id`); the connection's
+// secret never holds the app secret, the worker's wrapper (marketplace-partner-app.ts) adds it for each call and strips it from everything that is sealed.
+export function lazadaPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET'>>): PartnerApp | null {
+  const key = config.MARKETPLACE_LAZADA_APP_KEY;
+  const secret = config.MARKETPLACE_LAZADA_APP_SECRET;
+  return key && secret ? { publicField: 'appKey', publicId: key, fill: { appKey: key, appSecret: secret } } : null;
+}
+
 export function marketplaceProvidersOf(
-  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS'>>,
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET'>>,
 ): Readonly<Record<string, MarketplaceProvider>> {
   const incomeEnabled = new Set(
     (config.MARKETPLACE_INCOME_PROVIDERS ?? '')
@@ -630,7 +639,11 @@ export function marketplaceProvidersOf(
       const caller = lazadaCaller(options);
       const base = lazadaMarketplace(options, caller);
       const provider = incomeEnabled.has(id) ? withLazadaIncome(base, options, lazadaFinance(options, caller)) : base;
-      out[id] = withLazadaAuthorize(provider, { tokenFetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+      const authorized = withLazadaAuthorize(provider, { tokenFetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+      // Ludy's own partner app (#5491): with the deployment's key and secret set, the seller types no key, the connection seals no app secret and the worker fills the deployment's in for each call. Without
+      // them nothing changes (the seller's own App Key and Secret are sealed per connection).
+      const partner = lazadaPartnerApp(config);
+      out[id] = partner ? withPartnerApp(authorized, partner) : authorized;
     }
   }
   return out;
@@ -810,7 +823,12 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   if (pinterest) refreshers.pinterest = new PinterestRefresher(pinterest);
   // A Lazada connection's tokens (#2524, S3a): the refresher acts only on `marketplace_lazada` connections, which exist only where MARKETPLACE_PROVIDERS names the adapter. It holds no app
   // credential of its own (the seller's App Key and Secret are in each connection's sealed secret) and reaches only the one host its fetch is bound to.
-  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'lazada')) refreshers.marketplace_lazada = new LazadaRefresher({ fetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'lazada')) {
+    const lazada = new LazadaRefresher({ fetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+    // On Ludy's own partner app (#5491) the connection holds no app secret: the wrapper fills the deployment's in for the call and strips it from the renewed secret before it is sealed.
+    const partner = lazadaPartnerApp(config);
+    refreshers.marketplace_lazada = partner ? partnerAppRefresher(lazada, partner) : lazada;
+  }
   // A TikTok Shop connection's tokens (#2524, T1 = #4256): the same, for `marketplace_tiktok_shop`. The seller's own app key and secret are in each connection's sealed secret; the fetch reaches only
   // the token host, and the token URL (which carries the app secret) never leaves the token module.
   if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'tiktok_shop')) refreshers.marketplace_tiktok_shop = new TiktokRefresher({ fetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS) });

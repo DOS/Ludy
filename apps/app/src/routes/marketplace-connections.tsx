@@ -164,6 +164,8 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). */}
       {canManage && live && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {/* Ludy's own partner app (#5491) has no push address for a connection yet (one app has one callback address): the orders are read on the schedule, said in plain words. */}
+      {live && adapters.find((a) => a.id === adapterIdOf(connection))?.partnerApp === true && <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>}
       {watching && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {t('testQueued')}
@@ -301,6 +303,8 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
         </Button>
       </div>
       {adapter.connectFields.length > 0 && <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>}
+      {/* Ludy's own partner app (#5491): there is nothing to type, the seller only authorizes after connecting. */}
+      {adapter.partnerApp === true && <p className="text-xs text-subtle-foreground">{t('partnerAppNote')}</p>}
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );

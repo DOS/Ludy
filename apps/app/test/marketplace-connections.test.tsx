@@ -348,6 +348,28 @@ describe('MarketplaceConnectionsCard', () => {
     expect(controlByLabel(form, catalog('vi').marketplaceConnections.fieldLabels.partnerKey)).toContain('type="password"');
   });
 
+  it('on Ludy\'s own partner app (#5491): the form asks for no key and says there is nothing to type, a connection says its orders are read every 15 minutes, and no push address is drawn (and an own-app adapter shows none of it)', () => {
+    const partner: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
+    const ownApp: MarketplaceProviders = { adapters: [{ id: 'lazada', offline: false, push: false, connectFields: ['appKey', 'appSecret'], platforms: ['lazada'] }], platforms: [{ platform: 'lazada', adapter: true, adapters: ['lazada'] }] };
+    const mine = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_lazada', platform: 'lazada', displayName: 'lazada (lazada)', ...over });
+    const form = card('owner', { providers: partner, connections: [] });
+    // No key field at all, and the words that say so.
+    expect(form).not.toContain('type="password"');
+    expect(form).toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
+    expect(form).not.toContain(esc(en.marketplaceConnections.fieldsNote));
+    const listed = card('owner', { providers: partner, connections: [mine({ lastTestState: 'api_not_enabled', lastTestedAt: at })] });
+    expect(listed).toContain(esc(en.marketplaceConnections.partnerPollNote));
+    expect(listed).toContain(`>${en.marketplaceConnections.authorize}<`);
+    // The viewer reads the same line of the connection; a deployment where the seller brings their own app shows neither note, and still asks for the fields.
+    expect(card('viewer', { providers: partner, connections: [mine()] })).toContain(esc(en.marketplaceConnections.partnerPollNote));
+    const own = card('owner', { providers: ownApp, connections: [mine()] });
+    expect(own).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
+    expect(own).not.toContain(esc(catalog('en').marketplaceConnections.partnerAppNote));
+    expect(own).toContain('type="password"');
+    // Vietnamese words exist, in plain words.
+    expect(card('owner', { providers: partner, connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
+  });
+
   it('is in Vietnamese with the same keys', () => {
     const html = card('owner', { locale: 'vi', connections: [connection({ lastTestState: 'works', lastTestedAt: at })] });
     expect(html).toContain('Kết nối dùng được');

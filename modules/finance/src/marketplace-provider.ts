@@ -181,6 +181,9 @@ export interface MarketplaceProvider {
   // The connect field whose clear value is the public id of the consent page (Lazada: `appKey`, TikTok Shop: `serviceId`, Shopee: `partnerId`); the API stores it beside the sealed secret, in the `app_key` column (printable
   // ASCII, 1 to 100 characters, which both ids fit). A closed value, never a free field name. Absent: `appKey`.
   readonly authorizePublicField?: 'appKey' | 'serviceId' | 'partnerId';
+  // Set only where this deployment runs the platform on Ludy's OWN partner app (#5491): the connect form then asks for no key and the connection seals a mark and the app's public id; the app's secret stays
+  // in the deployment's environment. Its public id is what the consent page and the `app_key` column hold for every such connection.
+  readonly partnerApp?: { readonly publicId: string };
   authorizeUrl?(input: { appKey: string; redirectUri: string; state: string }): string;
   authorize?(secret: string, code: string): Promise<MarketplaceAuthorizeResult>;
   testConnection(secret: string): Promise<MarketplaceTestResult>;

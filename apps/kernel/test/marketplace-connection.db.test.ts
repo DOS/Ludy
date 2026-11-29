@@ -26,6 +26,12 @@ import { TIKTOK_HOSTS, tiktokCaller } from '../src/marketplace-tiktok.ts';
 import { tiktokMarketplace } from '../src/marketplace-tiktok-orders.ts';
 import { TIKTOK_TOKEN_HOSTS } from '../src/marketplace-tiktok-token.ts';
 import { fakeShop, fakeTiktok } from './fake-tiktok.ts';
+import { lazadaMarketplace, LAZADA_HOSTS } from '../src/marketplace-lazada.ts';
+import { withLazadaAuthorize } from '../src/marketplace-lazada-authorize.ts';
+import { LAZADA_TOKEN_HOSTS } from '../src/marketplace-lazada-token.ts';
+import { withPartnerApp, type PartnerApp } from '../src/marketplace-partner-app.ts';
+import { fakeLazada } from './fake-lazada.ts';
+import { fakeLazadaToken } from './fake-lazada-token.ts';
 import { withShopeeAuthorize } from '../src/marketplace-shopee-authorize.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from '../src/marketplace-shopee.ts';
 import { shopeeMarketplace } from '../src/marketplace-shopee-orders.ts';
@@ -97,6 +103,12 @@ suite('marketplace connections (#2519)', () => {
   let lazadaApp: ReturnType<typeof createHttpApp>;
   let tiktokApp: ReturnType<typeof createHttpApp>;
   let tiktokProvider: MarketplaceProvider;
+  // Ludy's own Lazada partner app (#5491): the deployment's key and secret, the provider that runs on them and a made-up Lazada token API that checks the signature with the DEPLOYMENT's secret.
+  const lazadaDeployment = { key: '900001', secret: 'deployment-only-lazada-secret' };
+  const lazadaPartnerAppOf: PartnerApp = { publicField: 'appKey', publicId: lazadaDeployment.key, fill: { appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret } };
+  const lazadaTokenFake = fakeLazadaToken({ appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret, refreshToken: 'lz-refresh-0', refreshExpiresAtMs: Date.now() + 150 * 86_400_000, codes: ['LZ-CODE-1'] });
+  let lazadaPartnerApp: ReturnType<typeof createHttpApp>;
+  let lazadaPartnerProvider: MarketplaceProvider;
   let shopeeApp: ReturnType<typeof createHttpApp>;
   let shopeeProvider: MarketplaceProvider;
   const shopeeFake = fakeShopee({ partnerId: '1000012', partnerKey: 'shp-partner-key', shopId: '77777', accessToken: 'SHP_access', codes: ['SHP-CODE-1'], refreshToken: 'SHP_R0' });
@@ -208,6 +220,13 @@ suite('marketplace connections (#2519)', () => {
     const shpCaller = shopeeCaller(shpOptions);
     shopeeProvider = withShopeeAuthorize(shopeeMarketplace(shpOptions, shpCaller), { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS, shopeeFake.fetch), caller: shpCaller });
     shopeeApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: shopeeProvider }), publicUrl: 'https://ludy.example.test' } });
+    const lzOrders = fakeLazada({ appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret, accessToken: 'access-token-1', orders: [] });
+    lazadaPartnerProvider = withPartnerApp(
+      withLazadaAuthorize(lazadaMarketplace({ fetch: hostBoundFetch(LAZADA_HOSTS, lzOrders.fetch) }), { tokenFetch: hostBoundFetch(LAZADA_TOKEN_HOSTS, lazadaTokenFake.fetch) }),
+      lazadaPartnerAppOf,
+    );
+    // apiUrl is set so the push route WOULD be offered for any other Lazada connection: the partner app is what turns it off.
+    lazadaPartnerApp = createHttpApp({ ...deps, channels: { ...channels({ lazada: lazadaPartnerProvider }), publicUrl: 'https://ludy.example.test', apiUrl: 'https://api.example.test' } });
     realApp = createHttpApp({ ...deps, channels: channels({ sandbox: { ...offline, hosts: ['marketplace.example.test'], connectFields: ['user', 'password'] } }) });
 
     for (const who of [owner, adminUser, member, viewer, outsider]) {
@@ -952,6 +971,56 @@ suite('marketplace connections (#2519)', () => {
     const dump = JSON.stringify({ audit: await rows('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]), outbox: await rows('SELECT * FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]), list: (await call('connections/list', owner, undefined, shopeeApp)).text });
     for (const word of ['SHP-CODE-1', 'shp-partner-key', state, String(secret.accessToken), String(secret.refreshToken)]) expect(dump).not.toContain(word);
     expect((await call('connections/disconnect', owner, { id }, shopeeApp)).body).toEqual({ removed: true });
+  });
+
+  it('connects Lazada on Ludy\'s own partner app (#5491): no key typed, a mark and the public id sealed, the seller authorizes, the worker trades with the deployment\'s secret and seals NO app secret, no push address', async () => {
+    const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Lazada', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
+    // The providers answer: no key to type, the partner app flag, and no push address offered (one app has one callback address; these connections are read on the schedule).
+    const providers = await call('providers', owner, undefined, lazadaPartnerApp);
+    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'lazada', connectFields: [], partnerApp: true, push: false })]);
+    expect(providers.text).not.toContain(lazadaDeployment.secret);
+    const input = connectInput({ adapter: 'lazada', platform: 'lazada', legalEntityId: entity, fields: {} });
+    // A member cannot connect; typing a key of their own is refused (the form has none on this deployment); the owner connects with nothing to type.
+    expect((await call('connections/connect', member, input, lazadaPartnerApp)).status).toBe(403);
+    expect((await call('connections/connect', owner, { ...input, fields: { appKey: '123456', appSecret: 'their-own-secret' } }, lazadaPartnerApp)).status).toBeGreaterThanOrEqual(400);
+    const connected = await call('connections/connect', owner, input, lazadaPartnerApp);
+    expect(connected.status).toBe(200);
+    const id = String(connected.body.id);
+    expect(await rows('SELECT app_key FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toEqual([{ app_key: lazadaDeployment.key }]);
+    const channelId = String((await rows<{ c: string }>('SELECT channel_connection_id AS c FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id]))[0]?.c);
+    const binding = { orgId, provider: 'marketplace_lazada', externalAccountId: `${entity}:lazada` };
+    const sealedSecret = async (): Promise<Record<string, unknown>> => {
+      const stored = await worker.query<{ keyId: string; envelope: string }>('kernel.channel.credential', { connectionId: channelId }, { actor: { type: 'system', component: 'finance.marketplace' }, orgId });
+      return JSON.parse(vault.open({ keyId: stored.keyId, envelope: Buffer.from(stored.envelope, 'base64') }, binding)) as Record<string, unknown>;
+    };
+    // What was sealed at connect: a mark and the public id, nothing else.
+    expect(await sealedSecret()).toEqual({ app: 'partner', appKey: lazadaDeployment.key });
+    const view = async () => ((await call('connections/list', owner, undefined, lazadaPartnerApp)).body as Array<{ id: string; lastTestState: string | null; authorizeState: string | null }>).find((c) => c.id === id);
+    expect((await view())?.lastTestState).toBe('api_not_enabled');
+    // Authorize: the consent address names the deployment's public key, no secret.
+    const started = await call('connections/authorizeStart', owner, { id }, lazadaPartnerApp);
+    expect(started.status).toBe(200);
+    const url = new URL(String(started.body.authorizeUrl));
+    expect(`${url.origin}${url.pathname}`).toBe('https://auth.lazada.com/oauth/authorize');
+    expect(url.searchParams.get('client_id')).toBe(lazadaDeployment.key);
+    expect(started.text).not.toContain(lazadaDeployment.secret);
+    const state = String(url.searchParams.get('state'));
+    expect((await call('connections/authorizeFinish', owner, { state, code: 'LZ-CODE-1' }, lazadaPartnerApp)).status).toBe(200);
+    // The worker trades the code with the DEPLOYMENT's secret (the made-up Lazada checks the signature with it) and stores the pair: the sealed secret holds no app secret.
+    const done = await runMarketplaceAuthorize({ runtime: worker, broker: vault, store, providers: { lazada: lazadaPartnerProvider } }, { orgId, connectionId: id, kind: 'authorize' });
+    expect(done).toEqual({ state: 'authorized' });
+    expect(await view()).toMatchObject({ authorizeState: 'authorized', lastTestState: null });
+    expect(lazadaTokenFake.calls.at(-1)?.query.app_key).toBe(lazadaDeployment.key);
+    const sealed = await sealedSecret();
+    expect(sealed).toMatchObject({ app: 'partner', appKey: lazadaDeployment.key, accessToken: expect.any(String), refreshToken: expect.any(String), sellerId: '1000100' });
+    expect(Object.hasOwn(sealed, 'appSecret')).toBe(false);
+    expect(await rows('SELECT seller_ref FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).toEqual([{ seller_ref: '1000100' }]);
+    // Nothing readable holds the deployment's secret, the code, the state or a token.
+    const dump = JSON.stringify({ audit: await rows('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]), outbox: await rows('SELECT * FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]), list: (await call('connections/list', owner, undefined, lazadaPartnerApp)).text, row: await rows('SELECT * FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id]) });
+    for (const word of [lazadaDeployment.secret, 'LZ-CODE-1', state, String(sealed.accessToken), String(sealed.refreshToken)]) expect(dump).not.toContain(word);
+    // No push address for a partner-app connection: the command refuses, as the card does not offer it.
+    expect(await call('connections/pushHookSet', owner, { id }, lazadaPartnerApp)).toMatchObject({ status: 422, body: { code: 'MARKETPLACE_PUSH_UNSUPPORTED' } });
+    expect((await call('connections/disconnect', owner, { id }, lazadaPartnerApp)).body).toEqual({ removed: true });
   });
 
   it('keeps the seller a connection was authorized for (#4285): another seller is refused and changes nothing, a reconnect keeps it, a connection authorized before it was kept is compared with its previous secret', async () => {
