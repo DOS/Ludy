@@ -67,12 +67,15 @@ describe('what the pause job may reach of the platform\'s writer (#2296, W2-4a)'
     const rawPauseRun = read('apps/kernel/src/ads-pause-run.ts');
     expect(collectDynamicModuleLoads(rawPauseRun)).toEqual([]);
     expect(singleAdPlatformImport(rawPauseRun)).toBe(true);
-    // Comments and non-import string literals do not count as imports, dynamic loads, or require calls.
+    // Comments, non-import string literals, object keys, and TS Function type positions do not trigger false positives.
     const commentOrStringOnly = [
-      `// reference to ${AD_PLATFORM_PKG} import(x) require(x)`,
-      `/* from '${AD_PLATFORM_PKG}' createRequire(import.meta.url) */`,
-      `const note = "Use ${AD_PLATFORM_PKG}; import(x); require(y); createRequire";`,
+      `// reference to ${AD_PLATFORM_PKG} import(x) require(x) eval('x') new Function('x')`,
+      `/* from '${AD_PLATFORM_PKG}' createRequire(import.meta.url) getBuiltinModule */`,
+      `const note = "Use ${AD_PLATFORM_PKG}; import(x); require(y); createRequire; eval; Function";`,
       `const tpl = \`import(\${'x'}) require(\${'y'})\`;`,
+      `type F = Function;`,
+      `export const meta = { eval: 1, Function: 2, require: 3 } satisfies Record<string, number>;`,
+      `export const fn: F = (x: unknown) => (x as Function);`,
       `import type { AdPauser } from '${AD_PLATFORM_PKG}';`,
     ].join('\n');
     expect(collectDynamicModuleLoads(commentOrStringOnly)).toEqual([]);
@@ -82,7 +85,7 @@ describe('what the pause job may reach of the platform\'s writer (#2296, W2-4a)'
     const subpath = `import type { AdPauser } from '${AD_PLATFORM_PKG}/writers';`;
     expect(singleAdPlatformImport(subpath)).toBe(false);
     expect(() => pauseNamedImports(subpath)).toThrow(/Unexpected subpath import/);
-    // Tripwire: dynamic/computed import(), require(), and createRequire() are banned (#4080).
+    // Tripwire: dynamic/computed import(), require(), createRequire(), getBuiltinModule, eval(), and Function() are banned (#4080).
     const baseImport = `import type { AdPauser } from '${AD_PLATFORM_PKG}';`;
     const dynamicCases: Array<{ label: string; src: string }> = [
       { label: 'computed import(x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const load = () => import(x);` },
@@ -99,6 +102,27 @@ describe('what the pause job may reach of the platform\'s writer (#2296, W2-4a)'
       { label: 'createRequire(import.meta.url)(x)', src: `${baseImport}\nconst x = '${AD_PLATFORM_PKG}';\nexport const m = createRequire(import.meta.url)(x);` },
       { label: 'aliased createRequire from node:module', src: `${baseImport}\nimport { createRequire as cr } from 'node:module';\nconst x = '${AD_PLATFORM_PKG}';\nexport const m = cr(import.meta.url)(x);` },
       { label: 'process.getBuiltinModule', src: `${baseImport}\nexport const m = process.getBuiltinModule('node:module');` },
+      { label: 'destructured getBuiltinModule', src: `${baseImport}\nconst { getBuiltinModule } = process;\nexport const m = getBuiltinModule('node:module');` },
+      { label: 'destructured createRequire alias', src: `${baseImport}\nconst { createRequire: cr } = obj;\nexport const m = cr(import.meta.url)('${AD_PLATFORM_PKG}');` },
+      { label: 'destructured require from globalThis cast', src: `${baseImport}\nconst { require: req } = globalThis as Record<string, any>;\nexport const m = req('${AD_PLATFORM_PKG}');` },
+      { label: 'computed destructuring on globalThis', src: `${baseImport}\nconst k = 'require';\nconst { [k]: req } = globalThis;\nexport const m = req('${AD_PLATFORM_PKG}');` },
+      { label: 'TS cast container computed access', src: `${baseImport}\nconst k = 'require';\nexport const m = (globalThis as any)[k]('${AD_PLATFORM_PKG}');` },
+      { label: 'TS cast require', src: `${baseImport}\nexport const m = (require as any)('${AD_PLATFORM_PKG}');` },
+      { label: 'TS non-null require', src: `${baseImport}\nexport const m = require!('${AD_PLATFORM_PKG}');` },
+      { label: 'TS satisfies require', src: `${baseImport}\nexport const m = (require satisfies Function)('${AD_PLATFORM_PKG}');` },
+      { label: 'optional chain globalThis?.require', src: `${baseImport}\nexport const m = globalThis?.require('${AD_PLATFORM_PKG}');` },
+      { label: 'optional chain process?.getBuiltinModule', src: `${baseImport}\nexport const m = process?.getBuiltinModule('node:module');` },
+      { label: 'parenthesized computed property', src: `${baseImport}\nexport const m = globalThis[('require')]('${AD_PLATFORM_PKG}');` },
+      { label: 'indirect .call on getBuiltinModule', src: `${baseImport}\nexport const m = process.getBuiltinModule.call(process, 'node:module');` },
+      { label: 'indirect .bind on createRequire', src: `${baseImport}\nexport const m = createRequire.bind(null)(import.meta.url)('${AD_PLATFORM_PKG}');` },
+      { label: 'arrow returning require', src: `${baseImport}\nconst get = () => require;\nexport const m = get()('${AD_PLATFORM_PKG}');` },
+      { label: 'function returning process.getBuiltinModule', src: `${baseImport}\nfunction get() { return process.getBuiltinModule; }\nexport const m = get()('node:module');` },
+      { label: 'array element getBuiltinModule', src: `${baseImport}\nexport const m = [process.getBuiltinModule][0]('node:module');` },
+      { label: 'Reflect.apply with require', src: `${baseImport}\nexport const m = Reflect.apply(require, null, ['${AD_PLATFORM_PKG}']);` },
+      { label: 'new Function dynamic import', src: `${baseImport}\nexport const load = new Function('p', 'return import(p)');` },
+      { label: 'Function() dynamic import', src: `${baseImport}\nexport const load = Function('p', 'return import(p)');` },
+      { label: 'eval() dynamic import', src: `${baseImport}\nexport const load = eval("import('${AD_PLATFORM_PKG}')");` },
+      { label: 'indirect (0, eval) dynamic import', src: `${baseImport}\nexport const load = (0, eval)("import('${AD_PLATFORM_PKG}')");` },
     ];
     for (const { label, src } of dynamicCases) {
       expect(collectDynamicModuleLoads(src).length, label).toBeGreaterThan(0);
