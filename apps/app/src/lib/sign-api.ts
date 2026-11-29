@@ -989,6 +989,7 @@ export const signApi = {
     fields: Array<{
       templateRoleId?: string;
       roleKey?: string;
+      docIndex?: number;
       fieldType: SignFieldType;
       pageNumber: number;
       xNorm: number;
@@ -1001,6 +1002,17 @@ export const signApi = {
       options?: string[] | null;
     }>,
   ) => client.sign.template.fields_set({ templateId, fields, idempotencyKey: crypto.randomUUID() }),
+  addTemplateDocument: (input: {
+    templateId: string;
+    sourceFileId: string;
+    title?: string;
+    sourceDocxFileId?: string;
+    sourceDocxSha256?: string;
+  }) => client.sign.template.document.add({ ...input, idempotencyKey: crypto.randomUUID() }),
+  removeTemplateDocument: (input: { templateId: string; documentId: string }) =>
+    client.sign.template.document.remove({ ...input, idempotencyKey: crypto.randomUUID() }),
+  reorderTemplateDocuments: (input: { templateId: string; documentIds: string[] }) =>
+    client.sign.template.document.reorder({ ...input, idempotencyKey: crypto.randomUUID() }),
   archiveTemplate: (templateId: string) =>
     client.sign.template.archive({ templateId, idempotencyKey: crypto.randomUUID() }),
   instantiateTemplate: (input: {
@@ -1427,6 +1439,7 @@ export interface SignTemplateFieldRecord {
   id: string;
   templateRoleId: string;
   roleKey: string;
+  docIndex?: number;
   fieldType: SignFieldType;
   pageNumber: number;
   xNorm: number;
@@ -1437,6 +1450,25 @@ export interface SignTemplateFieldRecord {
   required: boolean;
   fontSizePt: number | null;
   options?: string[] | null | undefined;
+}
+
+export interface SignTemplateDocumentSummary {
+  id: string | null;
+  docIndex: number;
+  title: string;
+  fileId: string;
+  sourceSha256: string;
+  sourceDocxFileId?: string | null;
+  sourceDocxSha256?: string | null;
+  mergeVariables?: string[];
+  inspectStatus: SignInspectStatus;
+  inspectError: string | null;
+  pageCount: number | null;
+  pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
+  detectedTags: SignDetectedTag[];
+  sizeBytes: number | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SignTemplateDirectLinkDetail {
@@ -1464,6 +1496,7 @@ export interface SignTemplateSummary {
   inspectStatus: SignInspectStatus;
   inspectError: string | null;
   pageCount: number | null;
+  documentCount?: number;
   roleCount: number;
   nonCcRoleCount: number;
   fieldCount: number;
@@ -1512,6 +1545,7 @@ export interface SignTemplateDetail {
     createdAt: string;
     updatedAt: string;
   };
+  documents?: SignTemplateDocumentSummary[];
   roles: SignTemplateRoleRecord[];
   fields: SignTemplateFieldRecord[];
   directLink: SignTemplateDirectLinkDetail | null;

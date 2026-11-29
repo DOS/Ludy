@@ -318,6 +318,7 @@ export interface LudySignSchema {
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
 }
@@ -5142,12 +5143,38 @@ export interface SignSigningEventTable {
   host_user_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_sign.template_document */
+export interface SignTemplateDocumentTable {
+  org_id: string;
+  id: Generated<string>;
+  template_id: string;
+  doc_index: number;
+  title: string;
+  file_id: string;
+  storage_key: string;
+  generation: string;
+  source_sha256: string;
+  source_docx_file_id: string | null;
+  source_docx_storage_key: string | null;
+  source_docx_generation: string | null;
+  source_docx_sha256: string | null;
+  merge_variables_json: ColumnType<unknown, string | undefined, string>;
+  inspect_status: Generated<string>;
+  inspect_error: string | null;
+  page_count: number | null;
+  page_dimensions_json: ColumnType<unknown, string | null | undefined, string | null>;
+  detected_tags_json: ColumnType<unknown, string | null | undefined, string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.template_field */
 export interface SignTemplateFieldTable {
   org_id: string;
   id: Generated<string>;
   template_id: string;
   template_role_id: string;
+  doc_index: Generated<number>;
   field_type: string;
   page_number: number;
   x_norm: string;

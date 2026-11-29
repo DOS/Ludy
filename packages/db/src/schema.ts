@@ -1953,6 +1953,10 @@ export type SignTemplateTable = Refine<
     status: Generated<SignTemplateStatus>;
   }
 >;
+export type SignTemplateDocumentTable = Refine<
+  G.SignTemplateDocumentTable,
+  { inspect_status: Generated<SignInspectStatus> }
+>;
 export type SignTemplateRoleTable = Refine<
   G.SignTemplateRoleTable,
   {
@@ -2108,6 +2112,7 @@ type Refined = Tables<{
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
   'ludy_kernel.calendar_connection': CalendarConnectionTable;

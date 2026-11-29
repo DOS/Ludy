@@ -4629,6 +4629,11 @@ export const contract = {
       prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
       direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),
       direct_link_rotate: oc.input(zSignTemplateDirectLinkRotateInput).output(zSignTemplateDirectLinkResult),
+      document: {
+        add: oc.input(zSignTemplateDocumentAddInput).output(zSignTemplateDocumentAddResult),
+        remove: oc.input(zSignTemplateDocumentRemoveInput).output(zSignTemplateDocumentRemoveResult),
+        reorder: oc.input(zSignTemplateDocumentReorderInput).output(zSignTemplateDocumentReorderResult),
+      },
     },
     ca: {
       settings: oc.output(zSignCaSettingsResult),

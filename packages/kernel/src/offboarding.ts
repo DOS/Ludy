@@ -377,6 +377,7 @@ export const EXPORT_TABLES = {
     omit: [],
   },
   'sign.template': { from: 'ludy_sign.template', omit: [] },
+  'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
   'sign.ca_signing_request': {

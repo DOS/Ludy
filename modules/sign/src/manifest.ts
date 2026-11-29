@@ -267,6 +267,30 @@ export const SIGN_ENVELOPE_DEPOSIT_TABLE = columns(
   },
 );
 
+export const SIGN_TEMPLATE_DOCUMENT_TABLE = columns([
+  'org_id',
+  'id',
+  'template_id',
+  'doc_index',
+  'title',
+  'file_id',
+  'storage_key',
+  'generation',
+  'source_sha256',
+  'source_docx_file_id',
+  'source_docx_storage_key',
+  'source_docx_generation',
+  'source_docx_sha256',
+  'merge_variables_json',
+  'inspect_status',
+  'inspect_error',
+  'page_count',
+  'page_dimensions_json',
+  'detected_tags_json',
+  'created_at',
+  'updated_at',
+]);
+
 export const signManifest = defineModule({
   id: 'sign',
   dependsOn: ['kernel'],
@@ -494,11 +518,13 @@ export const signManifest = defineModule({
         ],
         { token_sha256: 'sensitive' },
       ),
+      template_document: SIGN_TEMPLATE_DOCUMENT_TABLE,
       template_field: columns([
         'org_id',
         'id',
         'template_id',
         'template_role_id',
+        'doc_index',
         'field_type',
         'page_number',
         'x_norm',

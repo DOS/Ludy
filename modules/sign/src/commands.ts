@@ -358,7 +358,7 @@ export const envelopeInspectComplete = defineCommand({
         resolvedDocumentId = materializedDoc.id;
       }
     }
-    const checkPendingDocxMerge = async (): Promise<boolean> => {
+    const checkPendingDocxMerge = async (targetDoc?: { id: string; doc_index: number }): Promise<boolean> => {
       if (row.inspect_status !== 'pending') return false;
       const createdEvt = await ctx.trx
         .selectFrom('ludy_sign.signing_event')
@@ -369,7 +369,15 @@ export const envelopeInspectComplete = defineCommand({
         .orderBy('seq', 'asc')
         .executeTakeFirst();
       if (!createdEvt?.payload_json || typeof createdEvt.payload_json !== 'object') return false;
-      return (createdEvt.payload_json as { pendingDocxMerge?: unknown }).pendingDocxMerge === true;
+      const payload = createdEvt.payload_json as {
+        pendingDocxMerge?: unknown;
+        pendingDocxMergeDocIds?: unknown;
+      };
+      if (payload.pendingDocxMerge !== true) return false;
+      if (targetDoc && Array.isArray(payload.pendingDocxMergeDocIds)) {
+        return payload.pendingDocxMergeDocIds.includes(targetDoc.id);
+      }
+      return targetDoc ? targetDoc.doc_index === 1 : true;
     };
     if (resolvedDocumentId) {
       const doc = await ctx.trx
@@ -383,7 +391,7 @@ export const envelopeInspectComplete = defineCommand({
       if (!doc) {
         throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
       }
-      if (doc.doc_index === 1 && (await checkPendingDocxMerge())) {
+      if (await checkPendingDocxMerge(doc)) {
         ctx.audit({
           envelopeId: row.id,
           documentId: doc.id,
