@@ -1491,10 +1491,13 @@ export function assertExportKey(config: Pick<Config, 'PUBLIC_URL' | 'EXPORT_ENCR
 // context of every org, so the kernel checks it itself and does not rely on how the container was composed.
 //
 // The same goes for the other logins that are not the API's (#2162): ADMIN_DATABASE_URL, the postgres login that only migrate and the operator's tools
-// hold, and a DATABASE_LISTEN_URL on the worker's login. A LISTEN url on the app login is the API's own (its SSE stream reads it), so only the
-// worker login in it is refused; the login is read from the URL's user name, and no message carries a value.
+// hold (whether in ADMIN_DATABASE_URL, DATABASE_URL or DATABASE_LISTEN_URL), and the worker login in DATABASE_URL or DATABASE_LISTEN_URL.
+// A LISTEN url on the app login is the API's own (its SSE stream reads it), so only the worker and postgres logins in it are refused;
+// the login is read from the URL's user name (or ?user=), and no message carries a value.
+const WORKER_DB_LOGINS = new Set(['ludy_worker', 'crove_worker']);
+
 export function assertSplitRoles(
-  config: Pick<Config, 'PUBLIC_URL' | 'LUDY_ALLOW_ALL_IN_ONE' | 'WORKER_DATABASE_URL' | 'ADMIN_DATABASE_URL' | 'DATABASE_LISTEN_URL'>,
+  config: Pick<Config, 'PUBLIC_URL' | 'LUDY_ALLOW_ALL_IN_ONE' | 'DATABASE_URL' | 'WORKER_DATABASE_URL' | 'ADMIN_DATABASE_URL' | 'DATABASE_LISTEN_URL'>,
   role: 'api' | 'worker' | 'all',
 ): void {
   if (role === 'all' && !isLocalUrl(config.PUBLIC_URL) && config.LUDY_ALLOW_ALL_IN_ONE !== 'true') {
@@ -1503,21 +1506,40 @@ export function assertSplitRoles(
         '(docs/runbooks/deploy.md, "The pilot layout"), or set LUDY_ALLOW_ALL_IN_ONE=true to accept that',
     );
   }
-  if (role === 'api' && !isLocalUrl(config.PUBLIC_URL) && config.WORKER_DATABASE_URL !== undefined) {
-    throw new Error(
-      'the api role must not hold WORKER_DATABASE_URL on a public PUBLIC_URL: that login enters the system context of every org, and only the worker needs it; ' +
-        'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
-    );
-  }
   if (role === 'api' && !isLocalUrl(config.PUBLIC_URL)) {
+    if (config.WORKER_DATABASE_URL !== undefined) {
+      throw new Error(
+        'the api role must not hold WORKER_DATABASE_URL on a public PUBLIC_URL: that login enters the system context of every org, and only the worker needs it; ' +
+          'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
+      );
+    }
     if (config.ADMIN_DATABASE_URL !== undefined) {
       throw new Error(
         'the api role must not hold ADMIN_DATABASE_URL on a public PUBLIC_URL: that is the postgres login, and only migrate and the operator\'s tools need it; ' +
           'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
       );
     }
+    const dbLogin = databaseLogin(config.DATABASE_URL);
+    if (dbLogin === 'postgres') {
+      throw new Error(
+        'the api role must not hold the postgres login in DATABASE_URL on a public PUBLIC_URL: only migrate and the operator\'s tools need it; ' +
+          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+      );
+    }
+    if (dbLogin !== null && WORKER_DB_LOGINS.has(dbLogin)) {
+      throw new Error(
+        'the api role must not hold the worker login in DATABASE_URL on a public PUBLIC_URL: that login enters the system context of every org; ' +
+          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+      );
+    }
     const listenLogin = config.DATABASE_LISTEN_URL !== undefined ? databaseLogin(config.DATABASE_LISTEN_URL) : undefined;
-    if (listenLogin === 'ludy_worker' || listenLogin === 'crove_worker') {
+    if (listenLogin === 'postgres') {
+      throw new Error(
+        'the api role must not hold a DATABASE_LISTEN_URL on the postgres login on a public PUBLIC_URL: only migrate and the operator\'s tools need it; ' +
+          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+      );
+    }
+    if (listenLogin !== undefined && listenLogin !== null && WORKER_DB_LOGINS.has(listenLogin)) {
       throw new Error(
         'the api role must not hold a DATABASE_LISTEN_URL on the worker login on a public PUBLIC_URL: that login enters the system context of every org; ' +
           'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
@@ -1526,10 +1548,16 @@ export function assertSplitRoles(
   }
 }
 
-// The user name of a database URL, or null when it does not parse.
+// The user name of a database URL (or its `?user=` query parameter), or null when it does not parse.
 function databaseLogin(url: string): string | null {
   try {
-    return decodeURIComponent(new URL(url).username);
+    const parsed = new URL(url);
+    const raw = parsed.username || parsed.searchParams.get('user') || '';
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
   } catch {
     return null;
   }
