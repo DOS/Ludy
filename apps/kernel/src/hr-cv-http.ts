@@ -48,6 +48,11 @@ interface RuntimeFinalizeCache {
 
 const finalizeCacheByRuntime = new WeakMap<Runtime, RuntimeFinalizeCache>();
 
+// The draft entry a finalize run resolved to, keyed by its inflight promise. A caller that joins the shared
+// inflight run reads it after the await, so its audit still records when the bounded cache evicted the entry
+// (burst load over FINALIZED_DRAFT_MAX_ENTRIES) while it waited (#4842, #4840).
+const inflightEntryByRun = new WeakMap<Promise<HrCvExtractResponse>, { entry?: CachedFinalizedDraft }>();
+
 function getRuntimeFinalizeCache(runtime: Runtime): RuntimeFinalizeCache {
   let state = finalizeCacheByRuntime.get(runtime);
   if (!state) {
@@ -255,7 +260,19 @@ async function finalizeExtractedResult(deps: {
   if (sharedInflight) {
     const sharedRes = await sharedInflight;
     if (!(sharedRes.status === 'ready' && sharedRes.draft.ai.reason === 'rate_limited')) {
-      const sharedEntry = lookupEntry(sharedCacheKey);
+      // The cache may have evicted the entry while we waited: fall back to the run's captured entry, then to
+      // the draft metadata of the resolved response, so the joining user is still audited.
+      const sharedEntry =
+        lookupEntry(sharedCacheKey) ??
+        inflightEntryByRun.get(sharedInflight)?.entry ??
+        (sharedRes.status === 'ready'
+          ? {
+              expiresAt: now + RATE_LIMIT_DRAFT_TTL_MS,
+              kind: sharedRes.draft.sourceKind,
+              draft: sharedRes.draft,
+              auditedUsers: new Set<string>(),
+            }
+          : undefined);
       if (sharedEntry) {
         await ensureCvExtractAuditRecorded(state, userCacheKey, deps, sharedEntry);
       }
@@ -267,6 +284,7 @@ async function finalizeExtractedResult(deps: {
     }
   }
 
+  const runHolder: { entry?: CachedFinalizedDraft } = {};
   const run = (async (): Promise<HrCvExtractResponse> => {
     const checkNow = Date.now();
     const existingShared = state.entries.get(sharedCacheKey);
@@ -336,6 +354,7 @@ async function finalizeExtractedResult(deps: {
       state.entries.set(targetKey, entry);
     }
 
+    runHolder.entry = entry;
     await ensureCvExtractAuditRecorded(state, userCacheKey, deps, entry);
 
     return {
@@ -344,6 +363,7 @@ async function finalizeExtractedResult(deps: {
       draft: entry.draft,
     };
   })();
+  inflightEntryByRun.set(run, runHolder);
 
   state.inflight.set(userCacheKey, run);
   const ownsSharedInflight = !state.inflight.has(sharedCacheKey);

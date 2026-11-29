@@ -361,4 +361,51 @@ describe('Ly CV extraction proposal (#4446 Stage 5D)', () => {
     );
     expect(acceptedSpaceSeparated.phone).toBe('0987654321');
   });
+
+  it('grounds AI email against the full CV text with non-email boundaries (#4840)', async () => {
+    const aiEmail = (email: string) => ({
+      generate: async () => ({
+        output: {
+          displayName: 'Nguyễn Văn An',
+          email,
+          phone: null,
+          yearsExperience: null,
+          matchedSkills: [],
+          summary: null,
+        },
+      }),
+    });
+
+    // The 8,000-char prompt slice ends right after `an@example.com`, but the full CV continues `.com.vn`: the
+    // sliced text alone would ground the truncated address, the full text must not.
+    const head = 'Nguyễn Văn An\n';
+    const pad = 'x'.repeat(7_964);
+    expect(`${head}${pad}\nEmail: an@example.com`.length).toBe(8_000);
+    const truncated = await proposeCvCandidateDraft(
+      { text: `${head}${pad}\nEmail: an@example.com${'.vn'}`, sourceKind: 'pdf_text' },
+      aiEmail('an@example.com'),
+    );
+    expect(truncated.email).not.toBe('an@example.com');
+
+    // A complete address that lies wholly past the slice is still grounded by the full text.
+    const pastSlice = await proposeCvCandidateDraft(
+      { text: `${head}Email: an@example.com\n${'x'.repeat(8_000)}\nHR: hr@example.com`, sourceKind: 'pdf_text' },
+      aiEmail('hr@example.com'),
+    );
+    expect(pastSlice.email).toBe('hr@example.com');
+
+    // A longer local part around the candidate is not the candidate.
+    const longer = await proposeCvCandidateDraft(
+      { text: `${head}Email: xan@example.com`, sourceKind: 'pdf_text' },
+      aiEmail('an@example.com'),
+    );
+    expect(longer.email).not.toBe('an@example.com');
+
+    // A trailing sentence period does not break grounding.
+    const trailingDot = await proposeCvCandidateDraft(
+      { text: `${head}Liên hệ qua an@example.com.`, sourceKind: 'pdf_text' },
+      aiEmail('AN@Example.com'),
+    );
+    expect(trailingDot.email).toBe('an@example.com');
+  });
 });
