@@ -963,8 +963,10 @@ BEGIN
         RAISE EXCEPTION 'SIGN_TEMPLATE_DOCUMENT_INVALID_FILE' USING ERRCODE = '42501', DETAIL = 'template document must match an uploaded PDF sign_document file row';
       END IF;
     END IF;
-    IF (NEW.inspect_status, NEW.inspect_error, NEW.page_count, NEW.page_dimensions_json, NEW.detected_tags_json)
-       IS DISTINCT FROM (OLD.inspect_status, OLD.inspect_error, OLD.page_count, OLD.page_dimensions_json, OLD.detected_tags_json) THEN
+    IF (NEW.file_id, NEW.storage_key, NEW.generation, NEW.source_sha256)
+       IS DISTINCT FROM (OLD.file_id, OLD.storage_key, OLD.generation, OLD.source_sha256)
+       OR (NEW.inspect_status, NEW.inspect_error, NEW.page_count, NEW.page_dimensions_json, NEW.detected_tags_json)
+          IS DISTINCT FROM (OLD.inspect_status, OLD.inspect_error, OLD.page_count, OLD.page_dimensions_json, OLD.detected_tags_json) THEN
       IF NOT (
         (NEW.inspect_status = 'pending' AND NEW.inspect_error IS NULL AND NEW.page_count IS NULL AND NEW.page_dimensions_json IS NULL AND NEW.detected_tags_json IS NULL)
         OR (

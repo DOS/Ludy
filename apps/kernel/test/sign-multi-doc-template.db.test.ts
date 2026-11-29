@@ -537,6 +537,23 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
         ),
       ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_INVALID_FILE/);
       await tenantConn.query('ROLLBACK');
+
+      // Swapping doc_index = 1 file_id to a newly uploaded uninspected PDF while keeping inspect_status = 'passed' is also blocked.
+      const uninspectedPdf = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Uninspected']]), 'uninspected.pdf');
+      await tenantConn.query('BEGIN');
+      await tenantConn.query(`SELECT set_config('ludy.org_id', $1, true), set_config('ludy.actor_type', 'user', true), set_config('ludy.user_id', $2, true)`, [
+        o.orgId,
+        o.member,
+      ]);
+      await expect(
+        tenantConn.query(
+          `UPDATE ludy_sign.template_document
+           SET file_id = $1, storage_key = $2, generation = $3, source_sha256 = $4
+           WHERE org_id = $5 AND template_id = $6 AND doc_index = 1`,
+          [uninspectedPdf.fileId, uninspectedPdf.storageKey, uninspectedPdf.generation, uninspectedPdf.sha256, o.orgId, created.templateId],
+        ),
+      ).rejects.toThrow(/SIGN_TEMPLATE_DOCUMENT_SYSTEM_ONLY/);
+      await tenantConn.query('ROLLBACK');
     } finally {
       tenantConn.release();
     }
