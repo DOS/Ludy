@@ -324,16 +324,18 @@ export async function summarizeAbsenceCoverage(
 
   const { empAliasById, deptAliasById, realNameByEmpAlias, realNameByDeptAlias, forbidden } = buildAbsenceAliases(input);
 
-  const promptDepts = input.departments.slice(0, ABSENCE_COVERAGE_ALIASES_MAX).map((d) => {
-    const key = d.departmentId ?? '__unassigned__';
-    return {
-      deptAlias: deptAliasById.get(key) ?? 'D1',
-      activeHeadcount: d.activeHeadcount,
-      absentCount: d.absentCount,
-      pendingCount: d.pendingCount,
-      remainingHeadcount: Math.max(0, d.activeHeadcount - d.absentCount),
-    };
-  });
+  const promptDepts = input.departments
+    .filter((d) => deptAliasById.has(d.departmentId ?? '__unassigned__'))
+    .map((d) => {
+      const key = d.departmentId ?? '__unassigned__';
+      return {
+        deptAlias: deptAliasById.get(key)!,
+        activeHeadcount: d.activeHeadcount,
+        absentCount: d.absentCount,
+        pendingCount: d.pendingCount,
+        remainingHeadcount: Math.max(0, d.activeHeadcount - d.absentCount),
+      };
+    });
 
   const promptAbsences = input.absences
     .filter((a) => empAliasById.has(a.employeeId))

@@ -1003,8 +1003,12 @@ export function createRpcHandler(
   });
   const absenceCoveragePorts = (orgId: string, actor: UserActor): AbsenceCoveragePorts => ({
     read: (input) => runtime.query<HrAbsenceCoverageSnapshot>('hr.team.absence_coverage.read', input, { actor, orgId }),
-    record: (legalEntityId, startOn, endOn, aiReason, absenceCount) =>
-      runtime.execute('hr.team.absence_coverage.audit', { legalEntityId, startOn, endOn, aiReason, absenceCount }, { actor, orgId }),
+    record: (legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount) =>
+      runtime.execute(
+        'hr.team.absence_coverage.audit',
+        { legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount },
+        { actor, orgId },
+      ),
   });
   const hrProbationPorts = (orgId: string, actor: UserActor): HrProbationPorts => ({
     read: (input) => runtime.query<HrProbationBriefSource>('hr.probation.brief.read', input, { actor, orgId }),

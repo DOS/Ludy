@@ -203,6 +203,7 @@ export type HrAbsenceCoverageBrief = z.infer<typeof zHrAbsenceCoverageBrief>;
 
 export const zHrAbsenceCoverageAudit = z.strictObject({
   legalEntityId: zId.nullable(),
+  departmentId: zId.nullable().optional(),
   startOn: zLocalDate,
   endOn: zLocalDate,
   aiReason: z.enum(HR_ABSENCE_COVERAGE_AI_REASONS),

@@ -266,6 +266,7 @@ export const selfBusinessTripList = defineQuery({
         ctx.orgId,
         l1Rows.map((row) => ({
           id: row.id,
+          legalEntityId: row.legal_entity_id,
           employeeId: row.employee_id,
           departmentId: row.department_id,
           startOn: iso(row.start_on),
@@ -330,6 +331,7 @@ export const businessTripList = defineQuery({
         ctx.orgId,
         rows.map((row) => ({
           id: row.id,
+          legalEntityId: row.legal_entity_id,
           employeeId: row.employee_id,
           departmentId: row.department_id,
           startOn: iso(row.start_on),

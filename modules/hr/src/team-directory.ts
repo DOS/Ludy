@@ -233,6 +233,7 @@ export async function computeTeammateOverlaps(
   orgId: string,
   requests: ReadonlyArray<{
     id: string;
+    legalEntityId: string;
     employeeId: string;
     departmentId: string | null;
     startOn: string;
@@ -248,18 +249,25 @@ export async function computeTeammateOverlaps(
 
   let minStart = pending[0]!.startOn;
   let maxEnd = pending[0]!.endOn;
+  const entityIds = new Set<string>();
+  const deptIds = new Set<string>();
   for (const r of pending) {
     if (r.startOn < minStart) minStart = r.startOn;
     if (r.endOn > maxEnd) maxEnd = r.endOn;
+    entityIds.add(r.legalEntityId);
+    if (r.departmentId) deptIds.add(r.departmentId);
   }
 
-  const approved = await loadApprovedAbsencesInRange(trx, orgId, minStart, maxEnd);
+  const scopedEntityId = entityIds.size === 1 ? [...entityIds][0]! : null;
+  const scopedDeptId = deptIds.size === 1 ? [...deptIds][0]! : null;
+  const approved = await loadApprovedAbsencesInRange(trx, orgId, minStart, maxEnd, scopedEntityId, scopedDeptId);
   if (approved.length === 0) return out;
 
   for (const r of pending) {
     const overlaps: HrAbsenceOverlap[] = [];
     for (const a of approved) {
       if (
+        a.legalEntityId === r.legalEntityId &&
         a.departmentId === r.departmentId &&
         a.employeeId !== r.employeeId &&
         a.startOn <= r.endOn &&
@@ -490,7 +498,14 @@ export const teamAbsenceCoverageRead = defineQuery({
     const endOn = parsed.endOn ?? addDaysLocalDate(startOn, 14);
     const startCal = parseIsoCalendarDate(startOn);
     const endCal = parseIsoCalendarDate(endOn);
-    if (!startCal || !endCal || diffCalendarDays(startCal, endCal) > HR_TEAM_ABSENCE_MAX_SPAN_DAYS) {
+    if (!startCal || !endCal) {
+      throw new DomainError('VALIDATION', 422, 'Ngày bắt đầu hoặc ngày kết thúc không hợp lệ');
+    }
+    const spanDays = diffCalendarDays(startCal, endCal);
+    if (spanDays < 0) {
+      throw new DomainError('HR_END_BEFORE_START', 422, 'Ngày kết thúc không thể trước ngày bắt đầu');
+    }
+    if (spanDays > HR_TEAM_ABSENCE_MAX_SPAN_DAYS) {
       throw new DomainError(
         'HR_ABSENCE_RANGE_TOO_LONG',
         422,
@@ -678,9 +693,10 @@ export const teamAbsenceCoverageAudit = defineCommand({
   writes: [],
   handler: async (ctx, input: HrAbsenceCoverageAudit): Promise<{ ok: true }> => {
     const parsed = zHrAbsenceCoverageAudit.parse(input);
-    await resolveCoverageScope(ctx, parsed.legalEntityId ?? undefined);
+    await resolveCoverageScope(ctx, parsed.legalEntityId ?? undefined, parsed.departmentId ?? undefined);
     ctx.audit({
       legalEntityId: parsed.legalEntityId,
+      departmentId: parsed.departmentId ?? null,
       startOn: parsed.startOn,
       endOn: parsed.endOn,
       aiReason: parsed.aiReason,

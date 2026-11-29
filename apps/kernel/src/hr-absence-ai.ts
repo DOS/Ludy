@@ -32,6 +32,7 @@ export interface AbsenceCoveragePorts {
   read: (input: HrAbsenceCoverageAsk) => Promise<HrAbsenceCoverageSnapshot>;
   record: (
     legalEntityId: string | null,
+    departmentId: string | null,
     startOn: string,
     endOn: string,
     aiReason: HrAbsenceCoverageAiReason,
@@ -86,7 +87,18 @@ export async function generateAbsenceCoverageBrief(
     }
   }
 
-  await ports.record(snapshot.legalEntityId, snapshot.startOn, snapshot.endOn, result.ai.reason, snapshot.absences.length);
+  try {
+    await ports.record(
+      snapshot.legalEntityId,
+      input.departmentId ?? null,
+      snapshot.startOn,
+      snapshot.endOn,
+      result.ai.reason,
+      snapshot.absences.length,
+    );
+  } catch (error: unknown) {
+    console.error('[hr-absence-ai] coverage audit failed', error instanceof Error ? error.name : typeof error);
+  }
 
   return {
     legalEntityId: snapshot.legalEntityId,

@@ -472,9 +472,10 @@ suite('HR Stage 7B team absence calendar, org chart, RBAC directory, celebration
 
     const coveragePorts = (userId: string): AbsenceCoveragePorts => ({
       read: (inp) => o.query<HrAbsenceCoverageSnapshot>(userId, 'hr.team.absence_coverage.read', inp),
-      record: (leId, startOn, endOn, aiReason, absenceCount) =>
+      record: (leId, departmentId, startOn, endOn, aiReason, absenceCount) =>
         o.exec(userId, 'hr.team.absence_coverage.audit', {
           legalEntityId: leId,
+          departmentId,
           startOn,
           endOn,
           aiReason,

@@ -117,6 +117,7 @@ async function hydrateLeaveRequestViews(
           orgId,
           rows.map((r) => ({
             id: r.id,
+            legalEntityId: r.legal_entity_id,
             employeeId: r.employee_id,
             departmentId: r.department_id,
             startOn: iso(r.start_on),
