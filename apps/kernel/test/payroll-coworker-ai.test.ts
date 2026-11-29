@@ -435,4 +435,45 @@ describe('explainPayslip', () => {
     expect(await explainPayslip(ai, trackedReads, ORG, USER, lineId, 'vi')).toEqual({ ai: 'busy', text: null });
     expect(trackedReads.payslip).toHaveBeenCalledTimes(1);
   });
+
+  it('splits legacy pre-#4597 folded bonus + retroPay using slip.inputs.retroPay in explainPayslip (#4764)', async () => {
+    const requests: string[] = [];
+    const { ai } = setup({
+      explain: record(requests)({
+        text: 'Tổng thu nhập 11.300.000 đồng gồm thưởng 500.000 đồng và truy lĩnh 800.000 đồng, thực nhận 10.250.000 đồng.',
+      }),
+    });
+    const legacyReads: PayrollReads = {
+      ...reads(),
+      payslip: async (lineId): Promise<HrPayslip> => ({
+        lineId,
+        runId: 'nov',
+        month: '2026-11',
+        status: 'draft',
+        employerName: EMPLOYER,
+        employeeName: NAME_B,
+        figures: {
+          gross: '11300000',
+          employeeInsurance: '1050000',
+          employerInsurance: '2000000',
+          unionFee: '0',
+          taxableIncome: '0',
+          pit: '0',
+          net: '10250000',
+          employerCost: '13300000',
+        },
+        breakdown: {
+          pay: { baseWage: '10000000', allowances: [], otherRegularPay: '0', unpaidReduction: '0', overtime: [], nightWork: null, bonus: '1300000' },
+          insurance: { insurablePay: '10000000', bounds: [] },
+          tax: { dependentsCounted: 0 },
+          deductions: { total: '0' },
+        },
+        inputs: { bonus: '500000', retroPay: '800000' },
+      }),
+    };
+    const res = await explainPayslip(ai, legacyReads, ORG, USER, `line-${EMP_B}`, 'vi');
+    expect(res.ai).toBe('used');
+    expect(requests[0]).toContain('Thưởng: 500.000');
+    expect(requests[0]).toContain('Truy lĩnh: 800.000');
+  });
 });

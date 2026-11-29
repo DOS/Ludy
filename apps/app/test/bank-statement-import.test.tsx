@@ -228,4 +228,34 @@ describe('StagedStatements cut-over summary (#4223)', () => {
     expect(viHtml).toContain('Đã bỏ qua 12 dòng có số tiền nhưng ô ngày không có ngày (dòng 7 (1.500.000');
     expect(viHtml).toContain('dòng 8, và 10 dòng khác');
   });
+
+  it('shows waiting count status and accessible 44px load-older button when older staged statements exist (#2187)', () => {
+    client.current.setQueryData(['files', 'staged'], {
+      items: [stagedFile()],
+      nextCursor: { createdAt: '2026-10-20T01:00:00.000000Z', id: '0190a000-0000-7000-8000-0000000000f1' },
+      totalCount: 105,
+    });
+    const enHtml = render('en', <StagedStatements canDecide={true} refetchMs={false} />);
+    expect(enHtml).toContain('data-testid="staged-statements-status"');
+    expect(enHtml).toContain('role="status"');
+    expect(enHtml).toContain('Showing 1 of 105 waiting statements (104 older remaining).');
+    expect(enHtml).toContain('data-testid="staged-statements-load-more"');
+    expect(enHtml).toContain('Load older statements (104 left)');
+    expect(enHtml).toContain('max-md:min-h-11');
+
+    const viHtml = render('vi', <StagedStatements canDecide={true} refetchMs={false} />);
+    expect(viHtml).toContain('Đang hiển thị 1 trong 105 sao kê chờ nhập (còn 104 sao kê cũ hơn).');
+    expect(viHtml).toContain('Tải sao kê cũ hơn (còn 104)');
+  });
+
+  it('omits paging status and load-older button when all waiting statements fit on the first page (#2187)', () => {
+    client.current.setQueryData(['files', 'staged'], {
+      items: [stagedFile()],
+      nextCursor: null,
+      totalCount: 1,
+    });
+    const enHtml = render('en', <StagedStatements canDecide={true} refetchMs={false} />);
+    expect(enHtml).not.toContain('data-testid="staged-statements-status"');
+    expect(enHtml).not.toContain('data-testid="staged-statements-load-more"');
+  });
 });

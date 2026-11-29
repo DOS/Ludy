@@ -600,17 +600,38 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const sum = (values: Iterable<unknown>): string => [...values].reduce<DecimalValue>((t, v) => t.plus(str(v)), new Decimal(0)).toFixed();
 
 /** The components of a stored line: the figures columns and the breakdown the calculator stored, as fixed components (no free label). Pure; a breakdown it cannot read gives zeros. */
-export function payrollFiguresOf(figures: { gross: string; employeeInsurance: string; pit: string; net: string }, breakdown: Record<string, unknown> | null): PayrollFigures {
+export function payrollFiguresOf(
+  figures: { gross: string; employeeInsurance: string; pit: string; net: string },
+  breakdown: Record<string, unknown> | null,
+  inputs?: Record<string, unknown> | null,
+): PayrollFigures {
   const pay = rec(rec(breakdown).pay);
   const deductions = rec(rec(breakdown).deductions);
+  const rawBonus = new Decimal(str(pay.bonus));
+  let bonus = rawBonus.toFixed();
+  let retroPay: string | undefined = pay.retroPay !== undefined ? str(pay.retroPay) : undefined;
+  if (retroPay === undefined && inputs) {
+    const inputMap = rec(inputs);
+    const inputRetro = new Decimal(str(inputMap.retroPay));
+    if (inputRetro.greaterThan(0) && rawBonus.greaterThan(0)) {
+      const fromBonus =
+        inputMap.bonus !== undefined
+          ? Decimal.min(rawBonus, Decimal.max(0, rawBonus.minus(new Decimal(str(inputMap.bonus)).toDecimalPlaces(0))))
+          : Decimal.min(rawBonus, inputRetro.toDecimalPlaces(0));
+      if (fromBonus.greaterThan(0)) {
+        bonus = rawBonus.minus(fromBonus).toFixed();
+        retroPay = fromBonus.toFixed();
+      }
+    }
+  }
   return {
     base_wage: str(pay.baseWage),
     allowances: sum(list(pay.allowances).map((a) => rec(a).paid)),
     other_regular_pay: str(pay.otherRegularPay),
     overtime: sum(list(pay.overtime).map((o) => rec(o).pay)),
     night_work: str(rec(pay.nightWork).pay),
-    bonus: str(pay.bonus),
-    ...(pay.retroPay !== undefined ? { retro_pay: str(pay.retroPay) } : {}),
+    bonus,
+    ...(retroPay !== undefined ? { retro_pay: retroPay } : {}),
     unpaid_reduction: str(pay.unpaidReduction),
     sickness_bhxh_reduction: str(pay.sicknessBhxhReduction),
     maternity_bhxh_reduction: str(pay.maternityBhxhReduction),

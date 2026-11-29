@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Lightweight quarterly OKRs panel (Company -> Department -> Individual) with optional Ludy Cong tac task linkage (#4529, Stage 6D).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_OKR_METRIC_TYPES,
@@ -134,6 +134,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
   const [krUnit, setKrUnit] = useState('');
   const [krProjectId, setKrProjectId] = useState('');
   const [krProjectSearch, setKrProjectSearch] = useState('');
+  const [debouncedProjectSearch, setDebouncedProjectSearch] = useState('');
   const [krProjectCursor, setKrProjectCursor] = useState<string | undefined>(undefined);
   const [krProjectPages, setKrProjectPages] = useState<HrOkrProjectOption[]>([]);
   const [krTaskIds, setKrTaskIds] = useState<string[]>([]);
@@ -159,12 +160,21 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
 
   const tree = treeQ.data;
 
-  const trimmedProjectSearch = krProjectSearch.trim();
+  useEffect(() => {
+    const trimmed = krProjectSearch.trim();
+    if (trimmed === '') {
+      setDebouncedProjectSearch('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedProjectSearch(trimmed), 250);
+    return () => clearTimeout(timer);
+  }, [krProjectSearch]);
+
   const projectOptionsQ = useQuery({
     ...orpc.hr.okr.projectOptions.queryOptions({
       input: {
         includeArchived: false,
-        ...(trimmedProjectSearch !== '' ? { search: trimmedProjectSearch } : {}),
+        ...(debouncedProjectSearch !== '' ? { search: debouncedProjectSearch } : {}),
         ...(krProjectCursor !== undefined ? { cursor: krProjectCursor } : {}),
       },
     }),
@@ -239,6 +249,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
       setKrUnit('');
       setKrProjectId('');
       setKrProjectSearch('');
+      setDebouncedProjectSearch('');
       setKrProjectCursor(undefined);
       setKrProjectPages([]);
       setKrTaskIds([]);
@@ -576,6 +587,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                           setKrUnit('');
                           setKrProjectId('');
                           setKrProjectSearch('');
+                          setDebouncedProjectSearch('');
                           setKrProjectCursor(undefined);
                           setKrProjectPages([]);
                           setKrTaskIds([]);
@@ -714,6 +726,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                           id={`hr-okr-kr-project-search-${obj.id}`}
                           aria-label={t('searchProjectsPlaceholder')}
                           className={PHONE_TARGET}
+                          maxLength={120}
                           value={krProjectSearch}
                           onChange={(e) => {
                             setKrProjectSearch(e.target.value);

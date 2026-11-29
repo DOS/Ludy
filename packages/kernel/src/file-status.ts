@@ -2,7 +2,7 @@
 // (#314), opened into files of its own. Shared by files.recent and files.batch.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { ARCHIVE_ENTRY_REASONS, zId, zStatementSummary, type FileStatus } from '@ludy/kernel-contract';
+import { ARCHIVE_ENTRY_REASONS, STAGED_STATEMENTS_LIMIT, zId, zStatementSummary, type FileStatus, type StagedStatementCursor } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { EDITOR_ROLES } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, REEXTRACT_STALE_MINUTES, STALE_RUN_ERROR, voidedProposals } from './extraction.ts';
@@ -126,14 +126,35 @@ export interface FileStatusRow {
   entryCount: number | null;
 }
 
+export interface StagedFileStatusPage {
+  rows: FileStatusRow[];
+  nextCursor: StagedStatementCursor | null;
+  totalCount: number;
+}
+
 // staged: the files whose newest run is a bank statement waiting for a member (#2142), however old, newest first.
 export type FileStatusFilter = { ids: readonly string[] } | { recent: number } | { staged: number };
 
-export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter): Promise<FileStatusRow[]> {
-  if ('ids' in filter && filter.ids.length === 0) return [];
+const NON_DOCUMENT_SOURCES = [
+  'social',
+  'import',
+  'meeting_audio',
+  'meeting_video',
+  'sign_document',
+  'sign_sealed',
+  'sign_certificate',
+  'sign_attachment',
+  'sign_deposit_qr',
+  'agreement',
+] as const;
+
+const STATEMENT_SUMMARY_SQL = sql<unknown>`CASE WHEN x.method = 'unsupported' AND x.status = 'done' AND x.result ->> 'kind' = 'bank_statement' THEN x.result -> 'summary' END`;
+const STAGED_STATEMENT_FILTER = sql<boolean>`(e.statement ->> 'state') = 'staged'`;
+
+function buildFileStatusQuery(ctx: QueryContext) {
   // Per file: its newest extraction run and its newest proposal (a file read again after a rejection has more
   // than one).
-  let query = ctx.trx
+  return ctx.trx
     .selectFrom('ludy_kernel.file as f')
     .leftJoinLateral(
       (eb) =>
@@ -151,7 +172,7 @@ export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter):
             sql<number | null>`CASE WHEN x.method = 'archive' AND x.status = 'done' THEN x.entry_count END`.as('entry_count'),
             // What a bank statement read into bank lines recorded as its result (#2142): only the small summary of a run of
             // method 'unsupported' (the guard keeps an invoice's result from being read for every file).
-            sql<unknown>`CASE WHEN x.method = 'unsupported' AND x.status = 'done' AND x.result ->> 'kind' = 'bank_statement' THEN x.result -> 'summary' END`.as('statement'),
+            STATEMENT_SUMMARY_SQL.as('statement'),
             // The state of a marketplace order or income report the same way (#2515, #2516): staged, imported or rejected; its details are the finance module's own.
             sql<string | null>`CASE WHEN x.method = 'unsupported' AND x.status = 'done' AND x.result ->> 'kind' IN ('marketplace_orders', 'marketplace_income') THEN x.result -> 'summary' ->> 'state' END`.as('marketplace_state'),
             sql<boolean>`x.status = 'pending' AND x.created_at > pg_catalog.now() - pg_catalog.make_interval(mins => ${REEXTRACT_STALE_MINUTES}::int)`.as(
@@ -198,6 +219,8 @@ export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter):
       'f.filename',
       'f.content_type',
       'f.created_at',
+      // Lossless microsecond UTC timestamp for keyset cursor pagination (#2187).
+      sql<string>`pg_catalog.to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('created_at_iso'),
       'f.source',
       'f.created_by',
       'f.inbound_message_id',
@@ -230,18 +253,20 @@ export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter):
     .where('f.org_id', '=', ctx.orgId)
     // Images of Social posts (#372) and import spreadsheets (#465) are not documents, unless the same bytes were also
     // uploaded as one and read. Encrypted meeting media (#2576) eSign artifacts (#3323) and the signed agreement of an invoice correction (#2504) are never accounting documents.
-    .where((eb) => eb.or([eb('f.source', 'not in', ['social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'agreement']), eb('e.status', 'is not', null)]));
-  if ('ids' in filter) query = query.where('f.id', 'in', [...filter.ids]);
-  else if ('staged' in filter) query = query.where(sql<boolean>`(e.statement ->> 'state') = 'staged'`).orderBy('f.created_at', 'desc').limit(filter.staged);
-  else query = query.orderBy('f.created_at', 'desc').limit(filter.recent);
-  const rows = await query.execute();
+    .where((eb) => eb.or([eb('f.source', 'not in', [...NON_DOCUMENT_SOURCES]), eb('e.status', 'is not', null)]));
+}
+
+type FileStatusQueryRow = Awaited<ReturnType<ReturnType<typeof buildFileStatusQuery>['execute']>>[number];
+
+async function hydrateFileStatusRows(ctx: QueryContext, rows: readonly FileStatusQueryRow[]): Promise<FileStatusRow[]> {
+  if (rows.length === 0) return [];
   // An executed purchase whose document was voided by a reversal (#165) may be read again.
   const voided = await voidedProposals(
     ctx,
     rows.flatMap((r) => (r.proposal_id && r.proposal_status === 'executed' ? [r.proposal_id] : [])),
   );
   const editor = ctx.actor.type === 'user' && ctx.role !== null && EDITOR_ROLES.includes(ctx.role);
-  const asStatement = (r: (typeof rows)[number]) => ({ id: r.id, source: r.source, createdBy: r.created_by, legalEntityId: r.run_entity_id });
+  const asStatement = (r: FileStatusQueryRow) => ({ id: r.id, source: r.source, createdBy: r.created_by, legalEntityId: r.run_entity_id });
   const statementRows = rows.filter((r) => statementOf(r.statement, asStatement(r), NO_CONTEXT) !== null);
   // The statements read from files that were decided: who decided each, from its audit row (#2142).
   const decisions = await statementDecisions(
@@ -332,6 +357,63 @@ export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter):
       entryCount: r.entry_count === null || r.entry_count === undefined ? null : Number(r.entry_count),
     };
   });
+}
+
+async function countStagedStatements(ctx: QueryContext): Promise<number> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.file as f')
+    .leftJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom('ludy_kernel.extraction as x')
+          .select(['x.status', STATEMENT_SUMMARY_SQL.as('statement')])
+          .whereRef('x.org_id', '=', 'f.org_id')
+          .whereRef('x.file_id', '=', 'f.id')
+          .orderBy('x.version', 'desc')
+          .limit(1)
+          .as('e'),
+      (join) => join.onTrue(),
+    )
+    .select(sql<string>`count(*)`.as('total'))
+    .where('f.org_id', '=', ctx.orgId)
+    .where((eb) => eb.or([eb('f.source', 'not in', [...NON_DOCUMENT_SOURCES]), eb('e.status', 'is not', null)]))
+    .where(STAGED_STATEMENT_FILTER)
+    .executeTakeFirst();
+  return Number(row?.total ?? 0);
+}
+
+export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter): Promise<FileStatusRow[]> {
+  if ('ids' in filter && filter.ids.length === 0) return [];
+  let query = buildFileStatusQuery(ctx);
+  if ('ids' in filter) query = query.where('f.id', 'in', [...filter.ids]);
+  else if ('staged' in filter) query = query.where(STAGED_STATEMENT_FILTER).orderBy('f.created_at', 'desc').orderBy('f.id', 'desc').limit(filter.staged);
+  else query = query.orderBy('f.created_at', 'desc').orderBy('f.id', 'desc').limit(filter.recent);
+  const rows = await query.execute();
+  return hydrateFileStatusRows(ctx, rows);
+}
+
+export async function stagedFileStatuses(
+  ctx: QueryContext,
+  options: { cursor?: StagedStatementCursor; limit: number },
+): Promise<StagedFileStatusPage> {
+  const limit = Math.max(1, Math.min(options.limit, STAGED_STATEMENTS_LIMIT));
+  let query = buildFileStatusQuery(ctx).where(STAGED_STATEMENT_FILTER);
+  if (options.cursor !== undefined) {
+    query = query.where(
+      sql<boolean>`(f.created_at, f.id) < (${options.cursor.createdAt}::timestamptz, ${options.cursor.id}::uuid)`,
+    );
+  }
+  const rawRows = await query.orderBy('f.created_at', 'desc').orderBy('f.id', 'desc').limit(limit + 1).execute();
+  const hasMore = rawRows.length > limit;
+  const pageRawRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const lastRaw = pageRawRows.at(-1);
+  const nextCursor = hasMore && lastRaw ? { createdAt: lastRaw.created_at_iso, id: lastRaw.id } : null;
+  const totalCount = options.cursor === undefined && !hasMore ? pageRawRows.length : await countStagedStatements(ctx);
+  return {
+    rows: await hydrateFileStatusRows(ctx, pageRawRows),
+    nextCursor,
+    totalCount,
+  };
 }
 
 // The first `limit` entries of each opened archive asked for, sliced in the database (jsonpath), so a response holds at

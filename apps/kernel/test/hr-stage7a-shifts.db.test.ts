@@ -756,6 +756,48 @@ suite('HR Stage 7A shifts, weekly roster, 1-step swaps, night rollup & Ly covera
       });
     }
 
+    // #5234: lock_shift_employee_active fails closed on NULL or empty le_scope and succeeds when le_scope includes '*'.
+    const lockScopeClient = await adminPool.connect();
+    let lockScopeBroken = false;
+    try {
+      for (const badScope of [null, []] as const) {
+        await lockScopeClient.query('BEGIN');
+        await lockScopeClient.query(
+          `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+            'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'owner', 'le_scope', $3::jsonb, 'flags', '[]'::jsonb
+          ))`,
+          [o.orgId, o.owner, badScope === null ? null : '[]'],
+        );
+        await lockScopeClient.query('SET LOCAL ROLE ludy_tenant');
+        const denied = await lockScopeClient.query(
+          `SELECT id FROM ludy_hr.lock_shift_employee_active($1::uuid, $2::uuid)`,
+          [o.orgId, empB],
+        );
+        expect(denied.rows).toEqual([]);
+        await lockScopeClient.query('ROLLBACK');
+      }
+
+      await lockScopeClient.query('BEGIN');
+      await lockScopeClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.owner],
+      );
+      await lockScopeClient.query('SET LOCAL ROLE ludy_tenant');
+      const allowed = await lockScopeClient.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.lock_shift_employee_active($1::uuid, $2::uuid)`,
+        [o.orgId, empB],
+      );
+      expect(allowed.rows).toEqual([{ id: empB }]);
+      await lockScopeClient.query('ROLLBACK');
+    } catch (err) {
+      await lockScopeClient.query('ROLLBACK').catch(() => { lockScopeBroken = true; });
+      throw err;
+    } finally {
+      lockScopeClient.release(lockScopeBroken);
+    }
+
     // 9. org_purge deletes shift_swap_request, shift_assignment, and shift_template cleanly
     const dayMs = 24 * 60 * 60 * 1000;
     const pClient = await adminPool.connect();

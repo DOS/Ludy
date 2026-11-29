@@ -155,7 +155,7 @@ export function prepareEmploymentTerms(terms: EmploymentTermsInput, defaultPayFu
   const payBasis = terms.payBasis ?? 'monthly';
   const hourlyRate = terms.hourlyRate ?? null;
   const pieceRate = terms.pieceRate ?? null;
-  const scheduledHoursPerDay = terms.scheduledHoursPerDay ?? null;
+  const scheduledHoursPerDay = payBasis === 'hourly' ? (terms.scheduledHoursPerDay ?? null) : null;
   const taxResident = terms.taxResident ?? true;
   const contractForm = terms.contractForm ?? null;
   const termMonths = terms.termMonths ?? null;
@@ -1841,6 +1841,7 @@ export const employeeContractPdf = defineQuery({
         payBasis: term.payBasis,
         hourlyRate: term.hourlyRate,
         pieceRate: term.pieceRate,
+        scheduledHoursPerDay: term.scheduledHoursPerDay,
         region: term.region,
         payFunction: term.payFunction,
         employeeInsurable: term.contractType !== 'none',
