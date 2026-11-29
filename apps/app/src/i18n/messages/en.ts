@@ -10454,6 +10454,7 @@ export const en = {
     externalFailed: 'The last sync failed, it is tried again in 15 minutes',
     externalWriteBack: 'Write appointments to this calendar',
     externalWriteBackHint: 'Each confirmed appointment becomes an event in your Google calendar, the visitor name in its title (no email, phone or attendees). A cancelled appointment removes the event.',
+    externalWriteBackHintMicrosoft: 'Each confirmed appointment becomes an event in your Outlook calendar (Microsoft 365), private and shown as busy, the visitor name in its title (no email, phone or attendees). A cancelled appointment removes the event. Microsoft asks you to allow Ludy to change your calendar when you connect again.',
     externalAllowWriteBack: 'Allow writing appointments (connect again)',
     externalReadEvents: 'Let Ludy read the names and times of meetings in my calendar',
     externalReadEventsHint: 'Ludy stores only the title, time, join address and number of invitees of the meetings in your calendar, from yesterday to 7 days ahead. It never stores invitee email addresses, descriptions or attachments. Only you see this list; turning the switch off or disconnecting deletes it at once. It is never sent to AI, and Ludy never joins a meeting or records by itself.',
