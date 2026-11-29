@@ -470,6 +470,7 @@ export const transcriptTranslationSource = defineQuery({
 // parts earlier runs kept stay. Spends nothing and sends nothing: the member's own click (R1).
 export const transcriptTranslateStop = defineCommand({
   name: 'meetings.translation.transcript_stop',
+  runsWhenOff: 'stops a running transcript translation of the caller\'s own Vy, so AI spend can still be stopped while Meetings is off',
   input: zMeetingRef,
   risk: 'R1',
   sideEffect: 'internal',

@@ -32,6 +32,7 @@ import {
   zBulkApproveItems,
   SOCIAL_REVIEW_CHECKS_MAX,
   zAccount,
+  zBankAccountRule,
   zBankPartyRule,
   zCategorizationRule,
   zDocumentDirection,
@@ -112,6 +113,7 @@ import {
   zSocialStockSaved,
   zSocialStockSearch,
   zSocialReportLink,
+  zSocialReportLinkLive,
   zSocialReportSchedule,
   zSocialReportScheduleSave,
   zSocialReportLinkCreate,
@@ -137,6 +139,7 @@ import {
   zSocialLabelCreate,
   zSocialLabelUpdate,
   zSocialReviewLinks,
+  zSocialReviewLinkLive,
   zSocialReviewReply,
   zSocialReviewReplyInput,
   zSocialReviewPlanCreate,
@@ -351,7 +354,7 @@ import { zQuoteAccept, zQuoteDecided, zQuoteDecline, zSalesOrder, zSalesOrderCan
 import { zPartyAttentionList, zPartyAttentionMarkSeen, zPartyAttentionQuery, zPartyAttentionSeen } from './crm-attention.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
 import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
-import { zDealQuotesQuery, zQuote, zQuoteDefaults, zQuoteDefaultsQuery, zQuoteDeleted, zQuoteReport, zQuoteReportQuery, zQuoteLinkCreated, zQuoteLinkRevoke, zQuoteLinkRevoked, zQuoteListQuery, zQuotePage, zQuoteRef, zQuoteSave, zQuoteSend, zQuoteSent, zQuoteLogoSet, zQuoteSetting, zQuoteSettingSet, zQuoteSuggestInput, zQuoteSuggested, zQuoteSummary } from './crm-quotes.ts';
+import { zDealQuotesQuery, zQuote, zQuoteDefaults, zQuoteDefaultsQuery, zQuoteDeleted, zQuoteReport, zQuoteReportQuery, zQuoteLinkCreated, zQuoteLinkLive, zQuoteLinkRevoke, zQuoteLinkRevoked, zQuoteListQuery, zQuotePage, zQuoteRef, zQuoteSave, zQuoteSend, zQuoteSent, zQuoteLogoSet, zQuoteSetting, zQuoteSettingSet, zQuoteSuggestInput, zQuoteSuggested, zQuoteSummary } from './crm-quotes.ts';
 import { zBoard, zBoardQuery, zDeal, zDealCreate, zDealDeleted, zDealListQuery, zDealMove, zDealPage, zDealRef, zDealSetting, zDealSettingSet, zDealUpdate, zNextStepChanged, zNextStepDone, zNextStepListQuery, zNextStepPage, zNextStepSnooze, zPartyChoice, zPartyDealsQuery, zPartySearchQuery, zPipelineStage, zStageAdd, zStageRemove, zStageRename, zStageReorder } from './crm-deals.ts';
 import { zBookingCancel, zBookingDealChanged, zBookingDealLink, zBookingDealUnlink, zBookingItem, zBookingListQuery, zBookingMove, zBookingSuggestInput, zBookingSuggestion, zEventType, zEventTypeInput, zEventTypeSetActive, zEventTypeUpdate, zDealBookings, zDealBookingsQuery } from './crm.ts';
 import {
@@ -1074,10 +1077,10 @@ import { zMcpGrantRevoke, zMcpGrantRevoked, zMcpPairingIssue, zMcpPairingIssued,
 import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
 import { MISSING_INVOICE_REMINDER_DAY_MAX, PORTAL_LIST_DIRECTIONS, zMissingInvoiceStatus, zPortalReconciliation } from './portal-list.ts';
 import { zPortalCaptcha, zPortalListResult, zPortalLoginInput, zPortalSession, zPortalXmlResult } from './portal-sync.ts';
-import { ADS_SANDBOX_CURRENCIES, zAdAccountView, zAdsFlag, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsCapLowerCall, zAdsCommitted, zAdsCommittedInput, zAdsChangeRequest, zAdsFlagSettingCall, zAdsFlagSettings, zAdsProposalView, zAdsSummary, zAdsSummaryInput, zAdsSyncRunView, zAdsWeeklyNote, zAdsWriteState } from './ads.ts';
+import { ADS_SANDBOX_CURRENCIES, zAdAccountLiveView, zAdAccountView, zAdsFlag, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsCapLowerCall, zAdsCommitted, zAdsCommittedInput, zAdsChangeRequest, zAdsFlagSettingCall, zAdsFlagSettings, zAdsProposalView, zAdsSummary, zAdsSummaryInput, zAdsSyncRunView, zAdsWeeklyNote, zAdsWriteState } from './ads.ts';
 import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStatesInput, zAdsBoostStateView } from './ads-boost.ts';
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
-import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
+import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchLiveView, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
 import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttExplainAsk, zHouseholdQttExplanation, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
 import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectSepay, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
 import { zTimeline } from './timeline.ts';
@@ -1672,6 +1675,7 @@ export const contract = {
       send: oc.input(zQuoteSend).output(zQuoteSent),
       createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
       revokeLink: oc.input(zQuoteLinkRevoke).output(zQuoteLinkRevoked),
+      liveLinks: oc.input(z.strictObject({})).output(z.array(zQuoteLinkLive)),
       setting: oc.input(z.strictObject({})).output(zQuoteSetting),
       revise: oc.input(zQuoteRef).output(zQuote),
       // A person records that the customer accepted (one frozen sales order is made) or declined a sent quote (#2696, ADR-0050).
@@ -2814,6 +2818,7 @@ export const contract = {
     },
     reportLinks: {
       list: oc.input(z.object({})).output(z.array(zSocialReportLink)),
+      live: oc.input(z.object({})).output(z.array(zSocialReportLinkLive)),
       create: oc.input(zSocialReportLinkCreate).output(z.object({ linkId: zId, token: z.string(), expiresAt: z.string() })),
       revoke: oc.input(z.strictObject({ linkId: zId })).output(z.object({ linkId: zId })),
     },
@@ -2975,6 +2980,7 @@ export const contract = {
     // Client review links (#589): owners and admins make and revoke them; the token is in the create answer only.
     reviewLinks: {
       list: oc.input(z.object({ postId: zId })).output(zSocialReviewLinks),
+      live: oc.input(z.object({})).output(z.array(zSocialReviewLinkLive)),
       create: oc.input(z.strictObject({ postId: zId, days: z.number().int().min(1).max(30).optional() })).output(z.object({ linkId: zId, token: z.string(), expiresAt: z.string() })),
       // A plan link (#902): one link for several posts, answered one by one; the token is in this answer only.
       createPlan: oc.input(zSocialReviewPlanCreate).output(z.object({ linkId: zId, token: z.string(), expiresAt: z.string(), posts: z.number().int().min(1) })),
@@ -3479,6 +3485,13 @@ export const contract = {
   // R1, audited; RULE_NOT_FOUND 404). Approving the voucher of a bank line whose party a person chose writes the rule.
   bankPartyRules: {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankPartyRule)),
+    remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+  },
+  // The learned rules that point a bank line's words with no party at a chart account (#5427): list (every role) and
+  // remove (owners and admins, R1, audited; RULE_NOT_FOUND 404). Approving a voucher from a bank line with no party
+  // writes the rule.
+  bankAccountRules: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankAccountRule)),
     remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
   },
   // Customer payment reminders (#2488, "nhắc thu nợ"). list (every role): the customers with a sales invoice past its due date and an amount
@@ -4147,6 +4160,8 @@ export const contract = {
   // is the offline one (ADS_SANDBOX); the real platforms connect through the channel layer's OAuth later (A2).
   ads: {
     accounts: oc.output(z.array(zAdAccountView)),
+    liveAccounts: oc.output(z.array(zAdAccountLiveView)),
+    liveLaunches: oc.output(z.array(zAdsLaunchLiveView)),
     connectSandbox: oc
       .input(z.object({ displayName: z.string().trim().min(1).max(200), currency: z.enum(ADS_SANDBOX_CURRENCIES).optional(), legalEntityId: zId.optional(), idempotencyKey: zId }))
       .output(z.object({ connectionId: zId, adAccountId: zId })),

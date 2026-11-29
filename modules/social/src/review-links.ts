@@ -492,5 +492,42 @@ export const reviewReply = defineCommand({
   },
 });
 
+export interface ReviewLinkLiveView {
+  id: string;
+  kind: 'post' | 'plan';
+  postId: string | null;
+  state: 'live';
+  createdAt: string;
+  expiresAt: string;
+}
+
+// Live review links (ids and state only) for owners and admins to revoke even while Social is switched off (#3361).
+export const reviewLinkLive = defineQuery({
+  name: 'social.review_link.live',
+  runsWhenOff: 'lists live client review links (ids and state only) for owners and admins to revoke while Social is off',
+  input: z.object({}),
+  access: ADMINS,
+  handler: async (ctx): Promise<ReviewLinkLiveView[]> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_social.review_link')
+      .select(['id', 'kind', 'post_id', 'created_at', 'expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('revoked_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind === 'plan' ? 'plan' : 'post',
+      postId: r.post_id,
+      state: 'live',
+      createdAt: new Date(r.created_at).toISOString(),
+      expiresAt: new Date(r.expires_at).toISOString(),
+    }));
+  },
+});
+
 export const reviewLinkCommands = [reviewLinkCreate, reviewPlanCreate, reviewLinkRevoke, linksRevokeForMember, reviewReply];
-export const reviewLinkQueries = [reviewLinkList, reviewPlanList];
+export const reviewLinkQueries = [reviewLinkList, reviewPlanList, reviewLinkLive];

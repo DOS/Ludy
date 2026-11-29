@@ -50,6 +50,7 @@ export interface LudyCrmSchema {
 export interface LudyFinanceSchema {
   'ludy_finance.account': FinanceAccountTable;
   'ludy_finance.bank_account_number': FinanceBankAccountNumberTable;
+  'ludy_finance.bank_account_rule': FinanceBankAccountRuleTable;
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
   'ludy_finance.bank_feed_listed_account': FinanceBankFeedListedAccountTable;
   'ludy_finance.bank_line': FinanceBankLineTable;
@@ -981,6 +982,20 @@ export interface FinanceBankAccountNumberTable {
   bank_account: ColumnType<string, string, NotGranted>;
   account_number: ColumnType<string, string, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.bank_account_rule */
+export interface FinanceBankAccountRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  key_hash: ColumnType<string, string, NotGranted>;
+  key_version: ColumnType<number, number | undefined, NotGranted>;
+  account_code: ColumnType<string, string, NotGranted>;
+  confirmed_by: ColumnType<string | null, string | null, NotGranted>;
+  confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  source_voucher_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 

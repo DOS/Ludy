@@ -11,6 +11,7 @@ export const financeManifest = defineModule({
     ludy_finance: {
       account: columns(['code', 'name', 'parent_code', 'standard']),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
+      bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
       bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
       // The webhook hook key of a bank feed connection (#4203, Tingee S3): only the SHA-256 of the key in the address, the dates, generation/reject token (#4225), and the count of refused notices; definer-only.
       bank_feed_hook: columns(['org_id', 'id', 'channel_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
@@ -114,6 +115,7 @@ export const financeManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'finance.bank_account_rule', table: 'bank_account_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.bank_party_rule', table: 'bank_party_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.cash_voucher', table: 'cash_voucher', legalEntityScoped: true, numbering: { docType: 'finance.cash_voucher.<voucher_type>' }, audit: 'append_only' },
     { type: 'finance.categorization_rule', table: 'categorization_rule', legalEntityScoped: true, audit: 'command' },

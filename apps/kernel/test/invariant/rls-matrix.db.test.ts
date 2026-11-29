@@ -124,8 +124,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #5427 (step 0): learned bank-line account rules (key_hash + key_version -> account_code per legal entity, apply_tenant_rls + le_scope).
-  'crove_finance.bank_account_rule',
   // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
   'crove_hr.business_trip_expense',
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).

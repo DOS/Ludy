@@ -195,15 +195,23 @@ describe("Ludy's own partner app (#5491, slice 3): the newer consent address and
     expect(await provider.authorize!(PARTNER_SECRET, 'CODE1', { shopId: SHOP })).toMatchObject({ granted: expect.any(Object) });
   });
 
-  it('a shop id the seller typed (the own app) wins over the return\'s: nothing changes for it, and the return is not read', async () => {
-    const { provider } = setup();
-    const result = await provider.authorize!(TYPED, 'CODE1', { shopId: '99999' });
-    if (!('granted' in result)) throw new Error(`not granted: ${JSON.stringify(result)}`);
-    expect(result.granted.sellerRef).toBe(SHOP);
-    expect(JSON.parse(result.granted.secret).shopId).toBe(SHOP);
+  it('the shop the return names wins over the one in the secret, so a different shop reaches the finance command as the seller reference and is refused there (#4285), and the secret\'s shop is used when the return names none', async () => {
+    const { provider } = setup({ shopId: '99999' });
+    // The seller authorized shop 99999 while the connection holds shop 77777: the trade is for 99999 and the seller reference says so.
+    const other = await provider.authorize!(TYPED, 'CODE1', { shopId: '99999' });
+    if (!('granted' in other)) throw new Error(`not granted: ${JSON.stringify(other)}`);
+    expect(other.granted.sellerRef).toBe('99999');
+    expect(JSON.parse(other.granted.secret).shopId).toBe('99999');
+    // The return named no shop (or one that is not a shop id): the secret's own shop is traded, as before this follow-up.
+    for (const returned of [undefined, {}, { shopId: 'abc' }]) {
+      const fresh = setup();
+      const result = await fresh.provider.authorize!(TYPED, 'CODE1', returned as { shopId?: string } | undefined);
+      if (!('granted' in result)) throw new Error(`not granted: ${JSON.stringify(result)}`);
+      expect(result.granted.sellerRef).toBe(SHOP);
+    }
   });
 
-  it('a code bound to another shop than the one named fails the trade, with nothing stored (the return cannot make Ludy read another shop)', async () => {
+  it('a code for a shop other than the one named fails the trade, with nothing stored (the return cannot make Ludy read another shop)', async () => {
     const { provider } = setup();
     const result = await provider.authorize!(PARTNER_SECRET, 'CODE1', { shopId: '88888' });
     expect(result).toMatchObject({ failed: expect.any(String) });

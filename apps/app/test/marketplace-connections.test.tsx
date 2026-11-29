@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LegalEntity, MarketplaceConnection, MarketplaceProviders } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, marketplaceCardShown, pollStateKey, REAUTHORIZE_NOTICE_DAYS, reauthorizeNotice, reauthorizeNoticeKey, testStateKey } from '../src/lib/marketplace-connections.ts';
+import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, marketplaceCardShown, pollStateKey, REAUTHORIZE_NOTICE_DAYS, reauthorizeNotice, reauthorizeNoticeKey, signsShopeeInBrowser, testStateKey } from '../src/lib/marketplace-connections.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -370,7 +370,7 @@ describe('MarketplaceConnectionsCard', () => {
     expect(card('owner', { providers: partner, connections: [mine()], locale: 'vi' })).toContain('Đơn hàng được lấy mỗi 15 phút một lần.');
   });
 
-  it('on Ludy\'s own Shopee partner app (#5491, slice 3): no key, no shop id and no key to retype at Authorize, the 15-minute line is shown and the own-app Shopee card keeps its fields', () => {
+  it('on Ludy\'s own Shopee partner app (#5491, slice 3): the form asks for no key and no shop id, the 15-minute line is shown, and the own-app Shopee form keeps its fields', () => {
     const partner: MarketplaceProviders = { adapters: [{ id: 'shopee', offline: false, push: false, connectFields: [], partnerApp: true, platforms: ['shopee'] }], platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
     const ownApp: MarketplaceProviders = { adapters: [{ id: 'shopee', offline: false, push: true, connectFields: ['partnerId', 'partnerKey', 'shopId'], platforms: ['shopee'] }], platforms: [{ platform: 'shopee', adapter: true, adapters: ['shopee'] }] };
     const mine = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_shopee', platform: 'shopee', displayName: 'shopee (shopee)', ...over });
@@ -382,6 +382,16 @@ describe('MarketplaceConnectionsCard', () => {
     expect(listed).toContain(`>${en.marketplaceConnections.authorize}<`);
     expect(card('owner', { providers: ownApp, connections: [mine()] })).not.toContain(esc(en.marketplaceConnections.partnerPollNote));
     expect(card('owner', { providers: ownApp, connections: [] })).toContain('type="password"');
+  });
+
+  it('draws Shopee\'s key retype step by CONNECTION (#5491 follow-up): only a Shopee connection that is not on Ludy\'s partner app signs in the browser, whatever the deployment offers', () => {
+    const shopee = (over: Partial<MarketplaceConnection> = {}) => connection({ provider: 'marketplace_shopee', platform: 'shopee', ...over });
+    expect(signsShopeeInBrowser(shopee())).toBe(true);
+    expect(signsShopeeInBrowser(shopee({ partnerApp: false }))).toBe(true);
+    expect(signsShopeeInBrowser(shopee({ partnerApp: true }))).toBe(false);
+    // Another platform never does, partner app or not.
+    expect(signsShopeeInBrowser(connection({ provider: 'marketplace_lazada', platform: 'lazada' }))).toBe(false);
+    expect(signsShopeeInBrowser(connection({ provider: 'marketplace_tiktok_shop', platform: 'tiktok_shop', partnerApp: true }))).toBe(false);
   });
 
   it('is in Vietnamese with the same keys', () => {

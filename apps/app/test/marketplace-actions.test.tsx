@@ -163,10 +163,24 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(cache.calls).toEqual([]);
   });
 
-  it('once the map is confirmed shows no gate line and the three actions enabled', () => {
+  it('once the map is confirmed shows no gate line, enables settlement and clearing actions, and keeps payout disabled until a bank line is chosen (#3214 note 13)', () => {
     const html = render(FULL());
     expect(html).not.toContain('marketplace-gate');
-    for (const id of ['marketplace-post', 'marketplace-record', 'marketplace-clear']) expect(disabled(html, id)).toBe(false);
+    for (const id of ['marketplace-post', 'marketplace-clear']) expect(disabled(html, id)).toBe(false);
+    expect(disabled(html, 'marketplace-record')).toBe(true);
+    setActiveLocale('en');
+    const chosenHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <table>
+            <tbody>
+              <PayoutRow p={FULL().payouts[0]!} open initialBankLineId={lineA} />
+            </tbody>
+          </table>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(disabled(chosenHtml, 'marketplace-record')).toBe(false);
     expect(html).toContain('Post');
     expect(html).toContain('Record the money');
     expect(html).toContain('Clear the fees');
@@ -206,10 +220,23 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(html).toContain('Choose a kind for every line');
     expect(html).toContain('Uncertain (#2520)');
     expect(html.match(/max-md:min-h-11/g)!.length).toBeGreaterThanOrEqual(3);
-    // A payout with nothing to classify has no such row and its request stays enabled.
+    // A payout with nothing to classify keeps its request disabled before choosing a bank line, and enabled once a bank line is chosen.
     const plain = render(FULL());
     expect(plain).not.toContain('marketplace-payout-adjustments');
-    expect(disabled(plain, 'marketplace-record')).toBe(false);
+    expect(disabled(plain, 'marketplace-record')).toBe(true);
+    setActiveLocale('en');
+    const plainChosen = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <table>
+            <tbody>
+              <PayoutRow p={payout} open initialBankLineId={lineA} />
+            </tbody>
+          </table>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(disabled(plainChosen, 'marketplace-record')).toBe(false);
     // Vietnamese too.
     expect(render({ ...base, payouts: [{ ...payout, adjustable: [{ lineId: lineA, source: 'other', amount: '6000' }] }] }, 'vi')).toContain('Bồi thường hàng bị mất hoặc hỏng');
   });
@@ -222,6 +249,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
       locale: 'vi' | 'en' = 'en',
       initialKinds?: Record<string, string>,
       initialCosts?: Record<string, string>,
+      initialBankLineId = lineA,
     ) => {
       setActiveLocale(locale);
       return renderToStaticMarkup(
@@ -232,6 +260,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
                 <PayoutRow
                   p={{ ...payout, adjustable }}
                   open
+                  {...(initialBankLineId !== '' ? { initialBankLineId } : {})}
                   {...(initialKinds ? { initialKinds } : {})}
                   {...(initialCosts ? { initialCosts } : {})}
                 />
@@ -243,6 +272,8 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     };
 
     const withSuggestion = [{ lineId: lineA, source: 'other' as const, amount: '250000', suggestedCostAmount: '150000' }];
+    const unchosenLine = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' }, undefined, '');
+    expect(disabled(unchosenLine, 'marketplace-record')).toBe(true);
     const prefilledEn = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' });
     expect(prefilledEn).toContain('data-testid="marketplace-adjustment-cost"');
     expect(prefilledEn).toContain('value="150000"');
@@ -375,14 +406,21 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(render({ ...EMPTY, accruals: [accrual] }, 'vi')).toContain('Trích trước phí sàn chưa có hóa đơn');
   });
 
-  it('offers the bank lines by date, amount and reference, never a free-text id', () => {
+  it('offers the bank lines by date, amount and reference behind an empty choose placeholder, never a free-text id (#3214 note 13)', () => {
     const html = render(FULL());
     expect(html).toContain('data-testid="marketplace-line-select"');
+    expect(html).toContain('aria-label="Bank line"');
+    expect(html).toContain('max-md:min-h-11');
+    expect(html).toMatch(/<option[^>]*value=""[^>]*>Choose a bank statement line<\/option>/);
     expect(html).toContain('2026-10-20');
     expect(html).toContain('FT2610200001');
     expect(html).toContain('2026-10-22');
-    expect(html.match(/<option/g)).toHaveLength(2);
+    expect(html.match(/<option/g)).toHaveLength(3);
     expect(html).not.toContain('<input');
+    expect(disabled(html, 'marketplace-record')).toBe(true);
+    const viHtml = render(FULL(), 'vi');
+    expect(viHtml).toContain('aria-label="Dòng sao kê"');
+    expect(viHtml).toContain('Chọn dòng sao kê ngân hàng');
   });
 
   it('says there is no matching bank line yet, and keeps the payout button disabled', () => {

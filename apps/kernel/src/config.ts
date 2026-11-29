@@ -1523,11 +1523,16 @@ export function assertExportKey(config: Pick<Config, 'PUBLIC_URL' | 'EXPORT_ENCR
 // context of every org, so the kernel checks it itself and does not rely on how the container was composed.
 //
 // The same goes for the other logins that are not the API's (#2162): ADMIN_DATABASE_URL, the postgres login that only migrate and the operator's tools
-// hold, and a DATABASE_LISTEN_URL on the worker's login. A LISTEN url on the app login is the API's own (its SSE stream reads it), so only the
-// worker login in it is refused; the login is read from the URL's user name, and no message carries a value.
+// hold (whether in ADMIN_DATABASE_URL, DATABASE_URL or DATABASE_LISTEN_URL), and the worker login in DATABASE_URL or DATABASE_LISTEN_URL.
+// A LISTEN url on the app login is the API's own (its SSE stream reads it), so only the worker and postgres logins in it are refused;
+// candidate logins are extracted matching pg-connection-string's URL normalization and ?user= precedence, userless URLs check
+// pg's PGUSER || USER fallback (#5535), unparseable URLs fail closed, and no message carries a value.
+const WORKER_DB_LOGINS = new Set(['ludy_worker', 'crove_worker']);
+
 export function assertSplitRoles(
-  config: Pick<Config, 'PUBLIC_URL' | 'LUDY_ALLOW_ALL_IN_ONE' | 'WORKER_DATABASE_URL' | 'ADMIN_DATABASE_URL' | 'DATABASE_LISTEN_URL'>,
+  config: Pick<Config, 'PUBLIC_URL' | 'LUDY_ALLOW_ALL_IN_ONE' | 'DATABASE_URL' | 'WORKER_DATABASE_URL' | 'ADMIN_DATABASE_URL' | 'DATABASE_LISTEN_URL'>,
   role: 'api' | 'worker' | 'all',
+  env: NodeJS.ProcessEnv = process.env,
 ): void {
   if (role === 'all' && !isLocalUrl(config.PUBLIC_URL) && config.LUDY_ALLOW_ALL_IN_ONE !== 'true') {
     throw new Error(
@@ -1535,36 +1540,94 @@ export function assertSplitRoles(
         '(docs/runbooks/deploy.md, "The pilot layout"), or set LUDY_ALLOW_ALL_IN_ONE=true to accept that',
     );
   }
-  if (role === 'api' && !isLocalUrl(config.PUBLIC_URL) && config.WORKER_DATABASE_URL !== undefined) {
-    throw new Error(
-      'the api role must not hold WORKER_DATABASE_URL on a public PUBLIC_URL: that login enters the system context of every org, and only the worker needs it; ' +
-        'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
-    );
-  }
   if (role === 'api' && !isLocalUrl(config.PUBLIC_URL)) {
+    if (config.WORKER_DATABASE_URL !== undefined) {
+      throw new Error(
+        'the api role must not hold WORKER_DATABASE_URL on a public PUBLIC_URL: that login enters the system context of every org, and only the worker needs it; ' +
+          'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
+      );
+    }
     if (config.ADMIN_DATABASE_URL !== undefined) {
       throw new Error(
         'the api role must not hold ADMIN_DATABASE_URL on a public PUBLIC_URL: that is the postgres login, and only migrate and the operator\'s tools need it; ' +
           'remove it from the api container (docs/runbooks/deploy.md, "The pilot layout")',
       );
     }
-    const listenLogin = config.DATABASE_LISTEN_URL !== undefined ? databaseLogin(config.DATABASE_LISTEN_URL) : undefined;
-    if (listenLogin === 'ludy_worker' || listenLogin === 'crove_worker') {
-      throw new Error(
-        'the api role must not hold a DATABASE_LISTEN_URL on the worker login on a public PUBLIC_URL: that login enters the system context of every org; ' +
-          'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
-      );
+    assertApiDatabaseSetting('DATABASE_URL', config.DATABASE_URL, env);
+    if (config.DATABASE_LISTEN_URL !== undefined) {
+      assertApiDatabaseSetting('DATABASE_LISTEN_URL', config.DATABASE_LISTEN_URL, env);
     }
   }
 }
 
-// The user name of a database URL, or null when it does not parse.
-function databaseLogin(url: string): string | null {
+function assertApiDatabaseSetting(setting: 'DATABASE_URL' | 'DATABASE_LISTEN_URL', url: string, env: NodeJS.ProcessEnv): void {
+  const info = databaseLoginInfo(url);
+  if (info === null) {
+    throw new Error(
+      `the api role requires a valid ${setting} on a public PUBLIC_URL (docs/runbooks/deploy.md, "The pilot layout")`,
+    );
+  }
+  const logins = [...info.logins];
+  const fallback = info.usesEnvUser ? fallbackDatabaseLogin(env) : null;
+  if (fallback !== null) logins.push(fallback);
+  const target = (role: 'postgres' | 'worker') =>
+    setting === 'DATABASE_URL' ? `the ${role} login in ${setting}` : `a ${setting} on the ${role} login`;
+  if (logins.includes('postgres')) {
+    throw new Error(
+      `the api role must not hold ${target('postgres')} on a public PUBLIC_URL: only migrate and the operator's tools need it; ` +
+        'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+    );
+  }
+  if (logins.some((login) => WORKER_DB_LOGINS.has(login))) {
+    throw new Error(
+      `the api role must not hold ${target('worker')} on a public PUBLIC_URL: that login enters the system context of every org; ` +
+        'point it at the app login (docs/runbooks/deploy.md, "The pilot layout")',
+    );
+  }
+}
+
+// Matches pg's ConnectionParameters user fallback: PGUSER when non-empty, else defaults.user (USERNAME on win32, USER elsewhere).
+function fallbackDatabaseLogin(env: NodeJS.ProcessEnv): string | null {
+  const defaultUser = process.platform === 'win32' ? env.USERNAME : env.USER;
+  const login = env.PGUSER || defaultUser;
+  return login ? login.toLowerCase() : null;
+}
+
+// Extracts candidate logins matching pg-connection-string's normalization (encodeURI fixup, relative base URL,
+// @___DUMMY___/ Unix-socket fallback, and all ?user= parameters without double-decoding) and whether pg falls back
+// to PGUSER/USER when both userinfo and the effective ?user= parameter are empty, or null when it does not parse.
+function databaseLoginInfo(url: string): { logins: string[]; usesEnvUser: boolean } | null {
+  if (url.startsWith('/')) return { logins: [], usesEnvUser: true };
+  let parsed: URL;
   try {
-    return decodeURIComponent(new URL(url).username);
+    let normalized = url;
+    if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(normalized)) {
+      normalized = encodeURI(normalized).replace(/%25(\d\d)/g, '%$1');
+    }
+    try {
+      parsed = new URL(normalized, 'postgres://base');
+    } catch {
+      parsed = new URL(normalized.replace('@/', '@___DUMMY___/'), 'postgres://base');
+    }
   } catch {
     return null;
   }
+  const logins: string[] = [];
+  if (parsed.username !== '') {
+    let user = parsed.username;
+    try {
+      user = decodeURIComponent(user);
+    } catch {
+      // Keep the raw spelling when percent-decoding fails.
+    }
+    logins.push(user.toLowerCase());
+  }
+  const userParams = parsed.searchParams.getAll('user');
+  for (const param of userParams) {
+    if (param !== '') logins.push(param.toLowerCase());
+  }
+  const lastUserParam = userParams.at(-1) ?? '';
+  return { logins, usesEnvUser: parsed.username === '' && lastUserParam === '' };
 }
 
 export function isLocalUrl(url: string): boolean {
