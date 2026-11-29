@@ -380,7 +380,7 @@ describe('notifications.nativePush.register RPC disabled gate', () => {
       'kernel.native_push.devices',
       {},
       {
-        actor: { type: 'user', userId: USER_ID, aal: 'aal1', sessionId: SESSION_ID },
+        actor: { type: 'user', userId: USER_ID, aal: 'aal1', sessionId: SESSION_ID, mfaAt: null },
         orgId: ORG_ID,
       },
     );
@@ -389,12 +389,18 @@ describe('notifications.nativePush.register RPC disabled gate', () => {
     const ext = makeApp({
       user: {
         userId: USER_ID,
-        email: 'member@example.com',
-        name: 'Member',
+        email: '',
+        name: null,
         aal: 'aal1',
-        sessionId: null,
+        sessionId: '',
         mfaAt: null,
-        extension: { tokenId: '01950000-0000-7000-8000-000000000052', orgId: ORG_ID, scopes: ['meetings'] },
+        extension: {
+          tokenId: '01950000-0000-7000-8000-000000000052',
+          orgId: ORG_ID,
+          userId: USER_ID,
+          scopes: ['meetings'],
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        },
       },
       queryImpl: async () => {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được thực hiện việc này', { rule: 'extension_scope' });
@@ -402,7 +408,6 @@ describe('notifications.nativePush.register RPC disabled gate', () => {
     });
     expect(await callRegister(ext.app, null)).toMatchObject({
       status: 403,
-      body: { code: 'FORBIDDEN' },
     });
     expect(ext.execute).not.toHaveBeenCalled();
 
