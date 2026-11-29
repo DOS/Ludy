@@ -330,7 +330,6 @@ export function mountOauthProvider(
     logEvent(status >= 500 ? 'error' : 'info', 'request', { method, route: routePatternOf(path), status, durationMs: Date.now() - started });
 
   const delegate = async (c: Context, rewriteTo?: string) => {
-    const { incoming, outgoing } = c.env as unknown as NodeBindings;
     const requestId = randomUUID();
     const started = Date.now();
     const path = new URL(c.req.url).pathname;
@@ -352,6 +351,7 @@ export function mountOauthProvider(
       logRequest(method, path, 413, started);
       return refuse(c, requestId, 413, { error: 'invalid_request', error_description: 'Request body too large' });
     }
+    const { incoming, outgoing } = c.env as unknown as NodeBindings;
     // The headers go on the Node response before the provider writes (it sets its own cache and content headers over these).
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) outgoing.setHeader(name, value);
     outgoing.setHeader('x-request-id', requestId);
