@@ -46,7 +46,7 @@ describe('signShopeeConsentUrl', () => {
     ['already timestamped', `${ADDRESS}&timestamp=1`],
     ['not an address', 'not a url'],
   ])('refuses to sign %s', async (_label, address) => {
-    await expect(signShopeeConsentUrl({ address, partnerKey: KEY, nowSeconds: 1795000000 })).rejects.toThrow();
+    await expect(signShopeeConsentUrl({ origin: ORIGIN, address, partnerKey: KEY, nowSeconds: 1795000000 })).rejects.toThrow();
   });
 
   it('signs the key without the space or line break a paste may carry', async () => {
