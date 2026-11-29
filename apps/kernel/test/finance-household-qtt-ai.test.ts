@@ -33,9 +33,9 @@ const LINE_LABELS: Record<string, string> = {
   '20': 'Nộp thừa',
 };
 const AMOUNTS: Record<string, string> = {
-  '09': '1800000000',
+  '09': '1700000000',
   '09a': '1500000000',
-  '09b': '300000000',
+  '09b': '200000000',
   '09c': '0',
   '10': '870000000',
   '10a': '700000000',
@@ -44,15 +44,15 @@ const AMOUNTS: Record<string, string> = {
   '10d': '0',
   '10đ': '20000000',
   '10e': '150000000',
-  '11': '930000000',
+  '11': '830000000',
   '12': '15',
-  '13': '139500000',
+  '13': '124500000',
   '14': '10000000',
   '15': '50000000',
   '16': '0',
-  '17': '79500000',
+  '17': '64500000',
   '18': '0',
-  '19': '79500000',
+  '19': '64500000',
   '20': '0',
 };
 const SHEET: HouseholdQtt = {
@@ -70,9 +70,9 @@ const SHEET: HouseholdQtt = {
     percent: '30',
     ceiling: '10000000000',
     applies: true,
-    cut: '41850000',
-    before: { tax: '139500000', payable: '79500000', exempt: '0', due: '79500000', overpaid: '0' },
-    after: { tax: '97650000', payable: '37650000', exempt: '0', due: '37650000', overpaid: '0' },
+    cut: '37350000',
+    before: { tax: '124500000', payable: '64500000', exempt: '0', due: '64500000', overpaid: '0' },
+    after: { tax: '87150000', payable: '27150000', exempt: '0', due: '27150000', overpaid: '0' },
     effectiveFrom: '2026-01-01',
     status: 'commentary',
   },
@@ -98,7 +98,7 @@ function setup(answer: ((facts: HouseholdQttFacts) => Promise<HouseholdQttNoteRe
 
 const SAID: HouseholdQttNoteResult = {
   kind: 'note',
-  text: 'Doanh thu [09] 1.800.000.000 đồng từ tài khoản 511 trừ chi phí [10] 870.000.000 đồng.',
+  text: 'Doanh thu [09] 1.700.000.000 đồng từ tài khoản 511 trừ chi phí [10] 870.000.000 đồng.',
 };
 
 afterEach(() => vi.restoreAllMocks());
@@ -110,9 +110,9 @@ describe('householdQttFacts', () => {
     expect(serialized).not.toContain('Nguyễn Văn Secret');
     expect(serialized).not.toContain('0109998887');
     expect(serialized).not.toContain('Tờ khai quyết toán bí mật');
-    expect(facts.revenue).toBe('1800000000');
+    expect(facts.revenue).toBe('1700000000');
     expect(facts.costs.interest).toBe('20000000');
-    expect(facts.reduction?.afterDue).toBe('37650000');
+    expect(facts.reduction?.afterDue).toBe('27150000');
   });
 });
 
@@ -162,9 +162,9 @@ describe('explainHouseholdQtt', () => {
     const refused = setup(async () => ({ kind: 'none', code: 'ADVICE' }));
     expect(await explainHouseholdQtt(refused.ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'failed', text: null });
     const broken = setup(async () => {
-      throw new Error('boom: 1800000000');
+      throw new Error('boom: 1700000000');
     });
     expect(await explainHouseholdQtt(broken.ai, ORG, USER, SHEET, 'vi')).toEqual({ ai: 'failed', text: null });
-    expect(log.mock.calls.flat().join(' ')).not.toContain('1800000000');
+    expect(log.mock.calls.flat().join(' ')).not.toContain('1700000000');
   });
 });

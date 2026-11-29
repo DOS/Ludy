@@ -212,10 +212,10 @@ function maskAllowedRefs(text: string, facts: HouseholdQttFacts): string {
   const allowedDates = [dayText(facts.from), dayText(facts.to), facts.from, facts.to];
   let out = text
     .replace(FORM_CODE_RE, ' ⟦FORM⟧ ')
-    .replace(LINE_CODE_RE, ' ⟦LINE_$1⟧ ')
-    .replace(ACCOUNT_511_RE, ' ⟦ACC_511⟧ ');
+    .replace(LINE_CODE_RE, ' ⟦LINE⟧ ')
+    .replace(ACCOUNT_511_RE, ' ⟦ACC⟧ ');
   if (facts.holds.includes('closing_entries')) {
-    out = out.replace(ACCOUNT_911_RE, ' ⟦ACC_911⟧ ');
+    out = out.replace(ACCOUNT_911_RE, ' ⟦ACC⟧ ');
   }
   for (const d of allowedDates) {
     out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(d)}(?![\\p{L}\\p{N}])`, 'gu'), ' ⟦DATE⟧ ');

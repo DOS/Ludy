@@ -19,9 +19,9 @@ const FULL_FACTS: HouseholdQttFacts = {
   from: '2026-01-01',
   to: '2026-12-31',
   ended: false,
-  revenue: '1800000000',
+  revenue: '1700000000',
   revenueOther: '1500000000',
-  revenuePlatformWithheld: '300000000',
+  revenuePlatformWithheld: '200000000',
   revenueNoPayment: '0',
   costsTotal: '870000000',
   costs: {
@@ -32,14 +32,14 @@ const FULL_FACTS: HouseholdQttFacts = {
     interest: '20000000',
     other: '150000000',
   },
-  taxableIncome: '930000000',
+  taxableIncome: '830000000',
   rate: { percent: '15', revenueOver: '0' },
-  tax: '139500000',
+  tax: '124500000',
   withheld: '10000000',
   prepaid: '50000000',
-  payable: '79500000',
+  payable: '64500000',
   exempt: '0',
-  due: '79500000',
+  due: '64500000',
   overpaid: '0',
   threshold: '1000000000',
   unmappedCosts: '0',
@@ -50,16 +50,16 @@ const FULL_FACTS: HouseholdQttFacts = {
     percent: '30',
     ceiling: '10000000000',
     applies: true,
-    cut: '41850000',
-    beforeTax: '139500000',
-    beforePayable: '79500000',
+    cut: '37350000',
+    beforeTax: '124500000',
+    beforePayable: '64500000',
     beforeExempt: '0',
-    beforeDue: '79500000',
+    beforeDue: '64500000',
     beforeOverpaid: '0',
-    afterTax: '97650000',
-    afterPayable: '37650000',
+    afterTax: '87150000',
+    afterPayable: '27150000',
     afterExempt: '0',
-    afterDue: '37650000',
+    afterDue: '27150000',
     afterOverpaid: '0',
   },
 };
@@ -96,18 +96,18 @@ describe('householdQttFactsText and prompt', () => {
   it('formats all worksheet parts without PII and reveals 911 only on closing_entries hold', () => {
     const text = householdQttFactsText(FULL_FACTS);
     expect(text).toContain('02/CNKD-TNCN-QTT');
-    expect(text).toContain('1.800.000.000 đồng');
+    expect(text).toContain('1.700.000.000 đồng');
     expect(text).toContain('[10đ] loan interest');
     expect(text).toContain('15%');
     expect(text).toContain('30%');
-    expect(text).toContain('97.650.000 đồng');
+    expect(text).toContain('87.150.000 đồng');
     expect(text).not.toContain('911');
     expect(text).not.toMatch(/@|https?:/u);
 
     const heldText = householdQttFactsText(HELD_FACTS);
     expect(heldText).toContain('âm 100.000.000 đồng');
     expect(heldText).toContain('account 911');
-    expect(householdQttPrompt(FULL_FACTS)).toContain('1.800.000.000 đồng');
+    expect(householdQttPrompt(FULL_FACTS)).toContain('1.700.000.000 đồng');
     expect(householdQttInstructions('vi')).toContain('Write in Vietnamese');
     expect(householdQttInstructions('en')).toContain('Write in English');
   });
@@ -116,14 +116,14 @@ describe('householdQttFactsText and prompt', () => {
 describe('checkHouseholdQttNote: clean explanations', () => {
   it('accepts grounded Vietnamese explanation covering revenue, six cost groups, rate, withheld/prepaid, 30% cut and notes', () => {
     const text =
-      'Doanh thu [09] là 1.800.000.000 đồng lấy từ tài khoản 511 trên sổ cái, gồm phần ngoài sàn [09a] 1.500.000.000 đồng và sàn đã khấu trừ [09b] 300.000.000 đồng. Tổng chi phí [10] 870.000.000 đồng cộng từ sáu nhóm chi phí [10a] đến [10e], cho thu nhập tính thuế [11] 930.000.000 đồng nhân thuế suất [12] 15% thành thuế [13] 139.500.000 đồng. Sau khi trừ thuế đã khấu trừ [14] 10.000.000 đồng và đã tạm nộp [15] 50.000.000 đồng, số còn phải nộp [19] trước giảm là 79.500.000 đồng. Mức giảm 30% tương ứng 41.850.000 đồng đưa số còn phải nộp sau giảm xuống 37.650.000 đồng nhưng chưa có dòng trên mẫu 02/CNKD-TNCN-QTT. Năm 2026 chưa kết thúc, các số liệu là số liệu tạm và Ludy chưa kiểm tra tính được trừ của chi phí.';
+      'Doanh thu [09] là 1.700.000.000 đồng lấy từ tài khoản 511 trên sổ cái, gồm phần ngoài sàn [09a] 1.500.000.000 đồng và sàn đã khấu trừ [09b] 200.000.000 đồng. Tổng chi phí [10] 870.000.000 đồng cộng từ sáu nhóm chi phí [10a] đến [10e], cho thu nhập tính thuế [11] 830.000.000 đồng nhân thuế suất [12] 15% thành thuế [13] 124.500.000 đồng. Sau khi trừ thuế đã khấu trừ [14] 10.000.000 đồng và đã tạm nộp [15] 50.000.000 đồng, số còn phải nộp [19] trước giảm là 64.500.000 đồng. Mức giảm 30% tương ứng 37.350.000 đồng đưa số còn phải nộp sau giảm xuống 27.150.000 đồng nhưng chưa có dòng trên mẫu 02/CNKD-TNCN-QTT. Năm 2026 chưa kết thúc, các số liệu là số liệu tạm và Ludy chưa kiểm tra tính được trừ của chi phí.';
     expect(check(text)).toEqual({ kind: 'note', text });
   });
 
   it('accepts grounded English explanation and held worksheet explanations including 911 and negative income words', () => {
     const enFacts: HouseholdQttFacts = { ...FULL_FACTS, language: 'en' };
     const enText =
-      'Revenue [09] of 1,800,000,000 dong comes from ledger account 511, split between non-platform sales [09a] 1,500,000,000 dong and platform settlements [09b] 300,000,000 dong. Total costs [10] of 870,000,000 dong sum the cost groups [10a] to [10e], giving taxable income [11] of 930,000,000 dong at rate [12] 15% and tax [13] 139,500,000 dong. Subtracting entered withheld [14] 10,000,000 dong and prepaid [15] 50,000,000 dong leaves 79,500,000 dong to pay [19] before the 30% cut of 41,850,000 dong, or 37,650,000 dong after the cut. The worksheet stays provisional and Ludy does not file the return.';
+      'Revenue [09] of 1,700,000,000 dong comes from ledger account 511, split between non-platform sales [09a] 1,500,000,000 dong and platform settlements [09b] 200,000,000 dong. Total costs [10] of 870,000,000 dong sum the cost groups [10a] to [10e], giving taxable income [11] of 830,000,000 dong at rate [12] 15% and tax [13] 124,500,000 dong. Subtracting entered withheld [14] 10,000,000 dong and prepaid [15] 50,000,000 dong leaves 64,500,000 dong to pay [19] before the 30% cut of 37,350,000 dong, or 27,150,000 dong after the cut. The worksheet stays provisional and Ludy does not file the return.';
     expect(check(enText, enFacts)).toEqual({ kind: 'note', text: enText });
 
     const heldVi =
@@ -134,9 +134,9 @@ describe('checkHouseholdQttNote: clean explanations', () => {
       ...FULL_FACTS,
       ended: true,
       notes: ['costs_not_checked'],
-      reduction: { ...FULL_FACTS.reduction!, applies: false, cut: '0', afterTax: '139500000', afterPayable: '79500000', afterExempt: '0', afterDue: '79500000', afterOverpaid: '0' },
+      reduction: { ...FULL_FACTS.reduction!, applies: false, cut: '0', afterTax: '124500000', afterPayable: '64500000', afterExempt: '0', afterDue: '64500000', afterOverpaid: '0' },
     };
-    const notCut = 'Năm đã kết thúc, doanh thu [09] là 1.800.000.000 đồng nên chưa được giảm 30%.';
+    const notCut = 'Năm đã kết thúc, doanh thu [09] là 1.700.000.000 đồng nên chưa được giảm 30%.';
     expect(check(notCut, endedFacts)).toEqual({ kind: 'note', text: notCut });
   });
 });
@@ -145,13 +145,13 @@ describe('checkHouseholdQttNote: safety and grounding refusals', () => {
   it('refuses empty, overlong, or formatted/homoglyph outputs', () => {
     expect(checkHouseholdQttNote(FULL_FACTS, null)).toEqual({ kind: 'none', code: 'EMPTY' });
     expect(check('   ')).toEqual({ kind: 'none', code: 'EMPTY' });
-    expect(check('Doanh thu [09] là 1.800.000.000 đồng. '.repeat(35))).toEqual({ kind: 'none', code: 'TOO_LONG' });
+    expect(check('Doanh thu [09] là 1.700.000.000 đồng. '.repeat(35))).toEqual({ kind: 'none', code: 'TOO_LONG' });
     expect(check('Một. Hai. Ba. Bốn. Năm. Sáu. Bảy.')).toEqual({ kind: 'none', code: 'TOO_LONG' });
-    expect(check('Doanh thu **1.800.000.000 đồng**.')).toEqual({ kind: 'none', code: 'FORMAT' });
-    expect(check('Doanh thu [claim] là 1.800.000.000 đồng.')).toEqual({ kind: 'none', code: 'FORMAT' });
-    expect(check('Doanh thu \u2014 1.800.000.000 đồng.')).toEqual({ kind: 'none', code: 'FORMAT' });
-    expect(check('Doanh thu \u2013 1.800.000.000 đồng.')).toEqual({ kind: 'none', code: 'FORMAT' });
-    expect(check('Doanh thu [09] là 1.800.000.000 đồng 😀.')).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(check('Doanh thu **1.700.000.000 đồng**.')).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(check('Doanh thu [claim] là 1.700.000.000 đồng.')).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(check('Doanh thu \u2014 1.700.000.000 đồng.')).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(check('Doanh thu \u2013 1.700.000.000 đồng.')).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(check('Doanh thu [09] là 1.700.000.000 đồng 😀.')).toEqual({ kind: 'none', code: 'FORMAT' });
     expect(check('Check bаlances first.')).toEqual({ kind: 'none', code: 'FORMAT' });
   });
 
@@ -167,7 +167,7 @@ describe('checkHouseholdQttNote: safety and grounding refusals', () => {
       'Ghi vào tài khoản 911.',
       'Xem chỉ tiêu [99] trên bảng tính.',
       'Có năm nhóm chi phí được trừ.',
-      'Doanh thu tháng XII đạt 1.800.000.000 đồng.',
+      'Doanh thu tháng XII đạt 1.700.000.000 đồng.',
       'Số tiền là ٩٩٩ đồng.',
     ]) {
       const facts = text.includes('giảm 30%') ? HELD_FACTS : FULL_FACTS;
@@ -224,7 +224,7 @@ describe('InboxReader.householdQttNote', () => {
   it('passes instructions and prompt, tracks token usage, and validates output', async () => {
     const asked: Array<{ system: string; prompt: string }> = [];
     const validNote =
-      'Doanh thu [09] là 1.800.000.000 đồng từ tài khoản 511 và chi phí [10] là 870.000.000 đồng. Sau thuế suất [12] 15%, phần giảm 30% đưa số còn phải nộp sau giảm xuống 37.650.000 đồng.';
+      'Doanh thu [09] là 1.700.000.000 đồng từ tài khoản 511 và chi phí [10] là 870.000.000 đồng. Sau thuế suất [12] 15%, phần giảm 30% đưa số còn phải nộp sau giảm xuống 27.150.000 đồng.';
     const reader = new InboxReader(CONFIG, {
       householdQtt: async (args) => {
         asked.push(args);
