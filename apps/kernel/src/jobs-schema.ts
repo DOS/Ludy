@@ -111,7 +111,7 @@ export const QUEUES = {
   // Created by the MISA AMIS test queue migration (20270119130000): one MISA AMIS connection's test, a token and the company's information (#3885, S2b of #3854).
   misaAmisTest: 'finance-misa-amis-test',
   misaAmisMatch: 'finance-misa-amis-match',
-  // Created by the MISA item lookup migration (20270405070000): one connection's browse of the item catalogue (#4153), and its delayed expiry (one per request, which empties the list when its time is up).
+  // Created by the MISA item lookup migration (20270405080000): one connection's browse of the item catalogue (#4153), and its delayed expiry (one per request, which empties the list when its time is up).
   misaAmisItemLookup: 'finance-misa-amis-item-lookup',
   misaAmisItemLookupExpire: 'finance-misa-amis-item-lookup-expire',
   // Created by the marketplace column check migration (20270125200000): one unrecognised order report's check of a column mapping through the extract sandbox (#4036, slice 1c of #3850).

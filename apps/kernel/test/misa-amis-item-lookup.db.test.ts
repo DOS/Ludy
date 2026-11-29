@@ -66,7 +66,6 @@ suite('MISA AMIS item lookup (#4153)', () => {
   // The deployment that holds the integrator's ClientID, and one that does not.
   let app: ReturnType<typeof createHttpApp>;
   let offApp: ReturnType<typeof createHttpApp>;
-  let aspOnlyApp: ReturnType<typeof createHttpApp>;
   const owner: Account = { subject: randomUUID(), email: 'owner@misa-amis-item-lookup.test', session: randomUUID(), userId: '' };
   const adminUser: Account = { subject: randomUUID(), email: 'admin@misa-amis-item-lookup.test', session: randomUUID(), userId: '' };
   const member: Account = { subject: randomUUID(), email: 'member@misa-amis-item-lookup.test', session: randomUUID(), userId: '' };
@@ -111,7 +110,6 @@ suite('MISA AMIS item lookup (#4153)', () => {
   const call = async (path: string, who: Account, input?: unknown, on: ReturnType<typeof createHttpApp> = app, org: string | null = slug) => rpc(`misaAmis/${path}`, await tokenFor(who), input, org, on);
   const connectInput = (extra: Record<string, unknown> = {}) => ({ legalEntityId: null, accessCode: PLANTED, ...extra });
   const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
-  const defaultEntity = async (org = orgId) => String((await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org]))[0]?.id);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -145,7 +143,6 @@ suite('MISA AMIS item lookup (#4153)', () => {
     const deps = { config, runtime, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false };
     app = createHttpApp({ ...deps, channels: { broker: vault, sandbox: false, misaAmis: true } });
     offApp = createHttpApp({ ...deps, channels: { broker: vault, sandbox: false } });
-    aspOnlyApp = createHttpApp({ ...deps, channels: { broker: vault, sandbox: false, misaAsp: true } });
 
     for (const who of [owner, adminUser, member, viewer, outsider]) {
       const me = await rpc('me/get', await tokenFor(who), undefined, null);
