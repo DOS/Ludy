@@ -474,7 +474,7 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
       c.query<{ command: string; detail_text: string }>(
         `SELECT command, detail::text AS detail_text
          FROM ludy_kernel.audit_event
-         WHERE org_id = $1 AND command = 'hr.employee.bulk_import.commit'`,
+         WHERE org_id = $1 AND command = 'hr.employee.bulk_import.commit' AND outcome = 'ok'`,
         [o.orgId],
       ),
     );
