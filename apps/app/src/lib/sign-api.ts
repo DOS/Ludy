@@ -48,6 +48,8 @@ import {
   type SignPublicDocument,
   type SignSharedKeyTerm,
   type SignSharedSummary,
+  type SignTemplatePrefillInput,
+  type SignTemplatePrefillResult,
   type SignVaultAskResult,
   type SignVaultMatchItem,
   type SignWebhookDeliveryRecord,
@@ -115,6 +117,8 @@ export type {
   SignPublicDocument,
   SignSharedKeyTerm,
   SignSharedSummary,
+  SignTemplatePrefillInput,
+  SignTemplatePrefillResult,
   SignWebhookDeliveryRecord,
   SignWebhookEventType,
   SignWebhookListResult,
@@ -945,6 +949,7 @@ export const signApi = {
     expiresInHours?: number | null;
     sourceFileId?: string;
     sourceEnvelopeId?: string;
+    sourceDocxFileId?: string;
     sourceDocxSha256?: string;
     copyRolesAndFields?: boolean;
     status?: 'draft' | 'active';
@@ -957,6 +962,9 @@ export const signApi = {
     subject?: string | null;
     message?: string | null;
     expiresInHours?: number | null;
+    sourceFileId?: string;
+    sourceDocxFileId?: string;
+    sourceDocxSha256?: string;
     status?: 'draft' | 'active';
   }) => client.sign.template.update({ ...input, idempotencyKey: crypto.randomUUID() }),
   setTemplateSharedSummary: (input: {
@@ -1012,7 +1020,10 @@ export const signApi = {
       deliveryMode?: SignDeliveryMode;
       requireEmailOtp?: boolean;
     }>;
+    mergeValues?: Record<string, string>;
   }) => client.sign.template.instantiate(input),
+  prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
+    client.sign.template.prefill(input),
   setTemplateDirectLink: (input: {
     templateId: string;
     enabled: boolean;
@@ -1456,6 +1467,8 @@ export interface SignTemplateSummary {
   roleCount: number;
   nonCcRoleCount: number;
   fieldCount: number;
+  hasSourceDocx?: boolean;
+  mergeVariables?: string[];
   directLink: {
     enabled: boolean;
     requireEmailOtp: boolean;
@@ -1485,6 +1498,9 @@ export interface SignTemplateDetail {
     inspectError: string | null;
     sourceFileId: string;
     sourceSha256: string;
+    sourceDocxFileId?: string | null;
+    sourceDocxSha256?: string | null;
+    mergeVariables?: string[];
     pageCount: number | null;
     pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
     detectedTags?: SignDetectedTag[];

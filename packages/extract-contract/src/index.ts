@@ -15,9 +15,10 @@ import { z } from 'zod';
 // amounts): the buyer's columns are never read, so they never leave the sandbox.
 // docx_text: text from a .docx Word document attached to a note (#3561).
 // docx_to_pdf: pure-JS conversion of a native .docx contract into a tagged A4 PDF for eSign (#4721).
+// docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'docx_text', 'docx_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'docx_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -114,7 +115,37 @@ export const EXTRACT_LIMITS = {
   maxSignDocxBytes: 10 * MiB,
   // PDPL-safe offline CCCD/BHXH image or PDF extraction (#5381 Stage 7D): processed in memory only.
   maxIdOcrBytes: 5 * MiB,
+  // Native .docx template merge (#5436): 10 MiB .docx (base64 ~13.4 MiB) + up to 40 variables / 500k total chars.
+  maxDocxMergeVars: 40,
+  maxDocxMergeVarValueChars: 500,
+  maxDocxMergeTotalVarChars: 500_000,
+  maxDocxMergeRequestBytes: 15 * MiB,
 } as const;
+
+export const DOCX_MERGE_VAR_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
+export const DOCX_RESERVED_SIGNING_TAG_NAMES = new Set([
+  'signature',
+  'sig',
+  'initial',
+  'initials',
+  'stamp',
+  'date',
+  'text',
+  'checkbox',
+  'check',
+  'dropdown',
+  'select',
+  'radio',
+  'attachment',
+  'file',
+]);
+
+export function isReservedSigningTagKey(key: string): boolean {
+  if (DOCX_RESERVED_SIGNING_TAG_NAMES.has(key)) return true;
+  return /^(?:signature|sig|initial|initials|stamp|date|text|checkbox|check|dropdown|select|radio|attachment|file)_r\d+$/.test(
+    key,
+  );
+}
 
 // Why the sandbox did not return an entry of an archive. The whole archive is refused instead (as invalid) when an
 // entry name escapes the archive (an absolute path, a drive letter or a .. segment), entries overlap, it is ZIP64 or
@@ -124,6 +155,7 @@ export type ArchiveRejection = (typeof ARCHIVE_REJECTIONS)[number];
 
 export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'docx_to_pdf') return EXTRACT_LIMITS.maxSignDocxBytes;
+  if (kind === 'docx_merge_to_pdf') return EXTRACT_LIMITS.maxDocxMergeRequestBytes;
   if (kind === 'mime' || kind === 'dsn') return EXTRACT_LIMITS.maxEmailBytes;
   if (kind === 'pdf_seal') return EXTRACT_LIMITS.maxPdfSealRequestBytes;
   if (kind === 'pdf_embed_cms') return EXTRACT_LIMITS.maxPdfEmbedCmsRequestBytes;
@@ -883,7 +915,7 @@ function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
 }
 
 function encodeJsonContractInput<T>(
-  kind: 'pdf_seal' | 'pdf_embed_cms' | 'marketplace_columns',
+  kind: 'pdf_seal' | 'pdf_embed_cms' | 'marketplace_columns' | 'docx_merge_to_pdf',
   schema: z.ZodType<T>,
   input: T,
   createError: (message: string) => Error,
@@ -898,7 +930,7 @@ function encodeJsonContractInput<T>(
 }
 
 function decodeJsonContractInput<T>(
-  kind: 'pdf_seal' | 'pdf_embed_cms' | 'marketplace_columns',
+  kind: 'pdf_seal' | 'pdf_embed_cms' | 'marketplace_columns' | 'docx_merge_to_pdf',
   schema: z.ZodType<T>,
   bytes: Uint8Array,
   createError: (message: string) => Error,
@@ -1071,12 +1103,15 @@ export const DOCX_TO_PDF_WARNINGS = [
 export const zDocxToPdfWarning = z.enum(DOCX_TO_PDF_WARNINGS);
 export type DocxToPdfWarning = z.infer<typeof zDocxToPdfWarning>;
 
+export const zDocxMergeVariableKey = z.string().regex(DOCX_MERGE_VAR_KEY_PATTERN, 'variable key must match ^[a-z0-9_]{1,64}$');
+
 export const zDocxToPdfResult = z.strictObject({
   ok: z.literal(true),
   kind: z.literal('docx_to_pdf'),
   pdfBase64: z.base64().min(1).max(34 * MiB),
   pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
   warnings: z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length),
+  detectedVariables: z.array(zDocxMergeVariableKey).max(EXTRACT_LIMITS.maxDocxMergeVars).default([]),
 });
 export type DocxToPdfResult = z.infer<typeof zDocxToPdfResult>;
 
@@ -1098,6 +1133,83 @@ export const zHrIdOcrResult = z.strictObject({
 });
 export type HrIdOcrResult = z.infer<typeof zHrIdOcrResult>;
 
+const MAX_SIGN_DOCX_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxSignDocxBytes / 3) * 4;
+
+export const zDocxMergeVariables = z
+  .record(
+    zDocxMergeVariableKey,
+    z
+      .string()
+      .max(EXTRACT_LIMITS.maxDocxMergeVarValueChars)
+      .refine((s) => !hasLoneSurrogate(s), 'variable value must be well-formed Unicode'),
+  )
+  .superRefine((vars, ctx) => {
+    const entries = Object.entries(vars);
+    if (entries.length > EXTRACT_LIMITS.maxDocxMergeVars) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `variables cannot exceed ${EXTRACT_LIMITS.maxDocxMergeVars} keys`,
+      });
+    }
+    let totalChars = 0;
+    for (const [k, v] of entries) {
+      if (isReservedSigningTagKey(k)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [k],
+          message: `variable key ${k} collides with a reserved signing tag prefix`,
+        });
+      }
+      totalChars += v.length;
+    }
+    if (totalChars > EXTRACT_LIMITS.maxDocxMergeTotalVarChars) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `total variable characters cannot exceed ${EXTRACT_LIMITS.maxDocxMergeTotalVarChars}`,
+      });
+    }
+  });
+
+export const zDocxMergeToPdfInput = z.strictObject({
+  docxBase64: z.base64().min(1).max(MAX_SIGN_DOCX_BASE64_CHARS),
+  variables: zDocxMergeVariables,
+});
+export type DocxMergeToPdfInput = z.infer<typeof zDocxMergeToPdfInput>;
+
+export class DocxMergeToPdfInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DocxMergeToPdfInputError';
+  }
+}
+
+export function encodeDocxMergeToPdfInput(input: DocxMergeToPdfInput): Uint8Array {
+  return encodeJsonContractInput('docx_merge_to_pdf', zDocxMergeToPdfInput, input, (msg) => new DocxMergeToPdfInputError(msg));
+}
+
+export function decodeDocxMergeToPdfInput(bytes: Uint8Array): DocxMergeToPdfInput {
+  return decodeJsonContractInput('docx_merge_to_pdf', zDocxMergeToPdfInput, bytes, (msg) => new DocxMergeToPdfInputError(msg));
+}
+
+export const zDocxMergeToPdfPageDimension = z.strictObject({
+  page: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  widthPt: z.number().finite().positive().max(20_000),
+  heightPt: z.number().finite().positive().max(20_000),
+  rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+});
+
+export const zDocxMergeToPdfResult = z.strictObject({
+  ok: z.literal(true),
+  kind: z.literal('docx_merge_to_pdf'),
+  pdfBase64: z.base64().min(1).max(34 * MiB),
+  pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  pageDimensions: z.array(zDocxMergeToPdfPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  warnings: z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length),
+  detectedVariables: z.array(zDocxMergeVariableKey).max(EXTRACT_LIMITS.maxDocxMergeVars).default([]),
+  detectedTags: z.array(zPdfDetectedTag).max(EXTRACT_LIMITS.maxPdfDetectedTags).default([]),
+});
+export type DocxMergeToPdfResult = z.infer<typeof zDocxMergeToPdfResult>;
+
 export const zExtractSuccess = z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), kind: z.literal('einvoice_xml'), invoice: zExtractedInvoice }),
   z.strictObject({
@@ -1112,6 +1224,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
   }),
   zDocxToPdfResult,
+  zDocxMergeToPdfResult,
   zPdfInspectResult,
   zPdfSealResult,
   zPdfEmbedCmsResult,

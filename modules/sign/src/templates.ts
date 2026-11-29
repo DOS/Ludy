@@ -5,7 +5,10 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   SIGN_DIRECT_PAGE_PATH,
+  SIGN_DOCX_MAX_MERGE_VARS,
+  SIGN_DOCX_VAR_KEY_PATTERN,
   SIGN_MAX_PAGES,
+  SIGN_SHA256_HEX_PATTERN,
   zId,
   zSignTemplateArchiveInput,
   zSignTemplateCreateInput,
@@ -152,6 +155,81 @@ function assertTemplateEditable(status: string): void {
   }
 }
 
+function parseMergeVariables(raw: unknown): string[] {
+  const parsed = z
+    .array(z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN))
+    .max(SIGN_DOCX_MAX_MERGE_VARS)
+    .safeParse(raw);
+  return parsed.success ? [...new Set(parsed.data)] : [];
+}
+
+async function resolveVerifiedSourceDocxMeta(
+  ctx: CommandContext,
+  params: {
+    sourceDocxSha256?: string | undefined;
+    sourceDocxFileId?: string | undefined;
+    pdfSha256: string;
+  },
+): Promise<{
+  fileId: string | null;
+  storageKey: string | null;
+  generation: string | null;
+  sha256: string | null;
+  mergeVariables: string[];
+}> {
+  const { sourceDocxSha256, sourceDocxFileId, pdfSha256 } = params;
+  if (!sourceDocxSha256 && !sourceDocxFileId) {
+    return { fileId: null, storageKey: null, generation: null, sha256: null, mergeVariables: [] };
+  }
+  if (!sourceDocxSha256) {
+    throw new DomainError(
+      'SIGN_INVALID_SOURCE_FILE',
+      422,
+      'sourceDocxSha256 is required when attaching a source Word file',
+    );
+  }
+  const provenance = await verifySourceDocxProvenance(ctx, sourceDocxSha256, pdfSha256);
+  const mergeVariables = provenance.detectedVariables;
+  const requireStoredDocx = Boolean(sourceDocxFileId) || mergeVariables.length > 0;
+
+  let docxRowQuery = ctx.trx
+    .selectFrom('ludy_kernel.file')
+    .select(['id', 'storage_key', 'generation', 'sha256', 'source', 'created_by'])
+    .where('org_id', '=', ctx.orgId)
+    .where('sha256', '=', sourceDocxSha256)
+    .where('source', '=', 'sign_template_docx');
+  if (sourceDocxFileId) {
+    docxRowQuery = docxRowQuery.where('id', '=', sourceDocxFileId);
+  }
+  const docxRow = await docxRowQuery.executeTakeFirst();
+
+  if (!docxRow) {
+    if (requireStoredDocx) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE_FILE',
+        422,
+        'Source Word (.docx) file record is missing or unverified for this template',
+      );
+    }
+    return { fileId: null, storageKey: null, generation: null, sha256: null, mergeVariables: [] };
+  }
+
+  const { rows: readableRows } = await sql<{ allowed: boolean }>`
+    SELECT ludy_sign.can_read_sign_file(${docxRow.id}::uuid) AS allowed
+  `.execute(ctx.trx);
+  if (!readableRows[0]?.allowed) {
+    throw new DomainError('SIGN_INVALID_SOURCE_FILE', 422, 'Source Word (.docx) file is not readable');
+  }
+
+  return {
+    fileId: docxRow.id,
+    storageKey: docxRow.storage_key,
+    generation: docxRow.generation,
+    sha256: docxRow.sha256,
+    mergeVariables,
+  };
+}
+
 async function findPassedInspectForFile(
   ctx: CommandContext,
   file: { id: string; storage_key: string; generation: string; sha256: string },
@@ -220,6 +298,13 @@ async function assertDirectLinkEligible(ctx: CommandContext, templateId: string)
   if (row.inspect_status !== 'passed' || row.page_count === null) {
     throw new DomainError('SIGN_TEMPLATE_NOT_INSPECTED', 409, 'Source PDF must pass inspection before enabling a direct signing link');
   }
+  if (parseMergeVariables(row.merge_variables_json).length > 0) {
+    throw new DomainError(
+      'SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED',
+      422,
+      'Templates with Word merge variables do not support direct signing links or the Public Hub',
+    );
+  }
   const roles = await loadTemplateRoles(ctx, templateId);
   const activeRoles = roles.filter((r) => r.signer_role !== 'cc');
   if (activeRoles.length !== 1) {
@@ -252,6 +337,8 @@ export const templateList = defineQuery({
         't.inspect_status',
         't.inspect_error',
         't.page_count',
+        't.source_docx_file_id',
+        't.merge_variables_json',
         't.version',
         't.archived_at',
         't.created_at',
@@ -315,6 +402,8 @@ export const templateList = defineQuery({
           roleCount: counts.total,
           nonCcRoleCount: counts.nonCc,
           fieldCount: fieldCountByTpl.get(r.id) ?? 0,
+          hasSourceDocx: r.source_docx_file_id !== null,
+          mergeVariables: parseMergeVariables(r.merge_variables_json),
           directLink: toDirectLinkSummary(link),
           version: r.version,
           archivedAt: r.archived_at ? new Date(r.archived_at).toISOString() : null,
@@ -394,6 +483,9 @@ export const templateGet = defineQuery({
         inspectError: tpl.inspect_error,
         sourceFileId: tpl.source_file_id,
         sourceSha256: tpl.source_sha256,
+        sourceDocxFileId: tpl.source_docx_file_id,
+        sourceDocxSha256: tpl.source_docx_sha256,
+        mergeVariables: parseMergeVariables(tpl.merge_variables_json),
         pageCount: tpl.page_count,
         pageDimensions: parsePageDimensions(tpl.page_dimensions_json),
         detectedTags: parseDetectedTags(tpl.detected_tags_json, tpl.page_count),
@@ -491,6 +583,11 @@ export const templateCreate = defineCommand({
       'page_count',
       'page_dimensions_json',
       'detected_tags_json',
+      'source_docx_file_id',
+      'source_docx_storage_key',
+      'source_docx_generation',
+      'source_docx_sha256',
+      'merge_variables_json',
       'status',
       'created_by',
       'created_at',
@@ -674,9 +771,11 @@ export const templateCreate = defineCommand({
       };
     }
 
-    if (input.sourceDocxSha256) {
-      await verifySourceDocxProvenance(ctx, input.sourceDocxSha256, sourceMeta.sourceSha256);
-    }
+    const docxMeta = await resolveVerifiedSourceDocxMeta(ctx, {
+      sourceDocxSha256: input.sourceDocxSha256,
+      sourceDocxFileId: input.sourceDocxFileId,
+      pdfSha256: sourceMeta.sourceSha256,
+    });
 
     const desiredStatus = input.status ?? 'draft';
     if (desiredStatus === 'active' && sourceMeta.inspectStatus !== 'passed') {
@@ -698,6 +797,11 @@ export const templateCreate = defineCommand({
         source_storage_key: sourceMeta.sourceStorageKey,
         source_generation: sourceMeta.sourceGeneration,
         source_sha256: sourceMeta.sourceSha256,
+        source_docx_file_id: docxMeta.fileId,
+        source_docx_storage_key: docxMeta.storageKey,
+        source_docx_generation: docxMeta.generation,
+        source_docx_sha256: docxMeta.sha256,
+        merge_variables_json: JSON.stringify(docxMeta.mergeVariables),
         inspect_status: sourceMeta.inspectStatus,
         page_count: sourceMeta.pageCount,
         page_dimensions_json:
@@ -983,6 +1087,20 @@ export const templateUpdate = defineCommand({
       'subject',
       'message',
       'expires_in_hours',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'source_docx_file_id',
+      'source_docx_storage_key',
+      'source_docx_generation',
+      'source_docx_sha256',
+      'merge_variables_json',
+      'inspect_status',
+      'inspect_error',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
       'status',
       'version',
       'updated_at',
@@ -995,7 +1113,111 @@ export const templateUpdate = defineCommand({
     const row = await lockTemplate(ctx, input.templateId);
     assertTemplateEditable(row.status);
 
-    if (input.status === 'active' && row.inspect_status !== 'passed') {
+    let sourcePatch: {
+      source_file_id?: string;
+      source_storage_key?: string;
+      source_generation?: string;
+      source_sha256?: string;
+      inspect_status?: 'pending' | 'passed';
+      inspect_error?: string | null;
+      page_count?: number | null;
+      page_dimensions_json?: string | null;
+      detected_tags_json?: string | null;
+      source_docx_file_id?: string | null;
+      source_docx_storage_key?: string | null;
+      source_docx_generation?: string | null;
+      source_docx_sha256?: string | null;
+      merge_variables_json?: string;
+    } = {};
+    let shouldEmitInspect = false;
+    let effectiveInspectStatus = row.inspect_status;
+    let nextPdfSha256 = row.source_sha256;
+
+    if (input.sourceFileId) {
+      const file = await requireSignSourceFile(ctx, input.sourceFileId);
+      const { rows: confidentialRefs } = await sql<{ restricted: boolean }>`
+        SELECT (
+          EXISTS (
+            SELECT 1 FROM ludy_sign.envelope e
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.source_kind IN ('hr_contract', 'meeting_minutes')
+              AND e.source_file_id = ${file.id}::uuid
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_sign.envelope_document ed
+            JOIN ludy_sign.envelope e
+              ON e.org_id = ed.org_id
+             AND e.id = ed.envelope_id
+            WHERE ed.org_id = ${ctx.orgId}::uuid
+              AND ed.file_id = ${file.id}::uuid
+              AND e.source_kind IN ('hr_contract', 'meeting_minutes')
+          )
+        ) AS restricted
+      `.execute(ctx.trx);
+      if (confidentialRefs[0]?.restricted) {
+        throw new DomainError(
+          'SIGN_FORBIDDEN',
+          403,
+          'Confidential HR contract or meeting minutes documents cannot be used in organization-wide templates',
+        );
+      }
+      const reused = await findPassedInspectForFile(ctx, file);
+      effectiveInspectStatus = reused ? 'passed' : 'pending';
+      nextPdfSha256 = file.sha256;
+      sourcePatch = {
+        source_file_id: file.id,
+        source_storage_key: file.storage_key,
+        source_generation: file.generation,
+        source_sha256: file.sha256,
+        inspect_status: effectiveInspectStatus,
+        inspect_error: null,
+        page_count: reused ? reused.pageCount : null,
+        page_dimensions_json:
+          reused && reused.pageDimensionsJson !== null && reused.pageDimensionsJson !== undefined
+            ? JSON.stringify(reused.pageDimensionsJson)
+            : null,
+        detected_tags_json:
+          reused && reused.detectedTagsJson !== null && reused.detectedTagsJson !== undefined
+            ? typeof reused.detectedTagsJson === 'string'
+              ? reused.detectedTagsJson
+              : JSON.stringify(reused.detectedTagsJson)
+            : null,
+      };
+      if (effectiveInspectStatus === 'pending') {
+        shouldEmitInspect = true;
+      }
+    }
+
+    if (input.sourceDocxSha256 !== undefined || input.sourceDocxFileId !== undefined) {
+      const docxMeta = await resolveVerifiedSourceDocxMeta(ctx, {
+        sourceDocxSha256: input.sourceDocxSha256,
+        sourceDocxFileId: input.sourceDocxFileId,
+        pdfSha256: nextPdfSha256,
+      });
+      sourcePatch = {
+        ...sourcePatch,
+        source_docx_file_id: docxMeta.fileId,
+        source_docx_storage_key: docxMeta.storageKey,
+        source_docx_generation: docxMeta.generation,
+        source_docx_sha256: docxMeta.sha256,
+        merge_variables_json: JSON.stringify(docxMeta.mergeVariables),
+      };
+      if (docxMeta.mergeVariables.length > 0) {
+        await sql`SELECT ludy_sign.template_direct_link_revoke_for_template(${row.id}::uuid)`.execute(ctx.trx);
+      }
+    } else if (input.sourceFileId) {
+      sourcePatch = {
+        ...sourcePatch,
+        source_docx_file_id: null,
+        source_docx_storage_key: null,
+        source_docx_generation: null,
+        source_docx_sha256: null,
+        merge_variables_json: '[]',
+      };
+    }
+
+    if (input.status === 'active' && effectiveInspectStatus !== 'passed') {
       throw new DomainError('SIGN_TEMPLATE_NOT_INSPECTED', 409, 'Source PDF must pass inspection before template becomes active');
     }
     if (input.status === 'draft' && row.status === 'active') {
@@ -1017,10 +1239,15 @@ export const templateUpdate = defineCommand({
         status: nextStatus,
         version: nextVersion,
         updated_at: ctx.now,
+        ...sourcePatch,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.id)
       .execute();
+
+    if (shouldEmitInspect) {
+      await ctx.emit('sign.template.inspect_queued', { templateId: row.id });
+    }
 
     ctx.audit({ templateId: row.id, status: nextStatus, version: nextVersion });
     return { templateId: row.id, status: nextStatus, version: nextVersion };
@@ -1631,6 +1858,7 @@ export const templateInstantiate = defineCommand({
       'detected_tags_json',
       'share_summary_with_signers',
       'shared_summary_json',
+      'pending_merge_values_json',
       'expires_at',
       'sent_at',
       'version',
@@ -1788,7 +2016,43 @@ export const templateInstantiate = defineCommand({
       .orderBy('id', 'asc')
       .execute();
 
+    const tplMergeVariables = parseMergeVariables(tpl.merge_variables_json);
+    const tplMergeVarSet = new Set(tplMergeVariables);
+    const mergeEntries = input.mergeValues ? Object.entries(input.mergeValues) : [];
+    if (mergeEntries.length > 0 && !tpl.source_docx_file_id) {
+      throw new DomainError(
+        'SIGN_MERGE_NO_SOURCE_DOCX',
+        422,
+        'Template does not retain a source Word (.docx) document for merge rendering',
+      );
+    }
+    if (mergeEntries.length > 0) {
+      for (const [varKey] of mergeEntries) {
+        if (!tplMergeVarSet.has(varKey)) {
+          throw new DomainError(
+            'SIGN_INVALID_MERGE_VARIABLE',
+            422,
+            `Unknown merge variable key: ${varKey}`,
+          );
+        }
+      }
+    }
+    const needsDocxMerge = Boolean(
+      tpl.source_docx_file_id &&
+        tpl.source_docx_storage_key &&
+        tpl.source_docx_generation &&
+        tpl.source_docx_sha256 &&
+        (tplMergeVariables.length > 0 || mergeEntries.length > 0),
+    );
+
     if (input.autoSend) {
+      if (needsDocxMerge) {
+        throw new DomainError(
+          'SIGN_MERGE_REVIEW_REQUIRED',
+          409,
+          'Merged Word document must be rendered and reviewed before sending',
+        );
+      }
       if (tpl.inspect_status !== 'passed' || tpl.page_count === null) {
         throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Document must pass PDF inspection before sending');
       }
@@ -1820,6 +2084,7 @@ export const templateInstantiate = defineCommand({
           inspect_status: 'pending',
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
+          pending_merge_values_json: needsDocxMerge ? JSON.stringify(input.mergeValues ?? {}) : null,
           expires_at: expiresAt,
           created_by: userId,
           created_at: ctx.now,
@@ -1842,6 +2107,7 @@ export const templateInstantiate = defineCommand({
         sourceKind,
         ...(sourceId ? { sourceId } : {}),
         templateId: tpl.id,
+        ...(needsDocxMerge ? { pendingDocxMerge: true } : {}),
       },
       occurredAt: ctx.now,
     });
@@ -1926,7 +2192,7 @@ export const templateInstantiate = defineCommand({
 
     let effectiveInspectStatus = env.inspect_status;
     let effectivePageCount = env.page_count;
-    if (tpl.inspect_status === 'passed' && tpl.page_count !== null) {
+    if (!needsDocxMerge && tpl.inspect_status === 'passed' && tpl.page_count !== null) {
       const { rows: inheritRows } = await sql<{ inherited: boolean }>`
         SELECT ludy_sign.template_inherit_inspect(${tpl.id}::uuid, ${env.id}::uuid) AS inherited
       `.execute(ctx.trx);
@@ -1936,7 +2202,17 @@ export const templateInstantiate = defineCommand({
       }
     }
 
-    if (effectiveInspectStatus !== 'passed') {
+    if (needsDocxMerge) {
+      await ctx.emit('sign.docx_merge.queued', {
+        envelopeId: env.id,
+        templateId: tpl.id,
+        sourceDocxFileId: tpl.source_docx_file_id!,
+        sourceDocxStorageKey: tpl.source_docx_storage_key!,
+        sourceDocxGeneration: tpl.source_docx_generation!,
+        sourceDocxSha256: tpl.source_docx_sha256!,
+        createdBy: userId,
+      });
+    } else if (effectiveInspectStatus !== 'passed') {
       await ctx.emit('sign.envelope.inspect_queued', { envelopeId: env.id });
     }
 
@@ -1966,13 +2242,258 @@ export const templateInstantiate = defineCommand({
       finalVersion = sent.version;
     }
 
-    ctx.audit({ templateId: tpl.id, envelopeId: env.id, autoSend: input.autoSend, status: finalStatus });
+    ctx.audit({
+      templateId: tpl.id,
+      envelopeId: env.id,
+      autoSend: input.autoSend,
+      status: finalStatus,
+      ...(needsDocxMerge ? { hasMergeValues: true, mergeKeyCount: mergeEntries.length } : {}),
+    });
     return {
       envelopeId: env.id,
       status: finalStatus,
       version: finalVersion,
       links,
     };
+  },
+});
+
+const zDocxMergeComplete = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    envelopeId: zId,
+    sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN),
+    outcome: z.literal('passed'),
+    fileId: zId,
+    storageKey: z.string().min(1),
+    generation: z.string().min(1),
+    sha256: z.string().regex(SIGN_SHA256_HEX_PATTERN),
+    pageCount: z.number().int().min(1).max(SIGN_MAX_PAGES),
+    pageDimensions: zSignInspectPageDimensions,
+    detectedTags: zSignInspectDetectedTags.optional().default([]),
+  }),
+  z.strictObject({
+    envelopeId: zId,
+    sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN),
+    outcome: z.literal('failed'),
+    error: z.string().trim().min(1).max(500),
+  }),
+]);
+
+export const docxMergeComplete = defineCommand({
+  name: 'sign.docx_merge.complete',
+  input: zDocxMergeComplete,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'sign.envelope', id: input.envelopeId }),
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'inspect_error',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'pending_merge_values_json',
+      'version',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_document', [
+      'file_id',
+      'storage_key',
+      'generation',
+      'source_sha256',
+      'inspect_status',
+      'inspect_error',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'updated_at',
+    ]),
+    SIGNING_EVENT_WRITE,
+  ],
+  handler: async (ctx, input) => {
+    assertSystemCommand(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'status', 'inspect_status', 'page_count', 'source_sha256', 'version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (row.status !== 'draft' || row.inspect_status !== 'pending') {
+      ctx.audit({
+        envelopeId: row.id,
+        status: row.status,
+        inspectStatus: row.inspect_status,
+        alreadyHandled: true,
+        idempotent: row.inspect_status !== 'pending',
+      });
+      return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
+    }
+
+    const nextVersion = row.version + 1;
+    if (input.outcome === 'passed') {
+      if (input.pageDimensions.length !== input.pageCount) {
+        throw new DomainError('SIGN_INVALID_INSPECT', 422, 'pageDimensions length must equal pageCount');
+      }
+      for (const tag of input.detectedTags) {
+        if (tag.pageNumber > input.pageCount) {
+          throw new DomainError(
+            'SIGN_INVALID_INSPECT',
+            422,
+            `Detected tag pageNumber ${tag.pageNumber} exceeds pageCount ${input.pageCount}`,
+          );
+        }
+      }
+
+      const fileRow = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['id', 'storage_key', 'generation', 'sha256', 'source'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.fileId)
+        .executeTakeFirst();
+      if (
+        !fileRow ||
+        fileRow.source !== 'sign_document' ||
+        fileRow.storage_key !== input.storageKey ||
+        fileRow.generation !== input.generation ||
+        fileRow.sha256 !== input.sha256
+      ) {
+        throw new DomainError('SIGN_INVALID_SOURCE_FILE', 422, 'Merged PDF file triple does not match verified kernel file record');
+      }
+
+      const doc1 = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .orderBy('doc_index', 'asc')
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (doc1) {
+        await ctx.trx
+          .updateTable('ludy_sign.envelope_document')
+          .set({
+            file_id: input.fileId,
+            storage_key: input.storageKey,
+            generation: input.generation,
+            source_sha256: input.sha256,
+            inspect_status: 'passed',
+            inspect_error: null,
+            page_count: input.pageCount,
+            page_dimensions_json: JSON.stringify(input.pageDimensions),
+            detected_tags_json: JSON.stringify(input.detectedTags),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', doc1.id)
+          .execute();
+      }
+
+      await ctx.trx
+        .updateTable('ludy_sign.envelope')
+        .set({
+          source_file_id: input.fileId,
+          source_storage_key: input.storageKey,
+          source_generation: input.generation,
+          source_sha256: input.sha256,
+          inspect_status: 'passed',
+          inspect_error: null,
+          page_count: input.pageCount,
+          page_dimensions_json: JSON.stringify(input.pageDimensions),
+          detected_tags_json: JSON.stringify(input.detectedTags),
+          pending_merge_values_json: null,
+          version: nextVersion,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .execute();
+
+      await appendSigningEvent(ctx.trx, {
+        orgId: ctx.orgId,
+        envelopeId: row.id,
+        eventType: 'document_inspected',
+        actorType: 'system',
+        actorLabel: actorLabelOfCtx(ctx),
+        documentSha256: input.sha256,
+        payloadJson: {
+          mergedFromDocxSha256: input.sourceDocxSha256,
+          pageCount: input.pageCount,
+          detectedTagCount: input.detectedTags.length,
+        },
+        occurredAt: ctx.now,
+      });
+
+      ctx.audit({
+        envelopeId: row.id,
+        inspectStatus: 'passed',
+        pageCount: input.pageCount,
+        detectedTagCount: input.detectedTags.length,
+        mergedFromDocxSha256: input.sourceDocxSha256,
+      });
+      return { envelopeId: row.id, inspectStatus: 'passed' as const, pageCount: input.pageCount };
+    }
+
+    const doc1 = await ctx.trx
+      .selectFrom('ludy_sign.envelope_document')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .orderBy('doc_index', 'asc')
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .executeTakeFirst();
+    if (doc1) {
+      await ctx.trx
+        .updateTable('ludy_sign.envelope_document')
+        .set({
+          inspect_status: 'failed',
+          inspect_error: input.error,
+          detected_tags_json: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', doc1.id)
+        .execute();
+    }
+    await ctx.trx
+      .updateTable('ludy_sign.envelope')
+      .set({
+        inspect_status: 'failed',
+        inspect_error: input.error,
+        page_count: null,
+        page_dimensions_json: null,
+        detected_tags_json: null,
+        pending_merge_values_json: null,
+        version: nextVersion,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: row.id,
+      eventType: 'document_inspect_failed',
+      actorType: 'system',
+      actorLabel: actorLabelOfCtx(ctx),
+      documentSha256: row.source_sha256,
+      payloadJson: { mergedFromDocxSha256: input.sourceDocxSha256, error: input.error },
+      occurredAt: ctx.now,
+    });
+    ctx.audit({ envelopeId: row.id, inspectStatus: 'failed', mergedFromDocxSha256: input.sourceDocxSha256 });
+    return { envelopeId: row.id, inspectStatus: 'failed' as const, pageCount: null };
   },
 });
 
@@ -2041,6 +2562,37 @@ export const templateSharedSummarySet = defineCommand({
   },
 });
 
+export const docxMergePayload = defineQuery({
+  name: 'sign.docx_merge.payload',
+  input: z.strictObject({ envelopeId: zId }),
+  access: 'system',
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ inspectStatus: string; pendingMergeValues: Record<string, string> }> => {
+    assertSystemQuery(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'inspect_status', 'pending_merge_values_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    const raw = row.pending_merge_values_json;
+    const pendingMergeValues: Record<string, string> = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          pendingMergeValues[k] = v;
+        }
+      }
+    }
+    return { inspectStatus: row.inspect_status, pendingMergeValues };
+  },
+});
+
 export const signTemplateCommands = [
   templateCreate,
   templateInspectComplete,
@@ -2052,6 +2604,7 @@ export const signTemplateCommands = [
   templateDirectLinkSet,
   templateDirectLinkRotate,
   templateInstantiate,
+  docxMergeComplete,
 ];
 
-export const signTemplateQueries = [templateList, templateGet, templateInspectJobData];
+export const signTemplateQueries = [templateList, templateGet, templateInspectJobData, docxMergePayload];
