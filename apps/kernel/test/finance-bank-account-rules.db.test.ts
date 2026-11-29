@@ -129,12 +129,12 @@ suite('learned bank line account rules (#5427)', () => {
     }
   };
 
-  async function insertLine(ref: string, description: string, amount: string, entityId: string, orgId = org.orgId, date = '2026-11-05') {
+  async function insertLine(ref: string, description: string, amount: string, entityId: string, orgId = org.orgId, date = '2026-11-05', bankAccount = '1121') {
     const { rows } = await admin((c) =>
       c.query<{ id: string }>(
         `INSERT INTO ludy_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount, bank_ref, legal_entity_id)
-         VALUES ($1, '1121', $2, 1, $3, $4, $5, $6, $7) RETURNING id`,
-        [orgId, randomUUID(), date, description, amount, ref, entityId],
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8) RETURNING id`,
+        [orgId, bankAccount, randomUUID(), date, description, amount, ref, entityId],
       ),
     );
     lineId[ref] = String(rows[0]?.id);
@@ -146,6 +146,7 @@ suite('learned bank line account rules (#5427)', () => {
     opts: {
       type?: 'bank_debit' | 'bank_credit';
       date?: string;
+      cashAccount?: string;
       lines: { account: string; amount: string }[];
       partyId?: string;
       legalEntityId?: string;
@@ -158,7 +159,7 @@ suite('learned bank line account rules (#5427)', () => {
       input: {
         type: opts.type ?? 'bank_debit',
         date: opts.date ?? '2026-11-05',
-        cashAccount: '1121',
+        cashAccount: opts.cashAccount ?? '1121',
         description: opts.description ?? 'Phi giao dich ngan hang',
         lines: opts.lines,
         bankLineId: lineId[ref],
@@ -330,10 +331,10 @@ suite('learned bank line account rules (#5427)', () => {
     expect((await readSuggest('XO1', outsider, other.orgId)).learned).toBeNull();
     expect(await listed(outsider, undefined, other.slug)).toEqual([]);
 
-    await insertLine('T99_1', 'PHI DICH VU MANG DOANH NGHIEP THANG 11', '-120000', tt99Entity);
-    await insertLine('T99_2', 'PHI DICH VU MANG DOANH NGHIEP THANG 12', '-120000', tt99Entity);
+    await insertLine('T99_1', 'PHI DICH VU MANG DOANH NGHIEP THANG 11', '-120000', tt99Entity, org.orgId, '2026-11-05', '112');
+    await insertLine('T99_2', 'PHI DICH VU MANG DOANH NGHIEP THANG 12', '-120000', tt99Entity, org.orgId, '2026-11-05', '112');
     await insertLine('T133_SAME', 'PHI DICH VU MANG DOANH NGHIEP THANG 12', '-120000', defaultEntity);
-    const v99 = await approveBankVoucher('T99_1', { legalEntityId: tt99Entity, lines: [{ account: '6427', amount: '120000' }] });
+    const v99 = await approveBankVoucher('T99_1', { legalEntityId: tt99Entity, cashAccount: '112', lines: [{ account: '6427', amount: '120000' }] });
     expect((await readSuggest('T99_2')).learned?.code).toBe('6427');
     expect((await readSuggest('T133_SAME')).learned).toBeNull();
     expect((await listed(member, tt99Entity)).some((r) => r.accountCode === '6427' && r.voucher.voucherId === v99.voucherId)).toBe(true);
