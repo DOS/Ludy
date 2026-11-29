@@ -665,6 +665,19 @@ export const zBankPartyRule = z.object({
 });
 export type BankPartyRule = z.infer<typeof zBankPartyRule>;
 
+// A learned bank-line account rule as Settings lists it (#5427): the chart account its key points at, who confirmed it
+// (their name while they are a member), when, and the voucher whose approval taught it. Only the keyed hash is stored,
+// so no statement text is kept or returned.
+export const zBankAccountRule = z.object({
+  id: zId,
+  accountCode: zAccountCode,
+  accountName: z.string().nullable(),
+  confirmedBy: z.string().nullable(),
+  confirmedAt: z.string(),
+  voucher: z.object({ voucherId: zId, code: z.string() }),
+});
+export type BankAccountRule = z.infer<typeof zBankAccountRule>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({

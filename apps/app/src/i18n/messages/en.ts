@@ -4766,6 +4766,7 @@ export const en = {
   },
   bankRules: {
     title: 'Learned bank line rules',
+    count: '{count, plural, =0 {No rules yet} one {1 rule} other {# rules}}',
     intro: 'When you choose the party of a bank line voucher yourself and approve it, {brand} remembers how the transfer text points at that party and suggests it next time. Only a hash of the main words or of the counterparty account number is kept, never the text or the number. A rule is only a suggestion: a person still makes and approves the voucher.',
     empty: 'No rule yet. One appears when you choose the party of a bank line voucher yourself and approve it.',
     forParty: 'A transfer text like the earlier one matches {party}',
@@ -4775,6 +4776,20 @@ export const en = {
     remove: 'Remove',
     removeOf: 'Remove the rule matching {party}',
     confirmRemove: 'Remove this rule? New bank lines will no longer be suggested by it.',
+    confirm: 'Remove the rule',
+  },
+  bankAccountRules: {
+    title: 'Learned bank account rules',
+    count: '{count, plural, =0 {No rules yet} one {1 rule} other {# rules}}',
+    intro:
+      'When you approve a bank statement line voucher with no party and choose a chart account, {brand} remembers the line words for that account and suggests it first next time. Only a keyed hash is kept, never the line text. A rule is only a suggestion: a person still makes and approves every voucher.',
+    empty: 'No rule yet. One appears when you approve a bank statement line voucher with no party.',
+    forAccount: 'Bank line text like the earlier one maps to account {account}',
+    learnedFrom: 'Confirmed by {name} on {date}, when approving voucher {code}',
+    formerMember: 'a former member',
+    remove: 'Remove',
+    removeOf: 'Remove the rule for account {account}',
+    confirmRemove: 'Remove this rule? Similar bank lines will stop suggesting this account first.',
     confirm: 'Remove the rule',
   },
   accountRules: {
@@ -11786,6 +11801,7 @@ export const en = {
       lineTotal: 'The posting lines must add up to the statement line: {amount}.',
       suggested: 'Suggested: {name}, because {reason}. Check it before sending.',
       candidates: 'It may be: {names}. Choose the party.',
+      accountSuggestLearned: 'Suggested account {code} ({name}), learned from an earlier approved voucher for a similar statement line. Check it before you use it.',
       accountSuggestKeyword: 'Suggested account {code} ({name}), from a keyword in the statement line\'s text. Check it before you use it.',
       accountSuggestAi: '{finance}, your AI coworker, suggests account {code} ({name}) from the text of the statement line. It is only a suggestion: check it, then enter and approve the voucher as usual.',
       accountSuggestUse: 'Use account {code}',
@@ -20358,6 +20374,12 @@ export const en = {
       },
       bank_party_rules: {
         list: 'List bank line rules',
+      },
+      bank_account_rule: {
+        remove: 'Remove a bank line account rule',
+      },
+      bank_account_rules: {
+        list: 'List bank line account rules',
       },
       household: {
         profile_get: 'View the household profile of a legal entity and the books it requires',
