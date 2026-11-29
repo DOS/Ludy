@@ -1,6 +1,7 @@
 // Threads against recorded answers (shapes from Meta's Threads API docs); no live call.
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { platformUserHash } from '../src/meta-conversation.ts';
 import { ThreadsConnector, ThreadsPublisher, ThreadsRefresher, type Fetch, type PublishInput } from '../src/index.ts';
 
 const APP = { appId: '987654321', appSecret: 'test-threads-secret-not-real' };
@@ -57,6 +58,8 @@ describe('ThreadsConnector', () => {
     expect(account?.expiresAt?.getTime()).toBeGreaterThanOrEqual(before + 5_184_000_000);
     expect(calls[0]?.form).toMatchObject({ grant_type: 'authorization_code', code: 'c', redirect_uri: REDIRECT });
     expect(calls[2]?.auth).toBe('Bearer long-token');
+    // Who granted it is kept as the keyed hash Meta's data deletion callback matches, keyed with the Threads app's own secret (#3138).
+    expect(account?.grantedByHash).toBe(platformUserHash(APP.appSecret, USER));
   });
 
   it('maps a refused code to invalid_grant', async () => {
