@@ -12019,6 +12019,23 @@ export const en = {
       matches: 'The amounts in the XML match the posted document.',
       differs: 'The amounts in the XML DIFFER from the posted document (subtotal, VAT or total). The books are not changed; an accountant should take a look.',
     },
+    originalRemedy: {
+      title: 'Correcting an invoice whose original differs from the posted one',
+      hint: 'The right correction is to reverse the posted entry and then read the original again into a new proposal to approve, so the books, the document and the tax register change together. A person presses and approves each step; nothing is corrected by itself.',
+      step1: 'Step 1: reverse the posted entry of this invoice.',
+      reasonDefault: 'The XML original differs from the posted document',
+      pending: 'A reversal of the entry is waiting for approval. Once it is approved, the invoice in the books is voided and the step to read the original again shows here.',
+      viewProposal: 'View proposal',
+      locked: "This invoice's period is locked (through {date}). The accountant decides how to correct it, a supplementary declaration included; an entry in a locked period is not reversed here.",
+      declared: "The VAT return of period {period} for this invoice is marked as filed. The accountant decides how to correct it, a supplementary declaration included; an invoice in a filed period is not reversed here.",
+      cannot: "The entry of this invoice to reverse was not found. The accountant decides how to correct it.",
+      viewerNote: 'Only an owner, an admin or a member can ask for the reversal.',
+      voided: 'The posted invoice is voided in the books. Step 2: read the original again to make a new proposal from it.',
+      reread: 'Read the original again',
+      rereadQueued: 'The original is being read again. The new proposal shows here and in the Inbox when the reading is done.',
+      rereadRefused: 'The original cannot be read again right now; try again in a few minutes or ask the accountant.',
+      rereadDone: 'A proposal was made from this original.',
+    },
     originalDifference: {
       title: 'How the original differs from the invoice in the books',
       hint: "A comparison of the seller's XML file with the posted document. The figures are computed by the system and the books are not changed.",
@@ -20028,6 +20045,7 @@ export const en = {
       },
       original: {
         difference: 'Read how an original that arrived after posting differs from the posted invoice',
+        remedy: 'See the step to correct an invoice whose original differs from the posted one',
       },
       marketplace_income: {
         confirm: 'Import a marketplace income report',

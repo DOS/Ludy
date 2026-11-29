@@ -30,6 +30,7 @@ const CHECKED: ReadonlyArray<readonly [string, string]> = [
   ['crove_crm.quote_link_logo(text)', 'crm'],
   ['crove_crm.public_page_org(text,text)', 'crm'],
   ['crove_meetings.minutes_link_view(text)', 'meetings'],
+  ['crove_meetings.public_page_org(text,text)', 'meetings'],
   ['crove_finance.bank_feed_notice_claim(integer)', 'finance'],
   ['crove_finance.misa_amis_callback_claim(integer)', 'finance'],
   ['crove_finance.bank_feed_hook_lookup(text,text)', 'finance'],

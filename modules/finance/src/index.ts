@@ -71,6 +71,7 @@ import { marketplaceBalanceQueries } from './marketplace-balance.ts';
 import { marketplaceFactsQueries } from './marketplace-facts.ts';
 import { marketplaceProposalFactsQueries } from './marketplace-proposal-facts.ts';
 import { originalDifferenceQueries } from './original-difference.ts';
+import { originalRemedyQueries } from './original-remedy.ts';
 import { marketplaceWorklistQueries } from './marketplace-worklist.ts';
 import { marketplaceIncomeCommands, marketplaceIncomeQueries } from './marketplace-income.ts';
 import { marketplaceRetentionCommands, marketplaceRetentionQueries } from './marketplace-retention.ts';
@@ -426,6 +427,7 @@ export const financeQueries = [
   ...marketplaceWorklistQueries,
   ...marketplaceProposalFactsQueries,
   ...originalDifferenceQueries,
+  ...originalRemedyQueries,
   ...marketplaceRetentionQueries,
   financeToday,
   searchQuery,

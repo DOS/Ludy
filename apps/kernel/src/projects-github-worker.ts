@@ -96,6 +96,7 @@ export type ProjectsGithubHydrateJob =
       readonly orgId: string;
       readonly projectId: string;
       readonly channelConnectionId: string;
+      readonly githubRepoId?: string | undefined;
       readonly repoFullName: string;
       readonly branchName: string;
       readonly deliveryId: string;
@@ -298,6 +299,7 @@ async function applyParsedEventToBinding(
           orgId: binding.org_id,
           projectId: binding.project_id,
           channelConnectionId: binding.channel_connection_id,
+          githubRepoId: String(parsed.githubRepoId),
           repoFullName: parsed.repoFullName,
           branchName: parsed.branchName,
           deliveryId,
@@ -358,6 +360,7 @@ async function applyParsedEventToBinding(
       'projects.github.apply_inbound_event',
       {
         projectId: binding.project_id,
+        githubRepoId: String(parsed.githubRepoId),
         repoFullName: parsed.repoFullName,
         eventKind: parsed.eventType === 'issues' ? 'issue' : 'pull_request',
         action: parsed.action,
@@ -548,6 +551,7 @@ export async function processGithubWebhookBatch(
       if (claimResult.length === 0) break;
 
       const secretCache = new Map<string, string | null>();
+      const appOnByOrg = new Map<string, boolean>();
       const patSecretOf = async (orgId: string, connectionId: string): Promise<string | null> => {
         const cacheKey = `${orgId}:${connectionId}`;
         if (secretCache.has(cacheKey)) return secretCache.get(cacheKey) ?? null;
@@ -585,6 +589,15 @@ export async function processGithubWebhookBatch(
             !row.body ||
             row.generation === null
           ) {
+            patDropped += 1;
+            continue;
+          }
+          let projectsOn = appOnByOrg.get(row.org_id);
+          if (projectsOn === undefined) {
+            projectsOn = await deps.runtime.appOn(row.org_id, 'projects', { fresh: true });
+            appOnByOrg.set(row.org_id, projectsOn);
+          }
+          if (!projectsOn) {
             patDropped += 1;
             continue;
           }
@@ -713,6 +726,7 @@ export async function runGithubHydrateJob(
       'projects.github.apply_inbound_event',
       {
         projectId: job.projectId,
+        ...(job.githubRepoId ? { githubRepoId: job.githubRepoId } : {}),
         repoFullName: pr.repoFullName,
         eventKind: 'pull_request',
         action: 'opened',
