@@ -57,6 +57,7 @@ export interface LaborContractTerms {
   payBasis?: HrPayBasis;
   hourlyRate?: string | null;
   pieceRate?: string | null;
+  scheduledHoursPerDay?: string | null;
   allowances?: readonly LaborContractAllowance[];
   region: HrRegion;
   payFunction: HrPayFunction;
@@ -446,6 +447,10 @@ function renderComplianceClause(w: ContractWriter, doc: LaborContractDocument): 
   const { terms } = doc;
   w.sectionHeading('Điều 4. Thời giờ làm việc, bảo hiểm bắt buộc và thuế TNCN');
   w.bullet('Thời giờ làm việc và nghỉ ngơi', 'Thực hiện theo nội quy lao động của Bên A, đảm bảo thời giờ làm việc bình thường, nghỉ hàng tuần, nghỉ lễ Tết và nghỉ phép năm hưởng nguyên lương theo Điều 105, Điều 112 và Điều 113 Bộ luật Lao động 2019');
+  if ((terms.payBasis ?? 'monthly') === 'hourly' && terms.scheduledHoursPerDay && terms.scheduledHoursPerDay.trim() !== '') {
+    const formattedHours = vnNumber(money(terms.scheduledHoursPerDay).toFixed());
+    w.bullet('Số giờ làm việc theo hợp đồng', `${formattedHours} giờ/ngày (căn cứ tính hưởng nguyên lương ngày lễ theo Điều 112 Bộ luật Lao động 2019)`);
+  }
 
   const insurable = terms.employeeInsurable ?? (terms.contractType !== 'none' && terms.contractType !== 'under_one_month');
   if (insurable) {

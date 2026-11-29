@@ -320,6 +320,14 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
     expect(html).toContain('12h');
     expect(html).toContain('Ca dài (&gt; 10h)');
     expect(html).toContain(`aria-label="Điều chỉnh chấm công của Nguyễn Thị Lan ngày ${month}-16"`);
+
+    // #5234: active tab sets aria-controls to its rendered tabpanel; inactive tab omits aria-controls to avoid dangling reference.
+    expect(html).toMatch(/id="hr-attendance-tab-attendance"[^>]*aria-selected="true"[^>]*aria-controls="hr-attendance-tabpanel-attendance"/);
+    expect(html).toContain('id="hr-attendance-tabpanel-attendance"');
+    const shiftsTabMatch = /<button[^>]*id="hr-attendance-tab-shifts"[^>]*>/.exec(html);
+    expect(shiftsTabMatch?.[0]).toBeTruthy();
+    expect(shiftsTabMatch?.[0]).toContain('aria-selected="false"');
+    expect(shiftsTabMatch?.[0]).not.toContain('aria-controls');
   });
 
   it('blocks viewers and non-admin members from rendering the attendance admin screen', () => {
