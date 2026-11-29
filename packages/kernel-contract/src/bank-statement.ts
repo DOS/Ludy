@@ -371,6 +371,9 @@ export type BankFeedConnectTingee = z.infer<typeof zBankFeedConnectTingee>;
 // is kept. `hook` is the status, never the key.
 export const zBankFeedHookSet = z.strictObject({ connectionId: zId });
 export type BankFeedHookSet = z.infer<typeof zBankFeedHookSet>;
+// Disconnects a bank feed connection (#4382): revokes the connection, drops its sealed credential, invalidates its webhook address, and prunes cached listed accounts while keeping mapped accounts and imported bank lines.
+export const zBankFeedDisconnect = z.strictObject({ connectionId: zId });
+export type BankFeedDisconnect = z.infer<typeof zBankFeedDisconnect>;
 export const BANK_FEED_HOOK_KEY_LENGTH = 22;
 export const zBankFeedHookCreated = z.strictObject({ provider: z.string().regex(/^bank_[a-z0-9_]{1,27}$/), key: z.string().length(BANK_FEED_HOOK_KEY_LENGTH).regex(/^[A-Za-z0-9_-]+$/), created: z.boolean() });
 export type BankFeedHookCreated = z.infer<typeof zBankFeedHookCreated>;

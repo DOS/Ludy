@@ -577,6 +577,18 @@ import {
   zHrShiftTemplateUpdate,
   zHrShiftTemplateView,
 } from './hr-shifts.ts';
+import {
+  zHrAbsenceCoverageAsk,
+  zHrAbsenceCoverageBrief,
+  zHrTeamAbsencesAsk,
+  zHrTeamAbsencesResult,
+  zHrTeamCelebrationsAsk,
+  zHrTeamCelebrationsResult,
+  zHrTeamDirectoryAsk,
+  zHrTeamDirectoryResult,
+  zHrTeamOrgChartAsk,
+  zHrTeamOrgChartResult,
+} from './hr-team.ts';
 import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
 import {
   zHrCandidateAdd,
@@ -1048,7 +1060,7 @@ import { zAdsBoostDraftCall, zAdsBoostDrafted, zAdsBoostOptions, zAdsBoostStates
 import { zAdsBudgetLowerCall, zAdsManageCancelCall, zAdsManageChanged, zAdsManageStateView, zAdsManageSuggestion, zAdsObjectCall, zAdsScheduleShortenCall } from './ads-manage.ts';
 import { zAdsCampaignDraftDiscardCall, zAdsCampaignDraftSaveCall, zAdsCampaignDraftView, zAdsCampaignRequestAsked, zAdsCampaignRequestCall, zAdsCampaignRequestView, zAdsLaunchCancelCall, zAdsLaunchRetryCall, zAdsLaunchStopCall } from './ads-campaign.ts';
 import { zHouseholdCnkd, zHouseholdCnkdGet, zHouseholdQtt, zHouseholdQttExplainAsk, zHouseholdQttExplanation, zHouseholdQttGet, zHouseholdProfileGet, zHouseholdS1a, zHouseholdS1aGet, zHouseholdS2a, zHouseholdS2aGet, zHouseholdS2b, zHouseholdS2bGet, zHouseholdS2c, zHouseholdS2cGet, zHouseholdS2d, zHouseholdS2dGet, zHouseholdS2e, zHouseholdS2eGet, zHouseholdProfileSet, zHouseholdProfileView, zHouseholdRules, zHouseholdRulesGet } from './household.ts';
-import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
+import { zBankAccountSuggestion, zBankAccountSuggestionAsk, zBankCandidatesLine, zBankCandidatesLineAsk, zBankAccountNumberSet, zBankAccountNumberView, zBankFeedAccountView, zBankFeedConnectTingee, zBankFeedConnectionView, zBankFeedDisconnect, zBankFeedHookCreated, zBankFeedHookSet, zBankFeedHookStatus, zBankFeedMap, zBankImportPreview, zBankImportResult, zBankLineVoucher, zBankLines, zBankMatchGroups, zBankMatched, zBankOpenLines, zBankPayrollExplainAsk, zBankPayrollExplanation, zBankPayrollMatch, zBankPlatformLines, zBankSignDepositExplainAsk, zBankSignDepositExplanation, zBankSignDepositMatch, zBankSignDepositMatches, zBankSignDepositMatchesInput, zBankStatementImport, zStatementLines } from './bank-statement.ts';
 import { zTimeline } from './timeline.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 import { zAuditCursor, zAuditExport, zAuditFilter, zAuditPage } from './audit.ts';
@@ -1752,6 +1764,13 @@ export const contract = {
       coverage: {
         suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
       },
+    },
+    team: {
+      directory: oc.input(zHrTeamDirectoryAsk).output(zHrTeamDirectoryResult),
+      orgChart: oc.input(zHrTeamOrgChartAsk).output(zHrTeamOrgChartResult),
+      absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
+      celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
+      absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
     },
     attendance: {
       list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
@@ -4052,6 +4071,9 @@ export const contract = {
     hook: oc.input(zBankFeedHookSet).output(zBankFeedHookStatus),
     map: oc.input(zBankFeedMap.extend({ idempotencyKey: zId })).output(z.object({ feedAccountId: zId })),
     unmap: oc.input(z.object({ feedAccountId: zId, idempotencyKey: zId })).output(z.object({ feedAccountId: zId })),
+    // Disconnects a bank feed connection (owners and admins, #4382): revokes the connection, drops its sealed credential,
+    // invalidates its webhook address, and prunes cached listed accounts while keeping mapped accounts and imported bank lines.
+    disconnect: oc.input(zBankFeedDisconnect.extend({ idempotencyKey: zId })).output(z.object({ connectionId: zId, status: z.literal('revoked') })),
   },
   // The numbers of the org's bank accounts (#2183): owners and admins record the digits a bank statement names on a bank
   // account of an entity (set), list them and remove one (clear), so a statement that arrives by email or in the Inbox
