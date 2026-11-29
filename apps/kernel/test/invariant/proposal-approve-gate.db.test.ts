@@ -561,12 +561,11 @@ suite('the approval gate in the database (#1793)', () => {
       'original user author can still resubmit their expired proposal',
     ).resolves.toMatchObject({ ok: true });
 
-    const nonArrayAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', {});
+    await expect(seed(LEDGER_COMMAND, 'expired', {}), 'non-array source authors rejected by proposal_authors_array').rejects.toMatchObject({
+      code: '23514',
+      constraint: 'proposal_authors_array',
+    });
     const malformedUserAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', [{ type: 'user' }]);
-    await expect(
-      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nonArrayAuthorsExpired)),
-      'non-array source authors refused',
-    ).resolves.toMatchObject(GUARD_REFUSED);
     await expect(
       asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], malformedUserAuthorsExpired)),
       'malformed user entry in source authors refused',
