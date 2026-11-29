@@ -31,10 +31,10 @@ import { journalVoucherTitle } from './domain/journal-voucher.ts';
 import { checkJournalVoucherLines, postJournalVoucher } from './journal-voucher.ts';
 import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 import { householdTaxRate } from './marketplace-household-tax.ts';
-import { postingsOf, settlementMonthsFor } from './marketplace-settlement-months.ts';
+import { assertSettlementMonthsSameBooks, postingsOf, settlementMonthsFor } from './marketplace-settlement-months.ts';
 import { isEmptyEntry, settlementProposal, type SettlementProposal, type SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { vatRatesOfMonth } from './marketplace-settlement-vat.ts';
-import { booksOn, lockBooks } from './books.ts';
+import { booksFromRows, entityBooksRows, lockBooks } from './books.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -83,7 +83,9 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
   // The chart of the entity on the day the entry is dated, then the gate: the accountant has not confirmed the map, nothing is requested or posted.
   // Posting: the entity's books are locked first, so a switch of regime cannot commit between this read and the posting's commit.
   if (lock) await lockBooks(ctx, settlement.legal_entity_id);
-  const regime = (await booksOn(ctx, settlement.legal_entity_id, periodTo)).regime;
+  const booksRows = await entityBooksRows(ctx, settlement.legal_entity_id);
+  const booksAt = (date: string) => booksFromRows(booksRows, date);
+  const regime = booksAt(periodTo).regime;
   // The early gate asks for the sales path; settlementProposal asks again for the household tax rows when the settlement carries withheld tax.
   const map = requireConfirmedMarketplaceMap(regime, maps, ['sales']);
   if (lock) {
@@ -102,6 +104,8 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
     throw new DomainError('MARKETPLACE_SETTLEMENT_WAITING_DELIVERY', 422, 'Kỳ đối soát còn dòng chưa có ngày giao hàng: chờ ngày giao', { lines: waiting });
   }
   if (months.length === 0) throw notPostable('Kỳ đối soát có doanh thu ròng bằng 0; không có bút toán để lập', { net: '0' });
+  // Refuse at prepare when delivery months span across a books switch (Option 1, #5337); approval keeps refuseChangedBooksFirst per month as defense-in-depth.
+  if (!lock) assertSettlementMonthsSameBooks(months, periodTo, booksAt);
   const link = await ctx.trx
     .selectFrom('ludy_finance.marketplace_party as m')
     .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'm.org_id').onRef('p.id', '=', 'm.party_id'))
@@ -266,7 +270,7 @@ export function createMarketplaceSettlementCommands(options: { maps?: Maps } = {
     writes: [],
     handler: async (ctx, input) => {
       const built = await buildSettlement(ctx, maps, input.settlementId, false);
-      await assertUsableAccounts(ctx, built.months.flatMap((m) => m.lines.map((l) => l.account)));
+      await assertUsableAccounts(ctx, built.months.flatMap((m) => m.lines.map((l) => l.account)), { legalEntityId: built.legalEntityId, date: built.periodTo });
       const payload = proposalPayload(built);
       return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_SETTLEMENT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
     },
