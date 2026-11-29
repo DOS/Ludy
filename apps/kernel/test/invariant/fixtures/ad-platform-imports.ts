@@ -13,8 +13,10 @@ export interface ModuleImportRecord {
 }
 
 const DYNAMIC_LOAD_IDENTIFIERS = new Set(['require', 'createRequire', 'getBuiltinModule', 'eval', 'Function']);
-const MODULE_PKG_SPECIFIERS = new Set(['module', 'node:module']);
 const GLOBAL_OR_MODULE_CONTAINERS = new Set(['globalThis', 'window', 'self', 'module', 'process']);
+const BANNED_VALUE_IDENTIFIERS = new Set([...DYNAMIC_LOAD_IDENTIFIERS, ...GLOBAL_OR_MODULE_CONTAINERS]);
+const BANNED_MEMBER_PROPS = new Set([...DYNAMIC_LOAD_IDENTIFIERS, 'constructor']);
+const MODULE_PKG_SPECIFIERS = new Set(['module', 'node:module', 'process', 'node:process', 'vm', 'node:vm']);
 const TS_EXPRESSION_WRAPPERS = new Set([
   'TSAsExpression',
   'TSNonNullExpression',
@@ -98,33 +100,29 @@ function visitAst(node: unknown, visit: (n: AstNode, ctx: WalkContext) => void, 
     if (!inType && (key === 'typeAnnotation' || key === 'typeArguments' || key === 'typeParameters' || key === 'returnType' || key === 'superTypeArguments' || key === 'implements')) {
       inType = true;
     }
-    let inBinding = ctx.inBinding;
-    if (ast.type === 'VariableDeclarator') {
-      inBinding = key === 'id';
+    let inBinding = false;
+    if (ast.type === 'VariableDeclarator' && key === 'id') {
+      inBinding = true;
+    } else if ((ast.type === 'FunctionDeclaration' || ast.type === 'FunctionExpression' || ast.type === 'ArrowFunctionExpression') && key === 'params') {
+      inBinding = true;
+    } else if (ast.type === 'CatchClause' && key === 'param') {
+      inBinding = true;
     } else if (ast.type === 'AssignmentExpression' && key === 'left') {
       const left = value as AstNode;
       inBinding = left.type === 'ObjectPattern' || left.type === 'ArrayPattern';
     } else if ((ast.type === 'ForInStatement' || ast.type === 'ForOfStatement') && key === 'left') {
       const left = value as AstNode;
-      inBinding = left.type !== 'MemberExpression';
-    } else if (ast.type === 'AssignmentPattern') {
-      inBinding = key === 'left';
-    } else if ((ast.type === 'FunctionDeclaration' || ast.type === 'FunctionExpression' || ast.type === 'ArrowFunctionExpression') && key === 'params') {
+      inBinding = left.type === 'Identifier' || left.type === 'ObjectPattern' || left.type === 'ArrayPattern';
+    } else if (ast.type === 'ArrayPattern' && key === 'elements') {
       inBinding = true;
-    } else if ((ast.type === 'FunctionDeclaration' || ast.type === 'FunctionExpression' || ast.type === 'ArrowFunctionExpression') && key === 'body') {
-      inBinding = false;
-    } else if (ast.type === 'CatchClause' && key === 'param') {
+    } else if (ast.type === 'ObjectPattern' && key === 'properties') {
       inBinding = true;
-    } else if (ast.type === 'Property') {
-      if (ctx.parent?.type === 'ObjectPattern') {
-        inBinding = key === 'key' && ast.computed ? false : true;
-      } else {
-        inBinding = false;
-      }
-    } else if ((ast.type === 'MethodDefinition' || ast.type === 'PropertyDefinition') && key === 'key' && ast.computed) {
-      inBinding = false;
-    } else if (key === 'right' || key === 'init' || key === 'body' || key === 'argument' || key === 'arguments' || key === 'elements') {
-      if (ast.type !== 'ObjectPattern' && ast.type !== 'ArrayPattern') inBinding = false;
+    } else if (ast.type === 'Property' && key === 'value' && ctx.parent?.type === 'ObjectPattern') {
+      inBinding = true;
+    } else if (ast.type === 'AssignmentPattern' && key === 'left') {
+      inBinding = true;
+    } else if (ast.type === 'RestElement' && key === 'argument' && ctx.inBinding) {
+      inBinding = true;
     }
     visitAst(value, visit, { inType, inBinding, parent: ast, parentKey: key });
   }
@@ -143,7 +141,7 @@ function memberPropertyName(node: AstNode): string | null {
 function isDynamicLoaderMember(node: AstNode): string | null {
   const obj = unwrapExpr(node.object);
   const prop = memberPropertyName(node);
-  if (prop && DYNAMIC_LOAD_IDENTIFIERS.has(prop)) return prop;
+  if (prop && BANNED_MEMBER_PROPS.has(prop)) return prop;
   if (obj?.type === 'Identifier' && typeof obj.name === 'string') {
     if (obj.name === 'require' || obj.name === 'createRequire') return obj.name;
     if (GLOBAL_OR_MODULE_CONTAINERS.has(obj.name) && node.computed && prop === null) return `${obj.name}[computed]`;
@@ -157,14 +155,18 @@ function checkObjectPattern(pattern: AstNode, sourceContainer: string | null, lo
     if (prop.type !== 'Property') continue;
     if (!prop.computed && prop.key && typeof prop.key === 'object') {
       const keyNode = prop.key as AstNode;
-      if (keyNode.type === 'Identifier' && typeof keyNode.name === 'string' && DYNAMIC_LOAD_IDENTIFIERS.has(keyNode.name)) {
-        loads.add(keyNode.name);
+      const keyName =
+        keyNode.type === 'Identifier' && typeof keyNode.name === 'string'
+          ? keyNode.name
+          : staticString(keyNode);
+      if (keyName && BANNED_MEMBER_PROPS.has(keyName)) {
+        loads.add(keyName);
       }
       continue;
     }
     if (prop.computed) {
       const keyName = staticString(prop.key);
-      if (keyName && DYNAMIC_LOAD_IDENTIFIERS.has(keyName)) {
+      if (keyName && BANNED_MEMBER_PROPS.has(keyName)) {
         loads.add(keyName);
       } else if (keyName === null && sourceContainer) {
         loads.add(`${sourceContainer}[computed]`);
@@ -199,7 +201,7 @@ function collectDynamicModuleLoadsFromAst(program: AstNode): string[] {
     if (node.type === 'ImportSpecifier') {
       const imported = node.imported as { name?: unknown; value?: unknown } | undefined;
       const importedName = typeof imported?.name === 'string' ? imported.name : typeof imported?.value === 'string' ? imported.value : '';
-      if (importedName === 'createRequire') loads.add('createRequire');
+      if (BANNED_VALUE_IDENTIFIERS.has(importedName)) loads.add(importedName);
       return;
     }
     if (node.type === 'TSImportType') {
@@ -229,7 +231,7 @@ function collectDynamicModuleLoadsFromAst(program: AstNode): string[] {
       if (loader) loads.add(loader);
       return;
     }
-    if (node.type === 'Identifier' && typeof node.name === 'string' && DYNAMIC_LOAD_IDENTIFIERS.has(node.name)) {
+    if (node.type === 'Identifier' && typeof node.name === 'string' && BANNED_VALUE_IDENTIFIERS.has(node.name)) {
       if (!ctx.inBinding && !isValueIdentifierSkip(ctx)) loads.add(node.name);
     }
   });
