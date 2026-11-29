@@ -751,7 +751,7 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                   ...(activeSelfTrip.teammateOverlaps?.length
                     ? [
                         {
-                          label: th('overlapWarning', { count: activeSelfTrip.teammateOverlaps.length }),
+                          label: th('overlapWarning', { count: String(activeSelfTrip.teammateOverlaps.length) }),
                           value: activeSelfTrip.teammateOverlaps
                             .map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`)
                             .join(', '),
@@ -1188,7 +1188,7 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
               ...(activeTrip.teammateOverlaps?.length
                 ? [
                     {
-                      label: th('overlapWarning', { count: activeTrip.teammateOverlaps.length }),
+                      label: th('overlapWarning', { count: String(activeTrip.teammateOverlaps.length) }),
                       value: activeTrip.teammateOverlaps
                         .map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`)
                         .join(', '),

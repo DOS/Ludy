@@ -6,7 +6,7 @@
 // - Deterministic Birthdays (day/month only) & 1+ year Work Anniversaries
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
   type HrAbsenceCoverageBrief,
@@ -57,7 +57,7 @@ export function HrTeammateOverlapAlert({
       data-testid={testId}
       className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-foreground"
     >
-      <Badge variant="warning">{t('overlapWarning', { count: overlaps.length })}</Badge>
+      <Badge variant="warning">{t('overlapWarning', { count: String(overlaps.length) })}</Badge>
       <span className="text-muted-foreground">{t('overlapSummary', { names })}</span>
     </div>
   );
@@ -153,7 +153,7 @@ export function HrTeamDirectoryWorkspace({
 }) {
   const t = useTranslations('hrTeam');
   const f = useFormat();
-  const lang: 'vi' | 'en' = f.locale === 'en' ? 'en' : 'vi';
+  const lang: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const today = vietnamToday();
   const defaultEnd = addDaysLocalDate(today, 14);
 
@@ -335,8 +335,8 @@ export function HrTeamDirectoryWorkspace({
 
           {canViewCoverage && (
             <HrAbsenceCoverageCard
-              legalEntityId={entityFilter}
-              departmentId={deptFilter}
+              {...(entityFilter ? { legalEntityId: entityFilter } : {})}
+              {...(deptFilter ? { departmentId: deptFilter } : {})}
               startOn={startOn}
               endOn={endOn >= startOn ? endOn : startOn}
               lang={lang}
@@ -392,7 +392,7 @@ export function HrTeamDirectoryWorkspace({
                 data-testid="hr-org-chart-root"
               >
                 <h3 className="text-sm font-semibold text-foreground">
-                  {t('orgChart.rootTitle', { count: orgChartQ.data?.totalActive ?? 0 })}
+                  {t('orgChart.rootTitle', { count: String(orgChartQ.data?.totalActive ?? 0) })}
                 </h3>
               </div>
 
@@ -417,7 +417,7 @@ export function HrTeamDirectoryWorkspace({
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline">{t(`orgChart.payFunctions.${dept.payFunction}`)}</Badge>
-                        <Badge variant="secondary">{t('orgChart.headcount', { count: dept.activeEmployees })}</Badge>
+                        <Badge variant="secondary">{t('orgChart.headcount', { count: String(dept.activeEmployees) })}</Badge>
                       </div>
                     </div>
                     {dept.members.length > 0 && (
@@ -441,7 +441,7 @@ export function HrTeamDirectoryWorkspace({
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="font-medium text-foreground">{t('orgChart.unassignedTitle')}</h4>
                       <Badge variant="secondary">
-                        {t('orgChart.headcount', { count: orgChartQ.data?.unassignedCount ?? 0 })}
+                        {t('orgChart.headcount', { count: String(orgChartQ.data?.unassignedCount ?? 0) })}
                       </Badge>
                     </div>
                     <ul className="space-y-1 border-t border-border pt-2 text-xs">
@@ -496,7 +496,7 @@ export function HrTeamDirectoryWorkspace({
             </div>
             {directoryQ.data && (
               <span className="text-xs text-subtle-foreground" data-testid="hr-team-directory-count">
-                {t('directory.totalCount', { shown: directoryItems.length, total: directoryQ.data.totalActive })}
+                {t('directory.totalCount', { shown: String(directoryItems.length), total: String(directoryQ.data.totalActive) })}
               </span>
             )}
           </div>
@@ -565,7 +565,7 @@ export function HrTeamDirectoryWorkspace({
           ) : celebrationsQ.error ? (
             <ErrorText>{errorMessage(celebrationsQ.error)}</ErrorText>
           ) : celebrations.length === 0 ? (
-            <Empty title={t('celebrations.empty', { days: windowDays })} />
+            <Empty title={t('celebrations.empty', { days: String(windowDays) })} />
           ) : (
             <ul className="space-y-2" data-testid="hr-team-celebrations-list">
               {celebrations.map((c) => (
@@ -579,7 +579,7 @@ export function HrTeamDirectoryWorkspace({
                     {c.departmentName && <Badge variant="outline">{c.departmentName}</Badge>}
                     <Badge variant={c.kind === 'anniversary' ? 'secondary' : 'outline'}>
                       {c.kind === 'anniversary'
-                        ? t('celebrations.anniversaryLabel', { years: c.yearsOfService ?? 1 })
+                        ? t('celebrations.anniversaryLabel', { years: String(c.yearsOfService ?? 1) })
                         : t('celebrations.birthdayLabel')}
                     </Badge>
                   </div>

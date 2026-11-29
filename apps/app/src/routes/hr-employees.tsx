@@ -2613,7 +2613,7 @@ export function LeaveApprovalQueue() {
               ...(activeRow.teammateOverlaps?.length
                 ? [
                     {
-                      label: t('overlapWarning', { count: activeRow.teammateOverlaps.length }),
+                      label: t('overlapWarning', { count: String(activeRow.teammateOverlaps.length) }),
                       value: activeRow.teammateOverlaps.map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`).join(', '),
                       span2: true,
                     },

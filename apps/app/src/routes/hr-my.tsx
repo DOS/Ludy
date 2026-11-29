@@ -712,7 +712,7 @@ export function HrSelfServicePage() {
                   ...(activeTeamRequest.teammateOverlaps?.length
                     ? [
                         {
-                          label: th('overlapWarning', { count: activeTeamRequest.teammateOverlaps.length }),
+                          label: th('overlapWarning', { count: String(activeTeamRequest.teammateOverlaps.length) }),
                           value: activeTeamRequest.teammateOverlaps
                             .map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`)
                             .join(', '),
