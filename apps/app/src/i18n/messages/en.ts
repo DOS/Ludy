@@ -12942,7 +12942,7 @@ export const en = {
       social: 'Connected channels are kept and paused. A post that was scheduled and is more than an hour late when you turn it back on waits for your review instead of going out.',
       ads: 'Connected ad accounts are kept and paused.',
       crm: 'The public booking page stops taking visitors until you turn it back on.',
-      meetings: 'Meeting platform connections are kept and paused. It cannot be turned off while a recording or a platform recording import is running; wait until both finish before trying again. To delete a meeting on request, turn this module back on first.',
+      meetings: 'Meeting platform connections are kept and paused. It cannot be turned off while a recording or a platform recording import is running; wait until both finish before trying again.',
       other: 'No connection is removed.',
     },
   },

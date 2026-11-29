@@ -12940,7 +12940,7 @@ export const vi = {
       social: 'Các kênh đăng bài đã kết nối được giữ và tạm dừng. Bài đã hẹn giờ mà quá một giờ khi bạn bật lại sẽ chờ bạn duyệt, không tự đăng.',
       ads: 'Các tài khoản quảng cáo đã kết nối được giữ và tạm dừng.',
       crm: 'Trang đặt lịch công khai ngừng nhận khách cho tới khi bạn bật lại.',
-      meetings: 'Kết nối nền tảng họp được giữ và tạm dừng. Không tắt được khi đang ghi âm hoặc đang nhập bản ghi từ nền tảng; hãy chờ cả hai việc hoàn tất rồi thử lại. Muốn xóa một cuộc họp theo yêu cầu, hãy bật lại phân hệ này trước.',
+      meetings: 'Kết nối nền tảng họp được giữ và tạm dừng. Không tắt được khi đang ghi âm hoặc đang nhập bản ghi từ nền tảng; hãy chờ cả hai việc hoàn tất rồi thử lại.',
       other: 'Không có kết nối nào bị gỡ.',
     },
   },
