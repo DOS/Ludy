@@ -252,7 +252,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
 
     const sidebar = () => container.querySelector('[data-testid="desktop-sidebar"]');
     const toggleBtn = () => container.querySelector('[data-testid="sidebar-toggle-btn"]');
-    const secondaryJournalLink = () => container.querySelector('[data-testid="desktop-sidebar"] a[href="/o/acme/journal"]');
+    const secondaryJournalLink = () => sidebar()?.querySelector('a[href="/o/acme/journal"]') ?? null;
 
     // Starts collapsed with secondary sidebar unmounted.
     expect(sidebar()?.getAttribute('data-collapsed')).toBe('true');
