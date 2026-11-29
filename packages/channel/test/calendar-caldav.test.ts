@@ -2,8 +2,8 @@
 // The CalDAV calendar adapter (C6d, #2126) against a scripted CalDAV server (no network): the connect (discovery of the calendar, the credential check, the privilege list), the busy read (free-busy-query,
 // and the calendar-query fallback that reads times only), the write-back (PUT and DELETE under a derived name), and what the adapter refuses: a non-https address, an address off the server's own
 // origin, a redirect. The server's own transport is the egress guard in production (its refusals are scripted here as an error with the guard's code).
-import { describe, expect, it } from 'vitest';
-import { CALDAV_SCOPE, CALDAV_WRITE_SCOPE, CalDavAdapter, ConnectorError, IcsError, blocksOfCalendar, blocksOfFreeBusy, calDavSecretOf, eventCalendar, icsTime, parseXml, type Fetch } from '../src/index.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { CALDAV_SCOPE, CALDAV_WRITE_SCOPE, CalDavAdapter, ConnectorError, IcsError, blocksOfCalendar, blocksOfFreeBusy, calDavSecretOf, eventCalendar, icsTime, parseXml, zoneFormatCacheSize, type Fetch } from '../src/index.ts';
 
 const HOST = 'cal.example.com';
 const CAL = `https://${HOST}/dav/calendars/lan/personal/`;
@@ -453,5 +453,104 @@ describe('the readers', () => {
     expect(blocksOfCalendar(text)).toEqual([{ start: '2026-11-14T04:00:00.000Z', end: '2026-11-14T05:00:00.000Z' }]);
     expect(blocksOfFreeBusy('BEGIN:VCALENDAR\r\nEND:VCALENDAR')).toBeNull();
     expect(blocksOfFreeBusy(freebusy())).toEqual([]);
+  });
+});
+
+describe('the deadlines', () => {
+  // A server that never answers: the transport does not read an abort signal (the egress guard's does not), so the adapter itself must give up.
+  const hang: Fetch = () => new Promise<Response>(() => undefined);
+  const delayed = (ms: number, reply: () => Response): Fetch => () => new Promise<Response>((resolve) => setTimeout(() => resolve(reply()), ms));
+
+  it('gives up on a busy read at the deadline it is given, and on one request at the adapter\'s own call limit', async () => {
+    const started = Date.now();
+    expect(await new CalDavAdapter(hang).busy(SECRET, FROM, TO, 60)).toEqual({ failed: 'TIMEOUT' });
+    expect(Date.now() - started).toBeLessThan(2000);
+    const second = Date.now();
+    expect(await new CalDavAdapter(hang, { callMs: 30 }).busy(SECRET, FROM, TO)).toEqual({ failed: 'TIMEOUT' });
+    expect(Date.now() - second).toBeLessThan(2000);
+  });
+
+  it('gives one deadline to both reports of a busy read: a slow first answer leaves the second only what is left', async () => {
+    let n = 0;
+    const slowThenHang: Fetch = (input, init) => {
+      n += 1;
+      return n === 1 ? delayed(60, () => new Response('', { status: 501 }))(input, init) : hang(input, init);
+    };
+    const started = Date.now();
+    expect(await new CalDavAdapter(slowThenHang, { callMs: 5000 }).busy(SECRET, FROM, TO, 150)).toEqual({ failed: 'TIMEOUT' });
+    expect(n).toBe(2);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('gives a whole connect one budget: a server that answers the discovery and then stalls fails the probe at the budget, with the timeout code', async () => {
+    let n = 0;
+    const stalls: Fetch = (input, init) => {
+      n += 1;
+      return n === 1 ? Promise.resolve(new Response(multistatus(found('/dav/calendars/lan/personal/', CALENDAR_TYPE)), { status: 207 })) : hang(input, init);
+    };
+    const started = Date.now();
+    const error = await new CalDavAdapter(stalls, { callMs: 5000, connectBudgetMs: 120 }).connect({ serverUrl: CAL, username: USER, password: PASSWORD }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConnectorError);
+    expect(error).toMatchObject({ kind: 'provider', code: 'TIMEOUT' });
+    expect(n).toBe(2);
+    expect(Date.now() - started).toBeLessThan(2000);
+    // A discovery that is slow at every step runs out of budget before the walk ends.
+    let calls = 0;
+    const slow: Fetch = () => {
+      calls += 1;
+      return delayed(70, () => new Response(multistatus(found('/', '<d:resourcetype><d:collection/></d:resourcetype><d:current-user-principal><d:href>/p/</d:href></d:current-user-principal>')), { status: 207 }))('', undefined);
+    };
+    await expect(new CalDavAdapter(slow, { callMs: 5000, connectBudgetMs: 120 }).connect({ serverUrl: `https://${HOST}/`, username: USER, password: PASSWORD })).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(calls).toBeLessThanOrEqual(2);
+  });
+
+  it('counts a write or a delete that outlives its limit as a failure that says nothing about the event, so the rest of the batch waits', async () => {
+    const adapter = new CalDavAdapter(hang, { callMs: 30 });
+    expect(await adapter.writeEvent(SECRET, { externalId: EXT, summary: 'x', startsAt: '2026-11-14T04:00:00.000Z', endsAt: '2026-11-14T04:30:00.000Z' })).toEqual({ failed: 'TIMEOUT', transient: true });
+    expect(await adapter.removeEvent(SECRET, EXT)).toEqual({ failed: 'TIMEOUT', transient: true });
+  });
+
+  it('gives up on an answer whose body never ends, not only on one whose headers never come', async () => {
+    const stuckBody: Fetch = async () => {
+      const body = new ReadableStream<Uint8Array>({ start: () => undefined });
+      return new Response(body, { status: 207 });
+    };
+    expect(await new CalDavAdapter(stuckBody, { callMs: 40 }).busy(SECRET, FROM, TO)).toEqual({ failed: 'TIMEOUT' });
+  });
+});
+
+describe('the cost of reading a calendar a server controls', () => {
+  it('builds one formatter per zone and keeps the cache bounded, whatever zones the events name', () => {
+    const zone = 'America/Argentina/Ushuaia';
+    const spy = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      const read = (day: number) => icsTime({ name: 'DTSTART', params: new Map([['TZID', zone]]), value: `202611${String(day).padStart(2, '0')}T090000` });
+      const first = read(10);
+      for (let day = 11; day < 31; day += 1) read(day);
+      expect(first).toEqual({ ms: Date.parse('2026-11-10T12:00:00Z'), date: false });
+      expect(spy.mock.calls.filter((c) => (c[1] as { timeZone?: string } | undefined)?.timeZone === zone)).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+    // A hostile calendar naming many zones, real and made up, cannot grow the cache past its bound, and conversions stay right.
+    const names = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone').slice(0, 150) : [];
+    for (const name of [...names, ...Array.from({ length: 150 }, (_, i) => `Made/Up${i}`)]) {
+      try {
+        icsTime({ name: 'DTSTART', params: new Map([['TZID', name]]), value: '20261114T110000' });
+      } catch (error) {
+        expect(error).toBeInstanceOf(IcsError);
+      }
+    }
+    expect(zoneFormatCacheSize()).toBeLessThanOrEqual(64);
+    expect(icsTime({ name: 'DTSTART', params: new Map([['TZID', 'Asia/Ho_Chi_Minh']]), value: '20261114T110000' })).toEqual({ ms: Date.parse('2026-11-14T04:00:00Z'), date: false });
+  });
+
+  it('stops at the cap while reading, not after the whole text: a bad event past the cap is never reached', () => {
+    const good = (i: number) => vevent(`UID:g${i}`, `DTSTART:20261114T0${i}0000Z`, `DTEND:20261114T0${i}3000Z`);
+    const text = ics(good(1), good(2), good(3), good(4), vevent('UID:bad', 'DTSTART:garbage', 'DTEND:20261114T120000Z'));
+    expect(() => blocksOfCalendar(text, 3)).toThrowError(expect.objectContaining({ code: 'TOO_MANY_EVENTS' }));
+    // Under the cap the same text reads on and meets the bad event.
+    expect(() => blocksOfCalendar(text, 10)).toThrowError(expect.objectContaining({ code: 'BAD_TIME' }));
+    expect(blocksOfCalendar(ics(good(1), good(2)), 2)).toHaveLength(2);
   });
 });

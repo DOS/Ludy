@@ -359,6 +359,65 @@ describe('an Outlook connection in the sweep (B3, #3167)', () => {
   });
 });
 
+describe('the time one connection may hold the sweep (C6d review)', () => {
+  // A clock the test moves: the adapters below "take" time by advancing it.
+  const clockOf = () => {
+    let t = NOW.getTime();
+    return { now: () => new Date(t), advance: (ms: number) => void (t += ms) };
+  };
+
+  it('hands every busy call the time left of its budget (at most 30 seconds), and ends the read as a failure to try again once the budget is spent', async () => {
+    const clock = clockOf();
+    const asked: Array<number | undefined> = [];
+    const a = adapter({
+      busy: async (_secret, _from, _to, timeoutMs) => {
+        asked.push(timeoutMs);
+        clock.advance(40_000);
+        return { busy: [] };
+      },
+    });
+    const { runtime, calls } = fakeRuntime(fresh, seal(SECRET));
+    expect(await runCalendarSync({ runtime, broker: vault, adapters: { google_calendar: a }, now: clock.now }, { orgId: ORG, connectionId: CONNECTION })).toEqual({ outcome: 'retry', reason: 'sync_budget' });
+    // 60 s budget: the first call may take 30 s (its cap), the second the 20 s left; the third has nothing left and is never made.
+    expect(asked).toEqual([30_000, 20_000]);
+    expect(calls.some((c) => c.name === 'kernel.calendar.busy_replace')).toBe(false);
+    expect(calls.find((c) => c.name === 'kernel.calendar.mark_failed')?.input).toMatchObject({ status: 'retry', reason: 'sync failed (sync_budget)' });
+  });
+
+  it('gives a read that fits its budget the cap of one call and replaces the blocks as before', async () => {
+    const asked: Array<number | undefined> = [];
+    const a = adapter({
+      busy: async (_secret, _from, _to, timeoutMs) => {
+        asked.push(timeoutMs);
+        return { busy: [] };
+      },
+    });
+    const { runtime } = fakeRuntime(fresh, seal(SECRET));
+    expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked)).toEqual(new Set([30_000]));
+  });
+
+  it('leaves the rest of a write-back batch for the next sweep once the batch has held the connection for its budget, and still reads the busy times', async () => {
+    const clock = clockOf();
+    const action = (n: number) => ({ eventId: `e${n}`, externalId: `ext${n}ext${n}ext${n}`, kind: 'upsert', summary: 'Tư vấn: Lan', startsAt: '2026-11-04T02:00:00.000Z', endsAt: '2026-11-04T03:00:00.000Z', hash: `sha256:${n}` });
+    const written: string[] = [];
+    const a = adapter({
+      writeEvent: async (_secret, event): Promise<CalendarWriteResult> => {
+        written.push(event.externalId);
+        clock.advance(40_000);
+        return { ok: true };
+      },
+    });
+    const { runtime, calls } = fakeRuntime({ ...fresh, writeBack: true }, seal(SECRET), { actions: [action(1), action(2), action(3), action(4)] });
+    const outcome = await runCalendarSync({ runtime, broker: vault, adapters: { google_calendar: a }, now: clock.now }, { orgId: ORG, connectionId: CONNECTION });
+    // 40 s after the first, 80 s after the second: past the 60 s budget, so the third and fourth wait. The busy read has its own budget and goes on.
+    expect(written).toEqual(['ext1ext1ext1', 'ext2ext2ext2']);
+    expect(calls.filter((c) => c.name === 'kernel.calendar.link.record').map((c) => c.input.eventId)).toEqual(['e1', 'e2']);
+    expect(outcome).toMatchObject({ outcome: 'synced' });
+  });
+});
+
 describe('write-back in the sweep', () => {
   const on = { ...fresh, writeBack: true };
   const upsert = { eventId: 'e1', externalId: 'ext1ext1ext1', kind: 'upsert', summary: 'Tư vấn: Lan', startsAt: '2026-11-04T02:00:00.000Z', endsAt: '2026-11-04T03:00:00.000Z', hash: 'sha256:aaa' };

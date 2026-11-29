@@ -523,8 +523,8 @@ export function meetingPlatformsOf(config: Pick<Config, 'CHANNEL_SANDBOX' | 'ZOO
 export function calendarAdapters(config: Pick<Config, 'CALENDAR_GOOGLE_CLIENT_ID' | 'CALENDAR_GOOGLE_CLIENT_SECRET' | 'CALENDAR_MICROSOFT_CLIENT_ID' | 'CALENDAR_MICROSOFT_CLIENT_SECRET' | 'CALENDAR_MICROSOFT_TENANT'>, sealing = false): Partial<Record<string, CalendarAdapter>> {
   const adapters: Partial<Record<string, CalendarAdapter>> = {};
   // CalDAV (C6d, #2126) needs no OAuth app, only a way to seal the member's app password, so it is offered whenever the deployment can. The server address is the member's, so every request goes through
-  // the egress guard: public addresses only, https, the default port, no redirect followed, a deadline and a size cap.
-  if (sealing) adapters.caldav = new CalDavAdapter(egressFetch({ timeoutMs: 30_000, maxBytes: 4_000_000, overLimit: 'fail', httpsOnly: true, maxRedirects: 0 }));
+  // the egress guard: public addresses only, https, the default port, no redirect followed, a deadline and a size cap (the adapter also enforces its own deadline per call, per busy read and per connect).
+  if (sealing) adapters.caldav = new CalDavAdapter(egressFetch({ timeoutMs: 20_000, maxBytes: 4_000_000, overLimit: 'fail', httpsOnly: true, maxRedirects: 0 }));
   if (config.CALENDAR_GOOGLE_CLIENT_ID && config.CALENDAR_GOOGLE_CLIENT_SECRET) adapters.google_calendar = new GoogleCalendarAdapter({ clientId: config.CALENDAR_GOOGLE_CLIENT_ID, clientSecret: config.CALENDAR_GOOGLE_CLIENT_SECRET });
   if (config.CALENDAR_MICROSOFT_CLIENT_ID && config.CALENDAR_MICROSOFT_CLIENT_SECRET) {
     adapters.microsoft_calendar = new MicrosoftCalendarAdapter({ clientId: config.CALENDAR_MICROSOFT_CLIENT_ID, clientSecret: config.CALENDAR_MICROSOFT_CLIENT_SECRET, ...(config.CALENDAR_MICROSOFT_TENANT ? { tenant: config.CALENDAR_MICROSOFT_TENANT } : {}) });

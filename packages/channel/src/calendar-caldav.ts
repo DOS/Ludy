@@ -79,6 +79,21 @@ class CalDavRefusal extends Error {
 
 // The most events one busy read keeps.
 const EVENTS_MAX = 5000;
+// How long one request may take, how long a whole connect may take, and how long a busy read or a write may take when the caller names no limit. The egress guard has a deadline of its own but
+// does not read an AbortSignal, so these are enforced here: a call past its time is given up on (the request itself ends at the guard's own deadline, which the kernel sets to the same order).
+const CALL_MS = 15_000;
+const CONNECT_BUDGET_MS = 45_000;
+const BUSY_BUDGET_MS = 30_000;
+
+// The promise's value, or a CalDavRefusal('TIMEOUT') once `ms` have passed. The promise is left to end on its own (its late answer or failure is ignored).
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new CalDavRefusal('TIMEOUT')), Math.max(1, ms));
+  });
+  promise.catch(() => undefined);
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 // A credential's lifetime is not the server's to say: the sweep renews the (unchanged) secret once a year, as it does for a token that expires.
 const RENEW_MS = 365 * 86_400_000;
 const EVENT_NAME = /^[A-Za-z0-9_-]{5,128}$/;
@@ -242,14 +257,27 @@ export class IcsError extends Error {
 }
 
 // The instant of a local time in a zone: the UTC time whose wall clock in `zone` is the given one (two passes settle a zone's offset at that moment). An unknown zone is an IcsError.
-function zonedInstant(zone: string, y: number, mo: number, d: number, h: number, mi: number, s: number): number {
-  const wall = Date.UTC(y, mo - 1, d, h, mi, s);
-  let format: Intl.DateTimeFormat;
+// One formatter per zone name, kept (building one is the costly part of a conversion) in a map bounded by ZONES_MAX: a calendar's events name a few zones, and a hostile one cannot grow it.
+const ZONES_MAX = 64;
+const zoneFormats = new Map<string, Intl.DateTimeFormat | null>();
+export const zoneFormatCacheSize = () => zoneFormats.size;
+function formatOf(zone: string): Intl.DateTimeFormat | null {
+  if (zoneFormats.has(zone)) return zoneFormats.get(zone) ?? null;
+  let format: Intl.DateTimeFormat | null;
   try {
     format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
   } catch {
-    throw new IcsError('UNKNOWN_TZID');
+    format = null;
   }
+  if (zoneFormats.size >= ZONES_MAX) zoneFormats.delete(zoneFormats.keys().next().value as string);
+  zoneFormats.set(zone, format);
+  return format;
+}
+
+function zonedInstant(zone: string, y: number, mo: number, d: number, h: number, mi: number, s: number): number {
+  const wall = Date.UTC(y, mo - 1, d, h, mi, s);
+  const format = formatOf(zone.slice(0, 100));
+  if (!format) throw new IcsError('UNKNOWN_TZID');
   const offsetAt = (instant: number): number => {
     const parts = Object.fromEntries(format.formatToParts(new Date(instant)).map((p) => [p.type, Number(p.value)]));
     return Date.UTC(parts.year as number, (parts.month as number) - 1, parts.day as number, parts.hour as number, parts.minute as number, parts.second as number) - instant;
@@ -287,7 +315,7 @@ function icsDuration(value: string): number | null {
 // The blocks of the VEVENTs in a calendar text: not a cancelled one, not one that says it is transparent (a missing TRANSP is opaque, as RFC 5545 says). An all-day event (a DATE value) is read as
 // UTC days, because the member's own zone is not known here. Components inside an event (an alarm) are not the event's properties. A recurring event the server did not expand, and a time the
 // reader cannot read, are an IcsError.
-export function blocksOfCalendar(text: string): BusyInterval[] {
+export function blocksOfCalendar(text: string, limit = Number.POSITIVE_INFINITY): BusyInterval[] {
   const out: BusyInterval[] = [];
   let event: IcsProperty[] | null = null;
   let nested = 0;
@@ -302,6 +330,8 @@ export function blocksOfCalendar(text: string): BusyInterval[] {
       if (event) {
         const block = blockOfEvent(event);
         if (block) out.push(block);
+        // Stops at the cap, not after the whole text has been read: a server cannot make this parse what it will then refuse.
+        if (out.length > limit) throw new IcsError('TOO_MANY_EVENTS');
       }
       event = null;
       continue;
@@ -459,10 +489,14 @@ export class CalDavAdapter implements CalendarAdapter {
   readonly oauthProvider = 'caldav' as const;
   readonly pkce = false;
   private readonly fetch: Fetch;
+  private readonly callMs: number;
+  private readonly connectBudgetMs: number;
 
-  // `fetch` is the egress guard's (the kernel builds it with `egressFetch`): the only way this adapter reaches the network.
-  constructor(fetchImpl: Fetch) {
+  // `fetch` is the egress guard's (the kernel builds it with `egressFetch`): the only way this adapter reaches the network. The times are for tests; a connect never takes longer than the budget.
+  constructor(fetchImpl: Fetch, times: { callMs?: number; connectBudgetMs?: number } = {}) {
     this.fetch = fetchImpl;
+    this.callMs = times.callMs ?? CALL_MS;
+    this.connectBudgetMs = times.connectBudgetMs ?? CONNECT_BUDGET_MS;
   }
 
   authorizeUrl(_input: CalendarAuthorizeInput): string {
@@ -483,22 +517,36 @@ export class CalDavAdapter implements CalendarAdapter {
     url: string,
     auth: string,
     origin: string,
-    options: { headers?: Record<string, string>; body?: string; timeoutMs?: number } = {},
+    options: { headers?: Record<string, string>; body?: string; until: number },
   ): Promise<{ status: number; type: string; text: string }> {
     if (new URL(url).origin !== origin) throw new CalDavRefusal('OFF_ORIGIN');
-    const response = await this.fetch(url, {
-      method,
-      headers: { authorization: auth, ...(options.body === undefined ? {} : { 'content-type': 'application/xml; charset=utf-8' }), ...options.headers },
-      ...(options.body === undefined ? {} : { body: options.body }),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
-    });
-    if (response.status >= 300 && response.status < 400) throw new CalDavRefusal('REDIRECT');
-    const text = await response.text().catch(() => '');
-    return { status: response.status, type: response.headers.get('content-type') ?? '', text };
+    // This request's time: its own limit, and what is left of the call's. Past it the call is given up on, whatever the transport does.
+    const left = Math.min(this.callMs, options.until - Date.now());
+    if (left <= 0) throw new CalDavRefusal('TIMEOUT');
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), left);
+    try {
+      return await within(
+        (async () => {
+          const response = await this.fetch(url, {
+            method,
+            headers: { authorization: auth, ...(options.body === undefined ? {} : { 'content-type': 'application/xml; charset=utf-8' }), ...options.headers },
+            ...(options.body === undefined ? {} : { body: options.body }),
+            signal: controller.signal,
+          });
+          if (response.status >= 300 && response.status < 400) throw new CalDavRefusal('REDIRECT');
+          const text = await response.text().catch(() => '');
+          return { status: response.status, type: response.headers.get('content-type') ?? '', text };
+        })(),
+        left,
+      );
+    } finally {
+      clearTimeout(abort);
+    }
   }
 
-  private async propfind(url: string, depth: '0' | '1', auth: string, origin: string): Promise<DavResponse[]> {
-    const answer = await this.request('PROPFIND', url, auth, origin, { headers: { depth }, body: PROPFIND_BODY });
+  private async propfind(url: string, depth: '0' | '1', auth: string, origin: string, until: number): Promise<DavResponse[]> {
+    const answer = await this.request('PROPFIND', url, auth, origin, { headers: { depth }, body: PROPFIND_BODY, until });
     if (answer.status === 401) throw new CalDavError(401);
     if (answer.status !== 207) throw new CalDavError(answer.status);
     return davResponses(answer.text);
@@ -506,7 +554,7 @@ export class CalDavAdapter implements CalendarAdapter {
 
   // The calendar a member's address leads to: the collection itself, or the first calendar of the account's calendar home (found through the principal when the address is the server's
   // root). Every address the server names must be on the origin the member typed. Returns the collection and whether the account may write to it.
-  private async discover(start: URL, auth: string): Promise<{ url: URL; name: string; canWrite: boolean } | null> {
+  private async discover(start: URL, auth: string, until: number): Promise<{ url: URL; name: string; canWrite: boolean } | null> {
     const origin = start.origin;
     const own = (href: string): URL | null => {
       try {
@@ -523,7 +571,7 @@ export class CalDavAdapter implements CalendarAdapter {
       if (components && components.children.length > 0 && !components.children.some((c) => /name\s*=\s*["']VEVENT["']/i.test(c.attrs))) return null;
       return { name: r.props.get('displayname')?.text.trim() || '', canWrite: canWrite(r.props.get('current-user-privilege-set')) };
     };
-    const first = await this.propfind(start.toString(), '0', auth, origin);
+    const first = await this.propfind(start.toString(), '0', auth, origin, until);
     const self = first[0];
     if (!self) return null;
     const direct = calendarOf(self);
@@ -533,12 +581,12 @@ export class CalDavAdapter implements CalendarAdapter {
       const principal = child(self.props.get('current-user-principal'), 'href')?.text.trim();
       const principalUrl = principal ? own(principal) : null;
       if (!principalUrl) return null;
-      const viaPrincipal = (await this.propfind(principalUrl.toString(), '0', auth, origin))[0];
+      const viaPrincipal = (await this.propfind(principalUrl.toString(), '0', auth, origin, until))[0];
       homeHref = child(viaPrincipal?.props.get('calendar-home-set'), 'href')?.text.trim();
     }
     const home = homeHref ? own(homeHref) : null;
     if (!home) return null;
-    for (const r of await this.propfind(home.toString(), '1', auth, origin)) {
+    for (const r of await this.propfind(home.toString(), '1', auth, origin, until)) {
       const found = calendarOf(r);
       const url = found ? own(r.href) : null;
       if (found && url && url.pathname !== home.pathname) return { url, name: found.name, canWrite: found.canWrite };
@@ -552,9 +600,11 @@ export class CalDavAdapter implements CalendarAdapter {
     const username = input.username.trim();
     if (!username || username.includes(':') || input.password === '') throw new ConnectorError('denied', 'A user name and an app password are needed', 'NO_CREDENTIAL');
     const auth = this.auth({ username, password: input.password });
+    // One budget for the whole connect (the discovery and the probe), so a slow or hostile server cannot hold the request for the sum of its calls.
+    const until = Date.now() + this.connectBudgetMs;
     let found: { url: URL; name: string; canWrite: boolean } | null;
     try {
-      found = await this.discover(start, auth);
+      found = await this.discover(start, auth, until);
     } catch (error) {
       throw connectorError(error);
     }
@@ -563,7 +613,7 @@ export class CalDavAdapter implements CalendarAdapter {
     if (externalAccount.length > 200) throw new ConnectorError('denied', 'The user name is too long', 'BAD_URL');
     const secret: CalDavSecret = { url: found.url.toString(), username, password: input.password };
     // The same read the sweep makes, for one day: a server that cannot give busy times is refused now, not by a sync that fails every fifteen minutes.
-    const probe = await this.busy(JSON.stringify(secret), new Date(), new Date(Date.now() + 86_400_000));
+    const probe = await this.busy(JSON.stringify(secret), new Date(), new Date(Date.now() + 86_400_000), Math.max(1, until - Date.now()));
     if ('refused' in probe) throw new ConnectorError('denied', 'The server refused this user name or app password', 'UNAUTHORIZED');
     if ('failed' in probe) throw new ConnectorError('provider', 'The server could not give the calendar\'s busy times', probe.failed);
     return {
@@ -585,7 +635,8 @@ export class CalDavAdapter implements CalendarAdapter {
     if (!s) return { refused: 'NO_CREDENTIAL' };
     const origin = new URL(s.url).origin;
     const auth = this.auth(s);
-    const options = { headers: { depth: '1' }, ...(timeoutMs ? { timeoutMs } : {}) };
+    // The whole read (both reports) has one deadline: the caller's, or BUSY_BUDGET_MS.
+    const options = { headers: { depth: '1' }, until: Date.now() + (timeoutMs ?? BUSY_BUDGET_MS) };
     try {
       const freeBusy = await this.request('REPORT', s.url, auth, origin, { ...options, body: freeBusyBody(from, to) });
       if (freeBusy.status === 401) return { refused: 'unauthorized' };
@@ -600,8 +651,7 @@ export class CalDavAdapter implements CalendarAdapter {
       const busy: BusyInterval[] = [];
       for (const r of davResponses(query.text)) {
         const data = r.props.get('calendar-data')?.text;
-        if (data) busy.push(...blocksOfCalendar(data));
-        if (busy.length > EVENTS_MAX) return { failed: 'TOO_MANY_EVENTS' };
+        if (data) busy.push(...blocksOfCalendar(data, EVENTS_MAX - busy.length));
       }
       // Only what overlaps the range asked for (a server may answer more).
       return { busy: busy.filter((b) => Date.parse(b.end) > from.getTime() && Date.parse(b.start) < to.getTime()) };
@@ -629,7 +679,11 @@ export class CalDavAdapter implements CalendarAdapter {
   }
 
   private writeFailure(error: unknown): CalendarWriteResult {
-    if (error instanceof CalDavRefusal) return { failed: error.code };
+    // A call given up on for its time says nothing about the event: the rest of the batch waits for the next sweep.
+    if (error instanceof CalDavRefusal) return error.code === 'TIMEOUT' ? { failed: 'TIMEOUT', transient: true } : { failed: error.code };
+    // The egress guard refused the stored address for good (it now points inside, or is no longer a web address): not an outage, so the link counts the attempt and gives up.
+    const guardCode = (error as { code?: unknown } | null)?.code;
+    if (guardCode === 'blocked' || guardCode === 'invalid_url') return { failed: guardCode };
     if (!(error instanceof CalDavError)) return { failed: 'NETWORK', transient: true };
     if (error.status === 401) return { refused: 'unauthorized' };
     // A calendar the account may not write to (read only, or shared read only).
@@ -646,6 +700,7 @@ export class CalDavAdapter implements CalendarAdapter {
       const answer = await this.request('PUT', this.resource(s, event.externalId), this.auth(s), new URL(s.url).origin, {
         headers: { 'content-type': 'text/calendar; charset=utf-8' },
         body: eventCalendar(event),
+        until: Date.now() + this.callMs,
       });
       if (answer.status === 200 || answer.status === 201 || answer.status === 204) return { ok: true };
       throw new CalDavError(answer.status);
@@ -660,7 +715,7 @@ export class CalDavAdapter implements CalendarAdapter {
     if (!s) return { refused: 'NO_CREDENTIAL' };
     if (!EVENT_NAME.test(externalId)) return { failed: 'BAD_EVENT_ID' };
     try {
-      const answer = await this.request('DELETE', this.resource(s, externalId), this.auth(s), new URL(s.url).origin);
+      const answer = await this.request('DELETE', this.resource(s, externalId), this.auth(s), new URL(s.url).origin, { until: Date.now() + this.callMs });
       if (answer.status === 200 || answer.status === 204) return { ok: true };
       if (answer.status === 404 || answer.status === 410) return { gone: true };
       throw new CalDavError(answer.status);
