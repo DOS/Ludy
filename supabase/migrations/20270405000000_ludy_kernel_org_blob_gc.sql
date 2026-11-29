@@ -80,8 +80,11 @@ GRANT EXECUTE ON FUNCTION ludy_kernel.org_referenced_blobs(text[]) TO ludy_worke
 CREATE TABLE IF NOT EXISTS ludy_kernel.storage_gc_cursor (
   prefix text PRIMARY KEY CHECK (prefix IN ('org/')),
   after_key text CHECK (
-    after_key IS NULL OR
-    after_key ~ '^org/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{64}$'
+    after_key IS NULL OR (
+      after_key LIKE 'org/%'
+      AND pg_catalog.char_length(after_key) <= 200
+      AND after_key !~ E'[\\x00-\\x1f\\x7f]'
+    )
   ),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
@@ -139,7 +142,11 @@ BEGIN
   IF p_prefix IS DISTINCT FROM 'org/' THEN
     RAISE EXCEPTION 'INVALID_CURSOR_PREFIX' USING ERRCODE = '22023';
   END IF;
-  IF p_after_key IS NOT NULL AND p_after_key !~ '^org/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{64}$' THEN
+  IF p_after_key IS NOT NULL AND (
+    p_after_key NOT LIKE 'org/%'
+    OR pg_catalog.char_length(p_after_key) > 200
+    OR p_after_key ~ E'[\\x00-\\x1f\\x7f]'
+  ) THEN
     RAISE EXCEPTION 'INVALID_CURSOR_KEY' USING ERRCODE = '22023';
   END IF;
   INSERT INTO ludy_kernel.storage_gc_cursor (prefix, after_key, updated_at)

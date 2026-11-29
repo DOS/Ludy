@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -506,5 +507,31 @@ suite('safe cross-route & multi-pod org/ orphan blob GC (#5009)', () => {
 
     const readBack = await readVerified(storeB, { key: agedKey, generation: gen2, sha256: agedSha });
     expect(Buffer.from(readBack).equals(Buffer.from(agedBytes))).toBe(true);
+  });
+
+  it('accepts non-canonical org/ S3 page-boundary cursors in storage_gc_cursor_set while rejecting non-org or control keys (#5009)', async () => {
+    const folderMarker = `org/${org.orgId}/`;
+    await sql`SELECT ludy_kernel.storage_gc_cursor_set('org/', ${folderMarker}::text)`.execute(workerDb);
+    const { rows: stored } = await sql<{ c: string | null }>`SELECT ludy_kernel.storage_gc_cursor_get('org/') AS c`.execute(workerDb);
+    expect(stored[0]?.c).toBe(folderMarker);
+
+    await expect(sql`SELECT ludy_kernel.storage_gc_cursor_set('org/', 'inbound/x')`.execute(workerDb)).rejects.toThrow(/INVALID_CURSOR_KEY/);
+    await expect(sql`SELECT ludy_kernel.storage_gc_cursor_set('org/', ${`org/${org.orgId}/\n`})`.execute(workerDb)).rejects.toThrow(/INVALID_CURSOR_KEY/);
+
+    const listedAfter: Array<string | null> = [];
+    const markerStore: BlobStore = {
+      put: (k, b) => storeB.put(k, b),
+      get: (k, g, m) => storeB.get(k, g, m),
+      delete: (k) => storeB.delete(k),
+      list: async (prefix, after, limit) => {
+        listedAfter.push(after);
+        return storeB.list(prefix, after, limit);
+      },
+    };
+    const swept = await sweepOrgOrphanBlobs(markerStore, workerDb, new Date(), silent);
+    expect(swept).not.toBeNull();
+    expect(listedAfter[0]).toBe(folderMarker);
+    const { rows: wrapped } = await sql<{ c: string | null }>`SELECT ludy_kernel.storage_gc_cursor_get('org/') AS c`.execute(workerDb);
+    expect(wrapped[0]?.c ?? null).toBeNull();
   });
 });

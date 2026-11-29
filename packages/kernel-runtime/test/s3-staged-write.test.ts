@@ -29,7 +29,7 @@ const s3Error = (name: string, status: number) => Object.assign(new Error(name),
 const PART = 8 * 1024 * 1024;
 
 // An S3 that keeps objects and multipart uploads in memory, and records every command.
-function fakeS3(options: { versionId?: string; shortBy?: number; lastModified?: Date; copyVersionId?: string; store?: ConstructorParameters<typeof S3BlobStore>[2] } = {}) {
+function fakeS3(options: { versionId?: string; shortBy?: number; shortAfterCopy?: boolean; lastModified?: Date; copyVersionId?: string; store?: ConstructorParameters<typeof S3BlobStore>[2] } = {}) {
   const objects = new Map<string, Buffer>();
   const uploads = new Map<string, { key: string; parts: Map<number, Buffer>; aborted: boolean }>();
   const sent: string[] = [];
@@ -62,8 +62,9 @@ function fakeS3(options: { versionId?: string; shortBy?: number; lastModified?: 
       if (command instanceof HeadObjectCommand) {
         const object = objects.get(command.input.Key!);
         if (!object) throw s3Error('NotFound', 404);
+        const shorted = options.shortAfterCopy && copies.length > 0 && command.input.Key?.startsWith('org/');
         return {
-          ContentLength: object.length,
+          ContentLength: shorted ? object.length - 1 : object.length,
           VersionId: options.versionId ?? 'v1',
           ...(options.lastModified ? { LastModified: options.lastModified } : {}),
         };
@@ -217,9 +218,9 @@ describe('S3BlobStore streamed write', () => {
     await expect(fakeS3().store.beginStagedWrite('staging')).rejects.toThrow(/invalid storage directory/);
   });
 
-  it('refreshes stale (>= 1h) org/ objects during staged commit dedupe and returns the new version (#5009)', async () => {
+  it('refreshes stale (>= 3h) org/ objects during staged commit dedupe and returns the new version without deleting on mismatch (#5009)', async () => {
     const now = new Date('2026-12-01T10:00:00Z');
-    const staleDate = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    const staleDate = new Date(now.getTime() - 4 * 60 * 60 * 1000);
     const { store, objects, copies } = fakeS3({
       versionId: 'v-old',
       copyVersionId: 'v-fresh',
@@ -238,10 +239,25 @@ describe('S3BlobStore streamed write', () => {
       generation: 's3:v-fresh',
       sha256: sha256Hex(bytes),
       size: bytes.length,
-      created: true,
+      created: false,
     });
     expect(copies).toHaveLength(1);
     expect([...objects.keys()]).toEqual([key]);
+
+    // When a stale dedupe refresh copy lands with a mismatched ContentLength, the existing live blob is NOT deleted.
+    const mismatch = fakeS3({
+      versionId: 'v-old',
+      copyVersionId: 'v-fresh',
+      lastModified: staleDate,
+      shortAfterCopy: true,
+      store: { now: () => now },
+    });
+    mismatch.objects.set(key, bytes);
+    const write2 = await mismatch.store.beginStagedWrite(directory);
+    await write2.write(bytes);
+    await expect(write2.commit(place, 'application/pdf')).rejects.toThrow(/stored blob has/);
+    expect(mismatch.sent.filter((c) => c === 'DeleteObjectCommand')).toHaveLength(1);
+    expect(mismatch.objects.has(key)).toBe(true);
   });
 });
 

@@ -373,5 +373,41 @@ describe('sweepOrgOrphanBlobs (#5009)', () => {
     } as unknown as Db;
     expect(await sweepOrgOrphanBlobs(lateRefStore.store, lateDb, now, recorder().log)).toEqual({ deleted: 0, kept: 1, more: false });
     expect(lateRefStore.deleted).toEqual([]);
+
+    // Non-canonical S3 keys (e.g. console folder marker org/<uuid>/) at a page boundary advance and resume cleanly.
+    const folderMarker = `org/${ORG}/`;
+    const canonicalOrphan = fileKey(ORG, sha('c'));
+    const markerLists: Array<string | null> = [];
+    let markerDeleted: string[] = [];
+    const markerStore: BlobStore = {
+      put: async () => 'content:x',
+      get: async () => new Uint8Array(),
+      delete: async (k) => {
+        markerDeleted.push(k);
+      },
+      list: async (_prefix, after): Promise<BlobListing> => {
+        markerLists.push(after);
+        if (after === null) {
+          return { blobs: [{ key: folderMarker, lastModified: new Date(0) }], next: folderMarker };
+        }
+        return { blobs: [{ key: canonicalOrphan, lastModified: new Date(0) }], next: null };
+      },
+    };
+    const markerDb = fakeOrgDb([]);
+    expect(await sweepOrgOrphanBlobs(markerStore, markerDb.db, now, recorder().log, { pageSize: 1, maxPages: 1 })).toEqual({
+      deleted: 0,
+      kept: 1,
+      more: true,
+    });
+    expect(markerDb.getCursor()).toBe(folderMarker);
+    expect(markerDeleted).toEqual([]);
+    expect(await sweepOrgOrphanBlobs(markerStore, markerDb.db, now, recorder().log, { pageSize: 1, maxPages: 10 })).toEqual({
+      deleted: 1,
+      kept: 0,
+      more: false,
+    });
+    expect(markerDb.getCursor()).toBeNull();
+    expect(markerLists).toEqual([null, folderMarker]);
+    expect(markerDeleted).toEqual([canonicalOrphan]);
   });
 });

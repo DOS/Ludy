@@ -963,10 +963,10 @@ describe('platform fetch URLs (#2192), signed offline', () => {
 
 describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
   const now = new Date('2026-12-01T10:00:00Z');
-  const stale = new Date(now.getTime() - 2 * 60 * 60 * 1000);
-  const recent = new Date(now.getTime() - 10 * 60 * 1000);
+  const stale = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+  const recent = new Date(now.getTime() - 2 * 60 * 60 * 1000);
 
-  it('rewrites stale (>= 1h) org/ objects on 412 dedupe and returns the fresh VersionId, while keeping recent ones unchanged', async () => {
+  it('rewrites stale (>= 3h) org/ objects on 412 dedupe and returns the fresh VersionId, while keeping recent ones unchanged', async () => {
     let puts = 0;
     const versioned = fakeStore(
       (c) => {
@@ -986,7 +986,23 @@ describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
     await expect(versioned.store.put(key, bytes, 'application/xml')).resolves.toBe('s3:v-refreshed');
     expect(versioned.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
 
-    // Recent (< 1h) org/ object dedupes without rewriting.
+    // Checksum mismatch on the 412 dedupe refresh put must never delete the existing object.
+    let mismatchPuts = 0;
+    const badRefresh = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) {
+          mismatchPuts += 1;
+          if (mismatchPuts === 1) throw s3Error('PreconditionFailed', 412);
+          return { ChecksumSHA256: createHash('sha256').update('other').digest('base64'), VersionId: 'v-bad' };
+        }
+        return { Body: body(bytes), VersionId: 'v-stale', LastModified: stale };
+      },
+      { now: () => now },
+    );
+    await expect(badRefresh.store.put(key, bytes, 'application/xml')).rejects.toThrow(/sha256 check/);
+    expect(badRefresh.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
+
+    // Recent (< 3h) org/ object dedupes without rewriting.
     const fresh = fakeStore(
       (c) => {
         if (c instanceof PutObjectCommand) throw s3Error('PreconditionFailed', 412);
@@ -1015,7 +1031,7 @@ describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
     expect(unversioned.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
   });
 
-  it('deletes only when HeadObject LastModified is strictly before cutoff, tagging with retention expire when requested', async () => {
+  it('deletes only when HeadObject LastModified is strictly before cutoff and VersionId did not advance before tagging', async () => {
     const cutoff = new Date(now.getTime() - 6 * 60 * 60 * 1000);
     const skippedFresh = fakeStore((c) => {
       if (c instanceof HeadObjectCommand) return { LastModified: recent };
@@ -1024,13 +1040,34 @@ describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
     await expect(skippedFresh.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
     expect(skippedFresh.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
 
+    // Fail closed when HeadObject omits LastModified.
+    const skippedNoMtime = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { VersionId: 'v-no-mtime' };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(skippedNoMtime.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(skippedNoMtime.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
+
     const skippedMissing = fakeStore(() => {
       throw s3Error('NotFound', 404);
     });
     await expect(skippedMissing.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
 
+    // Concurrent upload created a newer VersionId between HeadObject and PutObjectTagging -> skip DeleteObjectCommand.
     const aged = new Date(cutoff.getTime() - 60_000);
-    const deletedExpired = fakeStore(() => ({ LastModified: aged }));
+    const versionRaced = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+      if (c instanceof PutObjectTaggingCommand) return { VersionId: 'v-new' };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(versionRaced.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(versionRaced.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand']);
+
+    const deletedExpired = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+      if (c instanceof PutObjectTaggingCommand) return { VersionId: 'v-old' };
+      return {};
+    });
     await expect(deletedExpired.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(true);
     expect(deletedExpired.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand', 'DeleteObjectCommand']);
   });

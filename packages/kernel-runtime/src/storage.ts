@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { createReadStream } from 'node:fs';
-import { link as fsLink, mkdir, open, opendir, readFile, readdir, rename, rm, stat, utimes, type FileHandle } from 'node:fs/promises';
+import { link as fsLink, mkdir, open, opendir, readFile, readdir, rename, rm, stat, unlink, utimes, type FileHandle } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
 // Object storage adapter. Local disk is the default; S3-compatible stores implement the same interface.
@@ -751,8 +751,13 @@ export class LocalDiskStore implements BlobStore {
       throw error;
     }
     if (info.mtime.getTime() >= before.getTime()) return false;
-    await rm(target, { force: true });
-    return true;
+    try {
+      await unlink(target);
+      return true;
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return false;
+      throw error;
+    }
   }
 
   // Lists inbound/<id>, export/<org_id>/<sha256>, tmp/<org_id>/<sha256> or org/<org_id>/<sha256> files in key order. The directories are walked once per call and

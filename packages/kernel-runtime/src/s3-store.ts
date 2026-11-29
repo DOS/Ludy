@@ -58,9 +58,9 @@ import {
 // example Cloudflare R2), generations are content:<sha256> and integrity rests on the sha256 check alone.
 // Parts of a streamed write (S3 needs at least 5 MiB for all but the last).
 const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
-// Re-uploading matching bytes onto an org/ object older than this refreshes LastModified (and creates a fresh version
-// when versioned) so concurrent orphan GC sweeps cannot reap an object being re-referenced before commit (#5009).
-const ORG_DEDUPE_REFRESH_MS = 60 * 60 * 1000;
+// Re-uploading matching bytes onto an org/ object older than 3 hours refreshes LastModified (and creates a fresh
+// version when versioned) so concurrent orphan GC sweeps (6h cutoff) cannot reap an object before commit (#5009).
+const ORG_DEDUPE_REFRESH_MS = 3 * 60 * 60 * 1000;
 
 export type S3Versioning = 'required' | 'off';
 
@@ -460,6 +460,7 @@ export class S3BlobStore implements BlobStore {
           } catch (error) {
             if (!isMissingObject(error)) throw error;
           }
+          let existed = false;
           if (hasExisting) {
             let current: { sha256: string; versionId: string | undefined } | null = null;
             try {
@@ -472,6 +473,7 @@ export class S3BlobStore implements BlobStore {
               if (!this.isStaleOrgDedupe(key, existingLastModified)) {
                 return { key, generation: this.generation(key, current.versionId, sha256), sha256, size, created: false };
               }
+              existed = true;
             }
           }
           const copied = await this.client.send(
@@ -488,10 +490,10 @@ export class S3BlobStore implements BlobStore {
           );
           const landed = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
           if (landed.ContentLength !== size) {
-            await this.delete(key).catch(() => undefined);
+            if (!existed) await this.delete(key).catch(() => undefined);
             throw new Error(`stored blob has ${landed.ContentLength} bytes, ${size} were written: ${key}`);
           }
-          return { key, generation: this.generation(key, copied.VersionId ?? landed.VersionId, sha256), sha256, size, created: true };
+          return { key, generation: this.generation(key, copied.VersionId ?? landed.VersionId, sha256), sha256, size, created: !existed };
         } finally {
           await cleanup();
         }
@@ -571,7 +573,7 @@ export class S3BlobStore implements BlobStore {
               ...lock,
             }),
           );
-          return this.finishPut(key, sha256, checksum, refreshed.ChecksumSHA256, refreshed.VersionId);
+          return this.finishPut(key, sha256, checksum, refreshed.ChecksumSHA256, refreshed.VersionId, true);
         }
         // Another conditional write to the same key is in flight; retry so one of them wins.
         if (status === 409 && attempt < CONFLICT_RETRIES) {
@@ -588,14 +590,21 @@ export class S3BlobStore implements BlobStore {
     return key.startsWith('org/') && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
   }
 
-  private async finishPut(key: string, sha256: string, checksum: string, confirmed: string | undefined, versionId: string | undefined): Promise<string> {
+  private async finishPut(
+    key: string,
+    sha256: string,
+    checksum: string,
+    confirmed: string | undefined,
+    versionId: string | undefined,
+    preserveExisting = false,
+  ): Promise<string> {
     if (confirmed === checksum) return this.generation(key, versionId, sha256);
     // The server did not confirm the checksum (or confirmed another one): verify what it stored.
     if (confirmed === undefined) {
       const stored = await this.fetch(key, this.versioning === 'off' ? undefined : versionId);
       if (sha256Hex(stored.bytes) === sha256) return this.generation(key, versionId ?? stored.versionId, sha256);
     }
-    await this.delete(key);
+    if (!preserveExisting) await this.delete(key);
     throw new Error(`stored blob failed its sha256 check: ${key}`);
   }
 
@@ -654,24 +663,25 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
-  async delete(key: string, options?: BlobDeleteOptions): Promise<void> {
-    assertStorageKey(key);
-    // Retention delete (#2789): on a versioned S3 bucket the delete only adds a marker and the version stays. The tag goes on that version first (a tag belongs to a
-    // version and stays with it when it turns noncurrent), and the bucket's lifecycle rule on the tag expires it. The key and value are constants, never tenant data.
-    // No tag, no delete: any failure but a missing object (or a delete marker) stops here, and the retention job retries the file on its next run. A tag can stay on a version
-    // that is still current when the delete then fails: harmless, the rule only expires noncurrent versions. GCS and S3_VERSIONING=off delete without a tag on purpose (a stalled
-    // retention job would keep the original readable, which is worse); the runbook says what the operator does there.
-    if (options?.retention === 'expire' && this.flavor === 's3' && this.versioning !== 'off') {
-      try {
-        await this.client.send(
-          new PutObjectTaggingCommand({ Bucket: this.bucket, Key: key, Tagging: { TagSet: [{ Key: RETENTION_TAG_KEY, Value: RETENTION_TAG_VALUE }] } }),
-        );
-      } catch (error) {
-        // Nothing current to tag: absent, or already behind a delete marker (S3 answers 405 with x-amz-delete-marker: true), so what was there was tagged by the delete before it.
-        // A bare 405 is not that: a store that does not support tagging answers it for a live object, and deleting then would leave the version untagged for good.
-        if (!isMissingObject(error) && !isDeleteMarkerAnswer(error)) throw error;
-      }
+  private shouldTagOnDelete(options?: BlobDeleteOptions): boolean {
+    return options?.retention === 'expire' && this.flavor === 's3' && this.versioning !== 'off';
+  }
+
+  private async tagForExpiry(key: string): Promise<string | undefined> {
+    try {
+      const out = await this.client.send(
+        new PutObjectTaggingCommand({ Bucket: this.bucket, Key: key, Tagging: { TagSet: [{ Key: RETENTION_TAG_KEY, Value: RETENTION_TAG_VALUE }] } }),
+      );
+      return out.VersionId;
+    } catch (error) {
+      // Nothing current to tag: absent, or already behind a delete marker (S3 answers 405 with x-amz-delete-marker: true), so what was there was tagged by the delete before it.
+      // A bare 405 is not that: a store that does not support tagging answers it for a live object, and deleting then would leave the version untagged for good.
+      if (!isMissingObject(error) && !isDeleteMarkerAnswer(error)) throw error;
+      return undefined;
     }
+  }
+
+  private async deleteObject(key: string): Promise<void> {
     try {
       await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
     } catch (error) {
@@ -679,19 +689,42 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
+  async delete(key: string, options?: BlobDeleteOptions): Promise<void> {
+    assertStorageKey(key);
+    // Retention delete (#2789): on a versioned S3 bucket the delete only adds a marker and the version stays. The tag goes on that version first (a tag belongs to a
+    // version and stays with it when it turns noncurrent), and the bucket's lifecycle rule on the tag expires it. The key and value are constants, never tenant data.
+    // No tag, no delete: any failure but a missing object (or a delete marker) stops here, and the retention job retries the file on its next run. A tag can stay on a version
+    // that is still current when the delete then fails: harmless, the rule only expires noncurrent versions. GCS and S3_VERSIONING=off delete without a tag on purpose (a stalled
+    // retention job would keep the original readable, which is worse); the runbook says what the operator does there.
+    if (this.shouldTagOnDelete(options)) {
+      await this.tagForExpiry(key);
+    }
+    await this.deleteObject(key);
+  }
+
   async deleteIfUnmodifiedBefore(key: string, before: Date, options?: BlobDeleteOptions): Promise<boolean> {
     assertStorageKey(key);
     let lastModified: Date | undefined;
+    let headVersionId: string | undefined;
     try {
       const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
       lastModified = head.LastModified;
+      headVersionId = head.VersionId;
     } catch (error) {
       if (isMissingObject(error)) return false;
       if (httpStatus(error) === 403) throw new BlobStoreAccessError(this.bucket, key, error);
       throw error;
     }
-    if (lastModified !== undefined && lastModified.getTime() >= before.getTime()) return false;
-    await this.delete(key, options);
+    // Fail closed when the store omits LastModified so unversioned/broken responses cannot trigger deletion.
+    if (lastModified === undefined || lastModified.getTime() >= before.getTime()) return false;
+    if (this.shouldTagOnDelete(options)) {
+      const taggedVersion = await this.tagForExpiry(key);
+      if (headVersionId !== undefined && taggedVersion !== undefined && taggedVersion !== headVersionId) {
+        // A concurrent upload wrote a newer current version between HeadObject and PutObjectTagging; keep it.
+        return false;
+      }
+    }
+    await this.deleteObject(key);
     return true;
   }
 
