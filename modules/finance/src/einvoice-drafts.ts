@@ -19,7 +19,7 @@ import { SANDBOX_EINVOICE_SECRET, createSandboxEInvoiceProvider } from '@ludy/ei
 import { zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { buyerNameOnInvoice, money, parseTaxCode } from '@ludy/l10n-vn';
+import { buyerNameOnInvoice, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
 import { checkDraft, computeDraft, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
 import { correctionRateDate } from './domain/einvoice-correction-rate.ts';
 import { einvoiceDraftSuggestSource, einvoicePreviousInvoice } from './einvoice-suggest.ts';
@@ -36,6 +36,70 @@ type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
 // A decimal read from the database (numeric keeps its scale: '200000.0000') as the API writes it ('200000').
 const plain = (value: string): string => money(value).toFixed();
+
+const normalizedVatRate = (rate: string): string => normalizeVatRate(rate) ?? writtenVatRate(rate) ?? rate.trim().toUpperCase().replace(/\s+/g, '');
+const lineMetaKey = (description: string, unit: string | null): string => JSON.stringify([description.trim(), unit ?? null]);
+
+function hasSwapCycle(changes: ReadonlyArray<{ prev: string; next: string }>): boolean {
+  let candidates = changes;
+  while (candidates.length >= 2) {
+    const prevs = new Set(candidates.map((c) => c.prev));
+    const nexts = new Set(candidates.map((c) => c.next));
+    const filtered = candidates.filter((c) => prevs.has(c.next) && nexts.has(c.prev));
+    if (filtered.length === candidates.length) return true;
+    candidates = filtered;
+  }
+  return false;
+}
+
+interface KeptSourceLine {
+  line_no: number;
+  description: string;
+  unit: string | null;
+  quantity: string;
+  unit_price: string;
+  amount: string;
+  vat_rate: string;
+  vat_amount: string;
+  source_kind: string | null;
+  source_id: string | null;
+  source_line_no: number | null;
+}
+
+// A line made from an order line keeps its source (ADR-0050): its quantity, unit price, VAT rate, computed amounts and position cannot change,
+// and sourced lines cannot be swapped even at equal amounts; only a description or unit text fix on the line itself is allowed.
+function assertSourcedLinesPreserved(kept: readonly KeptSourceLine[], nextLines: readonly ComputedDraft['lines'][number][]): void {
+  const lockedError = () =>
+    new DomainError(
+      'EINVOICE_SOURCE_LINE_LOCKED',
+      422,
+      'Dòng này lập từ đơn hàng nên không đổi số lượng, đơn giá, thuế suất, số tiền hoặc xóa hay đổi vị trí được; hãy xóa bản nháp và lập lại từ đơn hàng',
+    );
+
+  const changedDescriptions: Array<{ prev: string; next: string }> = [];
+  const changedMeta: Array<{ prev: string; next: string }> = [];
+  for (const old of kept) {
+    const next = nextLines[old.line_no - 1];
+    if (
+      !next ||
+      !money(next.quantity).equals(money(old.quantity)) ||
+      !money(next.unitPrice).equals(money(old.unit_price)) ||
+      normalizedVatRate(next.vatRate) !== normalizedVatRate(old.vat_rate) ||
+      !money(next.amount).equals(money(old.amount)) ||
+      !money(next.vatAmount).equals(money(old.vat_amount))
+    ) {
+      throw lockedError();
+    }
+    const prevDesc = old.description.trim();
+    const nextDesc = next.description.trim();
+    if (nextDesc !== prevDesc) changedDescriptions.push({ prev: prevDesc, next: nextDesc });
+    const prevMeta = lineMetaKey(prevDesc, old.unit);
+    const nextMeta = lineMetaKey(nextDesc, next.unit);
+    if (nextMeta !== prevMeta) changedMeta.push({ prev: prevMeta, next: nextMeta });
+  }
+  // Refuse any swap or cyclic permutation of descriptions alone (even if units differ or change) or (description, unit) pairs across sourced lines.
+  if (hasSwapCycle(changedDescriptions) || hasSwapCycle(changedMeta)) throw lockedError();
+}
 
 export async function loadSeries(ctx: Ctx): Promise<EInvoiceSeries[]> {
   const rows = await ctx.trx
@@ -402,21 +466,16 @@ export const einvoiceDraftSave = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', draftId)
           .execute();
-        // A line made from an order line keeps its source (ADR-0050): the order line stays invoiced, so a second draft of it is refused. Its amount cannot change and it cannot go;
-        // a description or unit fix is allowed. The person deletes the draft and drafts the order again for anything else.
+        // A line made from an order line keeps its source (ADR-0050): the order line stays invoiced, so a second draft of it is refused. Its quantity,
+        // price, VAT rate, amounts and source pairing cannot change and it cannot go; a description or unit fix is allowed. Delete and re-draft for anything else.
         const kept = await ctx.trx
           .selectFrom('ludy_finance.einvoice_draft_line')
-          .select(['line_no', 'amount', 'source_kind', 'source_id', 'source_line_no'])
+          .select(['line_no', 'description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'vat_amount', 'source_kind', 'source_id', 'source_line_no'])
           .where('org_id', '=', ctx.orgId)
           .where('draft_id', '=', draftId)
           .where('source_kind', 'is not', null)
           .execute();
-        for (const old of kept) {
-          const next = computed.lines[old.line_no - 1];
-          if (!next || !money(next.amount).equals(money(old.amount))) {
-            throw new DomainError('EINVOICE_SOURCE_LINE_LOCKED', 422, 'Dòng này lập từ đơn hàng nên không đổi số tiền hoặc xóa được; hãy xóa bản nháp và lập lại từ đơn hàng');
-          }
-        }
+        assertSourcedLinesPreserved(kept, computed.lines);
         carried = new Map(kept.map((k) => [k.line_no, k]));
         await ctx.trx.deleteFrom('ludy_finance.einvoice_draft_line').where('org_id', '=', ctx.orgId).where('draft_id', '=', draftId).execute();
       }

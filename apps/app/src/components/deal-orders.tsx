@@ -7,7 +7,7 @@
 // may suggest moving the deal, but never records a decision.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type SalesOrder, type SalesOrderHandoff, type SalesOrderSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -171,6 +171,16 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const { slug } = useParams({ strict: false }) as { slug: string };
   const withStock = financeInstalled();
   const delivery = order.deliveries.find((d) => d.lineNo === line.lineNo);
+  const [confirming, setConfirming] = useState(false);
+  const confirmId = useId();
+  const confirmTitleId = `${confirmId}-title`;
+  const confirmDescId = `${confirmId}-desc`;
+  const rowRef = useRef<HTMLLIElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const undoRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+  const moveToPostDeliverFocus = useRef(false);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
   };
@@ -189,6 +199,9 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const deliver = useMutation(
     orpc.crm.salesOrders.deliver.mutationOptions({
       onSuccess: (done) => {
+        moveToPostDeliverFocus.current = true;
+        returnFocus.current = true;
+        setConfirming(false);
         refresh();
         if (withStock) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
       },
@@ -204,7 +217,38 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
       onError: refresh,
     }),
   );
-  const error = deliver.error ?? undeliver.error;
+  useEffect(() => {
+    const focusRowIfWithin = () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || rowRef.current?.contains(active)) rowRef.current?.focus();
+    };
+    if (confirming && delivery === undefined) {
+      cancelRef.current?.focus();
+    } else if (moveToPostDeliverFocus.current && delivery !== undefined) {
+      returnFocus.current = false;
+      if (delivery.reversed) {
+        moveToPostDeliverFocus.current = false;
+        focusRowIfWithin();
+      } else if (stock.isPending) {
+        // Keep focus anchored on the row while stock.moveFromOrderLine runs: undoRef is disabled until it settles,
+        // and browsers ignore focus() on disabled buttons while triggerRef has unmounted.
+        focusRowIfWithin();
+      } else {
+        moveToPostDeliverFocus.current = false;
+        undoRef.current?.focus();
+      }
+    } else if (returnFocus.current && delivery === undefined) {
+      returnFocus.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [confirming, delivery, stock.isPending]);
+  const cancelConfirm = () => {
+    if (deliver.isPending) return;
+    returnFocus.current = true;
+    moveToPostDeliverFocus.current = false;
+    deliver.reset();
+    setConfirming(false);
+  };
   const live = delivery !== undefined && !delivery.reversed;
   // What the stock command last said, or what to ask when nothing was asked in this session (the order does not remember: asking again is safe, the answer is the same).
   const step: StockStep | null = delivery === undefined ? null : delivery.reversed ? { action: 'return', date: vietnamToday() } : { action: 'deliver', date: delivery.deliveredOn };
@@ -212,8 +256,15 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const stockCurrent = stock.variables?.action === step?.action;
   const stockOk = stock.isSuccess && stockCurrent;
   const stockShown = withStock && canEdit && step !== null && !(stockOk && stock.data.status === 'service');
+  const confirmOpen = canEdit && delivery === undefined && confirming;
+  const rowError = (!confirmOpen ? deliver.error : null) ?? undeliver.error;
   return (
-    <li className="space-y-1 rounded-md border border-border px-3 py-2 text-sm" data-testid="order-delivery-line">
+    <li
+      ref={rowRef}
+      tabIndex={-1}
+      className="space-y-2 rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      data-testid="order-delivery-line"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="font-medium text-foreground">{t('line', { no: String(line.lineNo), description: line.description })}</p>
@@ -228,17 +279,110 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             <Badge variant="success">{t('delivered', { date: formatDate(delivery.deliveredOn, locale) })}</Badge>
           )}
           {canEdit && delivery === undefined && (
-            <Button size="sm" variant="outline" loading={deliver.isPending} onClick={() => deliver.mutate({ orderId: order.id, lineNo: line.lineNo })} data-testid="order-delivery-mark">
+            <Button
+              ref={triggerRef}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 min-w-11"
+              loading={deliver.isPending}
+              aria-label={t('markOf', { no: String(line.lineNo), description: line.description })}
+              aria-expanded={confirmOpen}
+              aria-controls={confirmOpen ? confirmId : undefined}
+              onClick={() => {
+                if (confirming) {
+                  cancelConfirm();
+                  return;
+                }
+                moveToPostDeliverFocus.current = false;
+                deliver.reset();
+                setConfirming(true);
+              }}
+              onKeyDown={(e) => {
+                if (confirming && e.key === 'Escape' && !deliver.isPending) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelConfirm();
+                }
+              }}
+              data-testid="order-delivery-mark"
+            >
               {t('mark')}
             </Button>
           )}
           {canEdit && live && (
-            <Button size="sm" variant="ghost" loading={undeliver.isPending} disabled={stock.isPending} onClick={() => undeliver.mutate({ orderId: order.id, lineNo: line.lineNo })} data-testid="order-delivery-undo">
+            <Button
+              ref={undoRef}
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 min-w-11"
+              loading={undeliver.isPending}
+              disabled={stock.isPending}
+              aria-label={t('takeBackOf', { no: String(line.lineNo), description: line.description })}
+              onClick={() => undeliver.mutate({ orderId: order.id, lineNo: line.lineNo })}
+              data-testid="order-delivery-undo"
+            >
               {t('takeBack')}
             </Button>
           )}
         </div>
       </div>
+      {confirmOpen && (
+        <div
+          id={confirmId}
+          role="alertdialog"
+          tabIndex={-1}
+          aria-labelledby={confirmTitleId}
+          aria-describedby={confirmDescId}
+          className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs"
+          data-testid="order-delivery-confirm"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !deliver.isPending) {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelConfirm();
+            }
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="warning">{t('confirmBadge')}</Badge>
+            <h5 id={confirmTitleId} className="text-sm font-medium text-foreground">
+              {t('confirmTitle', { no: String(line.lineNo), description: line.description })}
+            </h5>
+          </div>
+          <div id={confirmDescId} className="space-y-1 text-xs text-foreground">
+            <p>{withStock ? t('confirmBodyWithStock') : t('confirmBody')}</p>
+            <p className="text-muted-foreground">{t('confirmIrreversible')}</p>
+          </div>
+          {deliver.error && <ErrorText>{errorMessage(deliver.error)}</ErrorText>}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              className="min-h-11 min-w-11"
+              loading={deliver.isPending}
+              onClick={() => deliver.mutate({ orderId: order.id, lineNo: line.lineNo })}
+              data-testid="order-delivery-confirm-submit"
+            >
+              {t('confirmSubmit')}
+            </Button>
+            <Button
+              ref={cancelRef}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 min-w-11"
+              disabled={deliver.isPending}
+              onClick={cancelConfirm}
+              data-testid="order-delivery-confirm-cancel"
+            >
+              {t('confirmCancel')}
+            </Button>
+          </div>
+        </div>
+      )}
       {stockShown && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="order-delivery-stock">
           {stock.isPending ? (
@@ -249,19 +393,19 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             <span>{stock.isError && stockCurrent ? t('stockPending') : t('stockUnknown')}</span>
           )}
           {canEdit && !stock.isPending && !stockOk && (
-            <Button size="sm" variant="outline" onClick={() => stock.mutate(stockCurrent && stock.variables ? stock.variables : step)} data-testid="order-delivery-stock-retry">
+            <Button type="button" size="sm" variant="outline" className="min-h-11 min-w-11" onClick={() => stock.mutate(stockCurrent && stock.variables ? stock.variables : step)} data-testid="order-delivery-stock-retry">
               {stock.isError && stockCurrent ? t('stockRetry') : step.action === 'return' ? t('stockRecordReturn') : t('stockRecord')}
             </Button>
           )}
           {stock.isError && errorCode(stock.error) === 'STOCK_ORDER_LINE_NO_ITEM' && (
-            <Link to="/o/$slug/stock" params={{ slug }} className="text-link hover:underline" data-testid="order-delivery-stock-teach">
+            <Link to="/o/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-teach">
               {t('stockTeach')}
             </Link>
           )}
         </div>
       )}
       {stock.isError && <ErrorText>{errorMessage(stock.error)}</ErrorText>}
-      {error && <ErrorText>{errorMessage(error)}</ErrorText>}
+      {rowError && <ErrorText>{errorMessage(rowError)}</ErrorText>}
     </li>
   );
 }
