@@ -8,15 +8,16 @@
 --   finance.bank_feed.map, so a mapping keeps working when the listing is replaced).
 -- Both: NULL = the external id IS the number (what every existing row is; no backfill, behaviour unchanged); '' = the provider
 -- names the account by an opaque id and reported no usable number; digits = the number, 1 to 32 digits (what finance.bank_feed.record_accounts lets in).
+-- The CHECK is one pattern (0 to 32 digits: NULL passes a CHECK, the empty string matches zero digits) so the union test of the schema refinements reads it.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_finance.bank_feed_listed_account
   ADD COLUMN IF NOT EXISTS account_number text
-  CONSTRAINT bank_feed_listed_account_number_ck CHECK (account_number IS NULL OR account_number = '' OR account_number ~ '^[0-9]{1,32}$');
+  CONSTRAINT bank_feed_listed_account_number_ck CHECK (account_number ~ '^[0-9]{0,32}$');
 ALTER TABLE ludy_finance.bank_feed_account
   ADD COLUMN IF NOT EXISTS account_number text
-  CONSTRAINT bank_feed_account_number_ck CHECK (account_number IS NULL OR account_number = '' OR account_number ~ '^[0-9]{1,32}$');
+  CONSTRAINT bank_feed_account_number_ck CHECK (account_number ~ '^[0-9]{0,32}$');
 
 -- The listing replaces a row's name and time (finance.bank_feed.record_accounts), now its number; a remap refreshes the mapping's.
 GRANT UPDATE (account_number) ON ludy_finance.bank_feed_listed_account TO ludy_tenant;

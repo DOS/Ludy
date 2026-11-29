@@ -2541,13 +2541,22 @@ suite('bank statement import (#326)', () => {
 
       // The deployment: thirty tries a minute across orgs. Six orgs spend them (five each); a seventh org, which has tried nothing, is refused, and a refused org does not spend the deployment's tries.
       const wide = newSepayApp();
-      const orgs: string[] = [];
-      for (let i = 0; i < 7; i++) orgs.push(String((await rpc('org/create', await tokenFor(owner), { name: `Công ty SePay ${i}`, idempotencyKey: randomUUID() }, null)).body?.slug));
-      const connectIn = async (org: string) => rpc('bankFeeds/connectSepay', await tokenFor(owner), { apiToken: SEPAY_TOKEN }, org, wide);
+      // Each org has its own owner: one account may create only five orgs a day.
+      const orgs: Array<{ who: Account; slug: string }> = [];
+      for (let i = 0; i < 7; i++) {
+        const who: Account = { subject: randomUUID(), email: `owner-sepay-${randomUUID().slice(0, 8)}@bank.test`, session: randomUUID(), userId: '' };
+        const me = await rpc('me/get', await tokenFor(who), undefined, null);
+        expect(me.status).toBe(200);
+        who.userId = String(me.body?.userId);
+        const created = await rpc('org/create', await tokenFor(who), { name: `Công ty SePay ${i}`, idempotencyKey: randomUUID() }, null);
+        expect(created.status).toBe(200);
+        orgs.push({ who, slug: String(created.body?.slug) });
+      }
+      const connectIn = async (org: { who: Account; slug: string }) => rpc('bankFeeds/connectSepay', await tokenFor(org.who), { apiToken: SEPAY_TOKEN }, org.slug, wide);
       const callsBefore = sepayCalls.length;
-      for (const org of orgs.slice(0, 6)) for (let i = 0; i < 5; i++) expect((await connectIn(org)).status, `${org} try ${i + 1}`).toBe(200);
+      for (const org of orgs.slice(0, 6)) for (let i = 0; i < 5; i++) expect((await connectIn(org)).status, `${org.slug} try ${i + 1}`).toBe(200);
       expect(sepayCalls.length - callsBefore).toBe(30);
-      expect(await connectIn(orgs[6] as string)).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+      expect(await connectIn(orgs[6] as { who: Account; slug: string })).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
       expect(sepayCalls.length - callsBefore).toBe(30);
     }, 120_000);
   });
