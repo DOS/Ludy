@@ -102,7 +102,8 @@ function tokensOf(answer: Record<string, unknown>, nowMs: number): Tokens | null
 // so a list that does not hold it, or a `shop_id` that differs, is a mismatch and the pair is dropped. An answer that names no shop cannot be compared and passes (the shape is not confirmed by a live check, #2522).
 function namesAnotherShop(answer: Record<string, unknown>, shopId: string): boolean {
   const list = answer.shop_id_list;
-  if (Array.isArray(list) && !list.some((id) => typeof id === 'number' && String(id) === shopId)) return true;
+  // An empty list names no shop (Shopee documents the list for a main account's authorization, so a shop-level answer may carry it empty): it cannot be compared and passes.
+  if (Array.isArray(list) && list.length > 0 && !list.some((id) => typeof id === 'number' && String(id) === shopId)) return true;
   const one = answer.shop_id;
   return typeof one === 'number' && String(one) !== shopId;
 }

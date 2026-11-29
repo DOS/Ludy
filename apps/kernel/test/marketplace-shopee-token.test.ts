@@ -144,12 +144,12 @@ describe('the shop Shopee\'s answer names (#5491 follow-up)', () => {
   it('drops a code trade whose answer names another shop than the one asked, and keeps one that holds it (a list may hold more) or names none', async () => {
     const trade = async (extra: Record<string, unknown>) => createShopeeToken(setup({ fetch: async () => json(body(extra)) }).options, { ...PARTNER, shopId: SHOP, code: 'CODE1' });
     expect(await trade({ shop_id_list: [88888] })).toEqual({ failed: 'SHOP_MISMATCH' });
-    expect(await trade({ shop_id_list: [] })).toEqual({ failed: 'SHOP_MISMATCH' });
     expect(await trade({ shop_id_list: ['77777'] })).toEqual({ failed: 'SHOP_MISMATCH' });
     expect(await trade({ shop_id: 88888 })).toEqual({ failed: 'SHOP_MISMATCH' });
     expect(await trade({ shop_id_list: [11111, Number(SHOP)] })).toHaveProperty('secret');
-    // An answer that names no shop cannot be compared and passes (its shape is not confirmed by a live check, #2522).
+    // An answer that names no shop (nothing, or an empty list a shop-level trade may carry) cannot be compared and passes (its shape is not confirmed by a live check, #2522).
     expect(await trade({})).toHaveProperty('secret');
+    expect(await trade({ shop_id_list: [], merchant_id_list: [] })).toHaveProperty('secret');
     expect(leaks(await trade({ shop_id_list: [88888] }))).toEqual([]);
   });
 

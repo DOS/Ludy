@@ -325,6 +325,8 @@ suite('marketplace connections (#2519)', () => {
         refreshError: null,
         refreshFailures: 0,
         refreshNextAt: null,
+        // The public id of the app the connection runs on (none for the offline provider); the per-connection `partnerApp` flag is absent unless the deployment's own app is the connection's.
+        appKey: null,
       },
     ]);
     expect((await rpc('marketplace/connections/list', await tokenFor(outsider), undefined, otherSlug)).body).toEqual([]);
