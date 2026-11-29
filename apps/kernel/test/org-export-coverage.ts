@@ -60,7 +60,6 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_social.notification': "private to its member: a member's own social notifications are readable by that member alone",
   'ludy_social.notification_mail_off': "private to its member: a member's own mail preference",
   'ludy_social.notification_mute': "private to its member: a member's own mutes",
-  'ludy_social.push_subscription': 'private to its member: a browser push subscription (endpoint and keys)',
   'ludy_notes.todo': "private to its member: a member's own to-dos (counts are in notes.todo_count)",
   'ludy_notes.todo_list': "private to its member: a member's own to-do lists (never exported under ADR-0037)",
   'ludy_sign.member_signature': "private to its member: a member's own saved signature and initials are readable by that member alone",

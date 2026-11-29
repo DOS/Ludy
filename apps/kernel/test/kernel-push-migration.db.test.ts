@@ -18,6 +18,7 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const SOURCE = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const MIGRATION = readdirSync(SOURCE).find((f) => f.endsWith('_ludy_kernel_push_subscription.sql')) as string;
+const DROP_MIGRATION = readdirSync(SOURCE).find((f) => f.endsWith('_ludy_social_drop_push_subscription.sql')) as string;
 const suite = ADMIN ? describe : describe.skip;
 
 suite('push subscription migration (#3736)', () => {
@@ -34,7 +35,8 @@ suite('push subscription migration (#3736)', () => {
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
     mkdirSync(dir, { recursive: true });
-    for (const f of readdirSync(SOURCE)) if (f.endsWith('.sql') && f !== MIGRATION) copyFileSync(join(SOURCE, f), join(dir, f));
+    // Skip the expand migration under test and the later contract migration (#4570) so ludy_social.push_subscription stays present for seeding.
+    for (const f of readdirSync(SOURCE)) if (f.endsWith('.sql') && f !== MIGRATION && f !== DROP_MIGRATION) copyFileSync(join(SOURCE, f), join(dir, f));
   });
 
   afterAll(async () => {

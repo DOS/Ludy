@@ -119,12 +119,10 @@ const MACHINERY = new Set([
   'crove_sign.webhook_delivery',
   'crove_social.chat_alert_target',
 ]);
-// Tables whose row factory (and MACHINERY entry, for definer-only tables) lands on main before the table itself,
-// or whose table is being dropped in a two-step contract migration (#4570). CI runs main's copy of this file on the
-// PR that adds or drops a table with org_id, so the factory/exception has to accept both states on main first;
-// while the table exists, its RLS, factory, and MEMBER_VY_READS checks still run in full, and when absent it is not
-// treated as stale. Remove an entry once its migration is on main. One table per line, sorted, with a trailing comma,
-// so PRs adding or dropping different tables touch different lines.
+// Tables whose row factory (and MACHINERY entry, for definer-only tables) lands on main before the table itself. CI
+// runs main's copy of this file on the PR that adds a table with org_id, so the factory has to be on main first;
+// until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
+// main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #5427 (step 0): learned bank-line account rules (key_hash + key_version -> account_code per legal entity, apply_tenant_rls + le_scope).
   'crove_finance.bank_account_rule',
@@ -144,8 +142,6 @@ const PENDING_TABLES = new Set<string>([
   'crove_meetings.morning_brief_lines',
   // #5435 / #5437 (eSign Slice 7a-2, step 0): ordered child template documents (1..5) bound to one eSign template.
   'crove_sign.template_document',
-  // #4570 (contract step of #3736, step 1 of 2): accept crove_social.push_subscription being dropped in step 2 while keeping full checks while it exists.
-  'crove_social.push_subscription',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -304,7 +300,6 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_social.notification', () => 'false'], // Per member.
   ['crove_social.notification_mail_off', () => 'false'], // Per member.
   ['crove_social.notification_mute', () => 'false'], // Per member.
-  ['crove_social.push_subscription', () => 'false'], // Per member.
   ['crove_social.saved_view', () => 'false'], // Per member.
 ]);
 // The tables whose rows member mode reads but whose own update or delete policy reaches none of them, so an UPDATE or DELETE of it runs and
@@ -5510,22 +5505,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A hold on all of an org's publishing (#946), by an owner or admin with a reason. The commands keep one live hold per
   // org under an advisory lock; the table has no unique index, so an org's rows may all be live.
   'crove_social.publish_hold': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), reason: `RLS matrix hold ${tag()}`, held_by: o.owner } }) },
-  // A member's browser push subscription on one device (#1238), under a restrictive policy like the mutes: each member
-  // sees and changes only their own. One endpoint per member, so every row gets its own; the keys are a P-256 point and
-  // a 16-byte secret, base64url.
-  'crove_social.push_subscription': {
-    make: (o) => ({
-      row: {
-        org_id: o.id,
-        id: randomUUID(),
-        user_id: o.owner,
-        endpoint: `https://push.example.com/rls-${tag()}`,
-        p256dh: Buffer.concat([Buffer.from([4]), randomBytes(64)]).toString('base64url'),
-        auth: randomBytes(16).toString('base64url'),
-        user_agent: 'RLS matrix',
-      },
-    }),
-  },
   // One queue per connection, so every queue row gets its own connection.
   'crove_social.queue': {
     make: (o) => {
