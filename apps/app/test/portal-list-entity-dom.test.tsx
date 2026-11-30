@@ -85,12 +85,13 @@ vi.mock('../src/lib/stream-hook.ts', () => ({
 
 vi.mock('@tanstack/react-router', async () => {
   const { createElement } = await import('react');
+  const navigate = (opts: Record<string, unknown>) => {
+    state.navigated.push(opts);
+  };
   return {
     useParams: () => ({ slug: 'hoa-mai' }),
     useSearch: () => state.search,
-    useNavigate: () => (opts: Record<string, unknown>) => {
-      state.navigated.push(opts);
-    },
+    useNavigate: () => navigate,
     useLocation: () => ({ pathname: '/o/hoa-mai/portal-invoices' }),
     Link: ({
       children,

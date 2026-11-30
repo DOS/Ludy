@@ -493,7 +493,7 @@ async function ludyInvoices(
       .where((eb) =>
         windows.length <= WINDOW_OR_MAX
           ? eb.or(windows.map((w) => eb.and([eb('d.invoice_date', '>=', w.from), eb('d.invoice_date', '<=', w.to)])))
-          : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::date[], ${sql.val(windowTos)}::date[]) AS w(f, t) WHERE d.invoice_date >= w.f AND d.invoice_date <= w.t)`,
+          : sql<boolean>`EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest(${sql.val(windowFroms)}::date[]), pg_catalog.unnest(${sql.val(windowTos)}::date[])) AS w(f, t) WHERE d.invoice_date >= w.f AND d.invoice_date <= w.t)`,
       )
       .where(sql<boolean>`${sqlNormalizedNumber(sql.ref('d.invoice_number'))} = ANY(${sql.val(portalNumbers)}::text[])`)
       .execute();
@@ -511,7 +511,7 @@ async function ludyInvoices(
                 eb.and([eb(sql<string>`payload #>> '{invoice,issueDate}'`, '>=', w.from), eb(sql<string>`payload #>> '{invoice,issueDate}'`, '<=', w.to)]),
               ),
             )
-          : sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(windowFroms)}::text[], ${sql.val(windowTos)}::text[]) AS w(f, t) WHERE (payload #>> '{invoice,issueDate}') >= w.f AND (payload #>> '{invoice,issueDate}') <= w.t)`,
+          : sql<boolean>`EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest(${sql.val(windowFroms)}::text[]), pg_catalog.unnest(${sql.val(windowTos)}::text[])) AS w(f, t) WHERE (payload #>> '{invoice,issueDate}') >= w.f AND (payload #>> '{invoice,issueDate}') <= w.t)`,
       )
       .where(sql<boolean>`${sqlNormalizedNumber(sql`payload #>> '{invoice,number}'`)} = ANY(${sql.val(portalNumbers)}::text[])`)
       .execute();
