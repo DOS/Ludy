@@ -6,7 +6,7 @@
 // - the proposal carries the grant, the client and its host (stamped from the grant's own record by the database), is tainted, is authored by the grant alone (an agent entry that never approves), and holds the
 //   input as the payload; the audit rows hold ids and never the payload; a refused call leaves an org-log row (denied or failed) under the command's name;
 // - only a person approves it in Ludy (kernel.proposal.approve, with the policy's approvers and step-up), the command then runs once with the stored payload, and an MCP actor cannot approve, reject or edit;
-// - the database lets the sealed proposal context insert ONE row of ONE shape into crove_kernel.proposal and nothing else (no other status, no decision, no human author, no policy flags, no other grant), no
+// - the database lets the sealed proposal context insert ONE row of ONE shape into ludy_kernel.proposal and nothing else (no other status, no decision, no human author, no policy flags, no other grant), no
 //   update and no delete, and no other agent context gains the right; the provenance never changes;
 // - the DB-backed cap: 20 pending proposals per grant, 100 per org over all grants; a decision frees room;
 // - the Inbox card names the client and its host.
@@ -117,7 +117,7 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
 });
 
 suite('what an MCP call to a proposal command does, end to end (#3858 slice d)', () => {
-  const dbName = `crove_test_mcp_proposals_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_proposals_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -135,7 +135,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy', scopes, kind },
   });
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -147,7 +147,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
   async function insertGrant(org: string, who: string, scopes: string[], kind: 'company' | 'member' = 'company', host = 'client.example.com', extra = '', clientName = 'Dy'): Promise<string> {
     const id = randomUUID();
     await q(
-      `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
        VALUES ($1, $2, $3, $4, $10, $9, $5::text[], $6, now(), now() + interval '30 days', $3, $7, $8) ${extra}`,
       [org, id, users[who], `client-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? users[who] : null, host, clientName],
     );
@@ -165,8 +165,8 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
   const ruleOf = (e: DomainError) => (e as { rule?: unknown }).rule ?? (e.details as { rule?: unknown } | undefined)?.rule;
   // `payload` is what the proposal stores; the call passes it in the envelope every proposal command takes.
   const propose = (actor: UserActor, name = 'ads.cap.set', payload: unknown = { text: 'Gửi báo giá' }, org = orgA) => runtime.execute<{ proposalId: string; status: string }>(name, { payload }, { actor, orgId: org });
-  const proposals = async (org = orgA) => (await q<{ id: string; command: string; status: string; requested_by_grant: string | null }>(`SELECT id, command, status, requested_by_grant FROM crove_kernel.proposal WHERE org_id = $1 ORDER BY created_at, id`, [org])).rows;
-  const pendingOf = (grantId: string) => q<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.proposal WHERE requested_by_grant = $1 AND status = 'pending'`, [grantId]).then((r) => r.rows[0]?.n ?? 0);
+  const proposals = async (org = orgA) => (await q<{ id: string; command: string; status: string; requested_by_grant: string | null }>(`SELECT id, command, status, requested_by_grant FROM ludy_kernel.proposal WHERE org_id = $1 ORDER BY created_at, id`, [org])).rows;
+  const pendingOf = (grantId: string) => q<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.proposal WHERE requested_by_grant = $1 AND status = 'pending'`, [grantId]).then((r) => r.rows[0]?.n ?? 0);
 
   // The two stand-in names that carry an approval policy (ads.cap.set, ads.budget.raise) have a preparer in the product, so the proposer would refuse them (a client's raw payload must not skip the preparer). Here, in
   // this file's own module copy, they are taken out of the preparers' table for the run, and put back after.
@@ -186,11 +186,11 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
+    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -211,9 +211,9 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     for (const key of ['owner', 'member', 'foreign']) users[key] = await upsertIdentity(db, { issuer: 'mcp-proposals', subject: key, email: `${key}@mcp-proposals.test`, name: key });
     orgA = (await createOrg(runtime, browser('owner'), 'Org A')).orgId;
     orgB = (await createOrg(runtime, browser('foreign'), 'Org B')).orgId;
-    await q(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, users.member]);
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, users.member]);
     // The catalog a migration fills for the commands of a line: here the test commands (the catalog is empty in the product until a line declares one).
-    await q(`INSERT INTO crove_kernel.mcp_proposal_command (command, scope, kind, adr) VALUES ('ads.cap.set', $1, 'ads.kind_ads_cap_set', 'ADR-0051'), ('ads.budget.raise', $2, 'ads.kind_ads_budget_raise', 'ADR-0051'), ('kernel.test.no_policy', $1, 'kernel.kind_kernel_test_no_policy', 'ADR-0051'), ('finance.journal.reverse', $1, 'finance.kind_finance_journal_reverse', 'ADR-0051'), ('finance.purchase.record', $1, 'finance.kind_finance_purchase_record', 'ADR-0051')`, [ENGAGE, ADS]);
+    await q(`INSERT INTO ludy_kernel.mcp_proposal_command (command, scope, kind, adr) VALUES ('ads.cap.set', $1, 'ads.kind_ads_cap_set', 'ADR-0051'), ('ads.budget.raise', $2, 'ads.kind_ads_budget_raise', 'ADR-0051'), ('kernel.test.no_policy', $1, 'kernel.kind_kernel_test_no_policy', 'ADR-0051'), ('finance.journal.reverse', $1, 'finance.kind_finance_journal_reverse', 'ADR-0051'), ('finance.purchase.record', $1, 'finance.kind_finance_purchase_record', 'ADR-0051')`, [ENGAGE, ADS]);
   }, 300_000);
 
   afterAll(async () => {
@@ -231,7 +231,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     const made = await propose(grantActor('owner', grant, ['ludy.read', ENGAGE]), 'ads.cap.set', { text: `${CANARY} báo giá`, approved: true });
     expect(made.status).toBe('pending');
     expect(ran).toEqual([]);
-    const row = (await q(`SELECT * FROM crove_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0] as Record<string, any>;
+    const row = (await q(`SELECT * FROM ludy_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0] as Record<string, any>;
     expect(row).toMatchObject({ org_id: orgA, command: 'ads.cap.set', kind: 'ads.kind_ads_cap_set', status: 'pending', revision: 1, tainted: true, requested_by_grant: grant, mcp_client_name: 'Dy', mcp_client_host: 'dy.example.org' });
     expect(row.payload).toEqual({ text: `${CANARY} báo giá`, approved: true });
     expect(row.authors).toEqual([{ type: 'agent', id: grant, run: grant }, { type: 'user', id: users.owner }]);
@@ -240,7 +240,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     expect(row.eligible_approvers).toEqual([users.owner]);
     expect(row.title).toContain('“Dy”');
     // The call's audit row names the grant and the command and holds ids only, never the payload.
-    const audit = (await q(`SELECT command, outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND detail ->> 'proposal_id' = $2`, [orgA, made.proposalId])).rows;
+    const audit = (await q(`SELECT command, outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail ->> 'proposal_id' = $2`, [orgA, made.proposalId])).rows;
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ command: 'kernel.mcp.propose', outcome: 'ok' });
     expect(audit[0]?.detail).toMatchObject({ mcpCall: true, mcpGrant: grant, proposal_command: 'ads.cap.set' });
@@ -266,14 +266,14 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     const foreignGrant = await insertGrant(orgB, 'foreign', ['ludy.read', ENGAGE]);
     expect((await refusal(propose(grantActor('foreign', foreignGrant, ['ludy.read', ENGAGE]), 'ads.cap.set', { text: 'x' }, orgA))).status).toBeGreaterThanOrEqual(401);
     const revoked = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE]);
-    await q(`UPDATE crove_kernel.agent_grant SET revoked_at = now() WHERE id = $1`, [revoked]);
+    await q(`UPDATE ludy_kernel.agent_grant SET revoked_at = now() WHERE id = $1`, [revoked]);
     expect((await refusal(propose(grantActor('owner', revoked, ['ludy.read', ENGAGE])))).status).toBe(401);
     expect(await proposals()).toHaveLength(before);
     expect(ran).toEqual([]);
     // The refusal of a held-scope grant is in the org log as the grant's, under the command's name (N3 of the review of slice c).
     const live = await insertGrant(orgA, 'owner', ['ludy.read', ADS]);
     await refusal(propose(grantActor('owner', live, ['ludy.read', ADS]), 'ads.cap.set'));
-    const rows = (await q(`SELECT outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'ads.cap.set' AND detail ->> 'mcpGrant' = $2`, [orgA, live])).rows;
+    const rows = (await q(`SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.cap.set' AND detail ->> 'mcpGrant' = $2`, [orgA, live])).rows;
     expect(rows.length).toBeGreaterThan(0);
     expect(rows[0]?.outcome).toBe('denied');
   });
@@ -300,7 +300,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     expect(ran).toEqual([{ name: 'kernel.test.direct', input: { text: 'x' } }]);
     expect(await proposals()).toHaveLength(proposalsBefore);
     ran.length = 0;
-    const audited = (await q(`SELECT command, outcome FROM crove_kernel.audit_event WHERE org_id = $1 AND detail ->> 'mcpGrant' = $2 AND outcome <> 'ok' ORDER BY id`, [orgA, grant])).rows;
+    const audited = (await q(`SELECT command, outcome FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail ->> 'mcpGrant' = $2 AND outcome <> 'ok' ORDER BY id`, [orgA, grant])).rows;
     expect(audited.map((r) => r.command)).toEqual(expect.arrayContaining(['kernel.proposal.approve', 'kernel.test.no_policy']));
     expect(ran).toEqual([]);
   });
@@ -327,7 +327,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     // A refused call (scope not held) names the command in the org log and no record: the test command derives a record id from the payload, which the audit never takes.
     const other = await insertGrant(orgA, 'owner', ['ludy.read', ADS]);
     await refusal(propose(grantActor('owner', other, ['ludy.read', ADS]), 'ads.cap.set', { text: 'client chose this' }));
-    const rows = (await q(`SELECT target_type, target_id FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'ads.cap.set' AND detail ->> 'mcpGrant' = $2`, [orgA, other])).rows;
+    const rows = (await q(`SELECT target_type, target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.cap.set' AND detail ->> 'mcpGrant' = $2`, [orgA, other])).rows;
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) expect([row.target_type, row.target_id]).toEqual([null, null]);
   });
@@ -337,7 +337,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     const nasty = 'Dy\u202e”\u061c đã được duyệt bởi quản lý \ufeff“\u2060\u2064\u2066x\u00ad\n';
     const grant = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE], 'company', 'client.example.com', '', nasty);
     const made = await propose(grantActor('owner', grant, ['ludy.read', ENGAGE]));
-    const row = (await q<{ title: string }>(`SELECT title FROM crove_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0];
+    const row = (await q<{ title: string }>(`SELECT title FROM ludy_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0];
     expect(row?.title).toBe('Ứng dụng AI “Dy đã được duyệt bởi quản lý x” đề xuất: ads.kind_ads_cap_set');
     expect(row?.title.match(/[“”]/g)?.length).toBe(2);
     expect(row?.title).not.toMatch(/[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u00ad]/);
@@ -350,12 +350,12 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     const orgC = (await createOrg(runtime, { type: 'user', userId: lone, aal: 'aal1' }, 'Org C')).orgId;
     const grant = await insertGrant(orgC, 'lone', ['ludy.read', ENGAGE]);
     const row = [orgC, 'ads.kind_ads_cap_set', 'ads.cap.set', 't', '{}', [lone], JSON.stringify([{ type: 'agent', id: grant, run: grant }, { type: 'user', id: lone }]), grant];
-    const text = `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted, requested_by_grant, mcp_client_name, mcp_client_host) VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 'x', 'x')`;
+    const text = `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted, requested_by_grant, mcp_client_name, mcp_client_host) VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 'x', 'x')`;
     await inContext(proposalCtx(orgC, grant, 'lone'), async (c) => expect(await attempt(c, text, row), 'with an approver').toBe('ok'));
     // The last-owner guard refuses this demotion, so the test (a superuser) sets the role with triggers skipped: it makes the state, which no command could reach, in which the database reads no approver.
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgC, lone]);
+      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgC, lone]);
     });
     await inContext(proposalCtx(orgC, grant, 'lone'), async (c) => expect(await attempt(c, text, row), 'a caller list that names someone, an empty database list').toMatch(/AGENT_FORBIDDEN/));
   });
@@ -369,7 +369,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
       const e = await refusal(runtime.execute(name, { id: made.proposalId, revision: 1, ids: [made.proposalId] }, { actor, orgId: orgA }));
       expect(e.status, name).toBeGreaterThanOrEqual(400);
     }
-    expect((await q(`SELECT status FROM crove_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0]?.status).toBe('pending');
+    expect((await q(`SELECT status FROM ludy_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0]?.status).toBe('pending');
     expect(ran).toEqual([]);
   });
 
@@ -380,10 +380,10 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
       ran.length = 0;
       const made = await propose(actor, name, { text, approved: true });
       expect(ran).toEqual([]);
-      const revision = (await q(`SELECT revision FROM crove_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0]?.revision as number;
+      const revision = (await q(`SELECT revision FROM ludy_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0]?.revision as number;
       await runtime.execute('kernel.proposal.approve', { id: made.proposalId, revision }, { actor: browser('owner', true), orgId: orgA });
       expect(ran).toEqual([{ name, input: { text, approved: true } }]);
-      const done = (await q(`SELECT status, decided_by, requested_by_grant FROM crove_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0];
+      const done = (await q(`SELECT status, decided_by, requested_by_grant FROM ludy_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0];
       expect(done).toMatchObject({ status: 'executed', decided_by: users.owner, requested_by_grant: grant });
     }
   });
@@ -407,12 +407,12 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     v: 1, org, actor: 'agent', user: null, role: 'owner', agent: grant, run: null, position: null, module: 'kernel', max_risk: 'R1', tainted: true, le_scope: ['*'], flags: [], kind: 'mcp_company_proposal', grantor: users[who], scope,
   });
   async function inContext<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctx)]);
-      await c.query('SET LOCAL ROLE crove_tenant');
+      await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctx)]);
+      await c.query('SET LOCAL ROLE ludy_tenant');
       return await fn(c);
     } finally {
       await c.query('ROLLBACK').catch(() => undefined);
@@ -439,7 +439,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
         requested_by_grant: grant, mcp_client_name: 'Dy', mcp_client_host: 'h', ...over,
       };
       const cols = Object.keys(row);
-      return [`INSERT INTO crove_kernel.proposal (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) ON CONFLICT DO NOTHING`, Object.values(row)] as const;
+      return [`INSERT INTO ludy_kernel.proposal (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) ON CONFLICT DO NOTHING`, Object.values(row)] as const;
     };
     await inContext(proposalCtx(orgA, grant), async (c) => {
       expect(await attempt(c, ...insert()), 'the exact shape').toBe('ok');
@@ -481,10 +481,10 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
       await inContext(proposalCtx(orgA, grant, 'owner', ADS), async (other) => expect(await attempt(other, ...insert()), 'a command of another scope').toMatch(/AGENT_FORBIDDEN/));
       await inContext(proposalCtx(orgA, grant), async (other) => expect(await attempt(other, ...insert({}, 'finance.supplier_payment.record')), 'a command outside the catalog').toMatch(/AGENT_FORBIDDEN/));
       // Nothing but that insert: no update, no delete, no other table.
-      expect(await attempt(c, `UPDATE crove_kernel.proposal SET status = 'approved' WHERE org_id = $1`, [orgA])).toMatch(/AGENT_FORBIDDEN|no rows/);
-      expect(await attempt(c, `DELETE FROM crove_kernel.proposal WHERE org_id = $1`, [orgA])).toMatch(/AGENT_FORBIDDEN|no rows/);
-      expect(await attempt(c, `INSERT INTO crove_kernel.party (org_id, name) VALUES ($1, 'x')`, [orgA])).toMatch(/AGENT_FORBIDDEN/);
-      expect(await attempt(c, `INSERT INTO crove_kernel.conversation_note (org_id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, 'x')`, [orgA, randomUUID(), users.owner])).not.toBe('ok');
+      expect(await attempt(c, `UPDATE ludy_kernel.proposal SET status = 'approved' WHERE org_id = $1`, [orgA])).toMatch(/AGENT_FORBIDDEN|no rows/);
+      expect(await attempt(c, `DELETE FROM ludy_kernel.proposal WHERE org_id = $1`, [orgA])).toMatch(/AGENT_FORBIDDEN|no rows/);
+      expect(await attempt(c, `INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'x')`, [orgA])).toMatch(/AGENT_FORBIDDEN/);
+      expect(await attempt(c, `INSERT INTO ludy_kernel.conversation_note (org_id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, 'x')`, [orgA, randomUUID(), users.owner])).not.toBe('ok');
     });
     // No other agent context gains the right: the read context of a company grant, a member grant's, the draft context and an org-chart-shaped agent context all refuse the very same row.
     const same = insert();
@@ -502,16 +502,16 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
   it('inserts nothing for a grant that no longer stands: revoked, or its org stopped by a kill switch, even with a context sealed before', async () => {
     const grant = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE]);
     const row = [orgA, 'ads.kind_ads_cap_set', 'ads.cap.set', 't', '{}', [users.owner], JSON.stringify([{ type: 'agent', id: grant, run: grant }, { type: 'user', id: users.owner }]), grant];
-    const text = `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted, requested_by_grant, mcp_client_name, mcp_client_host) VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 'x', 'x')`;
+    const text = `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, tainted, requested_by_grant, mcp_client_name, mcp_client_host) VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 'x', 'x')`;
     await inContext(proposalCtx(orgA, grant), async (c) => expect(await attempt(c, text, row)).toBe('ok'));
-    await q(`UPDATE crove_kernel.agent_grant SET revoked_at = now() WHERE id = $1`, [grant]);
+    await q(`UPDATE ludy_kernel.agent_grant SET revoked_at = now() WHERE id = $1`, [grant]);
     await inContext(proposalCtx(orgA, grant), async (c) => expect(await attempt(c, text, row)).toBe('MCP_GRANT_INVALID'));
     const live = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE]);
-    await q(`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1::uuid, 'org', '*', $2)`, [orgA, users.owner]);
+    await q(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1::uuid, 'org', '*', $2)`, [orgA, users.owner]);
     try {
       await inContext(proposalCtx(orgA, live), async (c) => expect(await attempt(c, text, [...row.slice(0, 6), JSON.stringify([{ type: 'agent', id: live, run: live }, { type: 'user', id: users.owner }]), live])).toBe('MCP_GRANT_INVALID'));
     } finally {
-      await q(`UPDATE crove_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgA, users.owner]);
+      await q(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgA, users.owner]);
     }
   });
 
@@ -519,20 +519,20 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     const grant = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE]);
     const made = await propose(grantActor('owner', grant, ['ludy.read', ENGAGE]));
     for (const set of ['requested_by_grant = NULL', `mcp_client_name = 'Khác'`, `mcp_client_host = 'x.test'`]) {
-      await expect(q(`UPDATE crove_kernel.proposal SET ${set} WHERE id = $1`, [made.proposalId]), set).rejects.toThrow();
+      await expect(q(`UPDATE ludy_kernel.proposal SET ${set} WHERE id = $1`, [made.proposalId]), set).rejects.toThrow();
     }
   });
 
   it('refuses the proposal entry to a grant that is not a company grant holding the named scope, to a made-up scope, and to a read-only transaction', async () => {
     const entry = async (grantId: string, scope: string, readOnly = false) => {
       const url = new URL(adminUrl);
-      url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+      url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'test-app-pw';
-      const c = createDbClient({ connectionString: url.toString() }, dbIds);
+      const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
       await c.connect();
       try {
         await c.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
-        return await c.query('SELECT crove_kernel.enter_mcp_company_proposal_context($1::uuid, $2::uuid, $3::text)', [orgA, grantId, scope]).then(() => 'entered', (e: Error) => e.message);
+        return await c.query('SELECT ludy_kernel.enter_mcp_company_proposal_context($1::uuid, $2::uuid, $3::text)', [orgA, grantId, scope]).then(() => 'entered', (e: Error) => e.message);
       } finally {
         await c.query('ROLLBACK').catch(() => undefined);
         await c.end();
@@ -551,17 +551,17 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
   it('counts the grantor as an author, so four-eyes holds: with two admins the grantor cannot approve their own AI app\'s proposal alone, the other admin can, and a sole approver uses the one-person path', async () => {
     const admin2 = await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'mcp-proposals', subject: 'admin2', email: 'admin2@mcp-proposals.test', name: 'admin2' });
     users.admin2 = admin2;
-    await q(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, admin2]);
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, admin2]);
     const grant = await insertGrant(orgA, 'owner', ['ludy.read', ADS]);
     const made = await propose(grantActor('owner', grant, ['ludy.read', ADS]), 'ads.budget.raise', { text: 'tăng ngân sách' });
-    const revision = (await q(`SELECT revision FROM crove_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0]?.revision as number;
+    const revision = (await q(`SELECT revision FROM ludy_kernel.proposal WHERE id = $1`, [made.proposalId])).rows[0]?.revision as number;
     const ownApproval = await refusal(runtime.execute('kernel.proposal.approve', { id: made.proposalId, revision }, { actor: browser('owner', true), orgId: orgA }));
     expect(ownApproval.code).toBe('FOUR_EYES_REQUIRED');
     ran.length = 0;
     await runtime.execute('kernel.proposal.approve', { id: made.proposalId, revision }, { actor: { type: 'user', userId: admin2, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) }, orgId: orgA });
     expect(ran).toEqual([{ name: 'ads.budget.raise', input: { text: 'tăng ngân sách' } }]);
     // Back to one eligible approver for the later cases.
-    await q(`DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, admin2]).catch(() => undefined);
+    await q(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, admin2]).catch(() => undefined);
   });
 
   it('caps pending proposals in the database: 20 per grant, 100 per org over all grants, and a decision frees room', async () => {
@@ -581,7 +581,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     await propose(actor);
     expect(await pendingOf(grant)).toBe(20);
     // The org's cap: 100 pending proposals of grants in all. Fill to 100 with raw rows of fresh grants, and the next call of any grant is refused.
-    const total = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.proposal WHERE org_id = $1 AND requested_by_grant IS NOT NULL AND status = 'pending'`, [orgA])).rows[0]?.n ?? 0;
+    const total = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.proposal WHERE org_id = $1 AND requested_by_grant IS NOT NULL AND status = 'pending'`, [orgA])).rows[0]?.n ?? 0;
     let need = 99 - total;
     while (need > 0) {
       const filler = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE]);

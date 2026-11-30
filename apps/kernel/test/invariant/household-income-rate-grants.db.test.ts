@@ -19,7 +19,7 @@ const TABLE = 'household_income_rate';
 const COLUMN = 'source';
 
 suite('the household income rate table and the tenant role on PostgreSQL (#5285)', () => {
-  const dbName = `crove_test_household_income_rate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_household_income_rate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let client: pg.Client;
 
   beforeAll(async () => {
@@ -32,11 +32,11 @@ suite('the household income rate table and the tenant role on PostgreSQL (#5285)
     const adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     const dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds.roleName('crove_app');
+    app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
-    client = createDbClient({ connectionString: app.toString() }, dbIds);
+    client = createDbClient({ connectionString: app.toString() }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
   }, 120_000);
 
@@ -51,23 +51,23 @@ suite('the household income rate table and the tenant role on PostgreSQL (#5285)
 
   // A positive control: the same login reads what it may, so the refusals below cannot pass only because the role lost every grant. The table is seeded by its migration.
   it('lets the tenant role read the seeded rates', async () => {
-    const { rowCount } = await client.query(`SELECT 1 FROM crove_finance.${TABLE}`);
+    const { rowCount } = await client.query(`SELECT 1 FROM ludy_finance.${TABLE}`);
     expect(rowCount).toBeGreaterThan(0);
   });
 
   it('refuses the tenant role an UPDATE', async () => {
-    await expect(client.query(`UPDATE crove_finance.${TABLE} SET ${COLUMN} = ${COLUMN}`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`UPDATE ludy_finance.${TABLE} SET ${COLUMN} = ${COLUMN}`)).rejects.toMatchObject({ code: '42501' });
   });
 
   it('refuses the tenant role a DELETE', async () => {
-    await expect(client.query(`DELETE FROM crove_finance.${TABLE}`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`DELETE FROM ludy_finance.${TABLE}`)).rejects.toMatchObject({ code: '42501' });
   });
 
   it('refuses the tenant role a TRUNCATE', async () => {
-    await expect(client.query(`TRUNCATE crove_finance.${TABLE}`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`TRUNCATE ludy_finance.${TABLE}`)).rejects.toMatchObject({ code: '42501' });
   });
 
   it('refuses the tenant role an INSERT', async () => {
-    await expect(client.query(`INSERT INTO crove_finance.${TABLE} DEFAULT VALUES`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`INSERT INTO ludy_finance.${TABLE} DEFAULT VALUES`)).rejects.toMatchObject({ code: '42501' });
   });
 });

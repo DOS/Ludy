@@ -98,7 +98,7 @@ describe('the tool list is filtered by the grant\'s role and scopes (ADR-0051 de
 });
 
 suite('what the database and the runtime do with a grant that holds a new write scope (#3858 slice c)', () => {
-  const dbName = `crove_test_mcp_write_scopes_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_write_scopes_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -116,7 +116,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -128,7 +128,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
     const id = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, $7, $8)`,
         [orgA, id, users[who], `client-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? users[who] : null],
       ),
@@ -157,11 +157,11 @@ suite('what the database and the runtime do with a grant that holds a new write 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     // One command of a line that declares each new scope, in the narrow shape: it must never run while the scope has no sealed write context.
@@ -175,7 +175,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
       handler: async (ctx: { trx: unknown }) => {
         ran.push(name);
         // What the command runs in: the sealed context of this very transaction, kept so the test can say which context each scope entered.
-        const { rows } = await sql<{ c: string }>`SELECT current_setting('crove.ctx', true) AS c`.execute(ctx.trx as never);
+        const { rows } = await sql<{ c: string }>`SELECT current_setting('ludy.ctx', true) AS c`.execute(ctx.trx as never);
         sealedBy.set(name, JSON.parse(rows[0]?.c ?? 'null') as Record<string, unknown>);
         return {};
       },
@@ -186,7 +186,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
     });
     for (const key of ['owner', 'member']) users[key] = await upsertIdentity(db, { issuer: 'mcp-write-scopes', subject: key, email: `${key}@mcp-write-scopes.test`, name: key });
     orgA = (await createOrg(runtime, browser('owner'), 'Org A')).orgId;
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, users.member]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, users.member]));
   }, 300_000);
 
   afterAll(async () => {
@@ -215,7 +215,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
     const approve = (who: string, scopes: string[], kind: 'company' | 'member' = 'company', client = `c-${randomUUID()}`) =>
       runtime.execute<{ grantId: string }>('kernel.mcp.grant.approve', { clientId: client, clientName: 'Client', clientHost: 'client.example.com', scopes, oauthGrantId: `og-${randomUUID()}`, kind }, { actor: browser(who), orgId: orgA });
     const made = await approve('owner', ['ludy.read', ENGAGE, ADS]);
-    expect((await admin((c) => c.query(`SELECT scopes, kind FROM crove_kernel.agent_grant WHERE id = $1`, [made.grantId]))).rows[0]).toEqual({ scopes: ['ludy.ads.draft', 'ludy.engage.write', 'ludy.read'], kind: 'company' });
+    expect((await admin((c) => c.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE id = $1`, [made.grantId]))).rows[0]).toEqual({ scopes: ['ludy.ads.draft', 'ludy.engage.write', 'ludy.read'], kind: 'company' });
     // Write scope without the read scope: invalid. A member: forbidden for the company, and a member grant never carries a write scope.
     expect((await refusal(approve('owner', [ENGAGE]))).status).toBe(422);
     expect((await refusal(approve('member', ['ludy.read', ENGAGE]))).status).toBe(403);
@@ -225,11 +225,11 @@ suite('what the database and the runtime do with a grant that holds a new write 
 
   it('keeps the social draft entry to its own scope: it refuses a grant that holds only the new ones, in the database', async () => {
     const grantId = await insert(['ludy.read', ENGAGE, ADS]);
-    const c = createDbClient({ connectionString: (() => { const u = new URL(adminUrl); u.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app'; u.password = 'test-app-pw'; return u.toString(); })() }, dbIds);
+    const c = createDbClient({ connectionString: (() => { const u = new URL(adminUrl); u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'; u.password = 'test-app-pw'; return u.toString(); })() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await expect(c.query(`SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgA, grantId])).rejects.toThrow(/MCP_GRANT_SCOPE/);
+      await expect(c.query(`SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgA, grantId])).rejects.toThrow(/MCP_GRANT_SCOPE/);
     } finally {
       await c.query('ROLLBACK').catch(() => undefined);
       await c.end();

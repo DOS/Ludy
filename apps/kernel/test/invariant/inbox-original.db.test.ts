@@ -29,7 +29,7 @@ const ORIGINAL = 'finance.invoice.original_needed';
 const DEAD = 'kernel.job.dead_lettered';
 
 suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
-  const dbName = `crove_test_inbox_original_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_inbox_original_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -43,7 +43,7 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -54,7 +54,7 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
 
   // Runs fn as a login role in a context (or none), always rolled back.
   async function inContext<T>(url: string, enter: ((c: pg.Client) => Promise<unknown>) | null, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -65,15 +65,15 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
       await c.end();
     }
   }
-  const asMember = (userId: string, org = () => orgId) => (c: pg.Client) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org(), contextToken(userId, org())]);
-  const asSystem = (c: pg.Client) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
+  const asMember = (userId: string, org = () => orgId) => (c: pg.Client) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org(), contextToken(userId, org())]);
+  const asSystem = (c: pg.Client) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
   const outcome = async (run: Promise<pg.QueryResult>) =>
     run.then(
       (r) => ({ ok: true as const, rows: r.rowCount }),
       (e: { code?: string; message?: string }) => ({ ok: false as const, code: e.code, message: e.message }),
     );
   const kindsRead = (c: pg.Client) =>
-    c.query<{ kind: string }>('SELECT kind FROM crove_kernel.inbox_item WHERE org_id = $1 ORDER BY kind', [orgId]).then((r) => r.rows.map((x) => x.kind));
+    c.query<{ kind: string }>('SELECT kind FROM ludy_kernel.inbox_item WHERE org_id = $1 ORDER BY kind', [orgId]).then((r) => r.rows.map((x) => x.kind));
   const hint = { provider: 'misa', url: 'https://meinvoice.vn/tra-cuu', code: '4F7K2M9QXA3' };
 
   beforeAll(async () => {
@@ -86,16 +86,16 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
@@ -104,14 +104,14 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     orgId = (await createOrg(runtime, asUser(users.owner), 'Thư chỉ kèm đường dẫn')).orgId;
     otherOrg = (await createOrg(runtime, asUser(users.outsider), 'Công ty khác')).orgId;
     await admin(async (c) => {
-      const entity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id;
+      const entity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id;
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member')`,
         [orgId, users.admin, users.member, users.viewer, users.limited],
       );
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, users.limited, entity, users.owner]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, users.limited, entity, users.owner]);
       await c.query(
-        `INSERT INTO crove_kernel.inbox_item (org_id, id, kind, dedupe_key, detail) VALUES
+        `INSERT INTO ludy_kernel.inbox_item (org_id, id, kind, dedupe_key, detail) VALUES
            ($1, $2, '${ORIGINAL}', 'mail:${'a'.repeat(64)}:0', $4),
            ($1, $3, '${DEAD}', 'queue:finance-portal-list:2026-11-01', $5)`,
         [orgId, items.original, items.dead, JSON.stringify(hint), JSON.stringify({ queue: 'finance-portal-list', jobId: randomUUID(), retries: 0, failures: 1 })],
@@ -138,25 +138,25 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
   it('shows a viewer, a member limited to some legal entities and another org nothing', async () => {
     expect(await inContext(appUrl, asMember(users.viewer), kindsRead)).toEqual([]);
     expect(await inContext(appUrl, asMember(users.limited), kindsRead)).toEqual([]);
-    const own = (c: pg.Client) => c.query('SELECT count(*)::int AS n FROM crove_kernel.inbox_item').then((r) => r.rows[0]?.n);
+    const own = (c: pg.Client) => c.query('SELECT count(*)::int AS n FROM ludy_kernel.inbox_item').then((r) => r.rows[0]?.n);
     expect(await inContext(appUrl, asMember(users.outsider, () => otherOrg), own)).toBe(0);
   });
 
   it('lets a member dismiss an item of the kind in its own name, and nothing else of the table', async () => {
     const dismiss = (id: string) => (c: pg.Client) =>
-      outcome(c.query('UPDATE crove_kernel.inbox_item SET dismissed_at = now(), dismissed_by = crove_kernel.ctx_user_id() WHERE id = $1', [id]));
+      outcome(c.query('UPDATE ludy_kernel.inbox_item SET dismissed_at = now(), dismissed_by = ludy_kernel.ctx_user_id() WHERE id = $1', [id]));
     expect(await inContext(appUrl, asMember(users.member), dismiss(items.original))).toEqual({ ok: true, rows: 1 });
     expect(await inContext(appUrl, asMember(users.owner), dismiss(items.original))).toEqual({ ok: true, rows: 1 });
     // The dead letter is not theirs, nor is an update that names no row (a SELECT policy does not apply to one that reads no column).
     expect(await inContext(appUrl, asMember(users.member), dismiss(items.dead))).toEqual({ ok: true, rows: 0 });
     expect(
-      await inContext(appUrl, asMember(users.member), (c) => outcome(c.query(`UPDATE crove_kernel.inbox_item SET dismissed_at = now(), dismissed_by = crove_kernel.ctx_user_id()`))),
+      await inContext(appUrl, asMember(users.member), (c) => outcome(c.query(`UPDATE ludy_kernel.inbox_item SET dismissed_at = now(), dismissed_by = ludy_kernel.ctx_user_id()`))),
     ).toEqual({ ok: true, rows: 1 });
     for (const user of [users.viewer, users.limited]) expect(await inContext(appUrl, asMember(user), dismiss(items.original)), user).toEqual({ ok: true, rows: 0 });
     // In another user's name: refused whatever the member reads.
     expect(
       await inContext(appUrl, asMember(users.member), (c) =>
-        outcome(c.query('UPDATE crove_kernel.inbox_item SET dismissed_at = now(), dismissed_by = $2 WHERE id = $1', [items.original, users.owner])),
+        outcome(c.query('UPDATE ludy_kernel.inbox_item SET dismissed_at = now(), dismissed_by = $2 WHERE id = $1', [items.original, users.owner])),
       ),
     ).toMatchObject({ ok: false, code: '42501' });
   });
@@ -164,7 +164,7 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
   it('keeps the hint, the key, the kind and the raise time from every context but the system, and the hint only from it', async () => {
     for (const set of [`detail = '{"code":"ZZZZ99998888"}'::jsonb`, `kind = '${DEAD}'`, `dedupe_key = 'mail:x'`, 'raised_at = now()']) {
       for (const user of [users.member, users.owner]) {
-        const result = await inContext(appUrl, asMember(user), (c) => outcome(c.query(`UPDATE crove_kernel.inbox_item SET ${set} WHERE id = $1`, [items.original])));
+        const result = await inContext(appUrl, asMember(user), (c) => outcome(c.query(`UPDATE ludy_kernel.inbox_item SET ${set} WHERE id = $1`, [items.original])));
         expect(result.ok, `${user} ${set}`).toBe(false);
       }
     }
@@ -172,10 +172,10 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
 
   it('lets only the system context raise one, and only the system context delete', async () => {
     const insert = (c: pg.Client) =>
-      outcome(c.query(`INSERT INTO crove_kernel.inbox_item (org_id, kind, dedupe_key, detail) VALUES ($1, '${ORIGINAL}', $2, $3)`, [orgId, `mail:${randomUUID()}`, JSON.stringify(hint)]));
+      outcome(c.query(`INSERT INTO ludy_kernel.inbox_item (org_id, kind, dedupe_key, detail) VALUES ($1, '${ORIGINAL}', $2, $3)`, [orgId, `mail:${randomUUID()}`, JSON.stringify(hint)]));
     expect(await inContext(workerUrl, asSystem, insert)).toMatchObject({ ok: true, rows: 1 });
     for (const user of [users.member, users.admin, users.owner]) expect(await inContext(appUrl, asMember(user), insert), user).toMatchObject({ ok: false });
-    const remove = (c: pg.Client) => outcome(c.query('DELETE FROM crove_kernel.inbox_item WHERE id = $1', [items.original]));
+    const remove = (c: pg.Client) => outcome(c.query('DELETE FROM ludy_kernel.inbox_item WHERE id = $1', [items.original]));
     for (const user of [users.member, users.admin, users.owner]) {
       const result = await inContext(appUrl, asMember(user), remove);
       expect(result.ok ? result.rows : 'refused', user).not.toBe(1);
@@ -185,7 +185,7 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
 
   it('stores the hint and nothing else in the detail', async () => {
     const insert = (detail: unknown) =>
-      inContext(workerUrl, asSystem, (c) => outcome(c.query(`INSERT INTO crove_kernel.inbox_item (org_id, kind, dedupe_key, detail) VALUES ($1, '${ORIGINAL}', $2, $3)`, [orgId, `mail:${randomUUID()}`, JSON.stringify(detail)])));
+      inContext(workerUrl, asSystem, (c) => outcome(c.query(`INSERT INTO ludy_kernel.inbox_item (org_id, kind, dedupe_key, detail) VALUES ($1, '${ORIGINAL}', $2, $3)`, [orgId, `mail:${randomUUID()}`, JSON.stringify(detail)])));
     expect(await insert({ code: 'ABC12345' })).toMatchObject({ ok: true });
     for (const bad of [
       { code: 'ABC12345', text: 'Kính gửi Quý khách, hóa đơn của anh' },

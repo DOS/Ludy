@@ -1,5 +1,5 @@
-// Context tokens (#1822, ADR-0028 section 9) on a real PostgreSQL 17: crove_kernel.enter_user_context seals a
-// user's context only from a token the kernel signed with the deployment's key, so raw SQL on crove_app cannot name
+// Context tokens (#1822, ADR-0028 section 9) on a real PostgreSQL 17: ludy_kernel.enter_user_context seals a
+// user's context only from a token the kernel signed with the deployment's key, so raw SQL on ludy_app cannot name
 // the user it acts as. A forged, re-signed, expired or other-org token is refused, a revoked session is refused, a
 // rotation keeps exactly one previous key, and the key itself is out of reach of every login role. Set
 // CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
@@ -19,12 +19,12 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 // The key the migration runner installed (vitest.invariant.config.ts).
 const KEY = process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '';
-const LOGIN_ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const LOGIN_ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 
 const suite = ADMIN && KEY ? describe : describe.skip;
 
 suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section 9)', () => {
-  const dbName = `crove_test_ctxtok_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_ctxtok_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -40,14 +40,14 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     mintContextToken(extra.key ?? KEY, { userId, orgId, sessionId: extra.sessionId ?? null, aal: 'aal1', mfaAt: null }, extra.nowMs);
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -60,8 +60,8 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
   async function enter(c: pg.Client, orgId: string, tok: string): Promise<string | null> {
     await c.query('BEGIN');
     try {
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, tok]);
-      const { rows } = await c.query<{ user: string | null }>('SELECT crove_kernel.ctx_user_id() AS user');
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, tok]);
+      const { rows } = await c.query<{ user: string | null }>('SELECT ludy_kernel.ctx_user_id() AS user');
       return rows[0]?.user ?? null;
     } finally {
       await c.query('ROLLBACK');
@@ -69,7 +69,7 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
   }
 
   const install = (key: string) =>
-    withAdmin(async (a) => (await a.query<{ r: string }>('SELECT crove_kernel.context_token_key_install($1::bytea) AS r', [runnerKeyBytes(key)])).rows[0]?.r);
+    withAdmin(async (a) => (await a.query<{ r: string }>('SELECT ludy_kernel.context_token_key_install($1::bytea) AS r', [runnerKeyBytes(key)])).rows[0]?.r);
 
   beforeAll(async () => {
     const base = new URL(ADMIN as string);
@@ -81,16 +81,16 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS, contextTokenKey: KEY });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
+    const pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
@@ -175,10 +175,10 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     const live = randomUUID();
     await withAdmin(async (a) => {
       await a.query(
-        `INSERT INTO crove_kernel.auth_session (user_id, session_id, status, revoked_at) VALUES ($1, $2, 'revoked', now()), ($1, $3, 'active', NULL), ($1, $4, 'active', NULL)`,
+        `INSERT INTO ludy_kernel.auth_session (user_id, session_id, status, revoked_at) VALUES ($1, $2, 'revoked', now()), ($1, $3, 'active', NULL), ($1, $4, 'active', NULL)`,
         [users.owner, revoked, revokedInA, live],
       );
-      await a.query(`INSERT INTO crove_kernel.auth_session_org (org_id, user_id, session_id, status, revoked_at) VALUES ($1, $2, $3, 'revoked', now())`, [
+      await a.query(`INSERT INTO ludy_kernel.auth_session_org (org_id, user_id, session_id, status, revoked_at) VALUES ($1, $2, $3, 'revoked', now())`, [
         orgA,
         users.owner,
         revokedInA,
@@ -202,13 +202,13 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
       const t = await a.query<{ rolname: string }>(
         `SELECT r.rolname FROM pg_catalog.pg_roles r
          WHERE (r.rolcanlogin OR r.rolname = ANY($1::text[])) AND NOT r.rolsuper
-           AND r.oid <> (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'crove_kernel.context_token_key'::regclass)
-           AND (has_table_privilege(r.oid, 'crove_kernel.context_token_key', 'SELECT')
-                OR has_table_privilege(r.oid, 'crove_kernel.context_token_key', 'INSERT')
-                OR has_table_privilege(r.oid, 'crove_kernel.context_token_key', 'UPDATE')
-                OR has_table_privilege(r.oid, 'crove_kernel.context_token_key', 'DELETE')
-                OR has_table_privilege(r.oid, 'crove_kernel.context_token_key', 'TRUNCATE')
-                OR has_any_column_privilege(r.oid, 'crove_kernel.context_token_key', 'SELECT'))`,
+           AND r.oid <> (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'ludy_kernel.context_token_key'::regclass)
+           AND (has_table_privilege(r.oid, 'ludy_kernel.context_token_key', 'SELECT')
+                OR has_table_privilege(r.oid, 'ludy_kernel.context_token_key', 'INSERT')
+                OR has_table_privilege(r.oid, 'ludy_kernel.context_token_key', 'UPDATE')
+                OR has_table_privilege(r.oid, 'ludy_kernel.context_token_key', 'DELETE')
+                OR has_table_privilege(r.oid, 'ludy_kernel.context_token_key', 'TRUNCATE')
+                OR has_any_column_privilege(r.oid, 'ludy_kernel.context_token_key', 'SELECT'))`,
         [LOGIN_ROLES],
       );
       const f = await a.query<{ fn: string; role: string }>(
@@ -216,11 +216,11 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
          WHERE has_function_privilege(r, f, 'EXECUTE')`,
         [
           [
-            'crove_kernel.context_token_key_install(bytea)',
-            'crove_kernel.context_token_signed(text,text,boolean)',
-            'crove_kernel.context_token_key_matches(text)',
-            'crove_kernel.context_token_valid(text)',
-            'crove_kernel.enter_user_context(uuid,text)',
+            'ludy_kernel.context_token_key_install(bytea)',
+            'ludy_kernel.context_token_signed(text,text,boolean)',
+            'ludy_kernel.context_token_key_matches(text)',
+            'ludy_kernel.context_token_valid(text)',
+            'ludy_kernel.enter_user_context(uuid,text)',
           ],
           LOGIN_ROLES,
         ],
@@ -230,21 +230,21 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     expect(tables).toEqual([]);
     // The API's login alone enters a user's context and checks its key at boot; nobody else calls any of them.
     expect(functions).toEqual([
-      { fn: 'crove_kernel.context_token_valid(text)', role: 'crove_app' },
-      { fn: 'crove_kernel.enter_user_context(uuid,text)', role: 'crove_app' },
+      { fn: 'ludy_kernel.context_token_valid(text)', role: 'ludy_app' },
+      { fn: 'ludy_kernel.enter_user_context(uuid,text)', role: 'ludy_app' },
     ]);
 
     const app = await connect(appUrl);
     const worker = await connect(workerUrl);
     for (const c of [app, worker]) {
-      await expect(c.query('SELECT * FROM crove_kernel.context_token_key')).rejects.toThrow(/permission denied/);
-      await expect(c.query('SELECT crove_kernel.context_token_key_install($1::bytea)', [randomBytes(32)])).rejects.toThrow(/permission denied/);
-      await expect(c.query(`SELECT crove_kernel.context_token_signed('m', $1, true)`, ['0'.repeat(64)])).rejects.toThrow(/permission denied/);
-      await expect(c.query('SELECT crove_kernel.context_token_key_matches($1)', ['0'.repeat(64)])).rejects.toThrow(/permission denied/);
+      await expect(c.query('SELECT * FROM ludy_kernel.context_token_key')).rejects.toThrow(/permission denied/);
+      await expect(c.query('SELECT ludy_kernel.context_token_key_install($1::bytea)', [randomBytes(32)])).rejects.toThrow(/permission denied/);
+      await expect(c.query(`SELECT ludy_kernel.context_token_signed('m', $1, true)`, ['0'.repeat(64)])).rejects.toThrow(/permission denied/);
+      await expect(c.query('SELECT ludy_kernel.context_token_key_matches($1)', ['0'.repeat(64)])).rejects.toThrow(/permission denied/);
     }
-    await expect(worker.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, token(users.owner, orgA)])).rejects.toThrow(/permission denied/);
+    await expect(worker.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, token(users.owner, orgA)])).rejects.toThrow(/permission denied/);
     // The boot check answers only whether a token verifies.
-    const valid = async (tok: string) => (await app.query<{ v: boolean }>('SELECT crove_kernel.context_token_valid($1) AS v', [tok])).rows[0]?.v;
+    const valid = async (tok: string) => (await app.query<{ v: boolean }>('SELECT ludy_kernel.context_token_valid($1) AS v', [tok])).rows[0]?.v;
     expect(await valid(token(users.owner, orgA))).toBe(true);
     expect(await valid(token(users.owner, orgA, { key: randomBytes(32).toString('base64') }))).toBe(false);
   });
@@ -270,20 +270,20 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     }
   });
 
-  it('runs the runtime through tokens once it has a key, and through enter_context, while crove_app may call it, without one', async () => {
-    const keyed = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
-    const keyless = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
-    const wrong = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+  it('runs the runtime through tokens once it has a key, and through enter_context, while ludy_app may call it, without one', async () => {
+    const keyed = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const keyless = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const wrong = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     pools.push(keyed, keyless, wrong);
     const make = (pool: pg.Pool, contextTokenKey: string | null) =>
       new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, contextTokenKey }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     const ctx = { actor: asUser(users.owner), orgId: orgA };
     await expect(make(keyed, KEY).query('kernel.task.list', {}, ctx)).resolves.toBeDefined();
-    // Without a key the runtime calls enter_context: let in while crove_app may call it, refused once #1822 step 2
+    // Without a key the runtime calls enter_context: let in while ludy_app may call it, refused once #1822 step 2
     // revokes it.
     const granted = await withAdmin(
       async (a) =>
-        (await a.query<{ can: boolean }>(`SELECT has_function_privilege('crove_app', 'crove_kernel.enter_context(uuid,uuid)', 'EXECUTE') AS can`)).rows[0]?.can,
+        (await a.query<{ can: boolean }>(`SELECT has_function_privilege('ludy_app', 'ludy_kernel.enter_context(uuid,uuid)', 'EXECUTE') AS can`)).rows[0]?.can,
     );
     const keylessOutcome = await make(keyless, null)
       .query('kernel.task.list', {}, ctx)
@@ -314,23 +314,23 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     await expect(enter(app, orgA, signedFirst)).rejects.toMatchObject({ code: '42501', message: 'CONTEXT_TOKEN_INVALID' });
     expect(await enter(app, orgA, token(users.owner, orgA, { key: second }))).toBe(users.owner);
     expect(await enter(app, orgA, token(users.owner, orgA, { key: third }))).toBe(users.owner);
-    const slots = await withAdmin(async (a) => (await a.query<{ slot: string }>('SELECT slot FROM crove_kernel.context_token_key ORDER BY slot')).rows.map((r) => r.slot));
+    const slots = await withAdmin(async (a) => (await a.query<{ slot: string }>('SELECT slot FROM ludy_kernel.context_token_key ORDER BY slot')).rows.map((r) => r.slot));
     expect(slots).toEqual(['current', 'previous']);
     // The boot check takes the current key only: a kernel left with the previous one stops at boot.
-    const valid = async (tok: string) => (await app.query<{ v: boolean }>('SELECT crove_kernel.context_token_valid($1) AS v', [tok])).rows[0]?.v;
+    const valid = async (tok: string) => (await app.query<{ v: boolean }>('SELECT ludy_kernel.context_token_valid($1) AS v', [tok])).rows[0]?.v;
     expect(await valid(token(users.owner, orgA, { key: third }))).toBe(true);
     expect(await valid(token(users.owner, orgA, { key: second }))).toBe(false);
 
     // Ten minutes after the current key was installed, the previous one signs nothing any more.
-    await withAdmin((a) => a.query(`UPDATE crove_kernel.context_token_key SET installed_at = installed_at - interval '11 minutes' WHERE slot = 'current'`));
+    await withAdmin((a) => a.query(`UPDATE ludy_kernel.context_token_key SET installed_at = installed_at - interval '11 minutes' WHERE slot = 'current'`));
     await expect(enter(app, orgA, token(users.owner, orgA, { key: second }))).rejects.toMatchObject({ code: '42501', message: 'CONTEXT_TOKEN_INVALID' });
     expect(await enter(app, orgA, token(users.owner, orgA, { key: third }))).toBe(users.owner);
 
     // A key outside 32 to 64 bytes is refused.
-    await expect(withAdmin((a) => a.query('SELECT crove_kernel.context_token_key_install($1::bytea)', [randomBytes(31)]))).rejects.toMatchObject({
+    await expect(withAdmin((a) => a.query('SELECT ludy_kernel.context_token_key_install($1::bytea)', [randomBytes(31)]))).rejects.toMatchObject({
       message: 'CONTEXT_TOKEN_KEY_LENGTH',
     });
-    await expect(withAdmin((a) => a.query('SELECT crove_kernel.context_token_key_install($1::bytea)', [randomBytes(65)]))).rejects.toMatchObject({
+    await expect(withAdmin((a) => a.query('SELECT ludy_kernel.context_token_key_install($1::bytea)', [randomBytes(65)]))).rejects.toMatchObject({
       message: 'CONTEXT_TOKEN_KEY_LENGTH',
     });
 

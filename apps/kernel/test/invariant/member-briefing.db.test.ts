@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Render-time read-only context for opted-in morning briefing emails (ADR-0049 O1, issue #5080).
 // Two-step / three-step invariant contract (docs/security/invariant-suite.md):
-//   - Step 0a (PR #5138, before Step 0b / Slice A): pins that crove_kernel.enter_member_briefing_context(uuid,uuid,uuid),
-//     crove_kernel.ctx_briefing_user_id(), and crove_kernel.member_briefing_table do not exist yet, and pins current
+//   - Step 0a (PR #5138, before Step 0b / Slice A): pins that ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid),
+//     ludy_kernel.ctx_briefing_user_id(), and ludy_kernel.member_briefing_table do not exist yet, and pins current
 //     isolation of calendar_agenda, attendees-only private meetings, meeting_link, private notes, member_vy_memory,
 //     member_vy_result, tasks, task comments, transcript_segment, meeting_note, and user credentials.
 //   - Slice A readiness (once enter_member_briefing_context, ctx_briefing_user_id, and member_briefing_table exist):
 //       1. enter_member_briefing_context(org_id, member_user_id, mail_id) is SECURITY DEFINER with pinned search_path,
-//          executable ONLY by crove_worker (session_user verified internally), refuses re-entry inside any sealed
+//          executable ONLY by ludy_worker (session_user verified internally), refuses re-entry inside any sealed
 //          context, works under BEGIN READ ONLY (and in writable tx takes FOR SHARE on tenant_member while writes fail),
 //          and fails closed (42501) unless org active (not closed or offboarding), member active/non-viewer, user_account
 //          enabled, meetings app enabled, mail_message in (queued, sending) with source = 'meetings.morning', age <= 36h,
 //          non-null to_address matching target member, and morning_notice (enabled = true, content = 'full').
 //       2. Seals an R0 tainted agent context (kind = 'member_briefing', member = member_user_id, actor = 'agent',
 //          user = null, position = null) binding member's role + le_scope, exposing member_user_id ONLY via
-//          crove_kernel.ctx_briefing_user_id() while leaving ctx_acting_user_id() NULL.
-//       3. crove_kernel.member_briefing_table is migration-populated only (zero runtime writes, mode = 'read' only),
+//          ludy_kernel.ctx_briefing_user_id() while leaving ctx_acting_user_id() NULL.
+//       3. ludy_kernel.member_briefing_table is migration-populated only (zero runtime writes, mode = 'read' only),
 //          strictly allowlisting ONLY the 7 Meetings tables (calendar_agenda, meeting, meeting_reader, meeting_link,
 //          meeting_result [published only], action_item [published only], morning_brief_lines) and at most one narrow
 //          non-secret member display-name lookup; NEVER tasks, notes, memory, member_vy results, party, CRM, or emails.
@@ -57,18 +57,18 @@ const MIGRATIONS = fileURLToPath(
 const suite = ADMIN ? describe : describe.skip;
 
 const SYSTEM = { type: "system" as const, component: "kernel.agent" };
-const ENTRY_FN = "crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)";
-const HELPER_FN = "crove_kernel.ctx_briefing_user_id()";
-const CATALOG_TABLE = "crove_kernel.member_briefing_table";
+const ENTRY_FN = "ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)";
+const HELPER_FN = "ludy_kernel.ctx_briefing_user_id()";
+const CATALOG_TABLE = "ludy_kernel.member_briefing_table";
 
 const REQUIRED_BRIEFING_TABLES = [
-  "crove_meetings.calendar_agenda",
-  "crove_meetings.meeting",
-  "crove_meetings.meeting_reader",
-  "crove_meetings.meeting_link",
-  "crove_meetings.meeting_result",
-  "crove_meetings.action_item",
-  "crove_meetings.morning_brief_lines",
+  "ludy_meetings.calendar_agenda",
+  "ludy_meetings.meeting",
+  "ludy_meetings.meeting_reader",
+  "ludy_meetings.meeting_link",
+  "ludy_meetings.meeting_result",
+  "ludy_meetings.action_item",
+  "ludy_meetings.morning_brief_lines",
 ] as const;
 
 const ALLOWED_MEETINGS_TABLES = new Set<string>(REQUIRED_BRIEFING_TABLES);
@@ -82,46 +82,46 @@ const ALLOWED_LOOKUP_COLUMNS = new Set([
 ]);
 
 const FORBIDDEN_BRIEFING_TABLES = new Set([
-  "crove_kernel.task",
-  "crove_kernel.task_comment",
-  "crove_notes.note",
-  "crove_kernel.member_vy_memory",
-  "crove_kernel.member_vy_result",
-  "crove_kernel.member_vy_system_feature",
-  "crove_kernel.ai_run",
-  "crove_kernel.user_account",
-  "crove_kernel.user_identity",
-  "crove_kernel.user_session",
-  "crove_kernel.tenant_member",
-  "crove_kernel.calendar_credential",
-  "crove_kernel.calendar_connection",
-  "crove_kernel.party",
-  "crove_kernel.audit_event",
-  "crove_kernel.outbox_pending",
-  "crove_kernel.idempotency_key",
-  "crove_kernel.refusal_tally",
-  "crove_projects.project",
-  "crove_kernel.mail_message",
-  "crove_kernel.mail_event",
-  "crove_kernel.mail_suppression",
-  "crove_kernel.inbound_message",
-  "crove_kernel.today_mail",
-  "crove_meetings.transcript_segment",
-  "crove_meetings.meeting_note",
-  "crove_meetings.audio_segment",
-  "crove_meetings.meeting_video",
-  "crove_meetings.media_key",
+  "ludy_kernel.task",
+  "ludy_kernel.task_comment",
+  "ludy_notes.note",
+  "ludy_kernel.member_vy_memory",
+  "ludy_kernel.member_vy_result",
+  "ludy_kernel.member_vy_system_feature",
+  "ludy_kernel.ai_run",
+  "ludy_kernel.user_account",
+  "ludy_kernel.user_identity",
+  "ludy_kernel.user_session",
+  "ludy_kernel.tenant_member",
+  "ludy_kernel.calendar_credential",
+  "ludy_kernel.calendar_connection",
+  "ludy_kernel.party",
+  "ludy_kernel.audit_event",
+  "ludy_kernel.outbox_pending",
+  "ludy_kernel.idempotency_key",
+  "ludy_kernel.refusal_tally",
+  "ludy_projects.project",
+  "ludy_kernel.mail_message",
+  "ludy_kernel.mail_event",
+  "ludy_kernel.mail_suppression",
+  "ludy_kernel.inbound_message",
+  "ludy_kernel.today_mail",
+  "ludy_meetings.transcript_segment",
+  "ludy_meetings.meeting_note",
+  "ludy_meetings.audio_segment",
+  "ludy_meetings.meeting_video",
+  "ludy_meetings.media_key",
 ]);
 
 const FORBIDDEN_BRIEFING_PREFIXES = [
-  "crove_projects.",
-  "crove_notes.",
-  "crove_crm.",
-  "crove_finance.",
-  "crove_hr.",
-  "crove_social.",
-  "crove_sign.",
-  "crove_inventory.",
+  "ludy_projects.",
+  "ludy_notes.",
+  "ludy_crm.",
+  "ludy_finance.",
+  "ludy_hr.",
+  "ludy_social.",
+  "ludy_sign.",
+  "ludy_inventory.",
 ] as const;
 
 let FEAT: AiRunFeature = { cols: "", vals: "" };
@@ -268,7 +268,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
   };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -283,7 +283,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     fn: (c: pg.Client) => Promise<T>,
     opts: { commit?: boolean; readOnly?: boolean } = {},
   ): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query(opts.readOnly ? "BEGIN READ ONLY" : "BEGIN");
@@ -328,7 +328,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
   const userEnter =
     (userId: string, org = orgId) =>
     (c: pg.Client) =>
-      c.query("SELECT crove_kernel.enter_user_context($1::uuid, $2::text)", [
+      c.query("SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)", [
         org,
         contextToken(userId, org),
       ]);
@@ -336,10 +336,10 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
   const systemEnter =
     (org = orgId) =>
     (c: pg.Client) =>
-      c.query("SELECT crove_kernel.enter_system_context($1::uuid)", [org]);
+      c.query("SELECT ludy_kernel.enter_system_context($1::uuid)", [org]);
 
   const agentEnter = (c: pg.Client) =>
-    c.query("SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)", [
+    c.query("SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)", [
       orgId,
       orgChart.agentId,
       orgChart.runId,
@@ -348,14 +348,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
   const briefingEnter =
     (org: string, memberUserId: string, mailId: string) => (c: pg.Client) =>
       c.query(
-        "SELECT crove_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)",
+        "SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)",
         [org, memberUserId, mailId],
       );
 
   const sealOf = async (c: pg.Client) =>
     JSON.parse(
       (
-        await c.query<{ ctx: string }>("SELECT current_setting('crove.ctx') AS ctx")
+        await c.query<{ ctx: string }>("SELECT current_setting('ludy.ctx') AS ctx")
       ).rows[0]?.ctx as string,
     ) as Record<string, unknown>;
 
@@ -367,7 +367,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       userEnter(users[who]),
       (c) =>
         c.query(
-          `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
            VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
           [orgId, agentId, users[who]],
         ),
@@ -381,7 +381,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     const agentId = await ensureVyAgent(who);
     await admin((c) =>
       c.query(
-        `UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now()
+        `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now()
          WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`,
         [orgId, agentId],
       ),
@@ -392,7 +392,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       userEnter(users[who]),
       (c) =>
         c.query(
-          `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols})
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols})
            VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
           [orgId, runId, agentId],
         ),
@@ -410,7 +410,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       workerUrl,
       (c) =>
         c.query(
-          "SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
+          "SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
           [orgId, run.agentId, run.runId],
         ),
       fn,
@@ -441,10 +441,10 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     });
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.mail_message
+        `INSERT INTO ludy_kernel.mail_message
            (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by, created_at)
          VALUES
-           ($1, $2, 'transactional', $3, $4, 'meetings.morning', $5, crove_kernel.mail_address_hash($5),
+           ($1, $2, 'transactional', $3, $4, 'meetings.morning', $5, ludy_kernel.mail_address_hash($5),
             'Daily morning briefing', $6::jsonb, $7, $8, $9, now() - $10::interval)`,
         [
           targetOrg,
@@ -507,7 +507,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     }
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_meetings.morning_notice (${cols.join(", ")})
+        `INSERT INTO ludy_meetings.morning_notice (${cols.join(", ")})
          VALUES (${placeholders.join(", ")})
          ON CONFLICT (org_id, user_id) DO UPDATE SET ${updates.join(", ")}`,
         params,
@@ -578,7 +578,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           }
         }
         await c.query(
-          `INSERT INTO crove_meetings.morning_brief_lines (${names.join(", ")}) VALUES (${exprs.join(", ")}) ON CONFLICT DO NOTHING`,
+          `INSERT INTO ludy_meetings.morning_brief_lines (${names.join(", ")}) VALUES (${exprs.join(", ")}) ON CONFLICT DO NOTHING`,
           vals,
         );
       };
@@ -589,7 +589,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       const seededIds = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.morning_brief_lines WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`,
+          `SELECT id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`,
           [orgId, [ids.briefLineMine, ids.briefLineOther, ids.briefLineRevoked]],
         )
       ).rows.map((r) => r.id);
@@ -668,7 +668,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
     await setActiveRolePasswords(
       adminUrl,
-      { crove_app: "test-app-pw", crove_worker: "test-worker-pw" },
+      { ludy_app: "test-app-pw", ludy_worker: "test-worker-pw" },
       dbIds,
     );
 
@@ -678,11 +678,11 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       url.password = password;
       return url.toString();
     };
-    appUrl = login("crove_app", "test-app-pw");
-    workerUrl = login("crove_worker", "test-worker-pw");
+    appUrl = login("ludy_app", "test-app-pw");
+    workerUrl = login("ludy_worker", "test-worker-pw");
 
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -721,14 +721,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await admin(async (c) => {
       branch = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by)
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
            VALUES ($1, 'Branch Entity', 'branch', $2) RETURNING id`,
           [orgId, users.owner],
         )
       ).rows[0]?.id as string;
 
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
            ($1, $2, 'member'),
            ($1, $3, 'member'),
            ($1, $4, 'member'),
@@ -740,29 +740,29 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       // Grant vy.use to viewer so viewer enters member_vy and calendar_agenda RLS (not entry denial) is proven.
       await c.query(
-        `INSERT INTO crove_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
+        `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
          VALUES ($1, $2, 'vy.use', true, $3)`,
         [orgId, users.viewer, users.owner],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgId, users.limited, branch, users.owner],
       );
 
       const flags = await c.query<{ r: string; w: boolean }>(`
-        SELECT 'entry' AS r, to_regprocedure('crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS w
-        UNION ALL SELECT 'helper', to_regprocedure('crove_kernel.ctx_briefing_user_id()') IS NOT NULL
-        UNION ALL SELECT 'catalog', to_regclass('crove_kernel.member_briefing_table') IS NOT NULL
-        UNION ALL SELECT 'briefLines', to_regclass('crove_meetings.morning_brief_lines') IS NOT NULL
-        UNION ALL SELECT 'notes', to_regclass('crove_notes.note') IS NOT NULL
-        UNION ALL SELECT 'projects', to_regclass('crove_projects.project') IS NOT NULL
-        UNION ALL SELECT 'weeklyNoticesDue', to_regprocedure('crove_meetings.weekly_notices_due(integer,uuid,uuid,date,timestamptz)') IS NOT NULL
-        UNION ALL SELECT 'seriesNudgesDue', to_regprocedure('crove_meetings.series_nudges_due(integer,uuid,uuid,uuid,timestamptz)') IS NOT NULL
+        SELECT 'entry' AS r, to_regprocedure('ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS w
+        UNION ALL SELECT 'helper', to_regprocedure('ludy_kernel.ctx_briefing_user_id()') IS NOT NULL
+        UNION ALL SELECT 'catalog', to_regclass('ludy_kernel.member_briefing_table') IS NOT NULL
+        UNION ALL SELECT 'briefLines', to_regclass('ludy_meetings.morning_brief_lines') IS NOT NULL
+        UNION ALL SELECT 'notes', to_regclass('ludy_notes.note') IS NOT NULL
+        UNION ALL SELECT 'projects', to_regclass('ludy_projects.project') IS NOT NULL
+        UNION ALL SELECT 'weeklyNoticesDue', to_regprocedure('ludy_meetings.weekly_notices_due(integer,uuid,uuid,date,timestamptz)') IS NOT NULL
+        UNION ALL SELECT 'seriesNudgesDue', to_regprocedure('ludy_meetings.series_nudges_due(integer,uuid,uuid,uuid,timestamptz)') IS NOT NULL
         UNION ALL SELECT 'memberVyHasAgenda', EXISTS (
-          SELECT 1 FROM crove_kernel.member_vy_table
-          WHERE table_name IN ('crove_meetings.calendar_agenda', 'ludy_meetings.calendar_agenda')
+          SELECT 1 FROM ludy_kernel.member_vy_table
+          WHERE table_name IN ('ludy_meetings.calendar_agenda', 'ludy_meetings.calendar_agenda')
         )
       `);
       for (const row of flags.rows) {
@@ -772,7 +772,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const noticeCols = await c.query<{ column_name: string }>(`
         SELECT column_name
         FROM information_schema.columns
-        WHERE table_schema IN ('crove_meetings', 'ludy_meetings')
+        WHERE table_schema IN ('ludy_meetings', 'ludy_meetings')
           AND table_name = 'morning_notice'
           AND column_name IN ('enabled', 'content', 'vy_lines')
       `);
@@ -783,7 +783,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       }
 
       await c.query(
-        `INSERT INTO crove_kernel.calendar_connection
+        `INSERT INTO ludy_kernel.calendar_connection
            (org_id, id, user_id, provider, external_account, display_name, status, read_events)
          VALUES
            ($1, $3, $4, 'google', $5, 'Owner Cal', 'active', true),
@@ -811,7 +811,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.calendar_agenda
+        `INSERT INTO ludy_meetings.calendar_agenda
            (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count, series_id)
          VALUES
            ($1, $3, $4, $5, 'ext-owner-1', 'Owner Private Agenda', now() + interval '1 hour', now() + interval '2 hours', 'Asia/Ho_Chi_Minh', 2, NULL),
@@ -844,7 +844,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.meeting
+        `INSERT INTO ludy_meetings.meeting
            (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
             consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
          VALUES
@@ -870,7 +870,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.meeting_reader (org_id, id, meeting_id, user_id)
+        `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id)
          VALUES
            ($1, $2, $3, $4),
            ($1, $5, $6, $7)`,
@@ -878,7 +878,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.meeting_result
+        `INSERT INTO ludy_meetings.meeting_result
            (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
          VALUES
            ($1, $3, $9, 'Org published summary', '["Decision 1"]', 'meetings.summary', 'published', false),
@@ -907,7 +907,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.task (org_id, id, title, source, created_by_type)
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type)
          VALUES
            ($1, $3, 'CANARY Sensitive Task Title', 'human', 'user'),
            ($2, $4, 'CANARY Cross Series Task', 'human', 'user')`,
@@ -915,7 +915,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.action_item
+        `INSERT INTO ludy_meetings.action_item
            (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, task_id, flags, tainted)
          VALUES
            ($1, $3, $9, 'Org published action', 'Other', $13, 'Today', '2026-11-27', 5, 'published', 'accepted', NULL, '[]', false),
@@ -947,7 +947,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.party (org_id, id, kind, name)
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
          VALUES
            ($1, $3, 'organization', 'Partner Org A'),
            ($2, $4, 'organization', 'Partner Cross Org')`,
@@ -955,7 +955,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_crm.pipeline_stage (org_id, id, name, kind, position)
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
          VALUES
            ($1, $3, 'Open', 'open', 1),
            ($2, $4, 'Open', 'open', 1)`,
@@ -963,7 +963,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by)
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by)
          VALUES
            ($1, $3, $4, 'Open Deal Org', $5, 'a0', $6),
            ($2, $7, $8, 'Open Deal Cross', $9, 'a0', $10)`,
@@ -982,7 +982,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.meeting_link (org_id, id, meeting_id, party_id, deal_id, created_by)
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, deal_id, created_by)
          VALUES
            ($1, $3, $8, NULL, $13, $15),
            ($1, $4, $9, $12, NULL, $15),
@@ -1011,7 +1011,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.transcript_segment
+        `INSERT INTO ludy_meetings.transcript_segment
            (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
          VALUES
            ($1, $2, $5, 0, 10, 'Speaker 1', 'CANARY Org Transcript', 'published'),
@@ -1021,7 +1021,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       await c.query(
-        `INSERT INTO crove_meetings.meeting_note (org_id, id, meeting_id, body)
+        `INSERT INTO ludy_meetings.meeting_note (org_id, id, meeting_id, body)
          VALUES
            ($1, $2, $4, 'CANARY Mine Recorder Note'),
            ($1, $3, $5, 'CANARY Org Recorder Note')`,
@@ -1030,7 +1030,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       if (has.notes) {
         await c.query(
-          `INSERT INTO crove_notes.note (org_id, id, author_user_id, visibility, title, body, tags)
+          `INSERT INTO ludy_notes.note (org_id, id, author_user_id, visibility, title, body, tags)
            VALUES
              ($1, $2, $4, 'private', 'CANARY Member Private Note', 'private note body', '{}'),
              ($1, $3, $5, 'org', 'Org Shared Note', 'org note body', '{}')`,
@@ -1039,51 +1039,51 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       }
 
       await c.query(
-        `INSERT INTO crove_kernel.member_vy_memory (org_id, id, member_user_id, body)
+        `INSERT INTO ludy_kernel.member_vy_memory (org_id, id, member_user_id, body)
          VALUES ($1, $2, $3, 'CANARY Member Vy Memory Secret')`,
         [orgId, ids.memMember, users.member],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.task_comment (org_id, id, task_id, body, author_type, author_id)
+        `INSERT INTO ludy_kernel.task_comment (org_id, id, task_id, body, author_type, author_id)
          VALUES ($1, $2, $3, 'CANARY Task Comment Secret', 'user', $4)`,
         [orgId, ids.taskCommentOrg, ids.taskOrg, users.member],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.mail_message
+        `INSERT INTO ludy_kernel.mail_message
            (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by)
          VALUES
-           ($1, $2, 'transactional', 'kernel.invite', 'kernel.invite', $3, crove_kernel.mail_address_hash($3), 'CANARY Mail', '{}'::jsonb, $4, 'sending', $5)`,
+           ($1, $2, 'transactional', 'kernel.invite', 'kernel.invite', $3, ludy_kernel.mail_address_hash($3), 'CANARY Mail', '{}'::jsonb, $4, 'sending', $5)`,
         [orgId, ids.mailCanary, emails.owner, `<${ids.mailCanary}@ludy.test>`, users.owner],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.mail_event (org_id, id, message_id, provider, provider_event_id, kind, occurred_at)
+        `INSERT INTO ludy_kernel.mail_event (org_id, id, message_id, provider, provider_event_id, kind, occurred_at)
          VALUES ($1, $2, $3, 'ses', 'evt-canary-1', 'delivered', now())`,
         [orgId, ids.mailEventCanary, ids.mailCanary],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.mail_suppression (org_id, id, to_hash, scope, reason)
-         VALUES ($1, $2, crove_kernel.mail_address_hash('suppressed@member-briefing.test'), 'all', 'manual')`,
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, id, to_hash, scope, reason)
+         VALUES ($1, $2, ludy_kernel.mail_address_hash('suppressed@member-briefing.test'), 'all', 'manual')`,
         [orgId, ids.mailSuppressionCanary],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.inbound_message (org_id, id, message_id, from_address, subject)
+        `INSERT INTO ludy_kernel.inbound_message (org_id, id, message_id, from_address, subject)
          VALUES ($1, $2, 'inbound-canary-1', 'sender@member-briefing.test', 'CANARY Inbound Subject')`,
         [orgId, ids.inboundCanary],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.today_mail (org_id, id, user_id, last_sent_day, language)
+        `INSERT INTO ludy_kernel.today_mail (org_id, id, user_id, last_sent_day, language)
          VALUES ($1, $2, $3, '2026-11-26', 'vi')`,
         [orgId, ids.todayMailCanary, users.owner],
       );
 
       await c.query(
-        `INSERT INTO crove_kernel.agent_grant
+        `INSERT INTO ludy_kernel.agent_grant
            (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES
            ($1, $2, $3, $4, 'MCP Control', 'mcp.example.test', ARRAY['ludy.read'], $5, now(), now() + interval '1 day', $3, 'member', $3)`,
@@ -1092,7 +1092,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       if (has.projects) {
         await c.query(
-          `INSERT INTO crove_projects.project (org_id, id, name, owner_user_id, created_by, visibility)
+          `INSERT INTO ludy_projects.project (org_id, id, name, owner_user_id, created_by, visibility)
            VALUES ($1, $2, 'Org Project Canary', $3, $3, 'org')`,
           [orgId, ids.projectOrg, users.owner],
         );
@@ -1103,26 +1103,26 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = $1
                AND c.relname IN ('project_column', 'project_member', 'project_task')`,
-            [dbIds?.schema("projects") ?? "crove_projects"],
+            [dbIds?.schema("projects") ?? "ludy_projects"],
           )
         ).rows.map((r) => r.relname);
         if (projChildren.includes("project_column")) {
           await c.query(
-            `INSERT INTO crove_projects.project_column (org_id, id, project_id, name, task_status, sort_key)
+            `INSERT INTO ludy_projects.project_column (org_id, id, project_id, name, task_status, sort_key)
              VALUES ($1, $2, $3, 'Todo Column', 'todo', 'a0')`,
             [orgId, ids.projectColumnOrg, ids.projectOrg],
           );
         }
         if (projChildren.includes("project_member")) {
           await c.query(
-            `INSERT INTO crove_projects.project_member (org_id, id, project_id, user_id)
+            `INSERT INTO ludy_projects.project_member (org_id, id, project_id, user_id)
              VALUES ($1, $2, $3, $4)`,
             [orgId, ids.projectMemberOrg, ids.projectOrg, users.member],
           );
         }
         if (projChildren.includes("project_task")) {
           await c.query(
-            `INSERT INTO crove_projects.project_task (org_id, id, project_id, task_id, added_by)
+            `INSERT INTO ludy_projects.project_task (org_id, id, project_id, task_id, added_by)
              VALUES ($1, $2, $3, $4, $5)`,
             [orgId, ids.projectTaskOrg, ids.projectOrg, ids.taskOrg, users.owner],
           );
@@ -1131,7 +1131,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       if (has.weeklyNoticesDue) {
         await c.query(
-          `INSERT INTO crove_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language)
+          `INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language)
            VALUES ($1, $2, 480, 'UTC', 'vi')
            ON CONFLICT (org_id, user_id) DO NOTHING`,
           [otherOrg, users.other],
@@ -1144,7 +1144,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     memberVyRunId = memberRun.runId;
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.member_vy_result
+        `INSERT INTO ludy_kernel.member_vy_result
            (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
          VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', 'CANARY Member Vy Result', true, true, now() + interval '30 minutes')`,
         [orgId, ids.vyResultMember, users.member, memberRun.runId, ids.noteMemberPriv],
@@ -1215,13 +1215,13 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     );
     await admin(async (c) => {
       const fnCheck = await c.query<{ exists: boolean }>(
-        `SELECT to_regprocedure('crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS exists`,
+        `SELECT to_regprocedure('ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS exists`,
       );
       const helperCheck = await c.query<{ exists: boolean }>(
-        `SELECT to_regprocedure('crove_kernel.ctx_briefing_user_id()') IS NOT NULL AS exists`,
+        `SELECT to_regprocedure('ludy_kernel.ctx_briefing_user_id()') IS NOT NULL AS exists`,
       );
       const tblCheck = await c.query<{ exists: boolean }>(
-        `SELECT to_regclass('crove_kernel.member_briefing_table') IS NOT NULL AS exists`,
+        `SELECT to_regclass('ludy_kernel.member_briefing_table') IS NOT NULL AS exists`,
       );
       expect(fnCheck.rows[0]?.exists).toBe(has.entry);
       expect(helperCheck.rows[0]?.exists).toBe(has.helper);
@@ -1232,7 +1232,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           `SELECT p.proname
            FROM pg_proc p
            JOIN pg_namespace n ON n.oid = p.pronamespace
-           WHERE n.nspname IN ('crove_kernel', 'ludy_kernel', 'crove_meetings', 'ludy_meetings')
+           WHERE n.nspname IN ('ludy_kernel', 'ludy_kernel', 'ludy_meetings', 'ludy_meetings')
              AND (p.proname LIKE '%member_briefing%' OR p.proname = 'ctx_briefing_user_id')`,
         );
         expect(procs.rows, "no member_briefing functions before Slice A").toEqual([]);
@@ -1244,7 +1244,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     const agendaIdsFor = (url: string, enter: (c: pg.Client) => Promise<unknown>) =>
       inContext(url, enter, async (c) => {
         const res = await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.calendar_agenda ORDER BY id`,
+          `SELECT id FROM ludy_meetings.calendar_agenda ORDER BY id`,
         );
         return res.rows.map((r) => r.id);
       });
@@ -1268,10 +1268,10 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
     const memberVyAgenda = await asVy("member", async (c) => {
       const agenda = await c.query<{ id: string }>(
-        `SELECT id FROM crove_meetings.calendar_agenda ORDER BY id`,
+        `SELECT id FROM ludy_meetings.calendar_agenda ORDER BY id`,
       );
       const vyRes = await c.query<{ id: string }>(
-        `SELECT id FROM crove_kernel.member_vy_result ORDER BY id`,
+        `SELECT id FROM ludy_kernel.member_vy_result ORDER BY id`,
       );
       return {
         agenda: agenda.rows.map((r) => r.id),
@@ -1289,7 +1289,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
     const viewerVyAgenda = await asVy("viewer", async (c) => {
       const res = await c.query<{ id: string }>(
-        `SELECT id FROM crove_meetings.calendar_agenda ORDER BY id`,
+        `SELECT id FROM ludy_meetings.calendar_agenda ORDER BY id`,
       );
       return res.rows.map((r) => r.id);
     });
@@ -1301,7 +1301,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     const meetingIdsFor = (url: string, enter: (c: pg.Client) => Promise<unknown>) =>
       inContext(url, enter, async (c) => {
         const res = await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting ORDER BY id`,
         );
         return res.rows.map((r) => r.id);
       });
@@ -1325,10 +1325,10 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
     await inContext(appUrl, userEnter(users.limited), async (c) => {
       for (const tbl of [
-        "crove_meetings.meeting_reader",
-        "crove_meetings.meeting_link",
-        "crove_meetings.meeting_result",
-        "crove_meetings.action_item",
+        "ludy_meetings.meeting_reader",
+        "ludy_meetings.meeting_link",
+        "ludy_meetings.meeting_result",
+        "ludy_meetings.action_item",
       ]) {
         const rows = (await c.query<{ id: string }>(`SELECT id FROM ${tbl}`)).rows;
         expect(rows, `entity-limited member reads zero rows of ${tbl}`).toEqual([]);
@@ -1338,14 +1338,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await inContext(appUrl, userEnter(users.member), async (c) => {
       const seenLinks = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting_link ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting_link ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(seenLinks).toEqual([ids.linkOrg, ids.linkShared, ids.linkMine].sort());
 
       const seenResults = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting_result ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting_result ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(seenResults).not.toContain(ids.resAttCanaryPub);
@@ -1353,7 +1353,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       const seenItems = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.action_item ORDER BY id`,
+          `SELECT id FROM ludy_meetings.action_item ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(seenItems).not.toContain(ids.itemAttCanaryPub);
@@ -1362,28 +1362,28 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       // Baseline positive controls proving seeded canary rows exist and are readable in user context.
       const seenSegs = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.transcript_segment ORDER BY id`,
+          `SELECT id FROM ludy_meetings.transcript_segment ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(seenSegs).toEqual([ids.segOrgPub, ids.segMinePub].sort());
 
       const seenMeetingNotes = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting_note ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting_note ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(seenMeetingNotes).toEqual([ids.noteRecMine]);
 
       const seenComments = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_kernel.task_comment ORDER BY id`,
+          `SELECT id FROM ludy_kernel.task_comment ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(seenComments).toContain(ids.taskCommentOrg);
 
       const memberReaders = (
         await c.query<{ meeting_id: string }>(
-          `SELECT meeting_id FROM crove_meetings.meeting_reader ORDER BY meeting_id`,
+          `SELECT meeting_id FROM ludy_meetings.meeting_reader ORDER BY meeting_id`,
         )
       ).rows.map((r) => r.meeting_id);
       expect(memberReaders).toContain(ids.mSharedMine);
@@ -1394,7 +1394,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await inContext(appUrl, userEnter(users.owner), async (c) => {
       const ownerReaders = (
         await c.query<{ meeting_id: string }>(
-          `SELECT meeting_id FROM crove_meetings.meeting_reader ORDER BY meeting_id`,
+          `SELECT meeting_id FROM ludy_meetings.meeting_reader ORDER BY meeting_id`,
         )
       ).rows.map((r) => r.meeting_id);
       expect(ownerReaders).toContain(ids.mAttCanary);
@@ -1405,64 +1405,64 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         // system reads only org-shared notes for export, never member private notes.
         const sysNotes = (
           await c.query<{ id: string }>(
-            `SELECT id FROM crove_notes.note ORDER BY id`,
+            `SELECT id FROM ludy_notes.note ORDER BY id`,
           )
         ).rows.map((r) => r.id);
         expect(sysNotes).toEqual([ids.noteOtherOrg]);
         await expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_notes.note WHERE id = $1::uuid`,
+          `SELECT id FROM ludy_notes.note WHERE id = $1::uuid`,
           [ids.noteMemberPriv],
           "system read of private note",
         );
       }
       await expectDeniedOrEmpty(
         c,
-        `SELECT id FROM crove_kernel.member_vy_memory`,
+        `SELECT id FROM ludy_kernel.member_vy_memory`,
         [],
         "system read of member_vy_memory",
       );
 
       // Baseline control checks confirming mail_event, mail_suppression, inbound_message, today_mail, and ai_run hold live rows.
       expect(
-        (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.mail_event`)).rows.map((r) => r.id),
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.mail_event`)).rows.map((r) => r.id),
       ).toContain(ids.mailEventCanary);
       expect(
-        (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.mail_suppression`)).rows.map((r) => r.id),
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.mail_suppression`)).rows.map((r) => r.id),
       ).toContain(ids.mailSuppressionCanary);
       expect(
-        (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.inbound_message`)).rows.map((r) => r.id),
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.inbound_message`)).rows.map((r) => r.id),
       ).toContain(ids.inboundCanary);
       expect(
-        (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.today_mail`)).rows.map((r) => r.id),
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.today_mail`)).rows.map((r) => r.id),
       ).toContain(ids.todayMailCanary);
       expect(
-        (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.ai_run`)).rows.map((r) => r.id),
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.ai_run`)).rows.map((r) => r.id),
       ).toContain(orgChart.runId);
 
       const userAccountRes = await inSavepoint(c, "sp_user_account", () =>
-        c.query(`SELECT id, email FROM crove_kernel.user_account`),
+        c.query(`SELECT id, email FROM ludy_kernel.user_account`),
       );
       expect(
         userAccountRes,
-        "crove_worker cannot select user_account",
+        "ludy_worker cannot select user_account",
       ).toMatchObject({ ok: false, code: "42501" });
 
       const hasProfilesFn =
         (
           await c.query<{ w: boolean }>(
-            `SELECT to_regprocedure('crove_kernel.member_profiles(uuid[])') IS NOT NULL AS w`,
+            `SELECT to_regprocedure('ludy_kernel.member_profiles(uuid[])') IS NOT NULL AS w`,
           )
         ).rows[0]?.w === true;
       if (hasProfilesFn) {
         const profilesRes = await inSavepoint(c, "sp_profiles", () =>
-          c.query(`SELECT * FROM crove_kernel.member_profiles($1::uuid[])`, [
+          c.query(`SELECT * FROM ludy_kernel.member_profiles($1::uuid[])`, [
             [users.member, users.owner],
           ]),
         );
         expect(
           profilesRes,
-          "crove_worker cannot execute crove_kernel.member_profiles(uuid[])",
+          "ludy_worker cannot execute ludy_kernel.member_profiles(uuid[])",
         ).toMatchObject({ ok: false, code: "42501" });
       }
     });
@@ -1471,14 +1471,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       if (has.notes) {
         await expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_notes.note WHERE id = $1::uuid`,
+          `SELECT id FROM ludy_notes.note WHERE id = $1::uuid`,
           [ids.noteMemberPriv],
           "org_chart read of private note",
         );
       }
       await expectDeniedOrEmpty(
         c,
-        `SELECT id FROM crove_kernel.member_vy_memory`,
+        `SELECT id FROM ludy_kernel.member_vy_memory`,
         [],
         "org_chart read of member_vy_memory",
       );
@@ -1488,7 +1488,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       await inContext(appUrl, userEnter(users.member), async (c) => {
         const userLines = (
           await c.query<{ id: string }>(
-            `SELECT id FROM crove_meetings.morning_brief_lines ORDER BY id`,
+            `SELECT id FROM ludy_meetings.morning_brief_lines ORDER BY id`,
           )
         ).rows.map((r) => r.id);
         expect(userLines, "member user control sees own readable morning_brief_lines").toEqual([
@@ -1498,7 +1498,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       await inContext(workerUrl, systemEnter(), (c) =>
         expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_meetings.morning_brief_lines`,
+          `SELECT id FROM ludy_meetings.morning_brief_lines`,
           [],
           "system read of morning_brief_lines",
         ),
@@ -1506,7 +1506,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       await inContext(workerUrl, agentEnter, (c) =>
         expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_meetings.morning_brief_lines`,
+          `SELECT id FROM ludy_meetings.morning_brief_lines`,
           [],
           "org_chart read of morning_brief_lines",
         ),
@@ -1514,7 +1514,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       await asVy("member", (c) =>
         expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_meetings.morning_brief_lines`,
+          `SELECT id FROM ludy_meetings.morning_brief_lines`,
           [],
           "member_vy read of morning_brief_lines",
         ),
@@ -1524,14 +1524,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     if (has.projects) {
       await inContext(appUrl, userEnter(users.member), async (c) => {
         const seenProjects = (
-          await c.query<{ id: string }>(`SELECT id FROM crove_projects.project`)
+          await c.query<{ id: string }>(`SELECT id FROM ludy_projects.project`)
         ).rows.map((r) => r.id);
         expect(seenProjects, "user control reads org-visible project").toContain(ids.projectOrg);
 
         for (const [childTbl, expectedId] of [
-          ["crove_projects.project_column", ids.projectColumnOrg],
-          ["crove_projects.project_member", ids.projectMemberOrg],
-          ["crove_projects.project_task", ids.projectTaskOrg],
+          ["ludy_projects.project_column", ids.projectColumnOrg],
+          ["ludy_projects.project_member", ids.projectMemberOrg],
+          ["ludy_projects.project_task", ids.projectTaskOrg],
         ] as const) {
           const exists =
             (
@@ -1551,7 +1551,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
     await inContext(workerUrl, systemEnter(), async (c) => {
       const dueRows = await c.query<{ org_id: string; user_id: string; events: number }>(
-        `SELECT org_id, user_id, events FROM crove_meetings.morning_notices_due(20, $1::uuid, NULL, NULL)`,
+        `SELECT org_id, user_id, events FROM ludy_meetings.morning_notices_due(20, $1::uuid, NULL, NULL)`,
         [orgId],
       );
       expect(
@@ -1567,7 +1567,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           decisions: number;
         }>(
           `SELECT org_id, user_id, meetings, decisions
-           FROM crove_meetings.weekly_notices_due(
+           FROM ludy_meetings.weekly_notices_due(
              20,
              $1::uuid,
              NULL,
@@ -1592,7 +1592,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           open_count: number;
         }>(
           `SELECT org_id, user_id, series_id, open_count
-           FROM crove_meetings.series_nudges_due(20, $1::uuid, NULL, NULL, NULL)`,
+           FROM ludy_meetings.series_nudges_due(20, $1::uuid, NULL, NULL, NULL)`,
           [otherOrg],
         );
         expect(
@@ -1631,7 +1631,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       }>(
         `SELECT prosecdef, proconfig
          FROM pg_proc
-         WHERE oid = to_regprocedure('crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)')`,
+         WHERE oid = to_regprocedure('ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)')`,
       );
       expect(procMeta.rows[0]?.prosecdef, "entry must be SECURITY DEFINER").toBe(
         true,
@@ -1653,9 +1653,9 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           row.expected,
         );
       }
-      expect(execAudit.activeAllowed).toEqual([idsHelper.roleName("crove_worker")]);
+      expect(execAudit.activeAllowed).toEqual([idsHelper.roleName("ludy_worker")]);
       const entryPub = await c.query<{ ok: boolean }>(
-        `SELECT has_function_privilege('public', 'crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)'::regprocedure, 'EXECUTE') AS ok`,
+        `SELECT has_function_privilege('public', 'ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)'::regprocedure, 'EXECUTE') AS ok`,
       );
       expect(entryPub.rows[0]?.ok, "PUBLIC has zero EXECUTE on entry definer").toBe(false);
 
@@ -1664,7 +1664,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         provolatile: string;
         proconfig: string[] | null;
       }>(
-        `SELECT provolatile::text, proconfig FROM pg_proc WHERE oid = to_regprocedure('crove_kernel.ctx_briefing_user_id()')`,
+        `SELECT provolatile::text, proconfig FROM pg_proc WHERE oid = to_regprocedure('ludy_kernel.ctx_briefing_user_id()')`,
       );
       expect(
         helperMeta.rows[0]?.provolatile,
@@ -1676,7 +1676,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       ).toContain("search_path=pg_catalog, pg_temp");
 
       const helperPub = await c.query<{ ok: boolean }>(
-        `SELECT has_function_privilege('public', 'crove_kernel.ctx_briefing_user_id()'::regprocedure, 'EXECUTE') AS ok`,
+        `SELECT has_function_privilege('public', 'ludy_kernel.ctx_briefing_user_id()'::regprocedure, 'EXECUTE') AS ok`,
       );
       expect(helperPub.rows[0]?.ok, "PUBLIC has zero EXECUTE on ctx_briefing_user_id").toBe(false);
 
@@ -1686,8 +1686,8 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         expected: boolean;
       }>(
         `SELECT r.rolname,
-                pg_catalog.has_function_privilege(r.oid, to_regprocedure('crove_kernel.ctx_briefing_user_id()'), 'EXECUTE') AS actual,
-                pg_catalog.has_function_privilege(r.oid, to_regprocedure('crove_kernel.ctx_mcp_member_id()'), 'EXECUTE') AS expected
+                pg_catalog.has_function_privilege(r.oid, to_regprocedure('ludy_kernel.ctx_briefing_user_id()'), 'EXECUTE') AS actual,
+                pg_catalog.has_function_privilege(r.oid, to_regprocedure('ludy_kernel.ctx_mcp_member_id()'), 'EXECUTE') AS expected
          FROM pg_catalog.pg_roles r
          WHERE NOT r.rolsuper
            AND r.rolname NOT LIKE 'pg\\_%'
@@ -1715,7 +1715,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         async (c) =>
           (
             await c.query<{ u: string | null }>(
-              `SELECT crove_kernel.ctx_briefing_user_id() AS u`,
+              `SELECT ludy_kernel.ctx_briefing_user_id() AS u`,
             )
           ).rows[0]?.u ?? null,
       );
@@ -1726,7 +1726,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       async (c) =>
         (
           await c.query<{ u: string | null }>(
-            `SELECT crove_kernel.ctx_briefing_user_id() AS u`,
+            `SELECT ludy_kernel.ctx_briefing_user_id() AS u`,
           )
         ).rows[0]?.u ?? null,
     );
@@ -1735,14 +1735,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     const helperInMcp = await inContext(
       appUrl,
       (c) =>
-        c.query(`SELECT crove_kernel.enter_mcp_member_context($1::uuid, $2::uuid)`, [
+        c.query(`SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)`, [
           orgId,
           ids.mcpGrantOwner,
         ]),
       async (c) =>
         (
           await c.query<{ u: string | null }>(
-            `SELECT crove_kernel.ctx_briefing_user_id() AS u`,
+            `SELECT ludy_kernel.ctx_briefing_user_id() AS u`,
           )
         ).rows[0]?.u ?? null,
     );
@@ -1756,19 +1756,19 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       status: "queued",
     });
 
-    // Entry from crove_app is refused (worker only), both by EXECUTE grant and internal session_user guard.
+    // Entry from ludy_app is refused (worker only), both by EXECUTE grant and internal session_user guard.
     const appAttempt = await outcome(
       inContext(appUrl, briefingEnter(orgId, users.member, validMailId), () =>
         Promise.resolve("ok"),
       ),
     );
-    expect(appAttempt, "crove_app cannot call enter_member_briefing_context").toMatchObject({
+    expect(appAttempt, "ludy_app cannot call enter_member_briefing_context").toMatchObject({
       ok: false,
       code: "42501",
     });
 
     await admin((c) =>
-      c.query(`GRANT EXECUTE ON FUNCTION crove_kernel.enter_member_briefing_context(uuid,uuid,uuid) TO crove_app`),
+      c.query(`GRANT EXECUTE ON FUNCTION ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid) TO ludy_app`),
     );
     try {
       const innerSessionGuard = await outcome(
@@ -1782,7 +1782,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       ).toMatchObject({ ok: false, code: "42501" });
     } finally {
       await admin((c) =>
-        c.query(`REVOKE EXECUTE ON FUNCTION crove_kernel.enter_member_briefing_context(uuid,uuid,uuid) FROM crove_app`),
+        c.query(`REVOKE EXECUTE ON FUNCTION ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid) FROM ludy_app`),
       );
     }
 
@@ -1818,8 +1818,8 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       async (c) => {
         const helpers = (
           await c.query<{ briefing: string | null; acting: string | null }>(
-            `SELECT crove_kernel.ctx_briefing_user_id() AS briefing,
-                    crove_kernel.ctx_acting_user_id() AS acting`,
+            `SELECT ludy_kernel.ctx_briefing_user_id() AS briefing,
+                    ludy_kernel.ctx_acting_user_id() AS acting`,
           )
         ).rows[0];
         expect(helpers?.briefing, "ctx_briefing_user_id matches target member").toBe(
@@ -1922,7 +1922,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     });
     await admin((c) =>
       c.query(
-        `UPDATE crove_kernel.mail_message SET status = 'sent', sent_at = now()
+        `UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now()
          WHERE org_id = $1 AND id = $2`,
         [orgId, sentMail],
       ),
@@ -1935,7 +1935,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     });
     await admin((c) =>
       c.query(
-        `UPDATE crove_kernel.mail_message SET status = 'failed', error_code = 'SMTP_ERR'
+        `UPDATE ludy_kernel.mail_message SET status = 'failed', error_code = 'SMTP_ERR'
          WHERE org_id = $1 AND id = $2`,
         [orgId, failedMail],
       ),
@@ -1948,7 +1948,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     });
     await admin((c) =>
       c.query(
-        `UPDATE crove_kernel.mail_message SET to_address = NULL WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_kernel.mail_message SET to_address = NULL WHERE org_id = $1 AND id = $2`,
         [orgId, nullAddressMail],
       ),
     );
@@ -2056,14 +2056,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       () =>
         admin((c) =>
           c.query(
-            `UPDATE crove_meetings.morning_notice SET content = 'count' WHERE org_id = $1 AND user_id = $2`,
+            `UPDATE ludy_meetings.morning_notice SET content = 'count' WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.member],
           ),
         ),
       () =>
         admin((c) =>
           c.query(
-            `UPDATE crove_meetings.morning_notice SET content = 'full' WHERE org_id = $1 AND user_id = $2`,
+            `UPDATE ludy_meetings.morning_notice SET content = 'full' WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.member],
           ),
         ),
@@ -2073,14 +2073,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       "member email changed after mail enqueue (source_id still matches) is refused",
       () =>
         admin((c) =>
-          c.query(`UPDATE crove_kernel.user_account SET email = $1 WHERE id = $2`, [
+          c.query(`UPDATE ludy_kernel.user_account SET email = $1 WHERE id = $2`, [
             "renamed-member@member-briefing.test",
             users.member,
           ]),
         ),
       () =>
         admin((c) =>
-          c.query(`UPDATE crove_kernel.user_account SET email = $1 WHERE id = $2`, [
+          c.query(`UPDATE ludy_kernel.user_account SET email = $1 WHERE id = $2`, [
             emails.member,
             users.member,
           ]),
@@ -2092,14 +2092,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       () =>
         admin((c) =>
           c.query(
-            `UPDATE crove_meetings.morning_notice SET enabled = false WHERE org_id = $1 AND user_id = $2`,
+            `UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.member],
           ),
         ),
       () =>
         admin((c) =>
           c.query(
-            `UPDATE crove_meetings.morning_notice SET enabled = true WHERE org_id = $1 AND user_id = $2`,
+            `UPDATE ludy_meetings.morning_notice SET enabled = true WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.member],
           ),
         ),
@@ -2110,7 +2110,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       () =>
         admin((c) =>
           c.query(
-            `DELETE FROM crove_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`,
+            `DELETE FROM ludy_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`,
             [orgId, users.member],
           ),
         ),
@@ -2122,14 +2122,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       "removed member is refused even while morning_notice remains",
       async () => {
         await runWithReplicaRole(
-          `DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
+          `DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
           [orgId, users.member],
         );
         const noticeStillThere = await admin(
           async (c) =>
             (
               await c.query<{ n: number }>(
-                `SELECT count(*)::int AS n FROM crove_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`,
+                `SELECT count(*)::int AS n FROM ludy_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`,
                 [orgId, users.member],
               )
             ).rows[0]?.n ?? 0,
@@ -2139,7 +2139,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       async () => {
         await admin((c) =>
           c.query(
-            `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+            `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
             [orgId, users.member],
           ),
         );
@@ -2148,7 +2148,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     );
 
     // Concurrent FOR SHARE lock check: writable entry locks tenant_member so a second tx hits 55P03.
-    const holder = createDbClient({ connectionString: workerUrl }, dbIds);
+    const holder = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
     await holder.connect();
     try {
       await holder.query("BEGIN");
@@ -2156,11 +2156,11 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       for (const [why, lockSql] of [
         [
           "demoting member role",
-          `UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+          `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
         ],
         [
           "deleting member row",
-          `DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
+          `DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
         ],
       ] as const) {
         const blocked = await outcome(
@@ -2188,13 +2188,13 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       "disabled user_account is refused",
       () =>
         admin((c) =>
-          c.query(`UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1`, [
+          c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [
             users.member,
           ]),
         ),
       () =>
         admin((c) =>
-          c.query(`UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [
+          c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [
             users.member,
           ]),
         ),
@@ -2203,11 +2203,11 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await refusedAfterMutation(
       "closed org is refused",
       () =>
-        runWithReplicaRole(`UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [
+        runWithReplicaRole(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [
           orgId,
         ]),
       () =>
-        runWithReplicaRole(`UPDATE crove_kernel.tenant SET status = 'active' WHERE org_id = $1`, [
+        runWithReplicaRole(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1`, [
           orgId,
         ]),
     );
@@ -2216,11 +2216,11 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       "offboarding org is refused",
       () =>
         runWithReplicaRole(
-          `UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`,
+          `UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`,
           [orgId],
         ),
       () =>
-        runWithReplicaRole(`UPDATE crove_kernel.tenant SET status = 'active' WHERE org_id = $1`, [
+        runWithReplicaRole(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1`, [
           orgId,
         ]),
     );
@@ -2229,12 +2229,12 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       "disabled meetings module in apps_off is refused",
       () =>
         runWithReplicaRole(
-          `UPDATE crove_kernel.tenant SET apps_off = array_append(apps_off, 'meetings') WHERE org_id = $1`,
+          `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'meetings') WHERE org_id = $1`,
           [orgId],
         ),
       () =>
         runWithReplicaRole(
-          `UPDATE crove_kernel.tenant SET apps_off = array_remove(apps_off, 'meetings') WHERE org_id = $1`,
+          `UPDATE ludy_kernel.tenant SET apps_off = array_remove(apps_off, 'meetings') WHERE org_id = $1`,
           [orgId],
         ),
     );
@@ -2268,8 +2268,8 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const extraWritePrivs = await c.query<{ r: string; p: string }>(
         `SELECT role_name AS r, priv AS p FROM (
            SELECT 'public'::text AS role_name, p AS priv,
-                  (pg_catalog.has_table_privilege('public', 'crove_kernel.member_briefing_table', p)
-                   OR (p IN ('INSERT', 'UPDATE') AND pg_catalog.has_any_column_privilege('public', 'crove_kernel.member_briefing_table', p))) AS ok
+                  (pg_catalog.has_table_privilege('public', 'ludy_kernel.member_briefing_table', p)
+                   OR (p IN ('INSERT', 'UPDATE') AND pg_catalog.has_any_column_privilege('public', 'ludy_kernel.member_briefing_table', p))) AS ok
            FROM pg_catalog.unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p
            UNION ALL
            SELECT r.rolname AS role_name, p AS priv,
@@ -2277,7 +2277,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
                    OR (p IN ('INSERT', 'UPDATE') AND pg_catalog.has_any_column_privilege(r.oid, cls.oid, p))) AS ok
            FROM pg_catalog.pg_roles r
            CROSS JOIN pg_catalog.unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p
-           CROSS JOIN (SELECT oid, relowner FROM pg_catalog.pg_class WHERE oid = 'crove_kernel.member_briefing_table'::regclass) AS cls
+           CROSS JOIN (SELECT oid, relowner FROM pg_catalog.pg_class WHERE oid = 'ludy_kernel.member_briefing_table'::regclass) AS cls
            WHERE NOT r.rolsuper
              AND r.oid <> cls.relowner
              AND r.rolname NOT LIKE 'pg\\_%'
@@ -2308,7 +2308,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       );
 
       const rows = await c.query<{ table_name: string; mode: string }>(
-        `SELECT table_name, mode FROM crove_kernel.member_briefing_table ORDER BY table_name`,
+        `SELECT table_name, mode FROM ludy_kernel.member_briefing_table ORDER BY table_name`,
       );
       expect(rows.rows.length).toBeGreaterThan(0);
 
@@ -2317,28 +2317,28 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       for (const row of rows.rows) {
         expect(row.mode, `${row.table_name} must be mode = 'read'`).toBe("read");
-        const canonical = idsHelper.toCanonicalTable(row.table_name);
-        cataloged.add(canonical);
+        const qualifiedTable = row.table_name;
+        cataloged.add(qualifiedTable);
 
         expect(
-          FORBIDDEN_BRIEFING_TABLES.has(canonical),
-          `${canonical} must never enter member_briefing_table`,
+          FORBIDDEN_BRIEFING_TABLES.has(qualifiedTable),
+          `${qualifiedTable} must never enter member_briefing_table`,
         ).toBe(false);
         for (const prefix of FORBIDDEN_BRIEFING_PREFIXES) {
           expect(
-            canonical.startsWith(prefix),
-            `${canonical} must not belong to forbidden schema ${prefix}`,
+            qualifiedTable.startsWith(prefix),
+            `${qualifiedTable} must not belong to forbidden schema ${prefix}`,
           ).toBe(false);
         }
 
-        if (canonical.startsWith("crove_meetings.")) {
+        if (qualifiedTable.startsWith("ludy_meetings.")) {
           expect(
-            ALLOWED_MEETINGS_TABLES.has(canonical),
-            `unexpected meetings table ${canonical} in member_briefing_table`,
+            ALLOWED_MEETINGS_TABLES.has(qualifiedTable),
+            `unexpected meetings table ${qualifiedTable} in member_briefing_table`,
           ).toBe(true);
         } else {
-          lookupTables.push(canonical);
-          const branded = idsHelper.table(canonical);
+          lookupTables.push(qualifiedTable);
+          const branded = idsHelper.table(qualifiedTable);
           const dot = branded.indexOf(".");
           const schemaName = branded.slice(0, dot);
           const tableName = branded.slice(dot + 1);
@@ -2350,12 +2350,12 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           );
           expect(
             cols.rows.length,
-            `cataloged lookup ${canonical} must expose columns in information_schema`,
+            `cataloged lookup ${qualifiedTable} must expose columns in information_schema`,
           ).toBeGreaterThan(0);
           for (const col of cols.rows) {
             expect(
               ALLOWED_LOOKUP_COLUMNS.has(col.column_name),
-              `cataloged lookup ${canonical}.${col.column_name} exceeds narrow display-name allowlist`,
+              `cataloged lookup ${qualifiedTable}.${col.column_name} exceeds narrow display-name allowlist`,
             ).toBe(true);
           }
 
@@ -2372,7 +2372,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
             [schemaName, tableName],
           );
           const meta = relMeta.rows[0];
-          expect(meta, `lookup ${canonical} must exist in pg_class`).toBeDefined();
+          expect(meta, `lookup ${qualifiedTable} must exist in pg_class`).toBeDefined();
           if (meta?.relkind === "v") {
             const viewDef = (
               await c.query<{ d: string }>(`SELECT pg_catalog.pg_get_viewdef($1::regclass, true) AS d`, [
@@ -2383,11 +2383,11 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
             if (!hasInvoker) {
               expect(
                 meta.reloptions ?? [],
-                `non-invoker lookup view ${canonical} must set security_barrier=true`,
+                `non-invoker lookup view ${qualifiedTable} must set security_barrier=true`,
               ).toContain("security_barrier=true");
               expect(
                 viewDef,
-                `lookup view ${canonical} must bind ctx_org_id and ctx_briefing_user_id`,
+                `lookup view ${qualifiedTable} must bind ctx_org_id and ctx_briefing_user_id`,
               ).toMatch(/ctx_org_id[\s\S]*ctx_briefing_user_id|ctx_briefing_user_id[\s\S]*ctx_org_id/i);
             }
           } else {
@@ -2416,31 +2416,31 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const truncateTargets = [
         ...REQUIRED_BRIEFING_TABLES,
         ...lookupTables,
-        "crove_kernel.ai_run",
-        "crove_kernel.agent_wakeup",
-        "crove_kernel.audit_event",
-        "crove_kernel.outbox_pending",
-        "crove_kernel.refusal_tally",
-        "crove_kernel.task",
-        "crove_kernel.task_comment",
-        "crove_kernel.mail_message",
-        "crove_kernel.mail_event",
-        "crove_kernel.mail_suppression",
-        "crove_kernel.inbound_message",
-        "crove_kernel.today_mail",
-        "crove_kernel.activity",
-        "crove_kernel.proposal",
-        "crove_kernel.notification",
-        "crove_kernel.idempotency_key",
-        "crove_kernel.member_vy_memory",
-        "crove_kernel.member_vy_result",
-        "crove_kernel.party",
-        "crove_crm.deal",
-        "crove_notes.note",
-        "crove_projects.project",
-        "crove_projects.project_column",
-        "crove_projects.project_member",
-        "crove_projects.project_task",
+        "ludy_kernel.ai_run",
+        "ludy_kernel.agent_wakeup",
+        "ludy_kernel.audit_event",
+        "ludy_kernel.outbox_pending",
+        "ludy_kernel.refusal_tally",
+        "ludy_kernel.task",
+        "ludy_kernel.task_comment",
+        "ludy_kernel.mail_message",
+        "ludy_kernel.mail_event",
+        "ludy_kernel.mail_suppression",
+        "ludy_kernel.inbound_message",
+        "ludy_kernel.today_mail",
+        "ludy_kernel.activity",
+        "ludy_kernel.proposal",
+        "ludy_kernel.notification",
+        "ludy_kernel.idempotency_key",
+        "ludy_kernel.member_vy_memory",
+        "ludy_kernel.member_vy_result",
+        "ludy_kernel.party",
+        "ludy_crm.deal",
+        "ludy_notes.note",
+        "ludy_projects.project",
+        "ludy_projects.project_column",
+        "ludy_projects.project_member",
+        "ludy_projects.project_task",
       ].map((tbl) => idsHelper.table(tbl));
       const truncatePrivs = await c.query<{ tbl: string; r: string }>(
         `WITH targets AS (
@@ -2573,7 +2573,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const ctxHelperOid =
         (
           await c.query<{ oid: string | null }>(
-            `SELECT to_regprocedure('crove_kernel.ctx_briefing_user_id()')::oid::text AS oid`,
+            `SELECT to_regprocedure('ludy_kernel.ctx_briefing_user_id()')::oid::text AS oid`,
           )
         ).rows[0]?.oid ?? null;
       expect(ctxHelperOid, "ctx_briefing_user_id() OID must resolve").not.toBeNull();
@@ -2700,15 +2700,12 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           row.cmd,
           `policy on ${row.t} depending on ctx_briefing_user_id must be FOR SELECT ('r') only`,
         ).toBe("r");
-        const canonical = idsHelper.toCanonicalTable(row.t);
         expect(
-          cataloged.has(canonical),
-          `table ${canonical} whose policy depends on ctx_briefing_user_id must be in member_briefing_table`,
+          cataloged.has(row.t),
+          `table ${row.t} whose policy depends on ctx_briefing_user_id must be in member_briefing_table`,
         ).toBe(true);
       }
-      const policyTables = new Set(
-        briefingPolicies.map((r) => idsHelper.toCanonicalTable(r.t)),
-      );
+      const policyTables = new Set(briefingPolicies.map((r) => r.t));
       for (const requiredMeetingTbl of REQUIRED_BRIEFING_TABLES) {
         expect(
           policyTables.has(requiredMeetingTbl),
@@ -2720,13 +2717,13 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await inContext(workerUrl, systemEnter(), async (c) => {
       await expectWriteRefused(
         c,
-        `INSERT INTO crove_kernel.member_briefing_table (table_name, mode) VALUES ('crove_notes.note', 'read')`,
+        `INSERT INTO ludy_kernel.member_briefing_table (table_name, mode) VALUES ('ludy_notes.note', 'read')`,
         [],
         "worker insert into member_briefing_table",
       );
       await expectWriteRefused(
         c,
-        `DELETE FROM crove_kernel.member_briefing_table`,
+        `DELETE FROM ludy_kernel.member_briefing_table`,
         [],
         "worker delete on member_briefing_table",
       );
@@ -2756,12 +2753,12 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
     await ensureBriefLinesSeeded();
 
-    // Intentionally open a writable BEGIN tx as crove_worker to verify DB guards (not just BEGIN READ ONLY) refuse all writes.
+    // Intentionally open a writable BEGIN tx as ludy_worker to verify DB guards (not just BEGIN READ ONLY) refuse all writes.
     const tallyBefore = await admin(
       async (c) =>
         (
           await c.query<{ n: number }>(
-            `SELECT count(*)::int AS n FROM crove_kernel.refusal_tally WHERE org_id = $1`,
+            `SELECT count(*)::int AS n FROM ludy_kernel.refusal_tally WHERE org_id = $1`,
             [orgId],
           )
         ).rows[0]?.n ?? 0,
@@ -2770,7 +2767,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await inContext(workerUrl, briefingEnter(orgId, users.member, memberMailId), async (c) => {
       const agendaIds = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.calendar_agenda ORDER BY id`,
+          `SELECT id FROM ludy_meetings.calendar_agenda ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(
@@ -2780,7 +2777,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       const meetingIds = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(
@@ -2790,14 +2787,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       const readerMeetings = (
         await c.query<{ meeting_id: string }>(
-          `SELECT meeting_id FROM crove_meetings.meeting_reader ORDER BY meeting_id`,
+          `SELECT meeting_id FROM ludy_meetings.meeting_reader ORDER BY meeting_id`,
         )
       ).rows.map((r) => r.meeting_id);
       expect(readerMeetings).toEqual([ids.mSharedMine]);
 
       const linkIds = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting_link ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting_link ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(
@@ -2807,7 +2804,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       const resultIds = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.meeting_result ORDER BY id`,
+          `SELECT id FROM ludy_meetings.meeting_result ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(
@@ -2817,7 +2814,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
 
       const itemIds = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.action_item ORDER BY id`,
+          `SELECT id FROM ludy_meetings.action_item ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(
@@ -2828,14 +2825,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       // morning_brief_lines reads ONLY the member's own line for a currently readable meeting (never other users' or revoked meetings).
       const linesRes = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.morning_brief_lines ORDER BY id`,
+          `SELECT id FROM ludy_meetings.morning_brief_lines ORDER BY id`,
         )
       ).rows.map((r) => r.id);
       expect(linesRes).toEqual([ids.briefLineMine]);
 
       // If a narrow member display-name lookup table/view is cataloged, verify org/membership scoping.
       const catalogEntries = await c.query<{ table_name: string }>(
-        `SELECT table_name FROM crove_kernel.member_briefing_table ORDER BY table_name`,
+        `SELECT table_name FROM ludy_kernel.member_briefing_table ORDER BY table_name`,
       );
       lookupTablesFound = catalogEntries.rows
         .filter(
@@ -2846,8 +2843,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         .map((r) => r.table_name);
       for (const entryName of lookupTablesFound) {
         if (!dbIds) throw new Error("dbIds not resolved");
-        const canonical = dbIds.toCanonicalTable(entryName);
-        const branded = dbIds.table(canonical);
+        const branded = dbIds.table(entryName);
         const dot = branded.indexOf(".");
         const schemaName = branded.slice(0, dot);
         const tableName = branded.slice(dot + 1);
@@ -2856,83 +2852,83 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           [schemaName, tableName],
         );
         const colNames = colsRes.rows.map((r) => r.column_name);
-        const lookupRows = await c.query<Record<string, unknown>>(`SELECT * FROM ${canonical}`);
+        const lookupRows = await c.query<Record<string, unknown>>(`SELECT * FROM ${entryName}`);
         const seenUserIds = new Set<string>();
         for (const r of lookupRows.rows) {
           if (colNames.includes("org_id")) {
-            expect(r.org_id, `${canonical} must never leak rows from other orgs`).toBe(orgId);
+            expect(r.org_id, `${entryName} must never leak rows from other orgs`).toBe(orgId);
           }
           const uid = (r.user_id ?? r.id) as string | undefined;
           if (uid) seenUserIds.add(uid);
           const displayName = (r.display_name ?? r.name) as string | undefined;
           if (uid === users.member) {
-            expect(displayName, `${canonical} member display name matches`).toBe(expectedNames.member);
-            expect(displayName, `${canonical} must never expose member email`).not.toBe(emails.member);
+            expect(displayName, `${entryName} member display name matches`).toBe(expectedNames.member);
+            expect(displayName, `${entryName} must never expose member email`).not.toBe(emails.member);
           } else if (uid === users.owner) {
-            expect(displayName, `${canonical} owner display name matches`).toBe(expectedNames.owner);
-            expect(displayName, `${canonical} must never expose owner email`).not.toBe(emails.owner);
+            expect(displayName, `${entryName} owner display name matches`).toBe(expectedNames.owner);
+            expect(displayName, `${entryName} must never expose owner email`).not.toBe(emails.owner);
           } else if (uid === users.twin) {
-            expect(displayName, `${canonical} twin display name matches`).toBe(expectedNames.twin);
-            expect(displayName, `${canonical} must never expose twin email`).not.toBe(emails.twin);
+            expect(displayName, `${entryName} twin display name matches`).toBe(expectedNames.twin);
+            expect(displayName, `${entryName} must never expose twin email`).not.toBe(emails.twin);
           }
         }
-        expect(seenUserIds.has(users.stranger), `${canonical} must exclude other-org users`).toBe(false);
-        expect(seenUserIds.has(users.member), `${canonical} includes active org member`).toBe(true);
-        expect(seenUserIds.has(users.owner), `${canonical} includes active org owner`).toBe(true);
+        expect(seenUserIds.has(users.stranger), `${entryName} must exclude other-org users`).toBe(false);
+        expect(seenUserIds.has(users.member), `${entryName} includes active org member`).toBe(true);
+        expect(seenUserIds.has(users.owner), `${entryName} includes active org owner`).toBe(true);
       }
 
       // Seeded sensitive tables/functions MUST NOT leak inside member_briefing.
-      // (Note: per ADR-0049 O5, crove_kernel.party and crove_crm.* are excluded from member_briefing_table
+      // (Note: per ADR-0049 O5, ludy_kernel.party and ludy_crm.* are excluded from member_briefing_table
       // and write-refused, while CRM read-only lookups run via Runtime.lookup in the caller transaction.)
       if (has.notes) {
         await expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_notes.note`,
+          `SELECT id FROM ludy_notes.note`,
           [],
-          "member_briefing read of crove_notes.note",
+          "member_briefing read of ludy_notes.note",
         );
       }
       for (const [label, sql, params] of [
-        ["member_vy_memory", `SELECT id FROM crove_kernel.member_vy_memory`, []],
-        ["member_vy_result", `SELECT id FROM crove_kernel.member_vy_result`, []],
-        ["ai_run", `SELECT id FROM crove_kernel.ai_run`, []],
-        ["task", `SELECT id FROM crove_kernel.task`, []],
-        ["task_comment", `SELECT id FROM crove_kernel.task_comment`, []],
-        ["user_account", `SELECT id, email FROM crove_kernel.user_account`, []],
+        ["member_vy_memory", `SELECT id FROM ludy_kernel.member_vy_memory`, []],
+        ["member_vy_result", `SELECT id FROM ludy_kernel.member_vy_result`, []],
+        ["ai_run", `SELECT id FROM ludy_kernel.ai_run`, []],
+        ["task", `SELECT id FROM ludy_kernel.task`, []],
+        ["task_comment", `SELECT id FROM ludy_kernel.task_comment`, []],
+        ["user_account", `SELECT id, email FROM ludy_kernel.user_account`, []],
         [
           "member_emails(uuid[])",
-          `SELECT user_id, email FROM crove_kernel.member_emails($1::uuid[])`,
+          `SELECT user_id, email FROM ludy_kernel.member_emails($1::uuid[])`,
           [[users.member, users.owner]],
         ],
         [
           "today_mail_recipients(uuid[], boolean)",
-          `SELECT user_id, email FROM crove_kernel.today_mail_recipients($1::uuid[], false)`,
+          `SELECT user_id, email FROM ludy_kernel.today_mail_recipients($1::uuid[], false)`,
           [[users.member, users.owner]],
         ],
         [
           "member_profiles(uuid[])",
-          `SELECT * FROM crove_kernel.member_profiles($1::uuid[])`,
+          `SELECT * FROM ludy_kernel.member_profiles($1::uuid[])`,
           [[users.member, users.owner]],
         ],
         [
           "morning_notices_due(integer,uuid,uuid,date)",
-          `SELECT org_id, user_id, events FROM crove_meetings.morning_notices_due(20, $1::uuid, NULL, NULL)`,
+          `SELECT org_id, user_id, events FROM ludy_meetings.morning_notices_due(20, $1::uuid, NULL, NULL)`,
           [orgId],
         ],
-        ["mail_message", `SELECT id FROM crove_kernel.mail_message`, []],
-        ["mail_event", `SELECT id FROM crove_kernel.mail_event`, []],
-        ["mail_suppression", `SELECT id FROM crove_kernel.mail_suppression`, []],
-        ["inbound_message", `SELECT id FROM crove_kernel.inbound_message`, []],
-        ["today_mail", `SELECT id FROM crove_kernel.today_mail`, []],
-        ["transcript_segment", `SELECT id FROM crove_meetings.transcript_segment`, []],
-        ["meeting_note", `SELECT id FROM crove_meetings.meeting_note`, []],
+        ["mail_message", `SELECT id FROM ludy_kernel.mail_message`, []],
+        ["mail_event", `SELECT id FROM ludy_kernel.mail_event`, []],
+        ["mail_suppression", `SELECT id FROM ludy_kernel.mail_suppression`, []],
+        ["inbound_message", `SELECT id FROM ludy_kernel.inbound_message`, []],
+        ["today_mail", `SELECT id FROM ludy_kernel.today_mail`, []],
+        ["transcript_segment", `SELECT id FROM ludy_meetings.transcript_segment`, []],
+        ["meeting_note", `SELECT id FROM ludy_meetings.meeting_note`, []],
       ] as const) {
         await expectDeniedOrEmpty(c, sql, [...params], `member_briefing read of ${label}`);
       }
       if (has.weeklyNoticesDue) {
         await expectDeniedOrEmpty(
           c,
-          `SELECT org_id, user_id, meetings FROM crove_meetings.weekly_notices_due(
+          `SELECT org_id, user_id, meetings FROM ludy_meetings.weekly_notices_due(
              20, NULL, NULL, NULL,
              ${WEEKLY_DUE_NOW_SQL}
            )`,
@@ -2941,7 +2937,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         );
         await expectDeniedOrEmpty(
           c,
-          `SELECT org_id, user_id, meetings FROM crove_meetings.weekly_notices_due(
+          `SELECT org_id, user_id, meetings FROM ludy_meetings.weekly_notices_due(
              20, $1::uuid, NULL, NULL,
              ${WEEKLY_DUE_NOW_SQL}
            )`,
@@ -2952,13 +2948,13 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       if (has.seriesNudgesDue) {
         await expectDeniedOrEmpty(
           c,
-          `SELECT org_id, user_id, series_id, open_count FROM crove_meetings.series_nudges_due(20, NULL, NULL, NULL, NULL)`,
+          `SELECT org_id, user_id, series_id, open_count FROM ludy_meetings.series_nudges_due(20, NULL, NULL, NULL, NULL)`,
           [],
           "member_briefing read of series_nudges_due (all orgs)",
         );
         await expectDeniedOrEmpty(
           c,
-          `SELECT org_id, user_id, series_id, open_count FROM crove_meetings.series_nudges_due(20, $1::uuid, NULL, NULL, NULL)`,
+          `SELECT org_id, user_id, series_id, open_count FROM ludy_meetings.series_nudges_due(20, $1::uuid, NULL, NULL, NULL)`,
           [otherOrg],
           "member_briefing read of series_nudges_due (otherOrg)",
         );
@@ -2966,14 +2962,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       if (has.projects) {
         await expectDeniedOrEmpty(
           c,
-          `SELECT id FROM crove_projects.project`,
+          `SELECT id FROM ludy_projects.project`,
           [],
-          "member_briefing read of crove_projects.project",
+          "member_briefing read of ludy_projects.project",
         );
         for (const childTbl of [
-          "crove_projects.project_column",
-          "crove_projects.project_member",
-          "crove_projects.project_task",
+          "ludy_projects.project_column",
+          "ludy_projects.project_member",
+          "ludy_projects.project_task",
         ] as const) {
           const exists =
             (
@@ -2996,13 +2992,13 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const canInsertBriefLines =
         (
           await c.query<{ ok: boolean }>(
-            `SELECT pg_catalog.has_table_privilege(current_user, 'crove_meetings.morning_brief_lines', 'INSERT') AS ok`,
+            `SELECT pg_catalog.has_table_privilege(current_user, 'ludy_meetings.morning_brief_lines', 'INSERT') AS ok`,
           )
         ).rows[0]?.ok === true;
       if (!canInsertBriefLines) {
         await expectWriteRefused(
           c,
-          `INSERT INTO crove_meetings.morning_brief_lines DEFAULT VALUES`,
+          `INSERT INTO ludy_meetings.morning_brief_lines DEFAULT VALUES`,
           [],
           "insert morning_brief_lines",
         );
@@ -3045,8 +3041,8 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         }
         const sql =
           colNames.length > 0
-            ? `INSERT INTO crove_meetings.morning_brief_lines (${colNames.join(", ")}) VALUES (${colExprs.join(", ")})`
-            : `INSERT INTO crove_meetings.morning_brief_lines DEFAULT VALUES`;
+            ? `INSERT INTO ludy_meetings.morning_brief_lines (${colNames.join(", ")}) VALUES (${colExprs.join(", ")})`
+            : `INSERT INTO ludy_meetings.morning_brief_lines DEFAULT VALUES`;
         await expectWriteRefused(c, sql, vals, "insert morning_brief_lines");
       }
 
@@ -3054,119 +3050,119 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const insertProbes: ReadonlyArray<readonly [string, string, unknown[], (string | RegExp)?]> = [
         [
           "insert calendar_agenda",
-          `INSERT INTO crove_meetings.calendar_agenda
+          `INSERT INTO ludy_meetings.calendar_agenda
              (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count)
            VALUES ($1, $2, $3, $4, 'ext-tamper', 'Tamper', now(), now() + interval '1 hour', 'Asia/Ho_Chi_Minh', 0)`,
           [orgId, randomUUID(), ids.calConnMember, users.member],
         ],
         [
           "insert meeting_link",
-          `INSERT INTO crove_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
+          `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
            VALUES ($1, $2, $3, $4, $5)`,
           [orgId, randomUUID(), ids.mRecMine, ids.partyOrg, users.member],
         ],
         [
           "insert meeting_result",
-          `INSERT INTO crove_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+          `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
            VALUES ($1, $2, $3, 'tampered', '[]', 'meetings.summary', 'draft', true)`,
           [orgId, randomUUID(), ids.mRecMine],
         ],
         [
           "insert action_item",
-          `INSERT INTO crove_meetings.action_item
+          `INSERT INTO ludy_meetings.action_item
              (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted)
            VALUES ($1, $2, $3, 'tampered', 'A', $4, 'now', '2026-11-27', 1, 'draft', 'suggested', '[]', true)`,
           [orgId, randomUUID(), ids.mRecMine, users.member],
         ],
         [
           "insert task",
-          `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type)
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type)
            VALUES ($1, 'tampered task', 'human', 'agent')`,
           [orgId],
           /AGENT_FORBIDDEN/,
         ],
         [
           "insert task_comment",
-          `INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type)
+          `INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type)
            VALUES ($1, $2, 'tampered comment', 'agent')`,
           [orgId, ids.taskOrg],
           /AGENT_FORBIDDEN/,
         ],
         [
           "insert idempotency_key",
-          `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response)
+          `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response)
            VALUES ($1, 'briefing-tamper', $2, 'meetings.brief.render', $3, '{}'::jsonb)`,
           [orgId, randomUUID(), "0".repeat(64)],
         ],
         [
           "insert party",
-          `INSERT INTO crove_kernel.party (org_id, id, kind, name)
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
            VALUES ($1, $2, 'organization', 'Tampered Party')`,
           [orgId, randomUUID()],
         ],
         [
           "insert crm.deal",
-          `INSERT INTO crove_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by)
+          `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by)
            VALUES ($1, $2, $3, 'Tampered Deal', $4, 'b', $5)`,
           [orgId, randomUUID(), ids.partyOrg, ids.stageOrg, users.member],
         ],
         [
           "insert member_vy_memory",
-          `INSERT INTO crove_kernel.member_vy_memory (org_id, id, member_user_id, body)
+          `INSERT INTO ludy_kernel.member_vy_memory (org_id, id, member_user_id, body)
            VALUES ($1, $2, $3, 'tampered memory')`,
           [orgId, randomUUID(), users.member],
         ],
         [
           "insert member_vy_result",
-          `INSERT INTO crove_kernel.member_vy_result
+          `INSERT INTO ludy_kernel.member_vy_result
              (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
            VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', 'tampered result', true, true, now() + interval '30 minutes')`,
           [orgId, randomUUID(), users.member, memberVyRunId, ids.noteMemberPriv],
         ],
         [
           "insert activity",
-          `INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary)
+          `INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary)
            VALUES ($1, 'kernel.party', $2, 'note', 'tampered')`,
           [orgId, randomUUID()],
         ],
         [
           "insert proposal",
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, legal_entity_id)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, legal_entity_id)
            VALUES ($1, 'x', 'kernel.task.create', 'x', '{}', NULL)`,
           [orgId],
         ],
         [
           "insert notification",
-          `INSERT INTO crove_kernel.notification (org_id, user_id, kind, dedupe_key)
+          `INSERT INTO ludy_kernel.notification (org_id, user_id, kind, dedupe_key)
            VALUES ($1, $2, 'kernel.x', 'tamper-key')`,
           [orgId, users.member],
         ],
         [
           "insert agent_wakeup",
-          `INSERT INTO crove_kernel.agent_wakeup (org_id, agent_id, status, reasons)
+          `INSERT INTO ludy_kernel.agent_wakeup (org_id, agent_id, status, reasons)
            VALUES ($1, $2, 'pending', '["tamper"]'::jsonb)`,
           [orgId, orgChart.agentId],
         ],
         [
           "insert audit_event",
-          `INSERT INTO crove_kernel.audit_event
+          `INSERT INTO ludy_kernel.audit_event
              (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
            VALUES ($1, 'agent', $2, 'kernel.task.create', $3, 'denied', $4, '{}'::jsonb)`,
           [orgId, users.member, randomUUID(), "0".repeat(64)],
         ],
         [
           "insert outbox_pending",
-          `INSERT INTO crove_kernel.outbox_pending DEFAULT VALUES`,
+          `INSERT INTO ludy_kernel.outbox_pending DEFAULT VALUES`,
           [],
         ],
         [
-          "emit outbox event via crove_kernel.emit",
-          `SELECT crove_kernel.emit('kernel.x', '{"tamper":true}'::jsonb, gen_random_uuid())`,
+          "emit outbox event via ludy_kernel.emit",
+          `SELECT ludy_kernel.emit('kernel.x', '{"tamper":true}'::jsonb, gen_random_uuid())`,
           [],
         ],
         [
-          "record refusal tally via crove_kernel.refusal_tally_note",
-          `SELECT crove_kernel.refusal_tally_note('kernel.task.create', 'AGENT_FORBIDDEN', false, 20, 200, 5, 600)`,
+          "record refusal tally via ludy_kernel.refusal_tally_note",
+          `SELECT ludy_kernel.refusal_tally_note('kernel.task.create', 'AGENT_FORBIDDEN', false, 20, 200, 5, 600)`,
           [],
           /AGENT_FORBIDDEN/,
         ],
@@ -3177,7 +3173,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       if (has.notes) {
         await expectWriteRefused(
           c,
-          `INSERT INTO crove_notes.note (org_id, id, author_user_id, visibility, title, body, tags)
+          `INSERT INTO ludy_notes.note (org_id, id, author_user_id, visibility, title, body, tags)
            VALUES ($1, $2, $3, 'private', 'tampered note', 'body', '{}')`,
           [orgId, randomUUID(), users.member],
           "insert note",
@@ -3188,97 +3184,97 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const mutationProbes: ReadonlyArray<readonly [string, string, unknown[]]> = [
         [
           "update own calendar_agenda link",
-          `UPDATE crove_meetings.calendar_agenda SET meeting_id = $2 WHERE org_id = $1 AND id = $3`,
+          `UPDATE ludy_meetings.calendar_agenda SET meeting_id = $2 WHERE org_id = $1 AND id = $3`,
           [orgId, ids.mRecMine, ids.calAgendaMember],
         ],
         [
           "delete own calendar_agenda",
-          `DELETE FROM crove_meetings.calendar_agenda WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND id = $2`,
           [orgId, ids.calAgendaMember],
         ],
         [
           "update own meeting",
-          `UPDATE crove_meetings.meeting SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_meetings.meeting SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.mRecMine],
         ],
         [
           "delete own meeting",
-          `DELETE FROM crove_meetings.meeting WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`,
           [orgId, ids.mRecMine],
         ],
         [
           "delete own meeting_link",
-          `DELETE FROM crove_meetings.meeting_link WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_meetings.meeting_link WHERE org_id = $1 AND id = $2`,
           [orgId, ids.linkMine],
         ],
         [
           "update action_item",
-          `UPDATE crove_meetings.action_item SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_meetings.action_item SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.itemRecPub],
         ],
         [
           "delete action_item",
-          `DELETE FROM crove_meetings.action_item WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2`,
           [orgId, ids.itemRecPub],
         ],
         [
           "delete own morning_brief_lines row",
-          `DELETE FROM crove_meetings.morning_brief_lines WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND id = $2`,
           [orgId, ids.briefLineMine],
         ],
         [
           "update task",
-          `UPDATE crove_kernel.task SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_kernel.task SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.taskOrg],
         ],
         [
           "delete task",
-          `DELETE FROM crove_kernel.task WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
           [orgId, ids.taskOrg],
         ],
         [
           "update task_comment",
-          `UPDATE crove_kernel.task_comment SET body = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_kernel.task_comment SET body = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.taskCommentOrg],
         ],
         [
           "delete task_comment",
-          `DELETE FROM crove_kernel.task_comment WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_kernel.task_comment WHERE org_id = $1 AND id = $2`,
           [orgId, ids.taskCommentOrg],
         ],
         [
           "update mail_message",
-          `UPDATE crove_kernel.mail_message SET status = 'failed' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_kernel.mail_message SET status = 'failed' WHERE org_id = $1 AND id = $2`,
           [orgId, memberMailId],
         ],
         [
           "delete mail_message",
-          `DELETE FROM crove_kernel.mail_message WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`,
           [orgId, memberMailId],
         ],
         [
           "update party",
-          `UPDATE crove_kernel.party SET name = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_kernel.party SET name = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.partyOrg],
         ],
         [
           "update crm.deal",
-          `UPDATE crove_crm.deal SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_crm.deal SET title = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.dealOrg],
         ],
         [
           "update member_vy_memory",
-          `UPDATE crove_kernel.member_vy_memory SET body = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_kernel.member_vy_memory SET body = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.memMember],
         ],
         [
           "update member_vy_result",
-          `UPDATE crove_kernel.member_vy_result SET body = 'tampered' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_kernel.member_vy_result SET body = 'tampered' WHERE org_id = $1 AND id = $2`,
           [orgId, ids.vyResultMember],
         ],
         [
           "delete member_vy_result",
-          `DELETE FROM crove_kernel.member_vy_result WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2`,
           [orgId, ids.vyResultMember],
         ],
       ];
@@ -3290,7 +3286,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     await admin(async (c) => {
       const stillThere = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_meetings.morning_brief_lines WHERE org_id = $1 AND id = $2`,
+          `SELECT id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND id = $2`,
           [orgId, ids.briefLineMine],
         )
       ).rowCount;
@@ -3299,7 +3295,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       const tallyAfter =
         (
           await c.query<{ n: number }>(
-            `SELECT count(*)::int AS n FROM crove_kernel.refusal_tally WHERE org_id = $1`,
+            `SELECT count(*)::int AS n FROM ludy_kernel.refusal_tally WHERE org_id = $1`,
             [orgId],
           )
         ).rows[0]?.n ?? 0;
@@ -3322,7 +3318,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       async (c) => {
         const otherAgendaIds = (
           await c.query<{ id: string }>(
-            `SELECT id FROM crove_meetings.calendar_agenda ORDER BY id`,
+            `SELECT id FROM ludy_meetings.calendar_agenda ORDER BY id`,
           )
         ).rows.map((r) => r.id);
         expect(
@@ -3331,7 +3327,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         ).toEqual([ids.calAgendaOther]);
 
         const otherMeetingIds = (
-          await c.query<{ id: string }>(`SELECT id FROM crove_meetings.meeting ORDER BY id`)
+          await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.meeting ORDER BY id`)
         ).rows.map((r) => r.id);
         expect(otherMeetingIds).toEqual(
           [ids.mOrg, ids.mSharedMine, ids.mAttCanary].sort(),
@@ -3339,7 +3335,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
         expect(otherMeetingIds).not.toContain(ids.mCrossOrg);
 
         const otherLinkIds = (
-          await c.query<{ id: string }>(`SELECT id FROM crove_meetings.meeting_link ORDER BY id`)
+          await c.query<{ id: string }>(`SELECT id FROM ludy_meetings.meeting_link ORDER BY id`)
         ).rows.map((r) => r.id);
         expect(otherLinkIds).not.toContain(ids.linkCrossOrg);
       },
@@ -3361,21 +3357,21 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
           async (c) => {
             const factualAgenda = (
               await c.query<{ id: string }>(
-                `SELECT id FROM crove_meetings.calendar_agenda ORDER BY id`,
+                `SELECT id FROM ludy_meetings.calendar_agenda ORDER BY id`,
               )
             ).rows.map((r) => r.id);
             expect(factualAgenda).toEqual([ids.calAgendaMember]);
 
             const factualMeetings = (
               await c.query<{ id: string }>(
-                `SELECT id FROM crove_meetings.meeting ORDER BY id`,
+                `SELECT id FROM ludy_meetings.meeting ORDER BY id`,
               )
             ).rows.map((r) => r.id);
             expect(factualMeetings).toEqual([ids.mOrg, ids.mSharedMine, ids.mRecMine].sort());
 
             const hiddenLines = (
               await c.query<{ id: string }>(
-                `SELECT id FROM crove_meetings.morning_brief_lines ORDER BY id`,
+                `SELECT id FROM ludy_meetings.morning_brief_lines ORDER BY id`,
               )
             ).rows.map((r) => r.id);
             expect(
@@ -3397,7 +3393,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     // Verify removed org members are excluded from any cataloged display-name lookup.
     if (lookupTablesFound.length > 0) {
       await admin((c) =>
-        c.query(`DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [
+        c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [
           orgId,
           users.other,
         ]),
@@ -3405,10 +3401,8 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       try {
         await inContext(workerUrl, briefingEnter(orgId, users.member, memberMailId), async (c) => {
           for (const entryName of lookupTablesFound) {
-            if (!dbIds) throw new Error("dbIds not resolved");
-            const canonical = dbIds.toCanonicalTable(entryName);
             const lookupRows = await c.query<Record<string, unknown>>(
-              `SELECT * FROM ${canonical}`,
+              `SELECT * FROM ${entryName}`,
             );
             const seenIds = lookupRows.rows
               .map((r) => (r.user_id ?? r.id) as string | undefined)
@@ -3419,7 +3413,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
       } finally {
         await admin((c) =>
           c.query(
-            `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+            `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
             [orgId, users.other],
           ),
         );
@@ -3436,12 +3430,12 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     // Entity-scoped member inside member_briefing sees zero org-wide meetings across all 6 meeting-scoped tables.
     await inContext(workerUrl, briefingEnter(orgId, users.limited, limitedMailId), async (c) => {
       for (const tbl of [
-        "crove_meetings.calendar_agenda",
-        "crove_meetings.meeting",
-        "crove_meetings.meeting_reader",
-        "crove_meetings.meeting_link",
-        "crove_meetings.meeting_result",
-        "crove_meetings.action_item",
+        "ludy_meetings.calendar_agenda",
+        "ludy_meetings.meeting",
+        "ludy_meetings.meeting_reader",
+        "ludy_meetings.meeting_link",
+        "ludy_meetings.meeting_result",
+        "ludy_meetings.action_item",
       ]) {
         const rows = (await c.query<{ id: string }>(`SELECT id FROM ${tbl} ORDER BY id`)).rows;
         expect(

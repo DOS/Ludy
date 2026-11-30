@@ -1,4 +1,4 @@
-// Per-client email budget for Supabase Auth (#190) on a real PostgreSQL 17: only crove_app may reserve or release
+// Per-client email budget for Supabase Auth (#190) on a real PostgreSQL 17: only ludy_app may reserve or release
 // a slot, nobody reads the table, and the definer caps one client bucket per rolling hour and one recipient per
 // interval, writes nothing when it refuses, holds the limit for concurrent requests and sweeps expired rows. Part
 // of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md). Set
@@ -13,8 +13,8 @@ import { createDbClient, createRawPool, resolveDbIdentifiers, setActiveRolePassw
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const PINNED = ['search_path=pg_catalog, pg_temp'];
-const RESERVE = 'crove_kernel.auth_email_reserve(text,text,integer,integer)';
-const RELEASE = 'crove_kernel.auth_email_release(bigint,text)';
+const RESERVE = 'ludy_kernel.auth_email_reserve(text,text,integer,integer)';
+const RELEASE = 'ludy_kernel.auth_email_release(bigint,text)';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 let seq = 0;
@@ -25,7 +25,7 @@ type Row = { reserved_id: string | null; rule: string | null; retry_after_second
 const suite = ADMIN ? describe : describe.skip;
 
 suite('auth email budget (#190)', () => {
-  const dbName = `crove_test_authemail_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_authemail_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let admin: pg.Client;
@@ -40,18 +40,18 @@ suite('auth email budget (#190)', () => {
   };
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
   }
 
   const reserve = async (client: string, target: string | null, limit = 3, interval = 60): Promise<Row> =>
-    (await app.query<Row>('SELECT reserved_id::text, rule, retry_after_seconds FROM crove_kernel.auth_email_reserve($1, $2, $3, $4)', [client, target, limit, interval]))
+    (await app.query<Row>('SELECT reserved_id::text, rule, retry_after_seconds FROM ludy_kernel.auth_email_reserve($1, $2, $3, $4)', [client, target, limit, interval]))
       .rows[0] as Row;
 
   const rowsOf = async (client: string) =>
-    Number((await admin.query<{ n: string }>('SELECT count(*) AS n FROM crove_kernel.auth_email_send WHERE client_hash = $1', [client])).rows[0]?.n);
+    Number((await admin.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.auth_email_send WHERE client_hash = $1', [client])).rows[0]?.n);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -63,9 +63,9 @@ suite('auth email budget (#190)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw', crove_prober: 'test-prober-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw', ludy_prober: 'test-prober-pw' }, dbIds);
     admin = await connect(adminUrl);
-    app = createRawPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 8 }, dbIds);
+    app = createRawPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 8 }, dbIds, { canonicalizeCatalog: false });
   });
 
   afterAll(async () => {
@@ -78,19 +78,19 @@ suite('auth email budget (#190)', () => {
     await root.end();
   });
 
-  it('lets only crove_app execute the definers, which pin search_path (EXECUTE matrix)', async () => {
+  it('lets only ludy_app execute the definers, which pin search_path (EXECUTE matrix)', async () => {
     const { rows } = await admin.query<{ fn: string; role: string }>(
       `SELECT f.fn, r.rolname AS role
        FROM unnest(ARRAY[$1, $2]) AS f(fn)
        CROSS JOIN pg_roles r
-       WHERE r.rolname IN ('crove_app', 'crove_worker', 'crove_tenant', 'crove_prober', 'crove_reporter', 'crove_definer_tenant', 'anon', 'authenticated')
+       WHERE r.rolname IN ('ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_prober', 'ludy_reporter', 'ludy_definer_tenant', 'anon', 'authenticated')
          AND has_function_privilege(r.oid, f.fn::regprocedure, 'EXECUTE')
        ORDER BY 1, 2`,
       [RESERVE, RELEASE],
     );
     expect(rows).toEqual([
-      { fn: RELEASE, role: 'crove_app' },
-      { fn: RESERVE, role: 'crove_app' },
+      { fn: RELEASE, role: 'ludy_app' },
+      { fn: RESERVE, role: 'ludy_app' },
     ]);
     const { rows: acl } = await admin.query<{ fn: string; public: boolean }>(
       `SELECT p.oid::regprocedure::text AS fn,
@@ -105,33 +105,33 @@ suite('auth email budget (#190)', () => {
       [RESERVE, RELEASE],
     );
     expect(defs).toEqual([
-      { fn: 'crove_kernel.auth_email_release(bigint,text)', prosecdef: true, proconfig: PINNED },
-      { fn: 'crove_kernel.auth_email_reserve(text,text,integer,integer)', prosecdef: true, proconfig: PINNED },
+      { fn: 'ludy_kernel.auth_email_release(bigint,text)', prosecdef: true, proconfig: PINNED },
+      { fn: 'ludy_kernel.auth_email_reserve(text,text,integer,integer)', prosecdef: true, proconfig: PINNED },
     ]);
   });
 
   it('keeps the table closed: RLS on, no policy, no grants', async () => {
     const { rows } = await admin.query<{ rls: boolean; policies: number; acl: string[] | null }>(
       `SELECT c.relrowsecurity AS rls, (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies, c.relacl::text[] AS acl
-       FROM pg_class c WHERE c.oid = 'crove_kernel.auth_email_send'::regclass`,
+       FROM pg_class c WHERE c.oid = 'ludy_kernel.auth_email_send'::regclass`,
     );
     expect(rows[0]?.rls).toBe(true);
     expect(rows[0]?.policies).toBe(0);
     const grantees = (rows[0]?.acl ?? []).map((entry) => entry.split('=')[0]);
     const { rows: owner } = await admin.query<{ owner: string }>(
-      "SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'crove_kernel.auth_email_send'::regclass",
+      "SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'ludy_kernel.auth_email_send'::regclass",
     );
     expect(grantees.filter((g) => g !== owner[0]?.owner)).toEqual([]);
     for (const [user, password] of [
-      ['crove_app', 'test-app-pw'],
-      ['crove_worker', 'test-worker-pw'],
+      ['ludy_app', 'test-app-pw'],
+      ['ludy_worker', 'test-worker-pw'],
     ] as const) {
       const login = await connect(loginUrl(user, password));
-      await expect(login.query('SELECT count(*) FROM crove_kernel.auth_email_send')).rejects.toMatchObject({ code: '42501' });
-      await expect(login.query(`INSERT INTO crove_kernel.auth_email_send (client_hash) VALUES ('${hash('x')}')`)).rejects.toMatchObject({ code: '42501' });
+      await expect(login.query('SELECT count(*) FROM ludy_kernel.auth_email_send')).rejects.toMatchObject({ code: '42501' });
+      await expect(login.query(`INSERT INTO ludy_kernel.auth_email_send (client_hash) VALUES ('${hash('x')}')`)).rejects.toMatchObject({ code: '42501' });
     }
     const worker = clients.at(-1) as pg.Client;
-    await expect(worker.query(`SELECT * FROM crove_kernel.auth_email_reserve('${hash('w')}', NULL, 5, 60)`)).rejects.toMatchObject({ code: '42501' });
+    await expect(worker.query(`SELECT * FROM ludy_kernel.auth_email_reserve('${hash('w')}', NULL, 5, 60)`)).rejects.toMatchObject({ code: '42501' });
   });
 
   it('caps one client bucket per rolling hour without blocking another, and writes nothing when it refuses', async () => {
@@ -146,8 +146,8 @@ suite('auth email budget (#190)', () => {
     expect((await reserve(b, fresh('to'))).reserved_id).not.toBeNull();
     // A slot an hour old frees up.
     await admin.query(
-      `UPDATE crove_kernel.auth_email_send SET reserved_at = reserved_at - interval '61 minutes'
-       WHERE id = (SELECT min(id) FROM crove_kernel.auth_email_send WHERE client_hash = $1)`,
+      `UPDATE ludy_kernel.auth_email_send SET reserved_at = reserved_at - interval '61 minutes'
+       WHERE id = (SELECT min(id) FROM ludy_kernel.auth_email_send WHERE client_hash = $1)`,
       [a],
     );
     expect((await reserve(a, fresh('to'))).reserved_id).not.toBeNull();
@@ -171,9 +171,9 @@ suite('auth email budget (#190)', () => {
     const a = fresh('rel-a');
     const first = await reserve(a, fresh('to'), 1);
     expect((await reserve(a, fresh('to'), 1)).rule).toBe('auth_email_per_client');
-    await app.query('SELECT crove_kernel.auth_email_release($1, $2)', [first.reserved_id, fresh('someone-else')]);
+    await app.query('SELECT ludy_kernel.auth_email_release($1, $2)', [first.reserved_id, fresh('someone-else')]);
     expect(await rowsOf(a)).toBe(1);
-    await app.query('SELECT crove_kernel.auth_email_release($1, $2)', [first.reserved_id, a]);
+    await app.query('SELECT ludy_kernel.auth_email_release($1, $2)', [first.reserved_id, a]);
     expect(await rowsOf(a)).toBe(0);
     expect((await reserve(a, fresh('to'), 1)).reserved_id).not.toBeNull();
   });
@@ -189,7 +189,7 @@ suite('auth email budget (#190)', () => {
   it('sweeps rows older than an hour', async () => {
     const old = fresh('old');
     await admin.query(
-      `INSERT INTO crove_kernel.auth_email_send (client_hash, reserved_at) SELECT $1, now() - interval '2 hours' FROM generate_series(1, 150)`,
+      `INSERT INTO ludy_kernel.auth_email_send (client_hash, reserved_at) SELECT $1, now() - interval '2 hours' FROM generate_series(1, 150)`,
       [old],
     );
     await reserve(fresh('sweeper'), null);
@@ -207,7 +207,7 @@ suite('auth email budget (#190)', () => {
       [hash('a'), null, null, 60],
     ];
     for (const args of bad) {
-      await expect(app.query('SELECT * FROM crove_kernel.auth_email_reserve($1, $2, $3, $4)', args)).rejects.toMatchObject({
+      await expect(app.query('SELECT * FROM ludy_kernel.auth_email_reserve($1, $2, $3, $4)', args)).rejects.toMatchObject({
         code: '22023',
         message: 'AUTH_EMAIL_LIMIT_INVALID',
       });

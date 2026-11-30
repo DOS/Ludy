@@ -35,26 +35,26 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const DAY = 86_400_000;
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 const WORKER_ONLY = [
-  'crove_ads.token_revoke_due(integer)',
-  'crove_ads.token_grant_shared(uuid,uuid)',
-  'crove_ads.token_seal_get(uuid,uuid,uuid)',
-  'crove_ads.token_revoke_settle(uuid,uuid,uuid,text,timestamp with time zone,text,text,text,text)',
-  'crove_ads.token_revoke_expire()',
-  'crove_ads.write_orphans(uuid,uuid,integer)',
+  'ludy_ads.token_revoke_due(integer)',
+  'ludy_ads.token_grant_shared(uuid,uuid)',
+  'ludy_ads.token_seal_get(uuid,uuid,uuid)',
+  'ludy_ads.token_revoke_settle(uuid,uuid,uuid,text,timestamp with time zone,text,text,text,text)',
+  'ludy_ads.token_revoke_expire()',
+  'ludy_ads.write_orphans(uuid,uuid,integer)',
   // The platform's data deletion request forgets the obligations and copies of the person it names.
-  'crove_ads.deletion_request_forget(text)',
+  'ludy_ads.deletion_request_forget(text)',
   // The kernel's check, in the org's system context, that the connector of an active connection is gone (the system command that closes it asks it).
-  'crove_kernel.channel_connector_gone(uuid)',
+  'ludy_kernel.channel_connector_gone(uuid)',
 ];
 // Definers no role executes (a trigger runs them): the hold, its two triggers, the reconnect and the guard.
 const NOBODY = [
-  'crove_ads.token_hold()',
-  'crove_ads.token_hold_connection()',
-  'crove_ads.token_hold_row(uuid,uuid,text,bytea,text,text,text[],text,uuid)',
-  'crove_ads.token_reconnected()',
-  'crove_ads.ad_token_revoke_guard()',
+  'ludy_ads.token_hold()',
+  'ludy_ads.token_hold_connection()',
+  'ludy_ads.token_hold_row(uuid,uuid,text,bytea,text,text,text[],text,uuid)',
+  'ludy_ads.token_reconnected()',
+  'ludy_ads.ad_token_revoke_guard()',
 ];
 const PINNED = { definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false };
 const HASH = 'a'.repeat(64);
@@ -72,7 +72,7 @@ const noBlobs: BlobStore = {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
-  const dbName = `crove_test_adsseal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_adsseal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -83,7 +83,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   let worker: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -108,10 +108,10 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const envelope = Buffer.from(`sealed-${randomUUID()}`);
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, $3, $4, 'Thử', $5, $6)`,
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, $3, $4, 'Thử', $5, $6)`,
         [org.orgId, id, options.provider, options.external ?? `acct-${id.slice(0, 8)}`, options.scopes ?? [], org.userId],
       );
-      await c.query(`INSERT INTO crove_kernel.credential (org_id, connection_id, key_id, envelope) VALUES ($1, $2, 'k1', $3)`, [org.orgId, id, envelope]);
+      await c.query(`INSERT INTO ludy_kernel.credential (org_id, connection_id, key_id, envelope) VALUES ($1, $2, 'k1', $3)`, [org.orgId, id, envelope]);
     });
     return { id, envelope };
   }
@@ -120,7 +120,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   async function account(org: { orgId: string }, connectionId: string, provider: string, external: string, hash: string | null) {
     const id = randomUUID();
     await admin((c) =>
-      c.query(`INSERT INTO crove_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, granted_by_hash) VALUES ($1, $2, $3, $4, $5, 'Thử', '2025-10-01', $6)`, [
+      c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, granted_by_hash) VALUES ($1, $2, $3, $4, $5, 'Thử', '2025-10-01', $6)`, [
         org.orgId,
         id,
         connectionId,
@@ -136,16 +136,16 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   const close = (org: { orgId: string }, id: string, reason = 'disconnected') =>
     admin(async (c) => {
       await c.query('BEGIN');
-      await c.query(`UPDATE crove_kernel.channel_connection SET status = 'revoked', status_reason = $3 WHERE org_id = $1 AND id = $2`, [org.orgId, id, reason]);
-      await c.query('DELETE FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, id]);
+      await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked', status_reason = $3 WHERE org_id = $1 AND id = $2`, [org.orgId, id, reason]);
+      await c.query('DELETE FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, id]);
       await c.query('COMMIT');
     });
 
   const obligations = (orgId: string, connectionId?: string) =>
     rows<{ id: string; kind: string; state: string; attempts: number; reason: string; provider: string; how_done: string | null; give_up: string | null; grantor_hash: string | null; seals: string }>(
       `SELECT r.id, r.kind, r.state, r.attempts, r.reason, r.provider, r.how_done, r.give_up, r.grantor_hash,
-              (SELECT count(*)::text FROM crove_ads.ad_token_seal s WHERE s.org_id = r.org_id AND s.revoke_id = r.id) AS seals
-       FROM crove_ads.ad_token_revoke r WHERE r.org_id = $1 AND ($2::uuid IS NULL OR r.connection_id = $2) ORDER BY r.created_at, r.id`,
+              (SELECT count(*)::text FROM ludy_ads.ad_token_seal s WHERE s.org_id = r.org_id AND s.revoke_id = r.id) AS seals
+       FROM ludy_ads.ad_token_revoke r WHERE r.org_id = $1 AND ($2::uuid IS NULL OR r.connection_id = $2) ORDER BY r.created_at, r.id`,
       [orgId, connectionId ?? null],
     );
 
@@ -169,14 +169,14 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     return withClient(workerUrl, async (c) => {
       let token: string | null = null;
       if (options.claim !== false) {
-        const { rows: claimed } = await c.query<{ id: string; lease_token: string }>('SELECT id, lease_token FROM crove_ads.token_revoke_due(100)');
+        const { rows: claimed } = await c.query<{ id: string; lease_token: string }>('SELECT id, lease_token FROM ludy_ads.token_revoke_due(100)');
         token = claimed.find((r) => r.id === revoke)?.lease_token ?? null;
       }
       if (options.token !== undefined) token = options.token;
       await c.query('BEGIN');
       try {
-        if (options.context !== null) await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [options.context ?? orgId]);
-        const { rows: opened } = await c.query<{ key_id: string; envelope: Buffer; provider: string; external_account_id: string }>('SELECT * FROM crove_ads.token_seal_get($1::uuid, $2::uuid, $3::uuid)', [orgId, revoke, token]);
+        if (options.context !== null) await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [options.context ?? orgId]);
+        const { rows: opened } = await c.query<{ key_id: string; envelope: Buffer; provider: string; external_account_id: string }>('SELECT * FROM ludy_ads.token_seal_get($1::uuid, $2::uuid, $3::uuid)', [orgId, revoke, token]);
         await c.query('COMMIT');
         return Object.assign(opened, { token });
       } catch (error) {
@@ -187,8 +187,8 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   }
   // Makes an obligation due and unleased at once, whatever the policy's waits.
   const dueNow = async (revoke: string) => {
-    await owner(`UPDATE crove_ads.ad_token_revoke SET next_attempt_at = now() WHERE id = $1`, [revoke]);
-    await owner(`UPDATE crove_ads.ad_token_seal SET lease_until = NULL, lease_token = NULL WHERE revoke_id = $1`, [revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET next_attempt_at = now() WHERE id = $1`, [revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_seal SET lease_until = NULL, lease_token = NULL WHERE revoke_id = $1`, [revoke]);
   };
 
   beforeAll(async () => {
@@ -201,17 +201,17 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     const registry = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry).register({ commands: [orgPurgeCommand({ store: noBlobs })] });
@@ -230,7 +230,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   it('gives no role any privilege on the sealed copy, and tenant roles only read the state of the obligation', async () => {
     const seal = await rows<{ role: string; priv: string }>(
       `SELECT r AS role, p AS priv FROM unnest($1::text[]) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
-       WHERE has_table_privilege(r, 'crove_ads.ad_token_seal', p) OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND has_any_column_privilege(r, 'crove_ads.ad_token_seal', p))`,
+       WHERE has_table_privilege(r, 'ludy_ads.ad_token_seal', p) OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND has_any_column_privilege(r, 'ludy_ads.ad_token_seal', p))`,
       [ROLES],
     );
     expect(seal).toEqual([]);
@@ -238,20 +238,20 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const acl = await rows<{ public: boolean; grantees: string[] }>(
       `SELECT EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x WHERE x.grantee = 0) AS public,
               ARRAY(SELECT DISTINCT x.grantee::regrole::text FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x WHERE x.grantee <> c.relowner) AS grantees
-       FROM pg_class c WHERE c.oid = 'crove_ads.ad_token_seal'::regclass`,
+       FROM pg_class c WHERE c.oid = 'ludy_ads.ad_token_seal'::regclass`,
     );
     expect(acl).toEqual([{ public: false, grantees: [] }]);
     // Row level security stays on, so a grant added later stays deny-all until a policy is written.
-    expect((await rows<{ on: boolean }>(`SELECT relrowsecurity AS on FROM pg_class WHERE oid = 'crove_ads.ad_token_seal'::regclass`))[0]?.on).toBe(true);
+    expect((await rows<{ on: boolean }>(`SELECT relrowsecurity AS on FROM pg_class WHERE oid = 'ludy_ads.ad_token_seal'::regclass`))[0]?.on).toBe(true);
     // The state: members read it (the screen), and no role but the definers writes it; no login role ever deletes a row of it.
     const state = await rows<{ role: string; priv: string }>(
       `SELECT r AS role, p AS priv FROM unnest($1::text[]) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
-       WHERE has_table_privilege(r, 'crove_ads.ad_token_revoke', p) OR (p IN ('INSERT', 'UPDATE') AND has_any_column_privilege(r, 'crove_ads.ad_token_revoke', p)) ORDER BY 1, 2`,
+       WHERE has_table_privilege(r, 'ludy_ads.ad_token_revoke', p) OR (p IN ('INSERT', 'UPDATE') AND has_any_column_privilege(r, 'ludy_ads.ad_token_revoke', p)) ORDER BY 1, 2`,
       [ROLES],
     );
     // Reading is the tenant role's, and every role that inherits it (the API login, the definer's role); nobody holds any write privilege.
     expect(state.filter((r) => r.priv !== 'SELECT')).toEqual([]);
-    expect(state.map((r) => r.role)).toContain('crove_tenant');
+    expect(state.map((r) => r.role)).toContain('ludy_tenant');
   });
 
   it('opens the copy through one worker-only definer, and the worker definers refuse every other session, even one granted EXECUTE', async () => {
@@ -267,21 +267,21 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
       );
       return { matrix: granted, shape: defs };
     });
-    expect(matrix.map((r) => `${r.fn} ${r.role}`).sort()).toEqual(WORKER_ONLY.map((fn) => `${fn} crove_worker`).sort());
+    expect(matrix.map((r) => `${r.fn} ${r.role}`).sort()).toEqual(WORKER_ONLY.map((fn) => `${fn} ludy_worker`).sort());
     expect(shape).toEqual([...WORKER_ONLY, ...NOBODY].map(() => PINNED));
 
     const { org, revoke } = await held();
     // The API login: no EXECUTE, so it cannot open a copy or move an obligation.
-    await expect(withClient(appUrl, (c) => c.query('SELECT * FROM crove_ads.token_seal_get($1::uuid, $2::uuid, $3::uuid)', [org.orgId, revoke, randomUUID()]))).rejects.toThrow(/permission denied for function token_seal_get/);
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_ads.token_revoke_expire()'))).rejects.toThrow(/permission denied for function token_revoke_expire/);
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid)', [org.orgId, revoke]))).rejects.toThrow(/permission denied for function token_grant_shared/);
+    await expect(withClient(appUrl, (c) => c.query('SELECT * FROM ludy_ads.token_seal_get($1::uuid, $2::uuid, $3::uuid)', [org.orgId, revoke, randomUUID()]))).rejects.toThrow(/permission denied for function token_seal_get/);
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_ads.token_revoke_expire()'))).rejects.toThrow(/permission denied for function token_revoke_expire/);
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid)', [org.orgId, revoke]))).rejects.toThrow(/permission denied for function token_grant_shared/);
     // A mistaken grant does not open it either: the definer asks whose session it is.
-    await admin(async (c) => c.query('GRANT EXECUTE ON FUNCTION crove_ads.token_seal_get(uuid, uuid, uuid), crove_ads.token_grant_shared(uuid, uuid) TO crove_app'));
+    await admin(async (c) => c.query('GRANT EXECUTE ON FUNCTION ludy_ads.token_seal_get(uuid, uuid, uuid), ludy_ads.token_grant_shared(uuid, uuid) TO ludy_app'));
     try {
-      await expect(withClient(appUrl, (c) => c.query('SELECT * FROM crove_ads.token_seal_get($1::uuid, $2::uuid, $3::uuid)', [org.orgId, revoke, randomUUID()]))).rejects.toMatchObject({ code: '42501', message: 'ADS_WORKER_ONLY' });
-      await expect(withClient(appUrl, (c) => c.query('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid)', [org.orgId, revoke]))).rejects.toMatchObject({ code: '42501', message: 'ADS_WORKER_ONLY' });
+      await expect(withClient(appUrl, (c) => c.query('SELECT * FROM ludy_ads.token_seal_get($1::uuid, $2::uuid, $3::uuid)', [org.orgId, revoke, randomUUID()]))).rejects.toMatchObject({ code: '42501', message: 'ADS_WORKER_ONLY' });
+      await expect(withClient(appUrl, (c) => c.query('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid)', [org.orgId, revoke]))).rejects.toMatchObject({ code: '42501', message: 'ADS_WORKER_ONLY' });
     } finally {
-      await admin(async (c) => c.query('REVOKE EXECUTE ON FUNCTION crove_ads.token_seal_get(uuid, uuid, uuid), crove_ads.token_grant_shared(uuid, uuid) FROM crove_app'));
+      await admin(async (c) => c.query('REVOKE EXECUTE ON FUNCTION ludy_ads.token_seal_get(uuid, uuid, uuid), ludy_ads.token_grant_shared(uuid, uuid) FROM ludy_app'));
     }
     // The worker login still needs the org's system context, and the obligation claimed: the worker has no way to open a copy by asking for an id.
     await expect(openAsWorker(org.orgId, revoke, { context: null })).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
@@ -311,17 +311,17 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
 
   it('refuses to open a copy that is seven days old, by the obligation or by the copy, or has used its ten tries, even before a sweep wipes it', async () => {
     const tenth = await held();
-    for (let i = 1; i <= 9; i++) await owner(`UPDATE crove_ads.ad_token_revoke SET attempts = ${i}, next_attempt_at = now() WHERE id = $1`, [tenth.revoke]);
+    for (let i = 1; i <= 9; i++) await owner(`UPDATE ludy_ads.ad_token_revoke SET attempts = ${i}, next_attempt_at = now() WHERE id = $1`, [tenth.revoke]);
     await openAsWorker(tenth.org.orgId, tenth.revoke);
     expect((await obligations(tenth.org.orgId))[0]?.attempts).toBe(10);
     // Ten tries used: the next claim does not take it (the sweep finishes it), and an open is refused.
-    await owner(`UPDATE crove_ads.ad_token_revoke SET next_attempt_at = now() WHERE id = $1`, [tenth.revoke]);
-    await owner(`UPDATE crove_ads.ad_token_seal SET lease_until = now() + interval '5 minutes', lease_token = $2 WHERE revoke_id = $1`, [tenth.revoke, randomUUID()]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET next_attempt_at = now() WHERE id = $1`, [tenth.revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_seal SET lease_until = now() + interval '5 minutes', lease_token = $2 WHERE revoke_id = $1`, [tenth.revoke, randomUUID()]);
     await expect(openAsWorker(tenth.org.orgId, tenth.revoke, { claim: false, token: null })).rejects.toMatchObject({ message: 'ADS_SEAL_GONE' });
 
     // Old by the copy alone: the seal's own date, with the obligation young.
     const oldCopy = await held();
-    await owner(`UPDATE crove_ads.ad_token_seal SET sealed_at = now() - interval '8 days' WHERE org_id = $1 AND revoke_id = $2`, [oldCopy.org.orgId, oldCopy.revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_seal SET sealed_at = now() - interval '8 days' WHERE org_id = $1 AND revoke_id = $2`, [oldCopy.org.orgId, oldCopy.revoke]);
     await dueNow(oldCopy.revoke);
     await expect(openAsWorker(oldCopy.org.orgId, oldCopy.revoke)).rejects.toMatchObject({ message: 'ADS_SEAL_GONE' });
     expect((await obligations(oldCopy.org.orgId))[0]).toMatchObject({ state: 'pending', attempts: 0, seals: '1' });
@@ -329,17 +329,17 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     // Old by the obligation alone (the guard is switched off for the one statement that changes a birth, as the owner of the table).
     const oldRow = await held();
     await admin(async (c) => {
-      await c.query('ALTER TABLE crove_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
       try {
-        await c.query(`UPDATE crove_ads.ad_token_revoke SET created_at = now() - interval '8 days', next_attempt_at = now() WHERE id = $1`, [oldRow.revoke]);
+        await c.query(`UPDATE ludy_ads.ad_token_revoke SET created_at = now() - interval '8 days', next_attempt_at = now() WHERE id = $1`, [oldRow.revoke]);
       } finally {
-        await c.query('ALTER TABLE crove_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
       }
     });
     await expect(openAsWorker(oldRow.org.orgId, oldRow.revoke)).rejects.toMatchObject({ message: 'ADS_SEAL_GONE' });
     // A settled one is refused too.
     const done = await held();
-    await owner(`UPDATE crove_ads.ad_token_revoke SET state = 'done', how_done = 'shared_grant', next_attempt_at = NULL WHERE id = $1`, [done.revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET state = 'done', how_done = 'shared_grant', next_attempt_at = NULL WHERE id = $1`, [done.revoke]);
     await expect(openAsWorker(done.org.orgId, done.revoke)).rejects.toMatchObject({ message: 'ADS_SEAL_GONE' });
   });
 
@@ -350,13 +350,13 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     expect(await obligations(org.orgId, write.id)).toEqual([expect.objectContaining({ kind: 'write', state: 'pending', attempts: 0, reason: 'disconnected', provider: 'sandboxwrite_ads', seals: '1' })]);
     // The held copy is the very envelope the credential table held.
     const [revoke] = await obligations(org.orgId, write.id);
-    const copy = await rows<{ envelope: Buffer; key_id: string }>('SELECT envelope, key_id FROM crove_ads.ad_token_seal WHERE org_id = $1 AND revoke_id = $2', [org.orgId, revoke?.id]);
+    const copy = await rows<{ envelope: Buffer; key_id: string }>('SELECT envelope, key_id FROM ludy_ads.ad_token_seal WHERE org_id = $1 AND revoke_id = $2', [org.orgId, revoke?.id]);
     expect(copy[0]?.envelope.equals(write.envelope)).toBe(true);
     expect(copy[0]?.key_id).toBe('k1');
     // The credential is gone as before, and a second drop of the same connection changes nothing (one obligation per connection).
-    expect(await rows('SELECT 1 FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, write.id])).toEqual([]);
-    await owner('INSERT INTO crove_kernel.credential (org_id, connection_id, key_id, envelope) VALUES ($1, $2, $3, $4)', [org.orgId, write.id, 'k2', Buffer.from('again')]);
-    await owner('DELETE FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, write.id]);
+    expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, write.id])).toEqual([]);
+    await owner('INSERT INTO ludy_kernel.credential (org_id, connection_id, key_id, envelope) VALUES ($1, $2, $3, $4)', [org.orgId, write.id, 'k2', Buffer.from('again')]);
+    await owner('DELETE FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, write.id]);
     expect(await obligations(org.orgId, write.id)).toHaveLength(1);
     expect((await obligations(org.orgId, write.id))[0]?.seals).toBe('1');
 
@@ -400,14 +400,14 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
       await admin(async (c) => {
         await c.query('BEGIN');
         await c.query('SET LOCAL session_replication_role = replica');
-        await c.query(`UPDATE crove_kernel.tenant SET status = $2 WHERE org_id = $1`, [org.orgId, status]);
+        await c.query(`UPDATE ludy_kernel.tenant SET status = $2 WHERE org_id = $1`, [org.orgId, status]);
         await c.query('COMMIT');
       });
     }
     await close(closed, inClosed.id);
     await close(leaving, inLeaving.id);
     expect(await obligations(closed.orgId)).toEqual([]);
-    expect(await rows('SELECT 1 FROM crove_kernel.credential WHERE org_id = $1', [closed.orgId])).toEqual([]);
+    expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1', [closed.orgId])).toEqual([]);
     expect((await obligations(leaving.orgId, inLeaving.id))[0]).toMatchObject({ state: 'pending', seals: '1' });
     // The erasure of an account closed under its own reason holds (the platform's deletion request was another person's), the request's own grant does not.
     const erased = await connection(org, { provider: 'metawrite_ads' });
@@ -421,13 +421,13 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const accountId = await account(org, read.id, 'meta_ads', 'act_77', HASH);
     await close(org, read.id);
     expect((await obligations(org.orgId, read.id))[0]).toMatchObject({ kind: 'read_spend', grantor_hash: HASH });
-    expect((await rows<{ ad_account_id: string }>('SELECT ad_account_id FROM crove_ads.ad_token_revoke WHERE org_id = $1 AND connection_id = $2', [org.orgId, read.id]))[0]?.ad_account_id).toBe(accountId);
+    expect((await rows<{ ad_account_id: string }>('SELECT ad_account_id FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND connection_id = $2', [org.orgId, read.id]))[0]?.ad_account_id).toBe(accountId);
     // A connection of no account has none: the revoke then runs, since nothing says another connection needs the grant.
     const unlinked = await connection(org, { provider: 'metawrite_ads' });
     await close(org, unlinked.id);
     expect((await obligations(org.orgId, unlinked.id))[0]?.grantor_hash).toBeNull();
     // Whoever connected it is recorded, whatever the grantor.
-    expect((await rows<{ connected_by: string | null }>('SELECT connected_by FROM crove_ads.ad_token_revoke WHERE org_id = $1 AND connection_id = $2', [org.orgId, unlinked.id]))[0]?.connected_by).toBe(org.userId);
+    expect((await rows<{ connected_by: string | null }>('SELECT connected_by FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND connection_id = $2', [org.orgId, unlinked.id]))[0]?.connected_by).toBe(org.userId);
   });
 
   it('keeps an obligation to what it was born as: pending, with no tries, and never another connection, kind, reason or grantor', async () => {
@@ -435,7 +435,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const conn = await connection(org);
     const insert = (extra: string, value: string) =>
       owner(
-        `INSERT INTO crove_ads.ad_token_revoke (org_id, connection_id, provider, external_account_id, kind, reason, ${extra}) VALUES ($1, $2, 'sandboxwrite_ads', 'x', 'write', 'switch_off', ${value})`,
+        `INSERT INTO ludy_ads.ad_token_revoke (org_id, connection_id, provider, external_account_id, kind, reason, ${extra}) VALUES ($1, $2, 'sandboxwrite_ads', 'x', 'write', 'switch_off', ${value})`,
         [org.orgId, conn.id],
       );
     await expect(insert('attempts', '3')).rejects.toMatchObject({ code: '42501', message: 'ADS_REVOKE_FORBIDDEN' });
@@ -443,13 +443,13 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     await close(org, conn.id);
     const [row] = await obligations(org.orgId, conn.id);
     for (const [column, value] of [['kind', `'read_spend'`], ['reason', `'other'`], ['provider', `'meta_ads'`], ['external_account_id', `'y'`], ['grantor_hash', `'${HASH}'`], ['created_at', `now() + interval '1 day'`]]) {
-      await expect(owner(`UPDATE crove_ads.ad_token_revoke SET ${column} = ${value} WHERE org_id = $1 AND id = $2`, [org.orgId, row?.id]), column).rejects.toMatchObject({ code: '42501', message: 'ADS_REVOKE_FORBIDDEN' });
+      await expect(owner(`UPDATE ludy_ads.ad_token_revoke SET ${column} = ${value} WHERE org_id = $1 AND id = $2`, [org.orgId, row?.id]), column).rejects.toMatchObject({ code: '42501', message: 'ADS_REVOKE_FORBIDDEN' });
     }
   });
 
   it('ends the copy only by a try that worked, the tenth try, the seventh day or the finding that nothing can be revoked, and the end is final', async () => {
     const { org, revoke } = await held();
-    const update = (set: string) => owner(`UPDATE crove_ads.ad_token_revoke SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, revoke]);
+    const update = (set: string) => owner(`UPDATE ludy_ads.ad_token_revoke SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, revoke]);
     const copies = async () => Number((await obligations(org.orgId))[0]?.seals);
     // Nothing ends it without the try: done with no try (but for the two that make no call), a give-up by attempts with fewer than ten, a give-up by age
     // before the seventh day.
@@ -475,9 +475,9 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
 
   it('ends the copy when the revoke worked, when another live connection needs the grant, and when nothing can be revoked, in the same statement', async () => {
     const worked = await held();
-    await owner(`UPDATE crove_ads.ad_token_revoke SET state = 'done', how_done = 'revoked', next_attempt_at = NULL, attempts = 1 WHERE org_id = $1 AND id = $2`, [worked.org.orgId, worked.revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET state = 'done', how_done = 'revoked', next_attempt_at = NULL, attempts = 1 WHERE org_id = $1 AND id = $2`, [worked.org.orgId, worked.revoke]);
     const [row] = await rows<{ state: string; how_done: string; settled: boolean; seals: string }>(
-      `SELECT r.state, r.how_done, r.settled_at IS NOT NULL AS settled, (SELECT count(*)::text FROM crove_ads.ad_token_seal s WHERE s.org_id = r.org_id) AS seals FROM crove_ads.ad_token_revoke r WHERE r.org_id = $1 AND r.id = $2`,
+      `SELECT r.state, r.how_done, r.settled_at IS NOT NULL AS settled, (SELECT count(*)::text FROM ludy_ads.ad_token_seal s WHERE s.org_id = r.org_id) AS seals FROM ludy_ads.ad_token_revoke r WHERE r.org_id = $1 AND r.id = $2`,
       [worked.org.orgId, worked.revoke],
     );
     expect(row).toEqual({ state: 'done', how_done: 'revoked', settled: true, seals: '0' });
@@ -486,13 +486,13 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
 
     // Another live connection of the same person needs the grant: no call was made, so no try is needed.
     const shared = await held();
-    await owner(`UPDATE crove_ads.ad_token_revoke SET state = 'done', how_done = 'shared_grant', next_attempt_at = NULL WHERE org_id = $1 AND id = $2`, [shared.org.orgId, shared.revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET state = 'done', how_done = 'shared_grant', next_attempt_at = NULL WHERE org_id = $1 AND id = $2`, [shared.org.orgId, shared.revoke]);
     expect((await obligations(shared.org.orgId))[0]).toMatchObject({ state: 'done', how_done: 'shared_grant', attempts: 0, seals: '0' });
 
     // Nothing can be revoked from the copy (the platform refuses the token for another reason than the person removing the app, the copy does not open):
     // given up and wiped at once, to be revoked by hand, whatever the count. (A deployment with no way to call the platform records nothing; see the flow test.)
     const nothing = await held();
-    await owner(`UPDATE crove_ads.ad_token_revoke SET state = 'gave_up', give_up = 'unrevocable', next_attempt_at = NULL, last_error_code = 'OPEN_FAILED' WHERE org_id = $1 AND id = $2`, [nothing.org.orgId, nothing.revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET state = 'gave_up', give_up = 'unrevocable', next_attempt_at = NULL, last_error_code = 'OPEN_FAILED' WHERE org_id = $1 AND id = $2`, [nothing.org.orgId, nothing.revoke]);
     expect((await obligations(nothing.org.orgId))[0]).toMatchObject({ state: 'gave_up', give_up: 'unrevocable', seals: '0' });
   });
 
@@ -503,24 +503,24 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const lapsed = await held();
     // The only way to make an obligation old is to change its birth: the guard is switched off for that one statement, as the owner of the table.
     await admin(async (c) => {
-      await c.query('ALTER TABLE crove_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
       try {
-        await c.query(`UPDATE crove_ads.ad_token_revoke SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [old.org.orgId, old.revoke]);
-        await c.query(`UPDATE crove_ads.ad_token_revoke SET created_at = now() - interval '6 days 23 hours' WHERE org_id = $1 AND id = $2`, [young.org.orgId, young.revoke]);
+        await c.query(`UPDATE ludy_ads.ad_token_revoke SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [old.org.orgId, old.revoke]);
+        await c.query(`UPDATE ludy_ads.ad_token_revoke SET created_at = now() - interval '6 days 23 hours' WHERE org_id = $1 AND id = $2`, [young.org.orgId, young.revoke]);
         // A tenth open the worker never answered: ten tries, the lease run out.
-        await c.query(`UPDATE crove_ads.ad_token_revoke SET attempts = 10, next_attempt_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [lapsed.org.orgId, lapsed.revoke]);
-        await c.query(`UPDATE crove_ads.ad_token_seal SET lease_until = now() - interval '1 minute', lease_token = $3 WHERE org_id = $1 AND revoke_id = $2`, [lapsed.org.orgId, lapsed.revoke, randomUUID()]);
+        await c.query(`UPDATE ludy_ads.ad_token_revoke SET attempts = 10, next_attempt_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [lapsed.org.orgId, lapsed.revoke]);
+        await c.query(`UPDATE ludy_ads.ad_token_seal SET lease_until = now() - interval '1 minute', lease_token = $3 WHERE org_id = $1 AND revoke_id = $2`, [lapsed.org.orgId, lapsed.revoke, randomUUID()]);
       } finally {
-        await c.query('ALTER TABLE crove_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
       }
     });
     // A copy that is old while its obligation is young (the copy's own date).
-    await owner(`UPDATE crove_ads.ad_token_seal SET sealed_at = now() - interval '8 days' WHERE org_id = $1 AND revoke_id = $2`, [oldCopy.org.orgId, oldCopy.revoke]);
-    const swept = await workerSql<{ n: number }>('SELECT crove_ads.token_revoke_expire() AS n');
+    await owner(`UPDATE ludy_ads.ad_token_seal SET sealed_at = now() - interval '8 days' WHERE org_id = $1 AND revoke_id = $2`, [oldCopy.org.orgId, oldCopy.revoke]);
+    const swept = await workerSql<{ n: number }>('SELECT ludy_ads.token_revoke_expire() AS n');
     expect(swept[0]?.n).toBeGreaterThanOrEqual(3);
     const state = (orgId: string) =>
       rows<{ state: string; give_up: string | null; attempts: number; next: Date | null; seals: string }>(
-        `SELECT r.state, r.give_up, r.attempts, r.next_attempt_at AS next, (SELECT count(*)::text FROM crove_ads.ad_token_seal s WHERE s.org_id = r.org_id) AS seals FROM crove_ads.ad_token_revoke r WHERE r.org_id = $1`,
+        `SELECT r.state, r.give_up, r.attempts, r.next_attempt_at AS next, (SELECT count(*)::text FROM ludy_ads.ad_token_seal s WHERE s.org_id = r.org_id) AS seals FROM ludy_ads.ad_token_revoke r WHERE r.org_id = $1`,
         [orgId],
       );
     expect(await state(old.org.orgId)).toEqual([{ state: 'gave_up', give_up: 'age', attempts: 0, next: null, seals: '0' }]);
@@ -534,17 +534,17 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     await dueNow(inFlight.revoke);
     await openAsWorker(inFlight.org.orgId, inFlight.revoke);
     await admin(async (c) => {
-      await c.query('ALTER TABLE crove_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
       try {
-        await c.query(`UPDATE crove_ads.ad_token_revoke SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [inFlight.org.orgId, inFlight.revoke]);
+        await c.query(`UPDATE ludy_ads.ad_token_revoke SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [inFlight.org.orgId, inFlight.revoke]);
       } finally {
-        await c.query('ALTER TABLE crove_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
       }
     });
-    await workerSql('SELECT crove_ads.token_revoke_expire()');
+    await workerSql('SELECT ludy_ads.token_revoke_expire()');
     expect(await state(inFlight.org.orgId)).toEqual([expect.objectContaining({ state: 'pending', attempts: 1, seals: '1' })]);
-    await owner(`UPDATE crove_ads.ad_token_revoke SET next_attempt_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [inFlight.org.orgId, inFlight.revoke]);
-    await workerSql('SELECT crove_ads.token_revoke_expire()');
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET next_attempt_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [inFlight.org.orgId, inFlight.revoke]);
+    await workerSql('SELECT ludy_ads.token_revoke_expire()');
     expect(await state(inFlight.org.orgId)).toEqual([{ state: 'gave_up', give_up: 'age', attempts: 1, next: null, seals: '0' }]);
   });
 
@@ -552,38 +552,38 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const answered = await held();
     const overdue = await held();
     await admin(async (c) => {
-      await c.query('ALTER TABLE crove_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
       try {
-        await c.query(`UPDATE crove_ads.ad_token_revoke SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [overdue.org.orgId, overdue.revoke]);
+        await c.query(`UPDATE ludy_ads.ad_token_revoke SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [overdue.org.orgId, overdue.revoke]);
       } finally {
-        await c.query('ALTER TABLE crove_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
       }
     });
     const opened = await openAsWorker(answered.org.orgId, answered.revoke);
-    await workerSql("SELECT crove_ads.token_revoke_settle($1::uuid, $2::uuid, $3::uuid, 'pending', now() + interval '1 minute', NULL, NULL, NULL, NULL)", [answered.org.orgId, answered.revoke, opened.token]);
+    await workerSql("SELECT ludy_ads.token_revoke_settle($1::uuid, $2::uuid, $3::uuid, 'pending', now() + interval '1 minute', NULL, NULL, NULL, NULL)", [answered.org.orgId, answered.revoke, opened.token]);
     // The other org's overdue obligation is still there for the sweep to settle: a command in one org's context never rewrites another's rows.
     expect((await obligations(overdue.org.orgId))[0]).toMatchObject({ state: 'pending', seals: '1' });
   });
 
   it('claims a due obligation once: a second claim within the lease finds it taken, a claim is not a try, and a lapsed lease is taken again with a new token', async () => {
     const { org, revoke } = await held();
-    const claim = async () => (await workerSql<{ org_id: string; id: string; lease_token: string }>('SELECT org_id, id, lease_token FROM crove_ads.token_revoke_due(100)')).filter((r) => r.id === revoke);
+    const claim = async () => (await workerSql<{ org_id: string; id: string; lease_token: string }>('SELECT org_id, id, lease_token FROM ludy_ads.token_revoke_due(100)')).filter((r) => r.id === revoke);
     const first = await claim();
     expect(first).toHaveLength(1);
     expect(await claim()).toHaveLength(0);
     // The lease is ten minutes; the count did not move, since a claim is not a try, and the next time is still the obligation's own.
     const [row] = await rows<{ minutes: number; attempts: number; due: boolean }>(
       `SELECT extract(epoch FROM (s.lease_until - now())) / 60 AS minutes, r.attempts, r.next_attempt_at <= now() AS due
-       FROM crove_ads.ad_token_revoke r JOIN crove_ads.ad_token_seal s ON s.org_id = r.org_id AND s.revoke_id = r.id WHERE r.org_id = $1 AND r.id = $2`,
+       FROM ludy_ads.ad_token_revoke r JOIN ludy_ads.ad_token_seal s ON s.org_id = r.org_id AND s.revoke_id = r.id WHERE r.org_id = $1 AND r.id = $2`,
       [org.orgId, revoke],
     );
     expect(Number(row?.minutes)).toBeGreaterThan(8);
     expect(Number(row?.minutes)).toBeLessThanOrEqual(10);
     expect(row).toMatchObject({ attempts: 0, due: true });
     // The token is the seal's, which no role can read: the state table has no such column.
-    expect((await rows('SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name LIKE $3', ['crove_ads', 'ad_token_revoke', 'lease%'])).length).toBe(0);
+    expect((await rows('SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name LIKE $3', ['ludy_ads', 'ad_token_revoke', 'lease%'])).length).toBe(0);
     // A claim whose lease ran out is taken again, with a token of its own.
-    await owner(`UPDATE crove_ads.ad_token_seal SET lease_until = now() - interval '1 second' WHERE revoke_id = $1`, [revoke]);
+    await owner(`UPDATE ludy_ads.ad_token_seal SET lease_until = now() - interval '1 second' WHERE revoke_id = $1`, [revoke]);
     const second = await claim();
     expect(second).toHaveLength(1);
     expect(second[0]?.lease_token).not.toBe(first[0]?.lease_token);
@@ -592,7 +592,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   it('refuses the answer of a run that stalled past its lease once a newer run has claimed the obligation, and an answer twice', async () => {
     const { org, revoke } = await held();
     const settle = (token: string | null, state = 'pending', how: string | null = null) =>
-      workerSql("SELECT crove_ads.token_revoke_settle($1::uuid, $2::uuid, $3::uuid, $4, now() + interval '1 minute', $5, NULL, NULL, NULL)", [org.orgId, revoke, token, state, how]);
+      workerSql("SELECT ludy_ads.token_revoke_settle($1::uuid, $2::uuid, $3::uuid, $4, now() + interval '1 minute', $5, NULL, NULL, NULL)", [org.orgId, revoke, token, state, how]);
     // The first run claims and opens (try 1), then stalls: its lease runs out and the open's own wait passes.
     const stalled = await openAsWorker(org.orgId, revoke);
     expect(stalled.token).toBeTruthy();
@@ -625,36 +625,36 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const seals = async (id: string) => Number((await obligations(org.orgId, id))[0]?.seals ?? 0);
     // The credential is dropped by a statement of its own (the kernel's definers do that).
     const dropped = await connection(org, { provider: 'metawrite_ads' });
-    await owner('DELETE FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, dropped.id]);
+    await owner('DELETE FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, dropped.id]);
     expect([await count(dropped.id), await seals(dropped.id)]).toEqual([1, 1]);
     // The connection row is deleted: its credential cascades after it, and the copy is made once, before it goes.
     const cascaded = await connection(org, { provider: 'sandboxwrite_ads' });
-    await owner('DELETE FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, cascaded.id]);
-    expect(await rows('SELECT 1 FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, cascaded.id])).toEqual([]);
+    await owner('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, cascaded.id]);
+    expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, cascaded.id])).toEqual([]);
     expect([await count(cascaded.id), await seals(cascaded.id)]).toEqual([1, 1]);
-    const copy = await rows<{ envelope: Buffer }>('SELECT s.envelope FROM crove_ads.ad_token_seal s JOIN crove_ads.ad_token_revoke r ON r.org_id = s.org_id AND r.id = s.revoke_id WHERE r.connection_id = $1', [cascaded.id]);
+    const copy = await rows<{ envelope: Buffer }>('SELECT s.envelope FROM ludy_ads.ad_token_seal s JOIN ludy_ads.ad_token_revoke r ON r.org_id = s.org_id AND r.id = s.revoke_id WHERE r.connection_id = $1', [cascaded.id]);
     expect(copy[0]?.envelope.equals(cascaded.envelope)).toBe(true);
     // A closed connection (the status and its reason, then the credential) holds one; a credential put back and dropped again, then the connection row
     // deleted, holds no second.
     const closed = await connection(org, { provider: 'metawrite_ads' });
     await close(org, closed.id);
     expect([await count(closed.id), await seals(closed.id)]).toEqual([1, 1]);
-    await owner('INSERT INTO crove_kernel.credential (org_id, connection_id, key_id, envelope) VALUES ($1, $2, $3, $4)', [org.orgId, closed.id, 'k9', Buffer.from('again')]);
-    await owner('DELETE FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, closed.id]);
-    await owner('DELETE FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, closed.id]);
+    await owner('INSERT INTO ludy_kernel.credential (org_id, connection_id, key_id, envelope) VALUES ($1, $2, $3, $4)', [org.orgId, closed.id, 'k9', Buffer.from('again')]);
+    await owner('DELETE FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, closed.id]);
+    await owner('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, closed.id]);
     expect([await count(closed.id), await seals(closed.id)]).toEqual([1, 1]);
     // An update of the credential (a reseal in a key rotation) holds nothing, and neither does a provider outside the approved ones, or a platform's deletion.
     const live = await connection(org, { provider: 'metawrite_ads' });
-    await owner(`UPDATE crove_kernel.credential SET key_id = 'k2', envelope = $3, sealed_at = now() WHERE org_id = $1 AND connection_id = $2`, [org.orgId, live.id, Buffer.from('resealed')]);
+    await owner(`UPDATE ludy_kernel.credential SET key_id = 'k2', envelope = $3, sealed_at = now() WHERE org_id = $1 AND connection_id = $2`, [org.orgId, live.id, Buffer.from('resealed')]);
     expect(await count(live.id)).toBe(0);
     for (const provider of ['facebook_page', 'google_ads', 'sandbox_ads']) {
       const other = await connection(org, { provider, scopes: ['ads_management'] });
-      await owner('DELETE FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, other.id]);
+      await owner('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, other.id]);
       expect(await count(other.id), provider).toBe(0);
     }
     const deleted = await connection(org, { provider: 'metawrite_ads' });
-    await owner(`UPDATE crove_kernel.channel_connection SET status = 'revoked', status_reason = 'platform_deletion' WHERE org_id = $1 AND id = $2`, [org.orgId, deleted.id]);
-    await owner('DELETE FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, deleted.id]);
+    await owner(`UPDATE ludy_kernel.channel_connection SET status = 'revoked', status_reason = 'platform_deletion' WHERE org_id = $1 AND id = $2`, [org.orgId, deleted.id]);
+    await owner('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [org.orgId, deleted.id]);
     expect(await count(deleted.id)).toBe(0);
     // The connection row of a copy that is held was deleted with nothing in the way, and the copy is still there.
     expect(await seals(cascaded.id)).toBe(1);
@@ -664,18 +664,18 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const org = await makeOrg();
     // A second member connects the connection, the owner closes it, and the second member is removed from the org.
     const member = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `admin-${randomUUID().slice(0, 8)}`, email: `admin-${randomUUID().slice(0, 8)}@seal.test`, name: null });
-    await owner(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org.orgId, member]);
+    await owner(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org.orgId, member]);
     const conn = await connection({ orgId: org.orgId, userId: member }, { provider: 'sandboxwrite_ads' });
     await close(org, conn.id);
     const [row] = await obligations(org.orgId, conn.id);
-    await owner('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [org.orgId, member]);
+    await owner('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [org.orgId, member]);
     expect((await obligations(org.orgId, conn.id))[0]).toMatchObject({ state: 'pending', attempts: 0, seals: '1' });
     // Removal wiped nothing and counted no try; the open serves the removed member's copy, and the try is counted as it opens.
     const opened = await openAsWorker(org.orgId, row?.id as string);
     expect(opened[0]?.envelope.equals(conn.envelope)).toBe(true);
     expect((await obligations(org.orgId, conn.id))[0]).toMatchObject({ state: 'pending', attempts: 1, seals: '1' });
     // The kernel's own door for the credential of an open connection does ask who connected it; this one does not, and only the worker has it.
-    await owner(`UPDATE crove_ads.ad_token_revoke SET state = 'done', how_done = 'revoked', next_attempt_at = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, row?.id]);
+    await owner(`UPDATE ludy_ads.ad_token_revoke SET state = 'done', how_done = 'revoked', next_attempt_at = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, row?.id]);
     expect((await obligations(org.orgId, conn.id))[0]).toMatchObject({ state: 'done', seals: '0' });
   });
 
@@ -684,24 +684,24 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const left = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `left-${randomUUID().slice(0, 8)}`, email: `left-${randomUUID().slice(0, 8)}@seal.test`, name: null });
     const demoted = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `demoted-${randomUUID().slice(0, 8)}`, email: `demoted-${randomUUID().slice(0, 8)}@seal.test`, name: null });
     const disabled = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `disabled-${randomUUID().slice(0, 8)}`, email: `disabled-${randomUUID().slice(0, 8)}@seal.test`, name: null });
-    await owner(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'admin')`, [org.orgId, left, demoted, disabled]);
+    await owner(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'admin')`, [org.orgId, left, demoted, disabled]);
     const mine = await connection(org, { provider: 'sandboxwrite_ads' });
     const goneConn = await connection({ orgId: org.orgId, userId: left }, { provider: 'sandboxwrite_ads' });
     const demotedConn = await connection({ orgId: org.orgId, userId: demoted }, { provider: 'metawrite_ads' });
     const disabledConn = await connection({ orgId: org.orgId, userId: disabled }, { provider: 'sandboxwrite_ads' });
     // Not an ad write connection: never listed, whoever connected it.
     const other = await connection({ orgId: org.orgId, userId: left }, { provider: 'facebook_page' });
-    await owner('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [org.orgId, left]);
-    await owner(`UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [org.orgId, demoted]);
-    await owner('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled]);
-    const listed = (await workerSql<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM crove_ads.write_orphans(NULL, NULL, 500)')).filter((r) => r.org_id === org.orgId).map((r) => r.connection_id).sort();
+    await owner('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [org.orgId, left]);
+    await owner(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [org.orgId, demoted]);
+    await owner('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled]);
+    const listed = (await workerSql<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM ludy_ads.write_orphans(NULL, NULL, 500)')).filter((r) => r.org_id === org.orgId).map((r) => r.connection_id).sort();
     expect(listed).toEqual([goneConn.id, demotedConn.id, disabledConn.id].sort());
     expect(listed).not.toContain(mine.id);
     expect(listed).not.toContain(other.id);
     // After a key, in key order, with the page size honoured.
-    const first = await workerSql<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM crove_ads.write_orphans(NULL, NULL, 1)');
+    const first = await workerSql<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM ludy_ads.write_orphans(NULL, NULL, 1)');
     expect(first).toHaveLength(1);
-    const next = await workerSql<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM crove_ads.write_orphans($1::uuid, $2::uuid, 500)', [first[0]?.org_id, first[0]?.connection_id]);
+    const next = await workerSql<{ org_id: string; connection_id: string }>('SELECT org_id, connection_id FROM ludy_ads.write_orphans($1::uuid, $2::uuid, 500)', [first[0]?.org_id, first[0]?.connection_id]);
     expect(next.some((r) => r.connection_id === first[0]?.connection_id)).toBe(false);
   });
 
@@ -720,11 +720,11 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const live = await connection(org, { provider: 'metawrite_ads', external: 'act_902' });
     const closedConn = randomUUID();
     await owner(
-      `INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, status_reason, connected_by) VALUES ($1, $2, 'metawrite_ads', 'act_902', 'Cũ', 'revoked', 'disconnected', $3)`,
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, status_reason, connected_by) VALUES ($1, $2, 'metawrite_ads', 'act_902', 'Cũ', 'revoked', 'disconnected', $3)`,
       [org.orgId, closedConn, org.userId],
     );
-    await owner(`INSERT INTO crove_ads.ad_token_revoke (org_id, connection_id, provider, external_account_id, kind, reason) VALUES ($1, $2, 'metawrite_ads', 'act_902', 'write', 'disconnected')`, [org.orgId, closedConn]);
-    await owner(`UPDATE crove_kernel.credential SET key_id = 'k2', envelope = $3 WHERE org_id = $1 AND connection_id = $2`, [org.orgId, live.id, Buffer.from('resealed')]);
+    await owner(`INSERT INTO ludy_ads.ad_token_revoke (org_id, connection_id, provider, external_account_id, kind, reason) VALUES ($1, $2, 'metawrite_ads', 'act_902', 'write', 'disconnected')`, [org.orgId, closedConn]);
+    await owner(`UPDATE ludy_kernel.credential SET key_id = 'k2', envelope = $3 WHERE org_id = $1 AND connection_id = $2`, [org.orgId, live.id, Buffer.from('resealed')]);
     expect((await obligations(org.orgId, closedConn))[0]).toMatchObject({ state: 'pending' });
     // The person connects the account again: a new connection with a sealed credential, in the transaction that seals it.
     const again = await connection(org, { provider: 'metawrite_ads', external: 'act_900' });
@@ -747,7 +747,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     await account(mine, read.id, 'meta_ads', 'act_500', HASH);
     await close(mine, read.id);
     const [row] = await obligations(mine.orgId, read.id);
-    const shared = async () => (await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, row?.id]))[0]?.shared;
+    const shared = async () => (await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, row?.id]))[0]?.shared;
     // Nothing else of that person: the revoke runs.
     expect(await shared()).toBe(false);
     // Another org's live connection granted by the same person (a hash is a keyed digest, the same for one person and one app): it needs the grant.
@@ -769,7 +769,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [closing.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [closing.orgId]);
       await c.query('COMMIT');
     });
     expect(await shared()).toBe(false);
@@ -779,33 +779,33 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const leaverConn = await connection(leaver, { provider: 'meta_ads', external: 'act_504' });
     await account(leaver, leaverConn.id, 'meta_ads', 'act_504', HASH);
     expect(await shared()).toBe(true);
-    await owner('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [leaver.userId]);
+    await owner('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [leaver.userId]);
     expect(await shared()).toBe(false);
-    await owner('UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1', [leaver.userId]);
+    await owner('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [leaver.userId]);
     expect(await shared()).toBe(true);
     await close(leaver, leaverConn.id);
     // Its own connection never counts, and an obligation whose grantor is not known is never shared; a settled or unknown obligation answers false.
     const unlinked = await connection(mine, { provider: 'metawrite_ads' });
     await close(mine, unlinked.id);
     const [none] = await obligations(mine.orgId, unlinked.id);
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
     // With no grantor recorded the person is unknown: the same member's other live connection of the same provider, in any org, is taken to be theirs, and the
     // call that would cut it is not made; once it is closed (or if it is another member's) the call is made.
     const theirOrg = await makeOrg();
     // The same member is an admin of the other org too (a connection of someone who is not a member of its org is not one that is usable).
-    await owner(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [theirOrg.orgId, mine.userId]);
+    await owner(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [theirOrg.orgId, mine.userId]);
     const sameMember = await connection({ orgId: theirOrg.orgId, userId: mine.userId }, { provider: 'metawrite_ads', external: 'act_600' });
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(true);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(true);
     // Disabled, the member cannot use it any more: the call is made.
-    await owner('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [mine.userId]);
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
-    await owner('UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1', [mine.userId]);
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(true);
+    await owner('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [mine.userId]);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
+    await owner('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [mine.userId]);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(true);
     await close(theirOrg, sameMember.id);
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
     await connection(theirOrg, { provider: 'metawrite_ads', external: 'act_601' });
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
-    expect((await workerSql<{ shared: boolean }>('SELECT crove_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, randomUUID()]))[0]?.shared).toBe(false);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, none?.id]))[0]?.shared).toBe(false);
+    expect((await workerSql<{ shared: boolean }>('SELECT ludy_ads.token_grant_shared($1::uuid, $2::uuid) AS shared', [mine.orgId, randomUUID()]))[0]?.shared).toBe(false);
   });
 
   it('forgets the obligations and copies of the person a platform data deletion request names, in every org, and leaves the others', async () => {
@@ -823,26 +823,26 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     const unknown = await connection(a, { provider: 'metawrite_ads', external: 'act_74' });
     for (const [org, conn] of [[a, mineA], [b, mineB], [a, theirs], [a, unknown]] as const) await close(org, conn.id);
     const code = randomUUID().replaceAll('-', '');
-    await owner('SELECT crove_ads.deletion_request_enqueue($1, $2)', [code, hash]);
+    await owner('SELECT ludy_ads.deletion_request_enqueue($1, $2)', [code, hash]);
     // Only the worker login runs it; the API login does not.
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_ads.deletion_request_forget($1)', [code]))).rejects.toThrow(/permission denied for function deletion_request_forget/);
-    const forgotten = await workerSql<{ n: number }>('SELECT crove_ads.deletion_request_forget($1) AS n', [code]);
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_ads.deletion_request_forget($1)', [code]))).rejects.toThrow(/permission denied for function deletion_request_forget/);
+    const forgotten = await workerSql<{ n: number }>('SELECT ludy_ads.deletion_request_forget($1) AS n', [code]);
     expect(forgotten[0]?.n).toBe(2);
     expect(await obligations(a.orgId, mineA.id)).toEqual([]);
     expect(await obligations(b.orgId, mineB.id)).toEqual([]);
-    expect(await rows('SELECT 1 FROM crove_ads.ad_token_seal s JOIN crove_ads.ad_token_revoke r ON r.org_id = s.org_id AND r.id = s.revoke_id WHERE r.grantor_hash = $1', [hash])).toEqual([]);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_token_seal s JOIN ludy_ads.ad_token_revoke r ON r.org_id = s.org_id AND r.id = s.revoke_id WHERE r.grantor_hash = $1', [hash])).toEqual([]);
     // The others stay, with their copies; a second run, and an unknown code, delete nothing.
     expect((await obligations(a.orgId, theirs.id))[0]).toMatchObject({ state: 'pending', seals: '1' });
     expect((await obligations(a.orgId, unknown.id))[0]).toMatchObject({ state: 'pending', seals: '1' });
-    expect((await workerSql<{ n: number }>('SELECT crove_ads.deletion_request_forget($1) AS n', [code]))[0]?.n).toBe(0);
-    expect((await workerSql<{ n: number }>('SELECT crove_ads.deletion_request_forget($1) AS n', ['0'.repeat(32)]))[0]?.n).toBe(0);
+    expect((await workerSql<{ n: number }>('SELECT ludy_ads.deletion_request_forget($1) AS n', [code]))[0]?.n).toBe(0);
+    expect((await workerSql<{ n: number }>('SELECT ludy_ads.deletion_request_forget($1) AS n', ['0'.repeat(32)]))[0]?.n).toBe(0);
   });
 
-  // The hold has no off switch a session can reach. An earlier design let the org purge mark its transaction with a custom setting (crove.org_purge_hold) that
+  // The hold has no off switch a session can reach. An earlier design let the org purge mark its transaction with a custom setting (ludy.org_purge_hold) that
   // made the hold skip the org; any login may set a custom setting, so a login could drop a Meta write token with no copy and no obligation, and the person
   // would be left believing Ludy had removed the grant (#2296, security review). The mark is gone and the hold reads no setting at all.
-  it('cannot be switched off by a session: a crove_app login that sets the old purge mark to its own org still gets exactly one obligation and one copy', async () => {
-    const body = (await rows<{ def: string }>(`SELECT pg_get_functiondef('crove_ads.token_hold_row(uuid,uuid,text,bytea,text,text,text[],text,uuid)'::regprocedure) AS def`))[0]?.def ?? '';
+  it('cannot be switched off by a session: a ludy_app login that sets the old purge mark to its own org still gets exactly one obligation and one copy', async () => {
+    const body = (await rows<{ def: string }>(`SELECT pg_get_functiondef('ludy_ads.token_hold_row(uuid,uuid,text,bytea,text,text,text[],text,uuid)'::regprocedure) AS def`))[0]?.def ?? '';
     expect(body).not.toMatch(/current_setting|org_purge_hold/);
     for (const local of [true, false]) {
       const org = await makeOrg();
@@ -850,22 +850,22 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
       // The login of the API, as the API's own session: enters the org as its owner, sets the mark (for the transaction, or for the session), then drops the
       // credential through the definer a disconnect uses.
       await withClient(appUrl, async (c) => {
-        if (!local) await c.query(`SELECT set_config('crove.org_purge_hold', $1, false)`, [org.orgId]);
+        if (!local) await c.query(`SELECT set_config('ludy.org_purge_hold', $1, false)`, [org.orgId]);
         await c.query('BEGIN');
         try {
           await enterUser(c, org.userId, org.orgId);
-          if (local) await c.query(`SELECT set_config('crove.org_purge_hold', $1, true)`, [org.orgId]);
-          expect((await c.query(`SELECT current_setting('crove.org_purge_hold', true) AS mark`)).rows[0]?.mark, 'the session did set the mark').toBe(org.orgId);
-          await c.query('SELECT crove_kernel.credential_drop($1::uuid)', [conn.id]);
+          if (local) await c.query(`SELECT set_config('ludy.org_purge_hold', $1, true)`, [org.orgId]);
+          expect((await c.query(`SELECT current_setting('ludy.org_purge_hold', true) AS mark`)).rows[0]?.mark, 'the session did set the mark').toBe(org.orgId);
+          await c.query('SELECT ludy_kernel.credential_drop($1::uuid)', [conn.id]);
           await c.query('COMMIT');
         } catch (error) {
           await c.query('ROLLBACK').catch(() => undefined);
           throw error;
         }
       });
-      expect(await rows('SELECT 1 FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, conn.id]), `credential dropped (local ${local})`).toEqual([]);
+      expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, conn.id]), `credential dropped (local ${local})`).toEqual([]);
       expect(await obligations(org.orgId, conn.id), `local ${local}`).toEqual([expect.objectContaining({ kind: 'write', state: 'pending', provider: 'metawrite_ads', seals: '1' })]);
-      expect(await rows('SELECT 1 FROM crove_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toHaveLength(1);
+      expect(await rows('SELECT 1 FROM ludy_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toHaveLength(1);
     }
   });
 
@@ -880,14 +880,14 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     await offboard(org);
     await expect(purgeOrg(worker, 30, { ref: org.orgId, reason: 'test' })).resolves.toMatchObject({ kind: 'purged', orgId: org.orgId });
     expect(await obligations(org.orgId)).toEqual([]);
-    expect(await rows('SELECT 1 FROM crove_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toEqual([]);
-    expect(await rows('SELECT 1 FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, open.id])).toEqual([]);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toEqual([]);
+    expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, open.id])).toEqual([]);
     // The purge's step: the copy, then the state it references, after the connections (the credentials are gone by then), with no mark set for the hold.
-    const body = (await rows<{ def: string }>(`SELECT pg_get_functiondef('crove_kernel.org_purge(integer)'::regprocedure) AS def`))[0]?.def ?? '';
+    const body = (await rows<{ def: string }>(`SELECT pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) AS def`))[0]?.def ?? '';
     expect(body).not.toContain('org_purge_hold');
-    const connections = body.indexOf('DELETE FROM crove_kernel.channel_connection');
-    const seal = body.indexOf('DELETE FROM crove_ads.ad_token_seal');
-    const state = body.indexOf('DELETE FROM crove_ads.ad_token_revoke');
+    const connections = body.indexOf('DELETE FROM ludy_kernel.channel_connection');
+    const seal = body.indexOf('DELETE FROM ludy_ads.ad_token_seal');
+    const state = body.indexOf('DELETE FROM ludy_ads.ad_token_revoke');
     expect(connections).toBeGreaterThan(-1);
     expect(seal).toBeGreaterThan(connections);
     expect(state).toBeGreaterThan(seal);
@@ -909,20 +909,20 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
       expect((await obligations(org.orgId, conn.id))[0]).toMatchObject({ state: 'pending', seals: '1' });
       await expect(purgeOrg(worker, 30, { ref: org.orgId, reason: 'test' })).resolves.toMatchObject({ kind: 'purged', orgId: org.orgId });
       expect(await obligations(org.orgId)).toEqual([]);
-      expect(await rows('SELECT 1 FROM crove_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toEqual([]);
-      expect(await rows('SELECT 1 FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, other.id])).toEqual([]);
+      expect(await rows('SELECT 1 FROM ludy_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toEqual([]);
+      expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, other.id])).toEqual([]);
     }
     // 2. A close that began while the org was active and is not committed holds the org's row (FOR SHARE, taken by the hold): the staff step that takes the
     // org out of service waits for it, so the close finishes first, its copy exists, and the purge that follows deletes it.
     {
       const org = await makeOrg();
       const conn = await connection(org, { provider: 'metawrite_ads' });
-      const closing = createDbClient({ connectionString: adminUrl }, dbIds);
+      const closing = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
       await closing.connect();
       try {
         await closing.query('BEGIN');
-        await closing.query(`UPDATE crove_kernel.channel_connection SET status = 'revoked', status_reason = 'disconnected' WHERE org_id = $1 AND id = $2`, [org.orgId, conn.id]);
-        await closing.query('DELETE FROM crove_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, conn.id]);
+        await closing.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked', status_reason = 'disconnected' WHERE org_id = $1 AND id = $2`, [org.orgId, conn.id]);
+        await closing.query('DELETE FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [org.orgId, conn.id]);
         const offboarding = offboard(org);
         const early = await Promise.race([offboarding.then(() => 'finished'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 1500))]);
         expect(early, 'the status change waits for the close that holds the org row').toBe('waiting');
@@ -935,7 +935,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
       expect((await obligations(org.orgId, conn.id))[0]).toMatchObject({ state: 'pending', seals: '1' });
       await expect(purgeOrg(worker, 30, { ref: org.orgId, reason: 'test' })).resolves.toMatchObject({ kind: 'purged', orgId: org.orgId });
       expect(await obligations(org.orgId)).toEqual([]);
-      expect(await rows('SELECT 1 FROM crove_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toEqual([]);
+      expect(await rows('SELECT 1 FROM ludy_ads.ad_token_seal WHERE org_id = $1', [org.orgId])).toEqual([]);
     }
     // 3. A copy held before the purge is deleted by it, and a job for the purged org finds no copy.
     {
@@ -957,14 +957,14 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]);
       await c.query('COMMIT');
       for (const [command, actorType, actorId, daysAgo, detail] of [
         ['kernel.org.offboard', 'user', org.userId, 36, {}],
         ['kernel.org.export.record', 'system', null, 31, { format: 'crove.org-export.v2' }],
       ] as const) {
         await c.query(
-          `INSERT INTO crove_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
           [org.orgId, new Date(Date.now() - daysAgo * DAY), actorType, actorId, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
         );
       }

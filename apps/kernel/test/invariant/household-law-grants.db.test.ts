@@ -26,7 +26,7 @@ const TABLES: ReadonlyArray<readonly [table: string, column: string]> = [
 ];
 
 suite('household law and profile grants on PostgreSQL (#2517)', () => {
-  const dbName = `crove_test_household_grants_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_household_grants_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let client: pg.Client;
 
   beforeAll(async () => {
@@ -39,11 +39,11 @@ suite('household law and profile grants on PostgreSQL (#2517)', () => {
     const adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     const dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds.roleName('crove_app');
+    app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
-    client = createDbClient({ connectionString: app.toString() }, dbIds);
+    client = createDbClient({ connectionString: app.toString() }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
   }, 120_000);
 
@@ -59,25 +59,25 @@ suite('household law and profile grants on PostgreSQL (#2517)', () => {
   // A positive control: the same login reads what it may, so the refusals below cannot pass only because the role lost every grant. The law tables are seeded; the profile is
   // tenant data, so a login with no org context sees none of it (RLS) but is not refused.
   it.each(TABLES)('lets the tenant role read %s', async (table) => {
-    const { rowCount } = await client.query(`SELECT 1 FROM crove_finance.${table}`);
+    const { rowCount } = await client.query(`SELECT 1 FROM ludy_finance.${table}`);
     if (table === 'household_profile') expect(rowCount).toBe(0);
     else expect(rowCount).toBeGreaterThan(0);
   });
 
   it.each(TABLES)('refuses the tenant role an UPDATE of %s', async (table, column) => {
-    await expect(client.query(`UPDATE crove_finance.${table} SET ${column} = ${column}`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`UPDATE ludy_finance.${table} SET ${column} = ${column}`)).rejects.toMatchObject({ code: '42501' });
   });
 
   it.each(TABLES)('refuses the tenant role a DELETE from %s', async (table) => {
-    await expect(client.query(`DELETE FROM crove_finance.${table}`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`DELETE FROM ludy_finance.${table}`)).rejects.toMatchObject({ code: '42501' });
   });
 
   it.each(TABLES)('refuses the tenant role a TRUNCATE of %s', async (table) => {
-    await expect(client.query(`TRUNCATE crove_finance.${table}`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`TRUNCATE ludy_finance.${table}`)).rejects.toMatchObject({ code: '42501' });
   });
 
   // The profile is written by the command, so the tenant role may insert there (under RLS); the law is not.
   it.each(TABLES.filter(([table]) => table !== 'household_profile'))('refuses the tenant role an INSERT into %s', async (table) => {
-    await expect(client.query(`INSERT INTO crove_finance.${table} DEFAULT VALUES`)).rejects.toMatchObject({ code: '42501' });
+    await expect(client.query(`INSERT INTO ludy_finance.${table} DEFAULT VALUES`)).rejects.toMatchObject({ code: '42501' });
   });
 });

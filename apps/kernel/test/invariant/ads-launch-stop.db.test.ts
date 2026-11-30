@@ -12,7 +12,7 @@
 //      person or an agent (no column grant, and the guard), only for a stopped launch, and never reopened once done or given up on;
 //   4. the worker-only definers that claim, settle and re-queue a wind-down (`wind_down_take`, `wind_down_settle`, `wind_down_requeue`): worker only, a lease and a counted
 //      try, one run at a time, a settlement that is done, due again or given up with a code, and a safety net that queues only what is open, due and not leased;
-//   5. `crove_ads.launch_today`, the one definition of today that the guard and the commands share.
+//   5. `ludy_ads.launch_today`, the one definition of today that the guard and the commands share.
 // Keep this directory self-contained: import code under test, not fixtures from outside it. Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its
 // own database.
 import { createHash, randomUUID } from 'node:crypto';
@@ -48,7 +48,7 @@ const addDays = (day: string, days: number): string => new Date(Date.parse(`${da
 const ZONES: ReadonlyArray<string | null> = ['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'UTC', 'America/Los_Angeles', null, 'Mars/Phobos'];
 
 suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', () => {
-  const dbName = `crove_test_adsstop_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_adsstop_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -60,7 +60,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
   let workerRuntime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -82,7 +82,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
     const org = await createOrg(runtime, { type: 'user', userId: ownerId, aal: 'aal1' }, `Công ty ${randomUUID().slice(0, 8)}`);
     const out: Org = { orgId: org.orgId, owner: ownerId, admin: await person('admin'), member: await person('member'), viewer: await person('viewer') };
     for (const [role, user] of [['admin', out.admin], ['member', out.member], ['viewer', out.viewer]] as const) {
-      await owner(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [org.orgId, user, role]);
+      await owner(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [org.orgId, user, role]);
     }
     return out;
   }
@@ -93,7 +93,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
     return withClient(who === 'system' ? workerUrl : appUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        if (who === 'system') await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org.orgId]);
+        if (who === 'system') await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
         else await enterUser(c, org[who], org.orgId);
         const out = await fn(c);
         if (commit) await c.query('COMMIT');
@@ -105,7 +105,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
   }
   const refused = (c: pg.Client, text: string, params: unknown[], message?: string) =>
     expect(c.query(text, params)).rejects.toMatchObject({ code: '42501', ...(message ? { message: expect.stringContaining(message) } : {}) });
-  const move = (c: pg.Client, org: Org, id: string, set: string) => c.query(`UPDATE crove_ads.ad_launch SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, id]);
+  const move = (c: pg.Client, org: Org, id: string, set: string) => c.query(`UPDATE ludy_ads.ad_launch SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, id]);
 
   // A day in a time zone as the database tells it now (the zone's own today).
   const todayIn = async (zone: string | null) => (await rows<{ d: string }>(`SELECT ((now() AT TIME ZONE $1)::date)::text AS d`, [zone ?? 'UTC']))[0]?.d as string;
@@ -115,13 +115,13 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
   async function account(org: Org, zone: string | null = 'Asia/Ho_Chi_Minh'): Promise<string> {
     const connection = randomUUID();
     const id = randomUUID();
-    await owner(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Thử', '{}', $4)`, [
+    await owner(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Thử', '{}', $4)`, [
       org.orgId,
       connection,
       `acct-${connection.slice(0, 8)}`,
       org.owner,
     ]);
-    await owner(`INSERT INTO crove_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Thử', '2025-10-01', 'VND', $5)`, [
+    await owner(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Thử', '2025-10-01', 'VND', $5)`, [
       org.orgId,
       id,
       connection,
@@ -134,10 +134,10 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
   async function launch(org: Org, accountId: string, start: string, end: string, ageMinutes = 0) {
     const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
     const draft = randomUUID();
-    await owner(`INSERT INTO crove_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Thử', 'traffic', $4)`, [org.orgId, draft, accountId, org.owner]);
+    await owner(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Thử', 'traffic', $4)`, [org.orgId, draft, accountId, org.owner]);
     const id = randomUUID();
     await owner(
-      `INSERT INTO crove_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, created_at, updated_at)
+      `INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, $9, $8, $10, 'queued', now() - make_interval(mins => $11), now() - make_interval(mins => $11))`,
       [org.orgId, id, accountId, draft, randomUUID(), HASH, start, end, String(100000 * days), org.owner, ageMinutes],
     );
@@ -157,10 +157,10 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       await admin(async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('ALTER TABLE crove_ads.ad_launch DISABLE TRIGGER launch_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
           expect((await move(c, org, id, `state = 'live'`)).rowCount).toBe(1);
-          await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
-          const on = await c.query(`SELECT tgenabled::text AS t FROM pg_trigger WHERE tgrelid = 'crove_ads.ad_launch'::regclass AND tgname = 'launch_guard'`);
+          await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+          const on = await c.query(`SELECT tgenabled::text AS t FROM pg_trigger WHERE tgrelid = 'ludy_ads.ad_launch'::regclass AND tgname = 'launch_guard'`);
           expect(on.rows).toEqual([{ t: 'A' }]);
           await c.query('COMMIT');
         } catch (inner) {
@@ -191,12 +191,12 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
   const get = async (org: Org, id: string) =>
     (
       await rows<{ state: string; step: string | null; commit_until: string | null; stop_reason: string | null; finished_at: Date | null; wound_down_at: Date | null; wind_down_tries: number; wind_down_next_at: Date | null; wind_down_code: string | null }>(
-        `SELECT state, step, commit_until::text, stop_reason, finished_at, wound_down_at, wind_down_tries, wind_down_next_at, wind_down_code FROM crove_ads.ad_launch WHERE org_id = $1 AND id = $2`,
+        `SELECT state, step, commit_until::text, stop_reason, finished_at, wound_down_at, wind_down_tries, wind_down_next_at, wind_down_code FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`,
         [org.orgId, id],
       )
     )[0];
   // The events ads.pause.queued of a launch, and what they carry.
-  const pauseEvents = (org: Org, id: string) => rows<{ payload: Record<string, unknown> }>(`SELECT payload FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`, [org.orgId, id]);
+  const pauseEvents = (org: Org, id: string) => rows<{ payload: Record<string, unknown> }>(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`, [org.orgId, id]);
   const stop = (org: Org, who: 'owner' | 'admin' | 'member' | 'viewer', launchId: string) => runtime.execute('ads.launch.stop', { launchId }, { actor: actorOf(org, who), orgId: org.orgId });
 
   beforeAll(async () => {
@@ -209,18 +209,18 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     runtime = new Runtime(createDb(pool), { manifests: [...TEST_MANIFESTS, adsManifest.tables] }).register({ commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] });
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     workerRuntime = new Runtime(createDb(workerPool), { manifests: [...TEST_MANIFESTS, adsManifest.tables] }).register({ commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] });
   }, 300_000);
 
@@ -341,13 +341,13 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const org = await makeOrg();
       const acct = await account(org);
       const draft = randomUUID();
-      await owner(`INSERT INTO crove_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Thử', 'traffic', $4)`, [org.orgId, draft, acct, org.owner]);
+      await owner(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Thử', 'traffic', $4)`, [org.orgId, draft, acct, org.owner]);
       for (const column of ['wound_down_at = now()', 'wind_down_tries = 1', 'wind_down_next_at = now()', `wind_down_code = 'age'`]) {
         const [name, value] = column.split(' = ') as [string, string];
         await inContext(org, 'owner', (c) =>
           refused(
             c,
-            `INSERT INTO crove_ads.ad_launch (org_id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, created_by, ${name})
+            `INSERT INTO ludy_ads.ad_launch (org_id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, created_by, ${name})
              VALUES ($1, $2, $3, $4, $5, 'VND', '100000', '2031-03-01', '2031-03-02', '200000', $6, ${value})`,
             [org.orgId, acct, draft, randomUUID(), HASH, org.owner],
           ),
@@ -357,12 +357,12 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       await stop(org, 'owner', l.id);
       for (const who of ['owner', 'admin', 'member', 'viewer'] as const) {
         for (const set of ['wound_down_at = now()', 'wind_down_tries = 3', 'wind_down_next_at = now()', `wind_down_code = 'age'`]) {
-          await inContext(org, who, (c) => refused(c, `UPDATE crove_ads.ad_launch SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, l.id]));
+          await inContext(org, who, (c) => refused(c, `UPDATE ludy_ads.ad_launch SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, l.id]));
         }
       }
       // The system's own write goes through the definers; a raw update of the columns by the system is refused for a launch that is not stopped.
       const live = await started(org, 'live');
-      await inContext(org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_launch SET wind_down_tries = 1 WHERE org_id = $1 AND id = $2`, [org.orgId, live.id]));
+      await inContext(org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_launch SET wind_down_tries = 1 WHERE org_id = $1 AND id = $2`, [org.orgId, live.id]));
       expect(await get(org, l.id)).toMatchObject({ wound_down_at: null, wind_down_tries: 0, wind_down_code: null });
     });
 
@@ -371,19 +371,19 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const l = await started(org, 'live');
       await stop(org, 'owner', l.id);
       // With a change of the commitment in the same statement: refused, whoever the system is.
-      await inContext(org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_launch SET wind_down_tries = 1, commit_until = '${addDays(l.today, -9)}' WHERE org_id = $1 AND id = $2`, [org.orgId, l.id]));
+      await inContext(org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_launch SET wind_down_tries = 1, commit_until = '${addDays(l.today, -9)}' WHERE org_id = $1 AND id = $2`, [org.orgId, l.id]));
       await inContext(org, 'system', async (c) => {
-        const took = await c.query<{ tries: number | null }>(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id]);
+        const took = await c.query<{ tries: number | null }>(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id]);
         expect(took.rows[0]?.tries).toBe(1);
-        expect((await c.query<{ settled: boolean }>(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL) AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(true);
+        expect((await c.query<{ settled: boolean }>(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL) AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(true);
       }, true);
       expect(await get(org, l.id)).toMatchObject({ wind_down_tries: 1, wind_down_next_at: null, wind_down_code: null });
       expect((await get(org, l.id))?.wound_down_at).toBeInstanceOf(Date);
       // Done: it is never reopened, by a raw update or by the definers.
-      await inContext(org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_launch SET wound_down_at = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, l.id]));
+      await inContext(org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_launch SET wound_down_at = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, l.id]));
       await inContext(org, 'system', async (c) => {
-        expect((await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull();
-        expect((await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'age') AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(false);
+        expect((await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull();
+        expect((await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'age') AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(false);
       });
     });
   });
@@ -394,18 +394,18 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const l = await started(org, 'live');
       await stop(org, 'owner', l.id);
       const calls: Array<[string, unknown[]]> = [
-        [`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, l.id]],
-        [`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, l.id]],
-        [`SELECT crove_ads.wind_down_requeue(10)`, []],
+        [`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, l.id]],
+        [`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, l.id]],
+        [`SELECT ludy_ads.wind_down_requeue(10)`, []],
       ];
       for (const [text, params] of calls) {
         await inContext(org, 'owner', (c) => refused(c, text, params));
         await withClient(appUrl, (c) => refused(c, text, params));
       }
       const privileges = await rows<{ app: boolean; worker: boolean; tenant: boolean; pub: boolean; definer: boolean; config: string[] | null }>(
-        `SELECT has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app, has_function_privilege('crove_worker', p.oid, 'EXECUTE') AS worker, has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant,
+        `SELECT has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app, has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker, has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant,
                 EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS pub, p.prosecdef AS definer, p.proconfig AS config
-         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'crove_ads' AND p.proname IN ('wind_down_take', 'wind_down_settle', 'wind_down_requeue') ORDER BY p.proname`,
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'ludy_ads' AND p.proname IN ('wind_down_take', 'wind_down_settle', 'wind_down_requeue') ORDER BY p.proname`,
       );
       expect(privileges).toHaveLength(3);
       for (const p of privileges) expect(p).toEqual({ app: false, worker: true, tenant: false, pub: false, definer: true, config: ['search_path=pg_catalog, pg_temp'] });
@@ -415,15 +415,15 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const org = await makeOrg();
       const l = await started(org, 'live');
       // Not stopped yet: nothing to take.
-      await inContext(org, 'system', async (c) => expect((await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull());
+      await inContext(org, 'system', async (c) => expect((await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull());
       await stop(org, 'owner', l.id);
       await inContext(
         org,
         'system',
         async (c) => {
-          expect((await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBe(1);
+          expect((await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBe(1);
           // Leased: a second run finds it held.
-          expect((await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull();
+          expect((await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull();
         },
         true,
       );
@@ -435,11 +435,11 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
         org,
         'system',
         async (c) => {
-          expect((await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, now() - interval '1 second', NULL) AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(true);
-          expect((await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBe(2);
+          expect((await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, now() - interval '1 second', NULL) AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(true);
+          expect((await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBe(2);
           // Given up: a code, no next time, never reopened.
-          expect((await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'token_refused') AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(true);
-          expect((await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull();
+          expect((await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'token_refused') AS settled`, [org.orgId, l.id])).rows[0]?.settled).toBe(true);
+          expect((await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600) AS tries`, [org.orgId, l.id])).rows[0]?.tries).toBeNull();
         },
         true,
       );
@@ -448,10 +448,10 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const m = await started(org, 'live');
       await stop(org, 'owner', m.id);
       await inContext(org, 'system', async (c) => {
-        await expect(c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, 'age')`, [org.orgId, m.id])).rejects.toMatchObject({ message: expect.stringContaining('ADS_WIND_DOWN_INVALID') });
+        await expect(c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, 'age')`, [org.orgId, m.id])).rejects.toMatchObject({ message: expect.stringContaining('ADS_WIND_DOWN_INVALID') });
       });
       await inContext(org, 'system', async (c) => {
-        await expect(c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'No Good')`, [org.orgId, m.id])).rejects.toMatchObject({ code: '23514' });
+        await expect(c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'No Good')`, [org.orgId, m.id])).rejects.toMatchObject({ code: '23514' });
       });
     });
 
@@ -467,31 +467,31 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
         org,
         'system',
         async (c) => {
-          await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, leased.id]);
-          await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, done.id]);
-          await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'no_token')`, [org.orgId, gaveUp.id]);
+          await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, leased.id]);
+          await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, done.id]);
+          await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'no_token')`, [org.orgId, gaveUp.id]);
         },
         true,
       );
       // A stop made a moment ago is the event's own to carry: only one that has waited a minute is queued again. The stops' own events are counted first.
       const own = async (id: string) => (await pauseEvents(org, id)).length;
       const before = Object.fromEntries(await Promise.all([open, leased, done, gaveUp, live].map(async (l) => [l.id, await own(l.id)])));
-      await withClient(workerUrl, (c) => c.query(`SELECT crove_ads.wind_down_requeue(1000)`));
+      await withClient(workerUrl, (c) => c.query(`SELECT ludy_ads.wind_down_requeue(1000)`));
       for (const l of [open, leased, done, gaveUp, live]) expect(await own(l.id), l.id).toBe(before[l.id]);
       // Put the stop back past the minute (the table's owner, outside any context, with the guard off for the statement as the tests of the ledger do).
       await admin(async (c) => {
-        await c.query('ALTER TABLE crove_ads.ad_launch DISABLE TRIGGER launch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
         try {
-          await c.query(`UPDATE crove_ads.ad_launch SET updated_at = now() - interval '5 minutes' WHERE org_id = $1`, [org.orgId]);
+          await c.query(`UPDATE ludy_ads.ad_launch SET updated_at = now() - interval '5 minutes' WHERE org_id = $1`, [org.orgId]);
         } finally {
-          await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
         }
       });
-      const queued = await withClient(workerUrl, async (c) => (await c.query<{ n: number }>(`SELECT crove_ads.wind_down_requeue(100) AS n`)).rows[0]?.n);
+      const queued = await withClient(workerUrl, async (c) => (await c.query<{ n: number }>(`SELECT ludy_ads.wind_down_requeue(100) AS n`)).rows[0]?.n);
       expect(queued).toBeGreaterThanOrEqual(1);
       expect(await own(open.id)).toBe((before[open.id] as number) + 1);
       for (const l of [leased, done, gaveUp, live]) expect(await own(l.id), l.id).toBe(before[l.id]);
-      const events = await rows<{ payload: Record<string, unknown> }>(`SELECT payload FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`, [org.orgId, open.id]);
+      const events = await rows<{ payload: Record<string, unknown> }>(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`, [org.orgId, open.id]);
       for (const e of events) expect(Object.keys(e.payload).sort()).toEqual(['adAccountId', 'launchId']);
     });
   });
@@ -503,8 +503,8 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const theirs = await started(other, 'live');
       await stop(other, 'owner', theirs.id);
       // A context of one org names the other org in the parameter: the definer trusts nothing but the context.
-      await inContext(mine, 'system', (c) => refused(c, `SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [other.orgId, theirs.id], 'ADS_WORKER_ONLY'));
-      await inContext(mine, 'system', (c) => refused(c, `SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [other.orgId, theirs.id], 'ADS_WORKER_ONLY'));
+      await inContext(mine, 'system', (c) => refused(c, `SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [other.orgId, theirs.id], 'ADS_WORKER_ONLY'));
+      await inContext(mine, 'system', (c) => refused(c, `SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [other.orgId, theirs.id], 'ADS_WORKER_ONLY'));
       expect(await get(other, theirs.id)).toMatchObject({ wind_down_tries: 0, wound_down_at: null, wind_down_code: null });
     });
   });
@@ -519,25 +519,25 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       // connection is for a person's sign-in, not for a test's setup).
       for (const accountId of [a.account, b.account]) {
         const write = randomUUID();
-        await owner(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandboxwrite_ads', $3, 'Ghi', '{ads_read,ads_management}', $4)`, [
+        await owner(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandboxwrite_ads', $3, 'Ghi', '{ads_read,ads_management}', $4)`, [
           org.orgId,
           write,
           `acct-${write.slice(0, 8)}`,
           org.owner,
         ]);
         await admin(async (c) => {
-          await c.query('ALTER TABLE crove_ads.ad_account DISABLE TRIGGER write_connection_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
           try {
-            await c.query(`UPDATE crove_ads.ad_account SET write_connection_id = $3, write_granted_by_hash = $4 WHERE org_id = $1 AND id = $2`, [org.orgId, accountId, write, hash]);
+            await c.query(`UPDATE ludy_ads.ad_account SET write_connection_id = $3, write_granted_by_hash = $4 WHERE org_id = $1 AND id = $2`, [org.orgId, accountId, write, hash]);
           } finally {
-            await c.query('ALTER TABLE crove_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+            await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
           }
         });
       }
       const obligation = async (accountId: string, kind = 'write') =>
         (
           await rows<{ id: string }>(
-            `INSERT INTO crove_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by)
+            `INSERT INTO ludy_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by)
              VALUES ($1, $2, $3, 'sandboxwrite_ads', 'acct-x', $4, 'disconnected', $5, $6) RETURNING id`,
             [org.orgId, randomUUID(), accountId, kind, hash, org.owner],
           )
@@ -557,15 +557,15 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
         org,
         'system',
         async (c) => {
-          await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, b.id]);
-          await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, b.id]);
+          await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, b.id]);
+          await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, b.id]);
         },
         true,
       );
       expect(await pending(forA)).toEqual({ launches: [a.id], blocked: false, lastChance: false });
       expect(await pending(forB)).toEqual({ launches: [], blocked: true, lastChance: false });
       // A launch Ludy gave up on does not hold the revoke.
-      await inContext(org, 'system', (c) => c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'token_refused')`, [org.orgId, a.id]), true);
+      await inContext(org, 'system', (c) => c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'token_refused')`, [org.orgId, a.id]), true);
       expect(await pending(forA)).toEqual({ launches: [], blocked: false, lastChance: false });
       expect(await pending(forB)).toEqual({ launches: [], blocked: false, lastChance: false });
       // A read token that holds a spend permission has no launches, whatever the account has.
@@ -584,7 +584,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const make = async (accountId: string, kind: 'write' | 'read_spend', grantor: string | null) =>
         (
           await rows<{ id: string }>(
-            `INSERT INTO crove_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by)
+            `INSERT INTO ludy_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by)
              VALUES ($1, $2, $3, 'sandboxwrite_ads', 'acct-x', $4, 'disconnected', $5, $6) RETURNING id`,
             [org.orgId, randomUUID(), accountId, kind, grantor, org.owner],
           )
@@ -608,11 +608,11 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       expect(await pending(unknownPerson)).toEqual({ launches: [], blocked: false, lastChance: false });
       // The obligation's last try revokes whatever the pause came to, so a pause that cannot finish does not keep the permission valid for good.
       await admin(async (c) => {
-        await c.query('ALTER TABLE crove_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
         try {
-          await c.query(`UPDATE crove_ads.ad_token_revoke SET attempts = 10 WHERE org_id = $1 AND id = $2`, [org.orgId, read]);
+          await c.query(`UPDATE ludy_ads.ad_token_revoke SET attempts = 10 WHERE org_id = $1 AND id = $2`, [org.orgId, read]);
         } finally {
-          await c.query('ALTER TABLE crove_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
         }
       });
       expect(await pending(read)).toEqual({ launches: [], blocked: true, lastChance: true });
@@ -621,8 +621,8 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
         org,
         'system',
         async (c) => {
-          await c.query(`SELECT crove_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, b.id]);
-          await c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, b.id]);
+          await c.query(`SELECT ludy_ads.wind_down_take($1::uuid, $2::uuid, 600)`, [org.orgId, b.id]);
+          await c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, true, NULL, NULL)`, [org.orgId, b.id]);
         },
         true,
       );
@@ -630,7 +630,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       expect(await pending(forA)).toEqual({ launches: [a.id], blocked: false, lastChance: false });
       expect(await pending(forB)).toEqual({ launches: [], blocked: true, lastChance: false });
       // The last launch is given up on (it has a code): nothing is held.
-      await inContext(org, 'system', (c) => c.query(`SELECT crove_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'token_refused')`, [org.orgId, a.id]), true);
+      await inContext(org, 'system', (c) => c.query(`SELECT ludy_ads.wind_down_settle($1::uuid, $2::uuid, false, NULL, 'token_refused')`, [org.orgId, a.id]), true);
       expect(await pending(read)).toMatchObject({ launches: [], blocked: false });
       expect(await pending(forB)).toEqual({ launches: [], blocked: false, lastChance: false });
     });
@@ -642,7 +642,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const make = async () =>
         (
           await rows<{ id: string }>(
-            `INSERT INTO crove_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, connected_by)
+            `INSERT INTO ludy_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, connected_by)
              VALUES ($1, $2, $3, 'sandboxwrite_ads', 'acct-x', 'write', 'disconnected', $4) RETURNING id`,
             [org.orgId, randomUUID(), l.account, org.owner],
           )
@@ -651,11 +651,11 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       // The obligation's guard is for the definers that write it: a test puts a count or a clock back with the guard off for the statement.
       const tweak = (id: string, set: string) =>
         admin(async (c) => {
-          await c.query('ALTER TABLE crove_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
           try {
-            await c.query(`UPDATE crove_ads.ad_token_revoke SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, id]);
+            await c.query(`UPDATE ludy_ads.ad_token_revoke SET ${set} WHERE org_id = $1 AND id = $2`, [org.orgId, id]);
           } finally {
-            await c.query('ALTER TABLE crove_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+            await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
           }
         });
       const fresh = await make();
@@ -675,7 +675,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
       const hash = createHash('sha256').update(randomUUID()).digest('hex');
       const revoke = (
         await rows<{ id: string }>(
-          `INSERT INTO crove_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by)
+          `INSERT INTO ludy_ads.ad_token_revoke (org_id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by)
            VALUES ($1, $2, $3, 'sandboxwrite_ads', 'acct-x', 'write', 'disconnected', $4, $5) RETURNING id`,
           [org.orgId, randomUUID(), acct, hash, org.owner],
         )
@@ -692,10 +692,10 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
     });
   });
 
-  describe('crove_ads.launch_today', () => {
+  describe('ludy_ads.launch_today', () => {
     it('is the zone’s own today, and tomorrow in UTC where there is no zone or the database does not know the name', async () => {
       for (const zone of ZONES) {
-        const got = (await rows<{ d: string }>(`SELECT crove_ads.launch_today($1)::text AS d`, [zone]))[0]?.d;
+        const got = (await rows<{ d: string }>(`SELECT ludy_ads.launch_today($1)::text AS d`, [zone]))[0]?.d;
         expect(got, String(zone)).toBe(await expectedToday(zone));
       }
     });

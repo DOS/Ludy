@@ -3,7 +3,7 @@
 // (meetings-taint.db.test.ts):
 // - a copied segment is born tainted and names its run; no update sets `tainted` or changes source_run_id, a superuser included; the tenant context cannot touch either column,
 //   and a correction of the text leaves the row tainted;
-// - only crove_meetings.draft_review clears the mark, for the meeting's recorder alone, never for a row of another meeting;
+// - only ludy_meetings.draft_review clears the mark, for the meeting's recorder alone, never for a row of another meeting;
 // - a draft segment that is still tainted is never published, whoever asks (no command publishes a transcript today; this holds for the one that will).
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
 import { randomUUID } from 'node:crypto';
@@ -26,7 +26,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
-  const dbName = `crove_test_meetings_transcript_taint_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_meetings_transcript_taint_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -38,7 +38,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
   const otherMeetingId = randomUUID();
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -46,11 +46,11 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
       await c.end();
     }
   }
-  const asRecorder = (c: pg.Client) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.recorder, orgId)]);
+  const asRecorder = (c: pg.Client) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.recorder, orgId)]);
 
   // Runs sql in a transaction that is always rolled back, as the recorder (the app login in their context) or as the superuser; reports the error code or the rows.
   async function attempt(who: 'recorder' | 'superuser', text: string, params: unknown[] = []): Promise<{ code: string | null; message: string; rows: number }> {
-    const c = createDbClient({ connectionString: who === 'recorder' ? appUrl : adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: who === 'recorder' ? appUrl : adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -69,7 +69,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
 
   // Runs fn as the recorder in a transaction that is COMMITTED (a review is meant to stay).
   async function withRecorder<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds);
+    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -86,11 +86,11 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
   }
   // As another member (the owner) or with no context at all, rolled back.
   async function attemptAs(who: 'owner' | 'none', text: string, params: unknown[]): Promise<{ code: string | null }> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds);
+    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      if (who === 'owner') await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.owner, orgId)]);
+      if (who === 'owner') await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.owner, orgId)]);
       try {
         await c.query(text, params);
         return { code: null };
@@ -114,21 +114,21 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     for (const key of Object.keys(users) as Array<keyof typeof users>) users[key] = await upsertIdentity(db, { issuer: 'meetings-transcript-taint', subject: key, email: `${key}@meetings-transcript-taint.test`, name: null });
     orgId = (await createOrg(runtime, { type: 'user', userId: users.owner, aal: 'aal1' }, 'Dấu vết')).orgId;
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.recorder]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.recorder]);
       await c.query(
-        `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
          VALUES ($1, $2, 'Họp', 'vi', now(), now(), 60, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
         [orgId, meetingId, users.recorder],
       );
@@ -146,9 +146,9 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
 
   const SEGMENT = (id: string, meeting: string, tainted: boolean, run: string | null) =>
     admin((c) =>
-      c.query(`INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted, source_run_id) VALUES ($1, $2, $3, 0, 5, 'Lời của Vy', 'draft', $4, $5)`, [orgId, id, meeting, tainted, run]),
+      c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted, source_run_id) VALUES ($1, $2, $3, 0, 5, 'Lời của Vy', 'draft', $4, $5)`, [orgId, id, meeting, tainted, run]),
     );
-  const state = async (id: string) => (await admin((c) => c.query<{ tainted: boolean; source_run_id: string | null; stage: string; text: string }>(`SELECT tainted, source_run_id, stage, text FROM crove_meetings.transcript_segment WHERE org_id = $1 AND id = $2`, [orgId, id]))).rows[0];
+  const state = async (id: string) => (await admin((c) => c.query<{ tainted: boolean; source_run_id: string | null; stage: string; text: string }>(`SELECT tainted, source_run_id, stage, text FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND id = $2`, [orgId, id]))).rows[0];
 
   it('a copied segment is born tainted with its run, and no update sets the mark or moves the run, a superuser included', async () => {
     const run = randomUUID();
@@ -156,9 +156,9 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     await SEGMENT(copied, meetingId, true, run);
     expect(await state(copied)).toMatchObject({ tainted: true, source_run_id: run });
     // The recorder inserts a tainted draft (the copy) but a published segment is never born tainted, by anybody.
-    expect((await attempt('recorder', `INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted) VALUES ($1, $2, $3, 0, 1, 'x', 'draft', true)`, [orgId, randomUUID(), meetingId])).code).toBeNull();
+    expect((await attempt('recorder', `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted) VALUES ($1, $2, $3, 0, 1, 'x', 'draft', true)`, [orgId, randomUUID(), meetingId])).code).toBeNull();
     for (const who of ['recorder', 'superuser'] as const) {
-      const res = await attempt(who, `INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted) VALUES ($1, $2, $3, 0, 1, 'x', 'published', true)`, [orgId, randomUUID(), meetingId]);
+      const res = await attempt(who, `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted) VALUES ($1, $2, $3, 0, 1, 'x', 'published', true)`, [orgId, randomUUID(), meetingId]);
       expect(res.code, `${who} inserting a published tainted segment`).toBe('42501');
       expect(res.message).toMatch(/MEETINGS_DRAFT_NOT_REVIEWED/);
     }
@@ -166,11 +166,11 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     const clear = randomUUID();
     await SEGMENT(clear, meetingId, false, null);
     for (const who of ['recorder', 'superuser'] as const) {
-      const toTainted = await attempt(who, `UPDATE crove_meetings.transcript_segment SET tainted = true WHERE org_id = $1 AND id = $2`, [orgId, clear]);
+      const toTainted = await attempt(who, `UPDATE ludy_meetings.transcript_segment SET tainted = true WHERE org_id = $1 AND id = $2`, [orgId, clear]);
       expect(toTainted.code, `${who} making a segment tainted`).toBe('42501');
       expect(toTainted.message).toMatch(who === 'recorder' ? /permission denied for table transcript_segment/ : /MEETINGS_TAINT_FORBIDDEN/);
       for (const set of [`source_run_id = NULL`, `source_run_id = '${randomUUID()}'`]) {
-        const moved = await attempt(who, `UPDATE crove_meetings.transcript_segment SET ${set} WHERE org_id = $1 AND id = $2`, [orgId, copied]);
+        const moved = await attempt(who, `UPDATE ludy_meetings.transcript_segment SET ${set} WHERE org_id = $1 AND id = $2`, [orgId, copied]);
         expect(moved.code, `${who}: ${set}`).toBe('42501');
         expect(moved.message).toMatch(who === 'recorder' ? /permission denied for table transcript_segment/ : /MEETINGS_TAINT_FORBIDDEN/);
       }
@@ -183,11 +183,11 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     const id = randomUUID();
     await SEGMENT(id, meetingId, true, run);
     // The recorder may correct the text (the column grant allows it): the row stays tainted and keeps its run. Clearing the mark by hand, with or without a correction, is refused.
-    await withRecorder((c) => c.query(`UPDATE crove_meetings.transcript_segment SET text = 'Lời đã sửa', corrected = true, updated_at = now() WHERE org_id = $1 AND id = $2`, [orgId, id]));
+    await withRecorder((c) => c.query(`UPDATE ludy_meetings.transcript_segment SET text = 'Lời đã sửa', corrected = true, updated_at = now() WHERE org_id = $1 AND id = $2`, [orgId, id]));
     expect(await state(id)).toMatchObject({ tainted: true, source_run_id: run, text: 'Lời đã sửa' });
     for (const text of [
-      `UPDATE crove_meetings.transcript_segment SET tainted = false WHERE org_id = $1 AND id = $2`,
-      `UPDATE crove_meetings.transcript_segment SET tainted = false, text = 'Đã sửa nữa' WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_meetings.transcript_segment SET tainted = false WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_meetings.transcript_segment SET tainted = false, text = 'Đã sửa nữa' WHERE org_id = $1 AND id = $2`,
     ]) {
       const res = await attempt('recorder', text, [orgId, id]);
       expect(res.code).toBe('42501');
@@ -196,18 +196,18 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     // Nobody else reviews: not another member, not a session with no context.
     // (The owner of draft_review, the migration role, is the one role that may clear the mark; in this test that is the superuser, so it is not tried here.)
     for (const who of ['owner', 'none'] as const) {
-      expect((await attemptAs(who, `SELECT crove_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[])`, [orgId, meetingId, [id]])).code, `${who} reviewing`).toBe('42501');
+      expect((await attemptAs(who, `SELECT ludy_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[])`, [orgId, meetingId, [id]])).code, `${who} reviewing`).toBe('42501');
     }
     expect(await state(id)).toMatchObject({ tainted: true });
     // A segment of ANOTHER meeting of the org named with this meeting: refused, and that segment keeps its mark. An id that is no row is ignored.
-    await admin((c) => c.query(`INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date) VALUES ($1, $2, 'Họp', 'vi', now(), now(), 60, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`, [orgId, otherMeetingId, users.recorder]));
+    await admin((c) => c.query(`INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date) VALUES ($1, $2, 'Họp', 'vi', now(), now(), 60, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`, [orgId, otherMeetingId, users.recorder]));
     const foreign = randomUUID();
     await SEGMENT(foreign, otherMeetingId, true, run);
-    expect((await attempt('recorder', `SELECT crove_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[])`, [orgId, meetingId, [id, foreign]])).code).toBe('42501');
+    expect((await attempt('recorder', `SELECT ludy_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[])`, [orgId, meetingId, [id, foreign]])).code).toBe('42501');
     expect(await state(foreign)).toMatchObject({ tainted: true });
     expect(await state(id), 'the refused call changed nothing').toMatchObject({ tainted: true });
     // The recorder's review of the rows named: the mark goes, the run stays, and the count is the rows that lost it.
-    const cleared = await withRecorder(async (c) => (await c.query<{ n: number }>(`SELECT crove_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[]) AS n`, [orgId, meetingId, [id, randomUUID()]])).rows[0]?.n);
+    const cleared = await withRecorder(async (c) => (await c.query<{ n: number }>(`SELECT ludy_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[]) AS n`, [orgId, meetingId, [id, randomUUID()]])).rows[0]?.n);
     expect(cleared).toBe(1);
     expect(await state(id)).toMatchObject({ tainted: false, source_run_id: run });
   });
@@ -216,13 +216,13 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     const id = randomUUID();
     await SEGMENT(id, meetingId, true, randomUUID());
     for (const who of ['recorder', 'superuser'] as const) {
-      const res = await attempt(who, `UPDATE crove_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND id = $2`, [orgId, id]);
+      const res = await attempt(who, `UPDATE ludy_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND id = $2`, [orgId, id]);
       expect(res.code, `${who} publishing a tainted segment`).toBe('42501');
       expect(res.message).toMatch(who === 'recorder' ? /permission denied for table transcript_segment/ : /MEETINGS_DRAFT_NOT_REVIEWED/);
     }
     expect(await state(id)).toMatchObject({ stage: 'draft', tainted: true });
-    await withRecorder((c) => c.query(`SELECT crove_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[])`, [orgId, meetingId, [id]]));
-    expect((await attempt('superuser', `UPDATE crove_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND id = $2`, [orgId, id])).code).toBeNull();
+    await withRecorder((c) => c.query(`SELECT ludy_meetings.draft_review($1::uuid, $2::uuid, $3::uuid[])`, [orgId, meetingId, [id]]));
+    expect((await attempt('superuser', `UPDATE ludy_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND id = $2`, [orgId, id])).code).toBeNull();
   });
 
   // #2941: a draft that existed before the migration (copied from a Vy result with no mark) comes out tainted when the migration runs; a published segment is not touched.
@@ -230,7 +230,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     const draft = randomUUID();
     const published = randomUUID();
     await SEGMENT(draft, meetingId, false, null);
-    await admin((c) => c.query(`INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted) VALUES ($1, $2, $3, 0, 5, 'Đã chia sẻ', 'published', false)`, [orgId, published, meetingId]));
+    await admin((c) => c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted) VALUES ($1, $2, $3, 0, 5, 'Đã chia sẻ', 'published', false)`, [orgId, published, meetingId]));
     // The files that define the trigger function: the migration of the backfill, then the later one that restated it (#2951), in order, as a deploy would leave them.
     const files = readdirSync(MIGRATIONS)
       .filter((f) => /(?:crove|ludy)_meetings\.(transcript_segment_taint|draft_review)\(/.test(readFileSync(join(MIGRATIONS, f), 'utf8')) && /CREATE OR REPLACE FUNCTION (?:crove|ludy)_meetings\.(transcript_segment_taint|draft_review)/.test(readFileSync(join(MIGRATIONS, f), 'utf8')) && f >= '20261216100000')
@@ -255,14 +255,14 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     expect(await state(draft)).toMatchObject({ tainted: true, stage: 'draft' });
     expect(await state(published)).toMatchObject({ tainted: false, stage: 'published' });
     // The trigger is back in place after the re-run: the rules still hold.
-    expect((await attempt('superuser', `UPDATE crove_meetings.transcript_segment SET tainted = true WHERE org_id = $1 AND id = $2`, [orgId, published])).code).toBe('42501');
+    expect((await attempt('superuser', `UPDATE ludy_meetings.transcript_segment SET tainted = true WHERE org_id = $1 AND id = $2`, [orgId, published])).code).toBe('42501');
   });
 
   // #2951: a segment that names a Vy run is born tainted: an insert with a source_run_id and no taint is refused, whoever writes it.
   it('refuses a segment insert that names a Vy run without the taint', async () => {
     const run = randomUUID();
     const insert = (who: 'recorder' | 'superuser', tainted: boolean, runId: string | null) =>
-      attempt(who, `INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted, source_run_id) VALUES ($1, $2, $3, 0, 1, 'x', 'draft', ${tainted}, ${runId ? `'${runId}'` : 'NULL'})`, [orgId, randomUUID(), meetingId]);
+      attempt(who, `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, text, stage, tainted, source_run_id) VALUES ($1, $2, $3, 0, 1, 'x', 'draft', ${tainted}, ${runId ? `'${runId}'` : 'NULL'})`, [orgId, randomUUID(), meetingId]);
     for (const who of ['recorder', 'superuser'] as const) {
       const bare = await insert(who, false, run);
       expect(bare.code, `${who}: a run and no taint`).toBe('42501');

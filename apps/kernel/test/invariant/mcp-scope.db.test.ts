@@ -273,7 +273,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
 });
 
 suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', () => {
-  const dbName = `crove_test_mcp_scope_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_scope_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -287,7 +287,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read']): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -300,7 +300,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     const id = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now() ${extra}, now() ${extra} + interval '30 days', $3)`,
         [orgId, id, userId, `oauth-${id}`, `client-${id}`],
       ),
@@ -329,12 +329,12 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     // No session source: a grant's standing is checked whatever the deployment's session mode.
@@ -347,7 +347,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     }
     orgA = (await createOrg(runtime, browser(users.ownerA), 'Org A')).orgId;
     orgB = (await createOrg(runtime, browser(users.ownerB), 'Org B')).orgId;
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]));
   }, 120_000);
 
   afterAll(async () => {
@@ -389,7 +389,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
       expect(error.details, name).toMatchObject({ rule: 'mcp_scope' });
     }
     // And it cannot write by a read: the query runs in a read-only transaction (a write through it fails at the database).
-    expect(await admin((c) => c.query(`SELECT count(*)::int AS n FROM crove_kernel.agent_grant WHERE org_id = $1 AND revoked_at IS NOT NULL`, [orgA]).then((r) => r.rows[0].n))).toBe(0);
+    expect(await admin((c) => c.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE org_id = $1 AND revoked_at IS NOT NULL`, [orgA]).then((r) => r.rows[0].n))).toBe(0);
   });
 
   it('refuses the very next call when the grant is revoked, expired or for another org or user', async () => {
@@ -403,8 +403,8 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
       expect(error.status).toBe(401);
       expect(error.code).toBe('MCP_GRANT_INVALID');
     }
-    await admin((c) => c.query(`UPDATE crove_kernel.agent_grant SET expires_at = now() - interval '1 second' WHERE id = $1 AND false`, [grant]));
-    await admin((c) => c.query(`UPDATE crove_kernel.agent_grant SET revoked_at = now() WHERE id = $1`, [grant]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET expires_at = now() - interval '1 second' WHERE id = $1 AND false`, [grant]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET revoked_at = now() WHERE id = $1`, [grant]));
     expect((await refusal(call(mcp(users.ownerA, grant)))).status).toBe(401);
     const expired = await insertGrant(orgA, users.ownerA, '- interval \'31 days\'');
     expect((await refusal(call(mcp(users.ownerA, expired)))).status).toBe(401);
@@ -414,41 +414,41 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     const call = (actor: UserActor) => runtime.query('kernel.mcp.about', {}, { actor, orgId: orgA });
     let grant = await insertGrant(orgA, users.adminA);
     await call(mcp(users.adminA, grant));
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.adminA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.adminA]));
     expect((await refusal(call(mcp(users.adminA, grant)))).code).toBe('MCP_GRANT_INVALID');
     // The end is for good: restoring the role does not revive the grant (a trigger revoked it when the role dropped), and a new consent is needed.
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [orgA, users.adminA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [orgA, users.adminA]));
     expect((await refusal(call(mcp(users.adminA, grant)))).code).toBe('MCP_GRANT_INVALID');
-    expect(await admin((c) => c.query(`SELECT revoked_at FROM crove_kernel.agent_grant WHERE id = $1`, [grant]).then((r) => r.rows[0].revoked_at))).not.toBeNull();
+    expect(await admin((c) => c.query(`SELECT revoked_at FROM ludy_kernel.agent_grant WHERE id = $1`, [grant]).then((r) => r.rows[0].revoked_at))).not.toBeNull();
     grant = await insertGrant(orgA, users.adminA);
     await call(mcp(users.adminA, grant));
     // A member (never an owner or admin) cannot hold a grant: it is refused even when a row exists for them.
     const memberGrant = await insertGrant(orgA, users.memberA);
     expect((await refusal(call(mcp(users.memberA, memberGrant)))).code).toBe('MCP_GRANT_INVALID');
     // Disabled user.
-    await admin((c) => c.query(`UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.adminA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.adminA]));
     expect((await refusal(call(mcp(users.adminA, grant)))).code).toBe('MCP_GRANT_INVALID');
-    await admin((c) => c.query(`UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.adminA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.adminA]));
     // Re-enabling does not revive it either.
     expect((await refusal(call(mcp(users.adminA, grant)))).code).toBe('MCP_GRANT_INVALID');
     grant = await insertGrant(orgA, users.adminA);
     // Removed.
     await call(mcp(users.adminA, grant));
-    await admin((c) => c.query(`DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, users.adminA]));
+    await admin((c) => c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, users.adminA]));
     expect((await refusal(call(mcp(users.adminA, grant)))).code).toBe('MCP_GRANT_INVALID');
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, users.adminA]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, users.adminA]));
     // Re-adding does not revive the grant (the membership is newer than the grant).
     expect((await refusal(call(mcp(users.adminA, grant)))).code).toBe('MCP_GRANT_INVALID');
     // The org's "Dung AI" and the deployment's AI switch.
     const ownerGrant = await insertGrant(orgA, users.ownerA);
     await call(mcp(users.ownerA, ownerGrant));
-    await admin((c) => c.query(`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgA, users.ownerA]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgA, users.ownerA]));
     expect((await refusal(call(mcp(users.ownerA, ownerGrant)))).code).toBe('MCP_GRANT_INVALID');
-    await admin((c) => c.query(`UPDATE crove_kernel.kill_switch SET released_at = now(), released_by = engaged_by WHERE org_id = $1 AND released_at IS NULL`, [orgA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = engaged_by WHERE org_id = $1 AND released_at IS NULL`, [orgA]));
     await call(mcp(users.ownerA, ownerGrant));
-    await admin((c) => c.query(`SELECT crove_kernel.global_kill_switch_set('ai', true, 'test', 'test')`));
+    await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'test', 'test')`));
     expect((await refusal(call(mcp(users.ownerA, ownerGrant)))).code).toBe('MCP_GRANT_INVALID');
-    await admin((c) => c.query(`SELECT crove_kernel.global_kill_switch_set('ai', false, 'test', 'test')`));
+    await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', false, 'test', 'test')`));
     await call(mcp(users.ownerA, ownerGrant));
   });
 
@@ -461,7 +461,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   it('names the grant and the client in every audit row of a refusal, never the person alone', async () => {
     const grant = await insertGrant(orgA, users.ownerA);
     await refusal(runtime.execute('kernel.org.set_approval_preset', { preset: 'x' }, { actor: mcp(users.ownerA, grant), orgId: orgA }));
-    const rows = await admin((c) => c.query(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND detail ->> 'mcpGrant' = $2`, [orgA, grant]));
+    const rows = await admin((c) => c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail ->> 'mcpGrant' = $2`, [orgA, grant]));
     expect(rows.rowCount).toBeGreaterThan(0);
     expect(rows.rows[0].detail).toMatchObject({ mcpCall: true, mcpGrant: grant, mcpClient: 'client-1', mcpClientName: 'Test client' });
     // The org's audit log reads those rows as the AI app, never as the owner's own action (#2975).
@@ -472,10 +472,10 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   });
 
   it('lets the API login reach the grant tables and the authorization storage only through the definers, and the worker not at all', async () => {
-    const app = createDbClient({ connectionString: appUrl }, dbIds);
+    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await app.connect();
     try {
-      for (const table of ['crove_kernel.agent_grant', 'crove_kernel.oauth_record']) {
+      for (const table of ['ludy_kernel.agent_grant', 'ludy_kernel.oauth_record']) {
         await expect(app.query(`SELECT 1 FROM ${table} LIMIT 1`)).rejects.toMatchObject({ code: '42501' });
         await expect(app.query(`DELETE FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
       }
@@ -502,8 +502,8 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     for (const fn of functions) {
       const row = await admin((c) =>
         c.query<{ app: boolean; worker: boolean; tenant: boolean; pub: boolean }>(
-          `SELECT has_function_privilege('crove_app', 'crove_kernel.${fn}', 'EXECUTE') AS app, has_function_privilege('crove_worker', 'crove_kernel.${fn}', 'EXECUTE') AS worker,
-                  has_function_privilege('crove_tenant', 'crove_kernel.${fn}', 'EXECUTE') AS tenant, has_function_privilege('public', 'crove_kernel.${fn}', 'EXECUTE') AS pub`,
+          `SELECT has_function_privilege('ludy_app', 'ludy_kernel.${fn}', 'EXECUTE') AS app, has_function_privilege('ludy_worker', 'ludy_kernel.${fn}', 'EXECUTE') AS worker,
+                  has_function_privilege('ludy_tenant', 'ludy_kernel.${fn}', 'EXECUTE') AS tenant, has_function_privilege('public', 'ludy_kernel.${fn}', 'EXECUTE') AS pub`,
         ),
       );
       expect(row.rows[0], fn).toEqual({ app: true, worker: false, tenant: false, pub: false });
