@@ -9180,6 +9180,7 @@ export const vi = {
     reauthorizeSoon: 'Quyền cấp cho sàn sẽ hết hạn ngày {when}. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại trước ngày đó để Ludy tiếp tục lấy đơn.',
     reauthorizeEnded: 'Quyền cấp cho sàn đã hết hạn từ {when}, Ludy không lấy được đơn mới. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
     reauthorizeReconnect: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}) và kết nối này không cấp quyền lại ngay được. Hãy nhập lại App Key và Secret, rồi cấp quyền lại: kết nối, đơn và mốc lấy đơn được giữ nguyên, không cần ngắt kết nối.',
+    reauthorizePartnerChanged: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}), và ứng dụng của Ludy cho sàn này đã thay đổi nên không cấp quyền lại được cho kết nối này. Hãy ngắt kết nối rồi kết nối lại.',
     discardWaiting: 'Bỏ luôn các đơn đang chờ xác nhận của kết nối này ({count} đơn): không nhập vào sổ, bản gốc xóa theo thời hạn lưu hiện có',
     authorizeStates: {
       pending: 'Đã nhận quyền từ sàn, hệ thống đang hoàn tất. Vài giây nữa hãy tải lại; sau 15 phút mà chưa xong thì sẽ báo lỗi và bạn bấm Cấp quyền lại.',
@@ -19443,6 +19444,7 @@ export const vi = {
       MARKETPLACE_TEST_RECENT: 'Vừa kiểm tra kết nối này xong; hãy đợi một phút rồi kiểm tra lại.',
       MARKETPLACE_AUTHORIZE_INVALID: 'Đường dẫn cấp quyền không hợp lệ, đã hết hạn hoặc đã dùng rồi; hãy bấm Cấp quyền lại.',
       MARKETPLACE_AUTHORIZE_UNSUPPORTED: 'Kết nối này không cần cấp quyền trên sàn.',
+      MARKETPLACE_PARTNER_APP_CHANGED: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên không cấp quyền được cho kết nối này. Hãy ngắt kết nối rồi kết nối lại.',
       MARKETPLACE_APP_KEY_MISSING: 'Kết nối này chưa lưu App Key; hãy ngắt kết nối rồi kết nối lại.',
       MARKETPLACE_TOO_MANY_STAGED: 'Có quá nhiều báo cáo đang chờ để bỏ một lần; hãy xác nhận hoặc bỏ bớt trong hộp thư đến rồi ngắt kết nối lại.',
       MARKETPLACE_NOT_STAGED: 'Báo cáo này đã được xử lý hoặc đã được đọc lại; hãy tải lại danh sách.',
