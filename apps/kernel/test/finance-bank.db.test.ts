@@ -2905,8 +2905,8 @@ suite('bank statement import (#326)', () => {
           await admin((c) =>
             c.query<{ actor_type: string; target_type: string | null; target_id: string | null; outcome: string; detail: Record<string, unknown> }>(
               `SELECT actor_type, target_type, target_id, outcome, detail FROM ludy_kernel.audit_event
-               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $2)`,
-              [testOrgId, cRevoked],
+               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $3)`,
+              [testOrgId, cRevoked, cRevoked],
             ),
           )
         ).rows;
@@ -3178,8 +3178,8 @@ suite('bank statement import (#326)', () => {
           await admin((c) =>
             c.query<{ actor_type: string; target_type: string | null; target_id: string | null; outcome: string; detail: Record<string, unknown> }>(
               `SELECT actor_type, target_type, target_id, outcome, detail FROM ludy_kernel.audit_event
-               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $2)`,
-              [testOrgId, cDisconnected],
+               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $3)`,
+              [testOrgId, cDisconnected, cDisconnected],
             ),
           )
         ).rows;
@@ -3202,8 +3202,8 @@ suite('bank statement import (#326)', () => {
           await admin((c) =>
             c.query(
               `SELECT 1 FROM ludy_kernel.audit_event
-               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $2)`,
-              [testOrgId, cDisconnected],
+               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $3)`,
+              [testOrgId, cDisconnected, cDisconnected],
             ),
           )
         ).rows;
