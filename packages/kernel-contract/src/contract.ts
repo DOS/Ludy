@@ -14,7 +14,83 @@ export { zProposalPolicy } from './contract-core.ts';
 export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 
 // The org for org-scoped procedures comes from the `x-ludy-org` header (slug), never from input.
-export const contract = {
+export interface ContractRouter {
+  me: typeof coreContractParts.me;
+  today: typeof coreContractParts.today;
+  overview: typeof coreContractParts.overview;
+  org: typeof coreContractParts.org;
+  legalEntities: typeof coreContractParts.legalEntities;
+  calendar: typeof coreContractParts.calendar;
+  meetingPlatform: typeof coreContractParts.meetingPlatform;
+  taxRegistry: typeof coreContractParts.taxRegistry;
+  invites: typeof coreContractParts.invites;
+  sessions: typeof coreContractParts.sessions;
+  mcp: typeof coreContractParts.mcp;
+  extension: typeof coreContractParts.extension;
+  channels: typeof coreContractParts.channels;
+  crm: typeof crmContract;
+  hr: typeof hrContract;
+  notes: typeof notesContract;
+  meetings: typeof meetingsContract;
+  social: typeof socialContract;
+  inbox: typeof inboxContractParts.inbox;
+  inbound: typeof inboxContractParts.inbound;
+  files: typeof inboxContractParts.files;
+  parties: typeof inboxContractParts.parties;
+  documents: typeof inboxContractParts.documents;
+  notifications: typeof inboxContractParts.notifications;
+  savedViews: typeof inboxContractParts.savedViews;
+  conversations: typeof inboxContractParts.conversations;
+  search: typeof inboxContractParts.search;
+  journal: typeof financeContractParts.journal;
+  vouchers: typeof financeContractParts.vouchers;
+  openingBalance: typeof financeContractParts.openingBalance;
+  accounts: typeof financeContractParts.accounts;
+  misaGoodsCodes: typeof financeContractParts.misaGoodsCodes;
+  bankPartyRules: typeof financeContractParts.bankPartyRules;
+  bankAccountRules: typeof financeContractParts.bankAccountRules;
+  household: typeof financeContractParts.household;
+  supplierBank: typeof financeContractParts.supplierBank;
+  supplierPayment: typeof financeContractParts.supplierPayment;
+  paymentReminders: typeof financeContractParts.paymentReminders;
+  einvoice: typeof financeContractParts.einvoice;
+  originals: typeof financeContractParts.originals;
+  marketplace: typeof financeContractParts.marketplace;
+  misaAmis: typeof financeContractParts.misaAmis;
+  stock: typeof financeContractParts.stock;
+  accountRules: typeof financeContractParts.accountRules;
+  vat: typeof financeContractParts.vat;
+  portalList: typeof financeContractParts.portalList;
+  portalSync: typeof financeContractParts.portalSync;
+  missingInvoices: typeof financeContractParts.missingInvoices;
+  financeCashForecast: typeof financeContractParts.financeCashForecast;
+  financeAskBooks: typeof financeContractParts.financeAskBooks;
+  financeOverview: typeof financeContractParts.financeOverview;
+  financeHomeMoney: typeof financeContractParts.financeHomeMoney;
+  financeMonthClose: typeof financeContractParts.financeMonthClose;
+  financeYearEnd: typeof financeContractParts.financeYearEnd;
+  financeExpenseVariance: typeof financeContractParts.financeExpenseVariance;
+  financeUnusualEntries: typeof financeContractParts.financeUnusualEntries;
+  financeQuarterSummary: typeof financeContractParts.financeQuarterSummary;
+  ledger: typeof financeContractParts.ledger;
+  bookEntities: typeof financeContractParts.bookEntities;
+  periodLock: typeof financeContractParts.periodLock;
+  booksRegime: typeof financeContractParts.booksRegime;
+  fixedAssets: typeof financeContractParts.fixedAssets;
+  yearArchive: typeof financeContractParts.yearArchive;
+  bank: typeof financeContractParts.bank;
+  bankFeeds: typeof financeContractParts.bankFeeds;
+  bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
+  ads: typeof adsContract;
+  chart: typeof inboxContractParts.chart;
+  agents: typeof inboxContractParts.agents;
+  ai: typeof inboxContractParts.ai;
+  tasks: typeof inboxContractParts.tasks;
+  projects: typeof projectsContract;
+  sign: typeof signContract;
+}
+
+export const contract: ContractRouter = {
   me: coreContractParts.me,
   today: coreContractParts.today,
   overview: coreContractParts.overview,

@@ -118,9 +118,9 @@ export function balances(ctx: QueryContext, legalEntityId: string, from: string 
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
     .select(['l.account_code', 'l.party_id'])
     .select((eb) => [
-      eb('j.reverses_entry_id', 'is not', null).as('reversal'),
-      eb.fn.sum<string>('l.debit').as('debit'),
-      eb.fn.sum<string>('l.credit').as('credit'),
+      sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
+      eb.fn.sum<string | null>('l.debit').as('debit'),
+      eb.fn.sum<string | null>('l.credit').as('credit'),
     ])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)

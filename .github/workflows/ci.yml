@@ -114,8 +114,8 @@ jobs:
               extends: '../../tsconfig.diag-dts.json',
               compilerOptions: {
                 rootDir: 'src',
-                outDir: `../../.tsbuild-diag/${p}`,
-                tsBuildInfoFile: `../../.tsbuild-diag/${p}.tsbuildinfo`,
+                outDir: '.tsbuild',
+                tsBuildInfoFile: '.tsbuild/tsconfig.diag-dts.tsbuildinfo',
               },
               include: ['src'],
               references: refsOf(p),
@@ -130,8 +130,8 @@ jobs:
             compilerOptions: {
               lib: ['ES2024', 'DOM'],
               rootDir: 'src',
-              outDir: '../../.tsbuild-diag/apps/kernel',
-              tsBuildInfoFile: '../../.tsbuild-diag/apps/kernel.tsbuildinfo',
+              outDir: '.tsbuild',
+              tsBuildInfoFile: '.tsbuild/tsconfig.diag-dts.tsbuildinfo',
             },
             include: ['src'],
             references: allRefs,
@@ -161,24 +161,13 @@ jobs:
 
           for (const p of [...pkgs, 'apps/kernel']) {
             runMeasured(`emit dts: ${p}`, ['--extendedDiagnostics', '-p', `${p}/tsconfig.diag-dts.json`]);
-            if (p === 'packages/db') {
-              for (const f of ['index.d.ts', 'cells.d.ts', 'schema.d.ts']) {
-                const path = `.tsbuild-diag/packages/db/${f}`;
-                if (existsSync(path)) {
-                  const lines = readFileSync(path, 'utf8').split('\n');
-                  console.log(`--- ${path} (${lines.length} lines) ---`);
-                  console.log(lines.slice(0, 40).join('\n'));
-                  if (lines.length > 80) console.log('...\n' + lines.slice(-30).join('\n'));
-                }
-              }
-            }
           }
           for (const [name] of tests) {
             runMeasured(`check with refs: ${name}`, ['--noEmit', '--extendedDiagnostics', '-p', `apps/kernel/tsconfig.${name}.json`]);
           }
 
           for (const f of created) rmSync(f, { force: true });
-          rmSync('.tsbuild-diag', { recursive: true, force: true });
+          for (const p of [...pkgs, 'apps/kernel']) rmSync(`${p}/.tsbuild`, { recursive: true, force: true });
           SCRIPT
 
       - name: Typecheck
