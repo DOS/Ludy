@@ -398,7 +398,9 @@ export const setPartyCompany = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
-  handler: async (ctx, { partyId, companyId, version }) => {
+  handler: async (ctx, { partyId: rawPartyId, companyId: rawCompanyId, version }) => {
+    const partyId = rawPartyId.toLowerCase();
+    const companyId = rawCompanyId === null ? null : rawCompanyId.toLowerCase();
     if (companyId === partyId) throw new DomainError('SAME_PARTY', 422, 'Một người liên hệ không thể thuộc về chính mình');
     // The person and the company, locked in id order, so two links of the same pair wait for each other instead of deadlocking. A company of another org is not
     // visible to this one (row-level security): it reads as not found.
@@ -406,11 +408,11 @@ export const setPartyCompany = defineCommand({
       .selectFrom('ludy_kernel.party')
       .select(['id', 'kind', 'duplicate_of', 'company_id', 'version'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', companyId === null ? [partyId] : [partyId, companyId])
+      .where('id', 'in', companyId === null ? [partyId] : [partyId, companyId].sort())
       .orderBy('id')
       .forUpdate()
       .execute();
-    const person = rows.find((r) => r.id === partyId);
+    const person = rows.find((r) => r.id.toLowerCase() === partyId);
     if (!person) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
     if (person.version !== version) {
       throw new DomainError('PARTY_CHANGED', 409, 'Thông tin này vừa được người khác sửa; hãy mở lại rồi sửa tiếp', { version: person.version });
@@ -421,14 +423,15 @@ export const setPartyCompany = defineCommand({
       throw new DomainError('PARTY_IS_DUPLICATE', 422, 'Người liên hệ này đã được gộp vào liên hệ khác; hãy chọn liên hệ được giữ lại', { keepId: person.duplicate_of });
     }
     if (companyId !== null) {
-      const company = rows.find((r) => r.id === companyId);
+      const company = rows.find((r) => r.id.toLowerCase() === companyId);
       if (!company) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy công ty');
       if (company.kind !== 'organization') throw new DomainError('PARTY_COMPANY_NOT_ORGANIZATION', 422, 'Công ty phải là một đối tác loại công ty, không phải một người');
       if (company.duplicate_of !== null) {
         throw new DomainError('PARTY_IS_DUPLICATE', 422, 'Công ty này đã được gộp vào công ty khác; hãy chọn công ty được giữ lại', { keepId: company.duplicate_of });
       }
     }
-    if (person.company_id === companyId) return { partyId, version: person.version };
+    const previousCompanyId = person.company_id?.toLowerCase() ?? null;
+    if (previousCompanyId === companyId) return { partyId, version: person.version };
     const updated = await ctx.trx
       .updateTable('ludy_kernel.party')
       .set({ company_id: companyId, version: person.version + 1, updated_at: ctx.now })
@@ -436,13 +439,13 @@ export const setPartyCompany = defineCommand({
       .where('id', '=', partyId)
       .returning('version')
       .executeTakeFirstOrThrow();
-    ctx.audit({ partyId, companyId, previousCompanyId: person.company_id });
+    ctx.audit({ partyId, companyId, previousCompanyId });
     await ctx.activity('kernel.party', partyId, companyId === null ? 'party.company_cleared' : 'party.company_set', companyId === null ? 'Bỏ liên kết với công ty' : 'Gắn với một công ty');
     if (companyId !== null) await ctx.activity('kernel.party', companyId, 'party.person_linked', 'Có thêm một người liên hệ làm việc tại đây');
-    if (person.company_id !== null) {
+    if (previousCompanyId !== null) {
       // The company the person worked at may have been merged since: the departure is on the company kept, where the counts and the lists put the person.
-      const left = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'duplicate_of']).where('org_id', '=', ctx.orgId).where('id', '=', person.company_id).executeTakeFirst();
-      await ctx.activity('kernel.party', left?.duplicate_of ?? person.company_id, 'party.person_unlinked', 'Một người liên hệ không còn làm việc tại đây');
+      const left = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'duplicate_of']).where('org_id', '=', ctx.orgId).where('id', '=', previousCompanyId).executeTakeFirst();
+      await ctx.activity('kernel.party', left?.duplicate_of?.toLowerCase() ?? previousCompanyId, 'party.person_unlinked', 'Một người liên hệ không còn làm việc tại đây');
     }
     return { partyId, version: updated.version };
   },
