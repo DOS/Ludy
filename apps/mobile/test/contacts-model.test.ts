@@ -125,11 +125,16 @@ describe('contact search normalization, bounds, and debouncer', () => {
     expect(debouncer.pending()).toBe(true);
     expect(fired).toEqual([]);
 
-    const [entry] = scheduled.values();
-    expect(entry?.ms).toBe(300);
-    entry?.fn();
+    const [firstEntry] = scheduled.entries();
+    expect(firstEntry).toBeDefined();
+    expect(firstEntry?.[1].ms).toBe(300);
+    if (firstEntry) {
+      scheduled.delete(firstEntry[0]);
+      firstEntry[1].fn();
+    }
     expect(fired).toEqual(['nguyễn']);
     expect(debouncer.pending()).toBe(false);
+    expect(scheduled.size).toBe(0);
 
     // Flush fires immediately and clears timer.
     debouncer.schedule('0912', (q) => fired.push(q));

@@ -296,7 +296,8 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
       : latestConvRef
         ? 'conversation'
         : null
-    : 'notes';
+    : null;
+  const isWaitingForNoteLiveSync = liveDetail === null && !isOfflineMode && role !== 'viewer';
 
   async function handleOpenWeb() {
     if (!contact) return;
@@ -787,7 +788,7 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
 
                 {role === 'viewer' ? (
                   <Body tone="muted">{t('contacts.detail.noteViewerReadOnly')}</Body>
-                ) : noteTargetMode === null ? (
+                ) : liveDetail !== null && noteTargetMode === null ? (
                   <Body tone="muted">{t('contacts.detail.noteUnavailable')}</Body>
                 ) : (
                   <View style={{ gap: 8 }}>
@@ -798,6 +799,10 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
                     {isOfflineMode ? (
                       <Banner tone="warn">
                         <Body tone="warning">{t('contacts.detail.noteOfflineHint')}</Body>
+                      </Banner>
+                    ) : isWaitingForNoteLiveSync ? (
+                      <Banner tone="info">
+                        <Body tone="muted">{t('contacts.detail.noteSyncingHint')}</Body>
                       </Banner>
                     ) : null}
 
@@ -864,7 +869,7 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
                     <PrimaryButton
                       label={noteBusy ? t('contacts.detail.noteSaving') : t('contacts.detail.noteSave')}
                       busy={noteBusy}
-                      disabled={noteBusy || isOfflineMode}
+                      disabled={noteBusy || isOfflineMode || noteTargetMode === null}
                       onPress={() => void handleSaveQuickNote()}
                     />
                   </View>
