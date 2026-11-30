@@ -22,7 +22,7 @@ afterEach(() => {
 
 function writeSyntheticElectronBinary(dir: string): string {
   const target = join(dir, 'electron.exe');
-  // Initial wire: RunAsNode=ENABLE, EnableNodeOptionsEnvironmentVariable=ENABLE, EnableNodeCliInspectArguments=ENABLE, integrity=DISABLE, OnlyLoadAppFromAsar=DISABLE.
+  // Initial wire: RunAsNode=ENABLE, EnableNodeOptionsEnvironmentVariable=ENABLE, EnableNodeCliInspectArguments=ENABLE, integrity=DISABLE, OnlyLoadAppFromAsar=DISABLE, GrantFileProtocolExtraPrivileges=ENABLE.
   const initialWire = Buffer.from([
     FuseState.ENABLE,
     FuseState.DISABLE,
@@ -31,7 +31,7 @@ function writeSyntheticElectronBinary(dir: string): string {
     FuseState.DISABLE,
     FuseState.DISABLE,
     FuseState.DISABLE,
-    FuseState.DISABLE,
+    FuseState.ENABLE,
     FuseState.DISABLE,
   ]);
   const header = Buffer.from([Number(FuseVersion.V1), initialWire.length]);
@@ -47,7 +47,7 @@ describe('desktop Electron fuses', () => {
     expect(() => resolveExtractedElectronTarget('/tmp/ext-linux', 'linux')).toThrow(/Unsupported platform/);
   });
 
-  it('flips RunAsNode, NODE_OPTIONS, and Node inspect off and ASAR integrity + OnlyLoadAppFromAsar on, then verifies cleanly', async () => {
+  it('flips RunAsNode, NODE_OPTIONS, Node inspect, and GrantFileProtocolExtraPrivileges off and ASAR integrity + OnlyLoadAppFromAsar on, then verifies cleanly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ludy-fuses-'));
     tempDirs.push(dir);
     const exe = writeSyntheticElectronBinary(dir);
@@ -58,6 +58,7 @@ describe('desktop Electron fuses', () => {
     expect(before[FuseV1Options.EnableNodeCliInspectArguments]).toBe(FuseState.ENABLE);
     expect(before[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(FuseState.DISABLE);
     expect(before[FuseV1Options.OnlyLoadAppFromAsar]).toBe(FuseState.DISABLE);
+    expect(before[FuseV1Options.GrantFileProtocolExtraPrivileges]).toBe(FuseState.ENABLE);
 
     const sentinels = await flipDesktopFuses(exe, { platform: 'win32', hostPlatform: 'win32' });
     expect(sentinels).toBe(1);
@@ -68,6 +69,7 @@ describe('desktop Electron fuses', () => {
     expect(verified[FuseV1Options.EnableNodeCliInspectArguments]).toBe(FuseState.DISABLE);
     expect(verified[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(FuseState.ENABLE);
     expect(verified[FuseV1Options.OnlyLoadAppFromAsar]).toBe(FuseState.ENABLE);
+    expect(verified[FuseV1Options.GrantFileProtocolExtraPrivileges]).toBe(FuseState.DISABLE);
   });
 
   it('fails closed when any expected fuse is not in its hardened state', async () => {
@@ -78,6 +80,7 @@ describe('desktop Electron fuses', () => {
       [FuseV1Options.EnableNodeCliInspectArguments]: FuseState.DISABLE,
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: FuseState.ENABLE,
       [FuseV1Options.OnlyLoadAppFromAsar]: FuseState.ENABLE,
+      [FuseV1Options.GrantFileProtocolExtraPrivileges]: FuseState.DISABLE,
     };
     await expect(verifyDesktopFuses('/tmp/app.exe', { readWire: async () => validWire })).resolves.toEqual(validWire);
 
@@ -87,6 +90,7 @@ describe('desktop Electron fuses', () => {
       [FuseV1Options.EnableNodeCliInspectArguments, FuseState.ENABLE],
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation, FuseState.DISABLE],
       [FuseV1Options.OnlyLoadAppFromAsar, FuseState.DISABLE],
+      [FuseV1Options.GrantFileProtocolExtraPrivileges, FuseState.ENABLE],
     ] as const) {
       await expect(
         verifyDesktopFuses('/tmp/app.exe', {

@@ -19,6 +19,7 @@ const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const STATE = /^[A-Za-z0-9_-]{1,200}$/;
 const KEY = 'ludy-pending-extension-connect';
 const LEGACY_KEY = 'crove-pending-extension-connect';
+const DESKTOP_OFF_KEY = 'ludy-pending-desktop-sign-in-off';
 // Long enough to sign in (and pass a second factor); much shorter than the code the kernel then issues lives on.
 export const PENDING_CONNECT_TTL_MS = 10 * 60 * 1000;
 
@@ -108,13 +109,58 @@ interface Stored {
   savedAt: number;
 }
 
+export function isDesktopSignInOffRequest(search: string, options?: { desktopSignIn?: boolean }): boolean {
+  return options?.desktopSignIn === false && new URLSearchParams(search).get('client') === 'desktop';
+}
+
 // The request is kept in this tab only while the member signs in, so the page can pick it up again after /login and
 // /mfa, and dropped once answered or after PENDING_CONNECT_TTL_MS.
 export function rememberConnect(request: ConnectRequest, now: number = Date.now()): void {
+  forgetDesktopSignInOff();
   try {
     writeMigratedItem(sessionStorage, KEY, LEGACY_KEY, JSON.stringify({ request, savedAt: now } satisfies Stored));
   } catch {
     // Storage may be unavailable (private mode): the member opens the extension's sign-in again after signing in.
+  }
+}
+
+export function rememberDesktopSignInOff(now: number = Date.now()): void {
+  forgetConnect();
+  try {
+    sessionStorage.setItem(DESKTOP_OFF_KEY, JSON.stringify({ savedAt: now }));
+  } catch {
+    // Storage may be unavailable (private mode).
+  }
+}
+
+export function pendingDesktopSignInOff(now: number = Date.now(), options?: { desktopSignIn?: boolean }): boolean {
+  if (options?.desktopSignIn !== false) {
+    forgetDesktopSignInOff();
+    return false;
+  }
+  try {
+    const raw = sessionStorage.getItem(DESKTOP_OFF_KEY);
+    if (!raw) return false;
+    const stored = JSON.parse(raw) as { savedAt?: unknown } | null;
+    const fresh = typeof stored?.savedAt === 'number' && stored.savedAt <= now && now - stored.savedAt < PENDING_CONNECT_TTL_MS;
+    if (fresh) return true;
+    sessionStorage.removeItem(DESKTOP_OFF_KEY);
+    return false;
+  } catch {
+    try {
+      sessionStorage.removeItem(DESKTOP_OFF_KEY);
+    } catch {
+      // Ignore unavailable storage.
+    }
+    return false;
+  }
+}
+
+export function forgetDesktopSignInOff(): void {
+  try {
+    sessionStorage.removeItem(DESKTOP_OFF_KEY);
+  } catch {
+    // Nothing to forget.
   }
 }
 
