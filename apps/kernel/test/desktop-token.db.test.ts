@@ -14,6 +14,7 @@ import { DESKTOP_CLIENT_ID } from '@ludy/kernel-contract';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { BlobNotFoundError, BlobTooLargeError, DomainError, Runtime, sha256Hex, type BlobRef, type BlobStore, type CredentialBroker, type DirectTransfers } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { actorOf, createAuthenticator } from '../src/auth.ts';
 import { verifyExtensionBearer } from '../src/auth-extension.ts';
 import { loadConfig } from '../src/config.ts';
@@ -203,8 +204,8 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     pool = createPool({ connectionString: appUrlString, max: 8 });
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
-      commands: [...kernelCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
     });
     broker = {
       keyId: 'k1-desktop-test',
@@ -290,12 +291,14 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect(noScope.status).toBe(422);
     expect((await authorize('worker', 'b'.repeat(32), ['meetings'])).status).toBe(403);
     expect((await authorize('viewer', DESKTOP_CLIENT_ID, [])).status).toBe(403);
-    // Off by default (MEETINGS_DESKTOP_CAPTURE=off): asking for meetings from Ludy Desktop is refused with 403 at authorize, and notes stays 422 in the contract.
+    // Off by default (MEETINGS_DESKTOP_CAPTURE=off): asking for meetings from Ludy Desktop is refused with 403 at authorize, while notes and notifications stay allowed (#4886).
     const captureOff = await authorize('worker', DESKTOP_CLIENT_ID, ['meetings']);
     expect(captureOff.status).toBe(403);
     expect(captureOff.body).toMatchObject({ code: 'FORBIDDEN' });
-    expect((await authorize('worker', DESKTOP_CLIENT_ID, ['notes'])).status).toBe(422);
-    // The tables enforce the slice 3 CHECK constraints: desktop may hold [], ['meetings'], or ['meetings', 'agenda'], never ['notes']; extension always requires >= 1 scope.
+    expect((await authorize('worker', DESKTOP_CLIENT_ID, ['notes', 'notifications'])).status).toBe(200);
+    // Browser extensions cannot request desktop-only notifications scope.
+    expect((await authorize('worker', EXT_ID, ['notifications'])).status).toBe(422);
+    // The tables enforce the D3 CHECK constraints: desktop may hold [], ['meetings'], ['notes'], ['notifications'], etc.; extension requires >= 1 of meetings/agenda/notes.
     const bad = async (sqlText: string, params: unknown[]) => admin((c) => c.query(sqlText, params).then(() => 'inserted', () => 'refused'));
     const member = await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 LIMIT 1`, [orgId])).rows[0]?.user_id);
     const tokenSql = `INSERT INTO ludy_kernel.extension_token (org_id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by, client) VALUES ($1, $2, $3, 'x', ARRAY[]::text[], now(), now() + interval '1 day', $2, $4)`;
@@ -303,20 +306,25 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect(await bad(tokenSql, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'tablet'])).toBe('refused');
     const withMeetings = tokenSql.replace('ARRAY[]::text[]', "ARRAY['meetings']::text[]");
     const withNotes = tokenSql.replace('ARRAY[]::text[]', "ARRAY['notes']::text[]");
+    const withNotifications = tokenSql.replace('ARRAY[]::text[]', "ARRAY['notifications']::text[]");
     const withMeetingsNotes = tokenSql.replace('ARRAY[]::text[]', "ARRAY['meetings', 'notes']::text[]");
     expect(await bad(withMeetings, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('inserted');
-    expect(await bad(withNotes, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('refused');
-    expect(await bad(withMeetingsNotes, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('refused');
+    expect(await bad(withNotes, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('inserted');
+    expect(await bad(withNotifications, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('inserted');
+    expect(await bad(withNotifications, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'extension'])).toBe('refused');
+    expect(await bad(withMeetingsNotes, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('inserted');
     expect(await bad(withMeetings, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'extension'])).toBe('inserted');
     expect(await bad(tokenSql, [orgId, member, createHash('sha256').update(randomUUID()).digest(), 'desktop'])).toBe('inserted');
 
-    // Even if a desktop token row already holds meetings in SQL while MEETINGS_DESKTOP_CAPTURE=off, /api/extension/me strips scopes and every capture route refuses 403.
+    // Even if a desktop token row holds meetings + notifications in SQL while MEETINGS_DESKTOP_CAPTURE=off, /api/extension/me strips only meetings/agenda while keeping notifications, and capture routes refuse 403.
     const rawToken = `crx_${randomBytes(32).toString('base64url')}`;
-    await admin((c) => c.query(withMeetings, [orgId, member, createHash('sha256').update(rawToken).digest(), 'desktop']));
+    const withMeetingsNotify = tokenSql.replace('ARRAY[]::text[]', "ARRAY['meetings', 'notifications']::text[]");
+    await admin((c) => c.query(withMeetingsNotify, [orgId, member, createHash('sha256').update(rawToken).digest(), 'desktop']));
     const meOff = await app.request('/api/extension/me', { headers: asToken(rawToken) });
     expect(meOff.status).toBe(200);
-    expect(await meOff.json()).toMatchObject({ client: 'desktop', scopes: [], features: { meetings: false, agenda: false, notes: false } });
+    expect(await meOff.json()).toMatchObject({ client: 'desktop', scopes: ['notifications'], features: { meetings: false, agenda: false, notes: false } });
     expect((await rpc('meetings/create', asToken(rawToken), { title: 'Blocked', consentMethod: 'told_at_start', visibility: 'attendees', keepVideo: false })).status).toBe(403);
+    expect((await rpc('notifications/desktopFeed', asToken(rawToken), {})).status).toBe(200);
   });
 
   it('refuses a zero-scope desktop token on every route but /api/extension/me, at the edge and in the runtime', async () => {
@@ -411,8 +419,7 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     });
     expect((await rpc('meetings/create', asToken(bare.token), { title: 'Bare', consentMethod: 'told_at_start', visibility: 'attendees', keepVideo: false }, captureApp)).status).toBe(403);
 
-    // Scoped desktop token: meetings + agenda allowed, notes still refused.
-    expect((await authorize('worker', DESKTOP_CLIENT_ID, ['notes'], captureApp)).status).toBe(422);
+    // Scoped desktop token: meetings + agenda + notes + notifications allowed.
     const scoped = await desktopSignIn('worker', ['meetings', 'agenda'], captureApp);
     expect(scoped.scopes).toEqual(['agenda', 'meetings']);
     expect(await (await captureApp.request('/api/extension/me', { headers: asToken(scoped.token) })).json()).toMatchObject({
@@ -489,10 +496,43 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     );
     expect(stoppedSession?.ended_reason).toBe('stopped');
 
-    // Out-of-scope routes stay forbidden (notes, read routes, and other meetings stay isolated).
+    // Out-of-scope routes stay forbidden (notes, notifications, read routes, and other meetings stay isolated).
     expect((await rpc('meetings/agenda/next', asToken(scoped.token), {}, captureApp)).status).toBe(200);
-    expect((await rpc('notes/clip', asToken(scoped.token), { text: 'x' }, captureApp)).status).toBe(403);
+    expect((await rpc('notes/clip', asToken(scoped.token), { title: 'x' }, captureApp)).status).toBe(403);
+    expect((await rpc('notifications/desktopFeed', asToken(scoped.token), {}, captureApp)).status).toBe(403);
     expect((await rpc('meetings/get', asToken(scoped.token), { meetingId }, captureApp)).status).toBe(403);
     expect((await captureApp.request(`/api/meetings/${meetingId}/audio`, { headers: asToken(scoped.token) })).status).toBe(403);
+  });
+
+  it('lets a desktop token with notifications and notes scopes read desktopFeed and quick-capture private tainted notes/todos while capture is off (#4886)', async () => {
+    const d3 = await desktopSignIn('worker', ['notes', 'notifications']);
+    expect(d3.scopes).toEqual(['notes', 'notifications']);
+    const me = await app.request('/api/extension/me', { headers: asToken(d3.token) });
+    expect(me.status).toBe(200);
+    expect(await me.json()).toMatchObject({
+      client: 'desktop',
+      scopes: ['notes', 'notifications'],
+      features: { meetings: false, agenda: false, notes: true },
+    });
+
+    const clipRes = await rpc('notes/clip', asToken(d3.token), { title: 'Desktop quick note', body: 'Call follow-up' });
+    expect(clipRes.status).toBe(200);
+    const todoRes = await rpc('notes/todos/quickCapture', asToken(d3.token), { title: 'Desktop quick todo', details: 'Send invoice' });
+    expect(todoRes.status).toBe(200);
+
+    const feedRes = await rpc('notifications/desktopFeed', asToken(d3.token), {});
+    expect(feedRes.status).toBe(200);
+    expect(Array.isArray((feedRes.body as unknown as { items?: unknown[] }).items)).toBe(true);
+
+    // Full notification reads/mutations and notes reads remain 403 for the desktop token.
+    for (const [path, input] of [
+      ['notifications/list', {}],
+      ['notifications/read', { all: true }],
+      ['notifications/mute', { kind: 'kernel.approval_waiting', muted: true }],
+      ['notes/list', { view: 'mine' }],
+      ['notes/todos/list', { view: 'open' }],
+    ] as const) {
+      expect((await rpc(path, asToken(d3.token), input)).status, path).toBe(403);
+    }
   });
 });

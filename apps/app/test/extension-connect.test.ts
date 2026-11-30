@@ -55,6 +55,8 @@ describe('parseConnectRequest', () => {
     expect(parseConnectRequest(query({ state: '' }), ALLOWED)).toBeNull();
     expect(parseConnectRequest(query({ state: 'a b' }), ALLOWED)).toBeNull();
     expect(parseConnectRequest(query({ scope: 'meetings crm' }), ALLOWED)).toBeNull();
+    expect(parseConnectRequest(query({ scope: 'notifications' }), ALLOWED)).toBeNull();
+    expect(parseConnectRequest(query({ scope: 'meetings notifications' }), ALLOWED)).toBeNull();
     expect(parseConnectRequest(query({ scope: '' }), ALLOWED)).toBeNull();
     expect(parseConnectRequest('', ALLOWED)).toBeNull();
   });
@@ -190,15 +192,25 @@ describe('Ludy Desktop sign-in (ADR-0055 slice 2, #4515)', () => {
       scopes: [],
       deviceName: 'Ludy Desktop, Windows',
     });
-    // Least privilege: when desktop capture is off, any requested scope stays refused.
-    for (const scope of ['meetings', 'agenda', 'notes', 'meetings agenda', 'crm']) expect(parseConnectRequest(desktop({ scope }), []), scope).toBeNull();
+    // Least privilege: when desktop capture is off, meetings/agenda stay refused while notes/notifications are allowed (#4886).
+    for (const scope of ['meetings', 'agenda', 'meetings agenda', 'crm']) expect(parseConnectRequest(desktop({ scope }), []), scope).toBeNull();
+    expect(parseConnectRequest(desktop({ scope: 'notifications' }), [])?.scopes).toEqual(['notifications']);
+    expect(parseConnectRequest(desktop({ scope: 'notes notifications' }), [])?.scopes).toEqual(['notes', 'notifications']);
   });
 
-  it('allows meetings and agenda for Ludy Desktop only when desktop capture is enabled, and still refuses notes', () => {
+  it('allows meetings and agenda for Ludy Desktop only when desktop capture is enabled, alongside notes and notifications', () => {
     expect(parseConnectRequest(desktop(), [], { desktopCapture: true })?.scopes).toEqual([]);
     expect(parseConnectRequest(desktop({ scope: 'meetings' }), [], { desktopCapture: true })?.scopes).toEqual(['meetings']);
     expect(parseConnectRequest(desktop({ scope: 'meetings agenda' }), [], { desktopCapture: true })?.scopes).toEqual(['agenda', 'meetings']);
-    for (const scope of ['agenda', 'notes', 'meetings notes', 'meetings agenda notes', 'crm']) {
+    expect(parseConnectRequest(desktop({ scope: 'notes' }), [], { desktopCapture: true })?.scopes).toEqual(['notes']);
+    expect(parseConnectRequest(desktop({ scope: 'notifications' }), [], { desktopCapture: true })?.scopes).toEqual(['notifications']);
+    expect(parseConnectRequest(desktop({ scope: 'meetings agenda notes notifications' }), [], { desktopCapture: true })?.scopes).toEqual([
+      'agenda',
+      'meetings',
+      'notes',
+      'notifications',
+    ]);
+    for (const scope of ['agenda', 'crm']) {
       expect(parseConnectRequest(desktop({ scope }), [], { desktopCapture: true }), scope).toBeNull();
     }
     const scoped = parseConnectRequest(desktop({ scope: 'meetings' }), [], { desktopCapture: true })!;

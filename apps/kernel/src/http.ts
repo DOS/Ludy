@@ -3665,7 +3665,10 @@ export function createHttpApp(deps: HttpDeps) {
         if (!voided) logEvent('error', 'extension exchange failed and its clean-up did not void the token row', { tokenId: done.exchange.tokenId, orgId: done.exchange.orgId });
         throw error;
       }
-      const returnedScopes = extensionId === DESKTOP_CLIENT_ID && config.MEETINGS_DESKTOP_CAPTURE !== 'on' ? [] : done.exchange.scopes;
+      const desktopCaptureOff = extensionId === DESKTOP_CLIENT_ID && config.MEETINGS_DESKTOP_CAPTURE !== 'on';
+      const returnedScopes = desktopCaptureOff
+        ? done.exchange.scopes.filter((s) => s !== 'meetings' && s !== 'agenda')
+        : done.exchange.scopes;
       return c.json({ token: done.token, tokenId: done.exchange.tokenId, orgId: done.exchange.orgId, scopes: returnedScopes, expiresAt: done.exchange.expiresAt });
     } catch (error) {
       return problem(c, error);
@@ -3695,12 +3698,15 @@ export function createHttpApp(deps: HttpDeps) {
     }
     // A Ludy extension token (issue #2582) reaches only the routes its scopes open, listed in auth-extension.ts: refused
     // here, before any handler, body read or database call, on every other route. The raw path is the one checked, so
-    // nothing a router decodes later can name a route the list does not. When MEETINGS_DESKTOP_CAPTURE is off, desktop tokens stay at [].
+    // nothing a router decodes later can name a route the list does not. When MEETINGS_DESKTOP_CAPTURE is off, desktop tokens strip only meetings/agenda while keeping notes/notifications (#4886).
     if (user.extension) {
-      const extension =
-        user.extension.client === 'desktop' && config.MEETINGS_DESKTOP_CAPTURE !== 'on' && user.extension.scopes.length > 0
-          ? { ...user.extension, scopes: [] as const }
-          : user.extension;
+      const stripCapture =
+        user.extension.client === 'desktop' &&
+        config.MEETINGS_DESKTOP_CAPTURE !== 'on' &&
+        user.extension.scopes.some((s) => s === 'meetings' || s === 'agenda');
+      const extension = stripCapture
+        ? { ...user.extension, scopes: user.extension.scopes.filter((s) => s !== 'meetings' && s !== 'agenda') }
+        : user.extension;
       if (extension !== user.extension) user = { ...user, extension };
       const checked = authorizeExtensionRoute(extension.scopes, c.req.method, new URL(c.req.url).pathname, extension.client ?? 'extension');
       if (!checked.ok) return problem(c, checked.error);
@@ -3804,10 +3810,11 @@ export function createHttpApp(deps: HttpDeps) {
       const parsed = zExtensionAuthorize.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new DomainError('INVALID', 422, 'Yêu cầu kết nối tiện ích không hợp lệ');
       const input = parsed.data;
-      // Only an extension this deployment lists may receive a code (EXTENSION_IDS, #2740); the app checks the same list. Ludy Desktop (#4515/#4516)
-      // is the one client that is not an extension: DESKTOP_CLIENT_ID is always allowed, and non-empty scopes require MEETINGS_DESKTOP_CAPTURE=on.
+      // Only an extension this deployment lists may receive a code (EXTENSION_IDS, #2740); the app checks the same list. Ludy Desktop (#4515/#4516/#4886)
+      // is the one client that is not an extension: DESKTOP_CLIENT_ID is always allowed, and capture scopes (meetings/agenda) require MEETINGS_DESKTOP_CAPTURE=on.
       if (input.extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(input.extensionId)) throw new DomainError('FORBIDDEN', 403, 'Tiện ích này không được phép kết nối với Ludy', { rule: 'extension_id' });
-      if (input.extensionId === DESKTOP_CLIENT_ID && input.scopes.length > 0 && config.MEETINGS_DESKTOP_CAPTURE !== 'on') {
+      const asksDesktopCapture = input.scopes.includes('meetings') || input.scopes.includes('agenda');
+      if (input.extensionId === DESKTOP_CLIENT_ID && asksDesktopCapture && config.MEETINGS_DESKTOP_CAPTURE !== 'on') {
         throw new DomainError('FORBIDDEN', 403, 'Ghi âm cuộc họp từ Ludy Desktop chưa được bật trên máy chủ này', { rule: 'desktop_capture_off' });
       }
       // Only features this deployment runs: a scope of a module that is left out is not offered.
@@ -3838,20 +3845,22 @@ export function createHttpApp(deps: HttpDeps) {
       const { extension } = c.get('user');
       if (!extension) throw new DomainError('FORBIDDEN', 403, 'Đường này chỉ dành cho tiện ích Ludy', { rule: 'extension_only' });
       const desktopCaptureOn = extension.client !== 'desktop' || config.MEETINGS_DESKTOP_CAPTURE === 'on';
-      const needsMeetings = desktopCaptureOn && runtime.installed('meetings') && (extension.scopes.includes('meetings') || extension.scopes.includes('agenda'));
-      const needsNotes = extension.client !== 'desktop' && runtime.installed('notes') && extension.scopes.includes('notes');
+      const effectiveScopes = desktopCaptureOn ? extension.scopes : extension.scopes.filter((s) => s !== 'meetings' && s !== 'agenda');
+      const needsMeetings = desktopCaptureOn && runtime.installed('meetings') && (effectiveScopes.includes('meetings') || effectiveScopes.includes('agenda'));
+      const needsNotes = runtime.installed('notes') && effectiveScopes.includes('notes');
       const meetingsOn = needsMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
       const notesOn = needsNotes ? await requireAppOn(extension.orgId, 'notes') : false;
       return c.json({
         tokenId: extension.tokenId,
         orgId: extension.orgId,
-        scopes: desktopCaptureOn ? extension.scopes : [],
+        userId: extension.userId,
+        scopes: effectiveScopes,
         client: extension.client ?? 'extension',
         expiresAt: extension.expiresAt,
         features: {
-          meetings: desktopCaptureOn && extension.scopes.includes('meetings') && meetingsOn,
-          agenda: desktopCaptureOn && extension.scopes.includes('agenda') && meetingsOn,
-          notes: extension.client !== 'desktop' && extension.scopes.includes('notes') && notesOn,
+          meetings: desktopCaptureOn && effectiveScopes.includes('meetings') && meetingsOn,
+          agenda: desktopCaptureOn && effectiveScopes.includes('agenda') && meetingsOn,
+          notes: effectiveScopes.includes('notes') && notesOn,
         },
       });
     } catch (error) {

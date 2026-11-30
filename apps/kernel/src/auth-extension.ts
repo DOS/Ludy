@@ -198,6 +198,7 @@ export const EXTENSION_ROUTES: readonly ExtensionRoute[] = Object.freeze([
   { method: 'POST', path: '/api/meetings/:id/live-chunk', scope: 'meetings', write: true, why: 'a piece of the recording of a live-notes meeting this token created, sealed and stored by the route (meetings.live.chunk, ADR-0052 L4a)' },
   { method: 'POST', path: '/api/rpc/notes/clip', scope: 'notes', write: true, why: 'save a quick note or clipped web page, always private and tainted (notes.note.clip, E4)' },
   { method: 'POST', path: '/api/rpc/notes/todos/quickCapture', scope: 'notes', write: true, why: 'save a quick-captured personal to-do, always private and tainted (notes.todo.quick_capture, E4)' },
+  { method: 'POST', path: '/api/rpc/notifications/desktopFeed', scope: 'notifications', write: false, why: 'read content-free unread notification metadata (id, kind and subject id only, no titles or text) for desktop tray alerts (kernel.notification.desktop_feed)' },
 ]);
 
 const ROUTE_PATTERNS = EXTENSION_ROUTES.map((route) => ({
@@ -217,7 +218,7 @@ export function matchExtensionRoute(method: string, rawPath: string): ExtensionR
 
 const EXTENSION_SCOPE_ERROR = () => new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
 
-// Checks the request against EXTENSION_ROUTES and the token's scopes (failing closed unless client is 'extension' or 'desktop', and desktop tokens never reach notes routes, #4516, #4690), returning the matched route when allowed.
+// Checks the request against EXTENSION_ROUTES and the token's scopes (failing closed unless client is 'extension' or 'desktop'), returning the matched route when allowed.
 export function authorizeExtensionRoute(
   scopes: readonly string[],
   method: string,
@@ -226,7 +227,7 @@ export function authorizeExtensionRoute(
 ): { ok: true; route: ExtensionRoute } | { ok: false; error: DomainError } {
   if (client !== 'extension' && client !== 'desktop') return { ok: false, error: EXTENSION_SCOPE_ERROR() };
   const route = matchExtensionRoute(method, rawPath);
-  if (route && (route.scope === null || (scopes.includes(route.scope) && (client !== 'desktop' || route.scope !== 'notes')))) {
+  if (route && (route.scope === null || scopes.includes(route.scope))) {
     return { ok: true, route };
   }
   return { ok: false, error: EXTENSION_SCOPE_ERROR() };

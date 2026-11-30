@@ -6,7 +6,7 @@ import { zId } from './schemas.ts';
 
 // The scopes an extension token may hold, one per feature of the extension. @ludy/kernel-runtime keeps the list the
 // runtime enforces (EXTENSION_SCOPES) and ludy_kernel.extension_token's CHECK the same one; a test pins the two lists.
-export const EXTENSION_SCOPE_IDS = ['meetings', 'agenda', 'notes'] as const;
+export const EXTENSION_SCOPE_IDS = ['meetings', 'agenda', 'notes', 'notifications'] as const;
 export type ExtensionScopeId = (typeof EXTENSION_SCOPE_IDS)[number];
 export const zExtensionScope = z.enum(EXTENSION_SCOPE_IDS);
 
@@ -15,22 +15,25 @@ export const zExtensionScope = z.enum(EXTENSION_SCOPE_IDS);
 export const EXTENSION_ID_FORMAT = /^[a-p]{32}$/;
 export const zExtensionId = z.string().regex(EXTENSION_ID_FORMAT);
 
-// Who a token was made for (ADR-0055 slice 2, #4515; desktop capture scope added in slice 3, #4516): the browser extension, or Ludy Desktop.
-// The server sets the marker, never a client: a desktop sign-in code is bound to DESKTOP_CLIENT_ID, a reserved id that is a valid extension id in form only
-// (the HTTP edge gives it to an exchange that carries no browser Origin and says client "desktop"; Chrome and Edge never issue it), and the exchange copies
-// the marker to the token. ludy_kernel.extension_token.client's CHECK lists the same two values and the migration the same id.
+// Who a token was made for (ADR-0055 slice 2, #4515; desktop capture scope added in slice 3, #4516; desktop D3 scopes in #4886):
+// the browser extension, or Ludy Desktop. The server sets the marker, never a client: a desktop sign-in code is bound to
+// DESKTOP_CLIENT_ID, a reserved id that is a valid extension id in form only (the HTTP edge gives it to an exchange that carries
+// no browser Origin and says client "desktop"; Chrome and Edge never issue it), and the exchange copies the marker to the token.
+// ludy_kernel.extension_token.client's CHECK lists the same two values and the migration the same id.
 export const EXTENSION_CLIENTS = ['extension', 'desktop'] as const;
 export type ExtensionClient = (typeof EXTENSION_CLIENTS)[number];
 export const DESKTOP_CLIENT_ID = 'abababababababababababababababab';
-const DESKTOP_SCOPE_IDS: readonly ExtensionScopeId[] = ['meetings', 'agenda'];
+const BROWSER_EXTENSION_SCOPE_IDS: readonly ExtensionScopeId[] = ['meetings', 'agenda', 'notes'];
+const DESKTOP_SCOPE_IDS: readonly ExtensionScopeId[] = ['meetings', 'agenda', 'notes', 'notifications'];
 
-// Scopes a client may hold on a token or auth code: the browser extension must hold at least one scope;
-// Ludy Desktop may hold none (sign-in only) or meetings/agenda (when desktop capture is on), never notes (#4516).
+// Scopes a client may hold on a token or auth code: the browser extension must hold at least one scope from
+// meetings/agenda/notes (never desktop-only notifications); Ludy Desktop may hold none (sign-in only) or any
+// subset of meetings/agenda/notes/notifications (#4516, #4886).
 export function extensionClientAllowsScopes(client: ExtensionClient, scopes: readonly ExtensionScopeId[]): boolean {
   if (client === 'desktop') {
     return scopes.every((scope) => DESKTOP_SCOPE_IDS.includes(scope));
   }
-  return scopes.length >= 1;
+  return scopes.length >= 1 && scopes.every((scope) => BROWSER_EXTENSION_SCOPE_IDS.includes(scope));
 }
 
 // The ids that may receive a sign-in code when the deployment sets none (EXTENSION_IDS): the Ludy extension's id in the
@@ -52,7 +55,7 @@ export const zExtensionAuthorize = z.strictObject({
   deviceName: z.string().trim().min(1).max(80),
 }).refine((input) => extensionClientAllowsScopes(input.extensionId === DESKTOP_CLIENT_ID ? 'desktop' : 'extension', input.scopes), {
   path: ['scopes'],
-  message: 'the extension needs a scope, Ludy Desktop holds only meetings or agenda',
+  message: 'the browser extension needs meetings/agenda/notes scopes; Ludy Desktop holds meetings, agenda, notes or notifications',
 });
 
 // One connected device of the member in the org of the request. Never a hash.

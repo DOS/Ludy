@@ -3,7 +3,7 @@
 // origins, sign-in is PKCE, and the generic page capture contract reads nothing without a click.
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { EXTENSION_SCOPE_IDS } from '@ludy/kernel-contract';
+import { EXTENSION_SCOPE_IDS, extensionClientAllowsScopes } from '@ludy/kernel-contract';
 import { FEATURES, visibleFeatures } from '../src/features.ts';
 import { AGENDA_SCOPE } from '../src/agenda.ts';
 import { activeAccount, createCaptureDraftStore, emptyState, readState, withAccount, withoutAccount } from '../src/state.ts';
@@ -23,7 +23,9 @@ describe('features by module and permission', () => {
   });
 
   it('asks for the scopes the kernel knows: one per feature, and the agenda scope only when the member chooses it (B2)', () => {
-    expect([...FEATURES.map((f) => f.scope), AGENDA_SCOPE].sort()).toEqual([...EXTENSION_SCOPE_IDS].sort());
+    expect([...FEATURES.map((f) => f.scope), AGENDA_SCOPE].sort()).toEqual(
+      EXTENSION_SCOPE_IDS.filter((scope) => extensionClientAllowsScopes('extension', [scope])).sort(),
+    );
   });
 });
 

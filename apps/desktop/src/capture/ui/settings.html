@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cài đặt - Ludy Desktop</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main>
+      <h1 id="settings-heading" tabindex="-1">Cài đặt Ludy Desktop</h1>
+      <p id="settings-account" class="hint"></p>
+
+      <div id="settings-reconnect-box" class="warning-box hidden" role="status">
+        <span id="settings-reconnect-text">Phiên đăng nhập hiện tại chưa được cấp đủ quyền thông báo hoặc Lưu nhanh.</span>
+        <button type="button" id="settings-reconnect-btn">Kết nối lại để cấp quyền</button>
+      </div>
+
+      <form id="settings-form" novalidate>
+        <section class="setting-card" aria-labelledby="notify-heading">
+          <h2 id="notify-heading" class="field-label">Thông báo trên máy tính</h2>
+          <label class="check-row" for="notify-toggle">
+            <input id="notify-toggle" type="checkbox" role="switch" />
+            <span>Hiện thông báo hệ điều hành khi có tin nhắn khách hàng hoặc đề xuất chờ duyệt</span>
+          </label>
+          <p class="hint">Mặc định tắt cho từng người dùng. Chỉ kiểm tra mỗi 45 giây khi ứng dụng chạy ở khay hệ thống; nội dung thông báo không hiển thị tên khách hàng hay nội dung chi tiết, bấm vào để mở trên trình duyệt.</p>
+          <div>
+            <button type="button" id="open-web-notify-btn">Mở cài đặt thông báo trên web</button>
+          </div>
+        </section>
+
+        <section class="setting-card" aria-labelledby="quick-add-heading-card">
+          <h2 id="quick-add-heading-card" class="field-label">Phím tắt Lưu nhanh</h2>
+          <label class="check-row" for="quick-add-toggle">
+            <input id="quick-add-toggle" type="checkbox" role="switch" />
+            <span>Bật phím tắt toàn cục để mở cửa sổ Lưu nhanh ghi chú / việc cần làm</span>
+          </label>
+          <div>
+            <label for="quick-add-shortcut">Tổ hợp phím tắt</label>
+            <div class="inline-row">
+              <input id="quick-add-shortcut" type="text" maxlength="64" placeholder="CommandOrControl+Shift+L" />
+              <button type="button" id="shortcut-reset-btn">Mặc định</button>
+            </div>
+            <p id="shortcut-hint" class="hint">Ví dụ: CommandOrControl+Shift+L (Ctrl+Shift+L trên Windows, Cmd+Shift+L trên macOS) hoặc nhấn trực tiếp tổ hợp phím trong ô trên.</p>
+          </div>
+          <div id="shortcut-error" class="warning-box hidden" role="alert"></div>
+        </section>
+
+        <div id="settings-error" class="alert hidden" role="alert" aria-live="polite"></div>
+        <div id="settings-status" class="success-box hidden" role="status" aria-live="polite"></div>
+
+        <div class="actions">
+          <button type="button" id="settings-close">Đóng</button>
+          <button type="submit" id="settings-save" class="primary">Lưu cài đặt</button>
+        </div>
+      </form>
+    </main>
+    <script type="module" src="./settings-ui.js"></script>
+  </body>
+</html>

@@ -13306,6 +13306,7 @@ export const en = {
       meetings: 'Create a meeting with its consent record, upload its recording (and video if you choose) to that meeting and see whether it has finished processing.',
       agenda: 'See the title, time and meeting place (Meet, Zoom or Teams) of up to 5 meetings in your calendar starting within the next 30 minutes, to suggest recording them. Needs "Let Ludy read the names and times of meetings in my calendar" turned on in Settings; it cannot see the join address, invitees or description.',
       notes: 'Save quick notes, web clips (always private to you) and new personal to-dos to this organization; it cannot read your existing notes or to-dos.',
+      notifications: 'Check your own unread notifications to show desktop alerts (type and item ID only to open in your browser; never reads titles, customer names or message content).',
     },
     // The Ludy Desktop app (ADR-0055, #4515): it connects through this same window, and the code comes back to an address on your own machine.
     desktop: {
@@ -13324,7 +13325,7 @@ export const en = {
     intro: 'The browsers that use the {brand} extension and the computers that use the {brand} Desktop app with your account in this organization. Disconnecting one refuses that device from its next request.',
     none: 'No device is connected.',
     client: { extension: 'Browser extension', desktop: 'Desktop app' },
-    scope: { meetings: 'Meeting recording', agenda: 'Upcoming meeting suggestions', notes: 'Quick Capture & Web Clipper' },
+    scope: { meetings: 'Meeting recording', agenda: 'Upcoming meeting suggestions', notes: 'Quick Capture & Web Clipper', notifications: 'Desktop tray notifications' },
     lastUsed: 'Last used {at}',
     neverUsed: 'Never used',
     connectedAt: 'connected {at}',
@@ -13487,7 +13488,7 @@ export const en = {
     intro: "The browsers that use the {brand} extension and the computers that use the {brand} Desktop app with a member's account in this organization. Disconnecting one refuses that device from its next request, and the change is written to the audit log. Your own devices are in the card above.",
     none: "No other member's device is connected.",
     client: { extension: 'Browser extension', desktop: 'Desktop app' },
-    scope: { meetings: 'Meeting recording', agenda: 'Upcoming meeting suggestions', notes: 'Quick Capture & Web Clipper' },
+    scope: { meetings: 'Meeting recording', agenda: 'Upcoming meeting suggestions', notes: 'Quick Capture & Web Clipper', notifications: 'Desktop tray notifications' },
     lastUsed: 'Last used {at}',
     neverUsed: 'Never used',
     connectedAt: 'connected {at}',

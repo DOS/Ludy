@@ -1183,6 +1183,32 @@ export const zNotifications = z.object({
 });
 export type Notifications = z.infer<typeof zNotifications>;
 
+// Content-free desktop notification feed (#4886, ADR-0059): only opaque metadata matching web-push privacy parity
+// (never titles, filenames, customer names, message text, amounts, or free-text details).
+export const DESKTOP_FEED_KINDS = [
+  'kernel.conversation_new',
+  'kernel.approval_waiting',
+  'meetings.summary_ready',
+  'meetings.tracker_alert',
+  'meetings.morning',
+  'meetings.weekly',
+] as const;
+export type DesktopFeedKind = (typeof DESKTOP_FEED_KINDS)[number];
+export const zDesktopNotificationKind = z.enum(DESKTOP_FEED_KINDS);
+export const zDesktopNotificationItem = z.strictObject({
+  id: zId,
+  kind: zDesktopNotificationKind,
+  subjectType: z.string().nullable(),
+  subjectId: zId.nullable(),
+  createdAt: z.string(),
+  read: z.literal(false),
+});
+export type DesktopNotificationItem = z.infer<typeof zDesktopNotificationItem>;
+export const zDesktopNotifications = z.strictObject({
+  items: z.array(zDesktopNotificationItem),
+});
+export type DesktopNotifications = z.infer<typeof zDesktopNotifications>;
+
 // Inbox items the system raised (#1720), open ones only: work of the org that failed its last retry, named by the
 // queue it ran on, one item per queue and day (#1747). failures counts that day's failed jobs since the item was
 // raised; jobId, retries and lastAt are the latest one's. Neither a job's data nor its error is part of it. total

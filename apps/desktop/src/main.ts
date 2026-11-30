@@ -14,10 +14,13 @@ import {
   autoUpdater,
   BrowserWindow,
   clipboard,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
   net,
+  Notification,
+  powerMonitor,
   protocol,
   safeStorage,
   session,
@@ -32,10 +35,23 @@ import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import { isExpectedUiOrigin, resolveUiBundleFile, UI_CSP } from './capture/ui-bundle.ts';
+import type { QuickAddViewState } from './capture/ui/quick-add-ui.ts';
+import type { SettingsViewState } from './capture/ui/settings-ui.ts';
 import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
 import { deviceNameFor } from './connect-url.ts';
 import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
+import { createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import {
+  createPrefsStore,
+  DEFAULT_DESKTOP_PREFS,
+  DEFAULT_QUICK_ADD_ACCELERATOR,
+  formatAcceleratorLabel,
+  prefsKeyFor,
+  validateAccelerator,
+  type DesktopPrefs,
+} from './prefs.ts';
+import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
@@ -238,18 +254,20 @@ async function main(): Promise<void> {
     log,
   });
 
+  const openExternalChecked = async (url: string): Promise<void> => {
+    const target = new URL(url);
+    const allowed = config.ludyUrl !== null && target.origin === config.ludyUrl && parseLudyUrl(config.ludyUrl).ok;
+    if (!allowed) throw new Error('address is not the configured Ludy address');
+    await shell.openExternal(target.toString());
+  };
+
   const desktop = createShell({
     config,
     store: createSessionStore({ file: sessionFile, box, io }),
     updater,
     fetch: globalThis.fetch,
-    openExternal: async (url) => {
-      const target = new URL(url);
-      const allowed = config.ludyUrl !== null && target.origin === config.ludyUrl && parseLudyUrl(config.ludyUrl).ok;
-      if (!allowed) throw new Error('address is not the configured Ludy address');
-      await shell.openExternal(target.toString());
-    },
-    deviceName: deviceNameFor(hostname()),
+    openExternal: openExternalChecked,
+    deviceName: deviceNameFor(hostname(), process.platform),
     log,
   });
 
@@ -470,6 +488,279 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev.sender.id) ? lastPillView : null));
   ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev.sender.id) ? controller.stopCapture('user') : undefined));
 
+  const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
+  let activePrefsKey: string | null = null;
+  let currentPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
+  let registeredAccelerator: string | null = null;
+  let shortcutError: string | null = null;
+  let prefsLoadSeq = 0;
+  let quickAddWindow: BrowserWindow | null = null;
+  let settingsWindow: BrowserWindow | null = null;
+  let openingQuickAdd: Promise<void> | null = null;
+  let openingSettings: Promise<void> | null = null;
+  let lastDesktopTrayJson = '';
+
+  const buildQuickAddViewState = (): QuickAddViewState => {
+    const sess = desktop.currentSession();
+    return {
+      orgSlug: sess?.orgSlug ?? null,
+      notesEnabled: Boolean(sess?.notesEnabled),
+      acceleratorLabel: formatAcceleratorLabel(currentPrefs.quickAddAccelerator, process.platform),
+    };
+  };
+
+  const buildSettingsViewState = (): SettingsViewState => {
+    const sess = desktop.currentSession();
+    return {
+      orgSlug: sess?.orgSlug ?? null,
+      notificationsAvailable: Boolean(sess?.notificationsEnabled),
+      notesAvailable: Boolean(sess?.notesEnabled),
+      reconnectNeeded: Boolean(sess?.d3ReconnectNeeded),
+      notificationsEnabled: currentPrefs.notificationsEnabled,
+      quickAddEnabled: currentPrefs.quickAddEnabled,
+      quickAddAccelerator: currentPrefs.quickAddAccelerator,
+      defaultAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+      platform: process.platform,
+      shortcutError,
+    };
+  };
+
+  const pushD3WindowStates = (): void => {
+    if (quickAddWindow && !quickAddWindow.isDestroyed()) {
+      quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+    }
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+    }
+  };
+
+  const ensureQuickAddWindow = (): Promise<void> => {
+    if (openingQuickAdd) return openingQuickAdd;
+    const run = (async () => {
+      if (quickAddWindow && !quickAddWindow.isDestroyed()) {
+        quickAddWindow.show();
+        quickAddWindow.focus();
+        quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+        return;
+      }
+      const win = new BrowserWindow({
+        width: 460,
+        height: 430,
+        resizable: true,
+        minimizable: false,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Lưu nhanh - Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      quickAddWindow = win;
+      win.on('closed', () => {
+        if (quickAddWindow === win) quickAddWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/quick-add.html`);
+    })();
+    openingQuickAdd = run.finally(() => {
+      if (openingQuickAdd === run) openingQuickAdd = null;
+    });
+    return openingQuickAdd;
+  };
+
+  const ensureSettingsWindow = (): Promise<void> => {
+    if (openingSettings) return openingSettings;
+    const run = (async () => {
+      if (settingsWindow && !settingsWindow.isDestroyed()) {
+        settingsWindow.show();
+        settingsWindow.focus();
+        settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+        return;
+      }
+      const win = new BrowserWindow({
+        width: 480,
+        height: 490,
+        resizable: true,
+        minimizable: false,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Cài đặt - Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      settingsWindow = win;
+      win.on('closed', () => {
+        if (settingsWindow === win) settingsWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/settings.html`);
+    })();
+    openingSettings = run.finally(() => {
+      if (openingSettings === run) openingSettings = null;
+    });
+    return openingSettings;
+  };
+
+  const unregisterQuickAddShortcut = (): void => {
+    if (registeredAccelerator !== null) {
+      globalShortcut.unregister(registeredAccelerator);
+      registeredAccelerator = null;
+    }
+  };
+
+  const notificationPoller = createNotificationPoller({
+    fetch: globalThis.fetch,
+    getSession: () => desktop.currentSession(),
+    isOptedIn: () => activePrefsKey !== null && currentPrefs.notificationsEnabled,
+    showNotification({ title, body, onClick }) {
+      if (!Notification.isSupported()) return;
+      const osNote = new Notification({ title, body });
+      osNote.on('click', () => {
+        try {
+          onClick();
+        } catch (error: unknown) {
+          log(`notification click failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
+      osNote.show();
+    },
+    openExternal: openExternalChecked,
+    onUnauthorized: async () => {
+      await desktop.checkSessionNow();
+    },
+    log,
+  });
+
+  const syncDesktopCapabilities = (): void => {
+    const sess = desktop.currentSession();
+    const wantShortcut = Boolean(sess && sess.notesEnabled && currentPrefs.quickAddEnabled);
+    if (!wantShortcut) {
+      unregisterQuickAddShortcut();
+      shortcutError = null;
+    } else if (registeredAccelerator !== currentPrefs.quickAddAccelerator) {
+      unregisterQuickAddShortcut();
+      let ok = false;
+      try {
+        ok = globalShortcut.register(currentPrefs.quickAddAccelerator, () => {
+          void ensureQuickAddWindow();
+        });
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        registeredAccelerator = currentPrefs.quickAddAccelerator;
+        shortcutError = null;
+      } else {
+        registeredAccelerator = null;
+        shortcutError = 'Không đăng ký được phím tắt Lưu nhanh (đang bị ứng dụng khác dùng)';
+      }
+    }
+
+    notificationPoller.refreshConfig();
+
+    const nextDesktopState = sess
+      ? {
+          notificationsAvailable: sess.notificationsEnabled,
+          notificationsEnabled: currentPrefs.notificationsEnabled,
+          quickAddAvailable: sess.notesEnabled,
+          quickAddEnabled: currentPrefs.quickAddEnabled,
+          quickAddAccelerator: currentPrefs.quickAddAccelerator,
+          reconnectNeeded: sess.d3ReconnectNeeded,
+          shortcutError,
+        }
+      : undefined;
+    const nextJson = JSON.stringify(nextDesktopState ?? null);
+    if (nextJson !== lastDesktopTrayJson) {
+      lastDesktopTrayJson = nextJson;
+      desktop.setDesktopState(nextDesktopState);
+    }
+    pushD3WindowStates();
+  };
+
+  const syncAuthPrefs = (): void => {
+    const sess = desktop.currentSession();
+    const nextKey = sess ? prefsKeyFor({ ludyUrl: sess.ludyUrl, orgId: sess.orgId ?? sess.orgSlug, userId: sess.userId }) : null;
+    if (nextKey === activePrefsKey) {
+      syncDesktopCapabilities();
+      return;
+    }
+    activePrefsKey = nextKey;
+    currentPrefs = { ...DEFAULT_DESKTOP_PREFS };
+    if (nextKey === null) {
+      prefsLoadSeq += 1;
+      if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+      syncDesktopCapabilities();
+      return;
+    }
+    syncDesktopCapabilities();
+    const seq = ++prefsLoadSeq;
+    void prefsStore.get(nextKey).then((loaded) => {
+      if (seq !== prefsLoadSeq || activePrefsKey !== nextKey) return;
+      currentPrefs = loaded;
+      syncDesktopCapabilities();
+    });
+  };
+
+  const isQuickAddSender = (senderId: number): boolean => Boolean(quickAddWindow && !quickAddWindow.isDestroyed() && senderId === quickAddWindow.webContents.id);
+  const isSettingsSender = (senderId: number): boolean => Boolean(settingsWindow && !settingsWindow.isDestroyed() && senderId === settingsWindow.webContents.id);
+
+  ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev.sender.id) ? buildQuickAddViewState() : null));
+  ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
+    if (!isQuickAddSender(ev.sender.id)) return { ok: false, error: 'INVALID_SENDER' };
+    const result = await submitQuickAdd(globalThis.fetch, desktop.currentSession(), draft);
+    if (!result.ok && result.unauthorized) {
+      void desktop.checkSessionNow();
+    }
+    return result;
+  });
+  ipcMain.handle('desktop:quick-add-close', (ev) => {
+    if (!isQuickAddSender(ev.sender.id)) return;
+    if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+  });
+  ipcMain.handle('desktop:quick-add-open-settings', (ev) => {
+    if (!isQuickAddSender(ev.sender.id)) return;
+    void ensureSettingsWindow();
+  });
+
+  ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev.sender.id) ? buildSettingsViewState() : null));
+  ipcMain.handle(
+    'desktop:settings-save',
+    async (ev, patch: { notificationsEnabled: boolean; quickAddEnabled: boolean; quickAddAccelerator: string }) => {
+      if (!isSettingsSender(ev.sender.id)) return { ok: false, error: 'INVALID_SENDER' };
+      const sess = desktop.currentSession();
+      if (!sess || activePrefsKey === null) {
+        return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.', state: buildSettingsViewState() };
+      }
+      const accCheck = validateAccelerator(patch.quickAddAccelerator);
+      if (!accCheck.ok) {
+        return { ok: false, error: accCheck.reason, state: buildSettingsViewState() };
+      }
+      currentPrefs = await prefsStore.set(activePrefsKey, {
+        notificationsEnabled: Boolean(patch.notificationsEnabled),
+        quickAddEnabled: Boolean(patch.quickAddEnabled),
+        quickAddAccelerator: accCheck.accelerator,
+      });
+      syncDesktopCapabilities();
+      if (currentPrefs.quickAddEnabled && sess.notesEnabled && shortcutError !== null) {
+        return { ok: false, error: shortcutError, state: buildSettingsViewState() };
+      }
+      return { ok: true, state: buildSettingsViewState() };
+    },
+  );
+  ipcMain.handle('desktop:settings-open-web-notifications', (ev) => {
+    if (!isSettingsSender(ev.sender.id)) return;
+    const sess = desktop.currentSession();
+    if (!sess) return;
+    const url = resolveNotificationUrl(sess.ludyUrl, `/o/${encodeURIComponent(sess.orgSlug)}/settings/notifications`);
+    if (url) void openExternalChecked(url).catch((error: unknown) => log(`open web notifications failed: ${error instanceof Error ? error.message : String(error)}`));
+  });
+  ipcMain.handle('desktop:settings-reconnect', (ev) => {
+    if (!isSettingsSender(ev.sender.id)) return;
+    void desktop.reconnectForCapture();
+  });
+  ipcMain.handle('desktop:settings-close', (ev) => {
+    if (!isSettingsSender(ev.sender.id)) return;
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+  });
+
+  powerMonitor.on('suspend', () => notificationPoller.suspend());
+  powerMonitor.on('resume', () => notificationPoller.resume());
+
   const icons = new Map<TrayIcon, Electron.NativeImage>();
   const iconFor = (kind: TrayIcon): Electron.NativeImage => {
     let image = icons.get(kind);
@@ -489,6 +780,9 @@ async function main(): Promise<void> {
     record: () => void ensureConsentWindow(),
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
+    'quick-add': () => void ensureQuickAddWindow(),
+    settings: () => void ensureSettingsWindow(),
+    'reconnect-d3': () => void desktop.reconnectForCapture(),
     restart: () => void desktop.restartForUpdate(),
     quit: () => {
       void controller.stopCapture('user').finally(() => app.quit());
@@ -550,6 +844,7 @@ async function main(): Promise<void> {
           log,
         });
   const renderAndReport = (): void => {
+    syncAuthPrefs();
     lastSpec = describeTray(desktop.model());
     render();
     smoke?.report();
@@ -574,7 +869,12 @@ async function main(): Promise<void> {
   app.on('before-quit', () => {
     allowPillClose = true;
     if (pillWindow && !pillWindow.isDestroyed()) pillWindow.setClosable(true);
+    if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
     clearInterval(windowPoll);
+    notificationPoller.stop();
+    unregisterQuickAddShortcut();
+    globalShortcut.unregisterAll();
     smoke?.stop();
     desktop.stop();
   });

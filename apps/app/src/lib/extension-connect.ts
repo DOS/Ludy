@@ -36,15 +36,23 @@ export interface ConnectRequest {
 
 const isScope = (value: string): value is ExtensionScopeId => (EXTENSION_SCOPE_IDS as readonly string[]).includes(value);
 
-const SCOPE_MODULE: Record<ExtensionScopeId, string> = { meetings: 'meetings', agenda: 'meetings', notes: 'notes' };
+const SCOPE_MODULE: Record<ExtensionScopeId, string | null> = {
+  meetings: 'meetings',
+  agenda: 'meetings',
+  notes: 'notes',
+  notifications: null,
+};
 
 /**
  * Narrows requested extension scopes to those whose backing module is enabled for the chosen org (ADR-0053), keeping
- * 'agenda' only while 'meetings' stays enabled.
+ * 'agenda' only while 'meetings' stays enabled and always preserving kernel-core scopes (e.g. 'notifications').
  */
 export function filterScopesForModules(scopes: readonly ExtensionScopeId[], enabledModules: readonly string[]): ExtensionScopeId[] {
   const allowed = new Set(enabledModules);
-  const kept = scopes.filter((scope) => allowed.has(SCOPE_MODULE[scope]));
+  const kept = scopes.filter((scope) => {
+    const moduleName = SCOPE_MODULE[scope];
+    return moduleName === null || allowed.has(moduleName);
+  });
   const hasMeetings = kept.includes('meetings');
   return [...new Set(hasMeetings ? kept : kept.filter((s) => s !== 'agenda'))].sort();
 }
@@ -65,21 +73,22 @@ export function parseConnectRequest(search: string, allowedIds: readonly string[
   if (!allowedIds.includes(extensionId)) return null;
   const asked = (params.get('scope') ?? EXTENSION_SCOPE_IDS[0]).split(/[ ,]+/).filter(Boolean);
   if (asked.length === 0 || asked.length > EXTENSION_SCOPE_IDS.length || !asked.every(isScope)) return null;
+  if (!extensionClientAllowsScopes('extension', asked)) return null;
   // The agenda scope rides with the meetings scope (B2): alone it could not even be exchanged for a token.
   if (asked.includes('agenda') && !asked.includes('meetings')) return null;
   const deviceName = (params.get('device') ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
   return { client: 'extension', extensionId, codeChallenge, redirect, state, scopes: [...new Set(asked)].sort(), deviceName };
 }
 
-// Ludy Desktop's request: the loopback redirect, either no scope (sign-in only) or meetings/agenda when desktop capture is on (#4516).
+// Ludy Desktop's request: the loopback redirect, either no scope, notes/notifications (D3, #4886), or meetings/agenda when desktop capture is on (#4516).
 function parseDesktopRequest(params: URLSearchParams, codeChallenge: string, redirect: string, state: string, desktopCapture: boolean): ConnectRequest | null {
   const port = Number(DESKTOP_REDIRECT.exec(redirect)?.[1]);
   if (params.get('code_challenge_method') !== 'S256' || !CHALLENGE.test(codeChallenge) || !STATE.test(state)) return null;
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
   const asked = (params.get('scope') ?? '').split(/[ ,]+/).filter(Boolean);
-  // Capture scopes for Ludy Desktop stay refused unless the deployment turned desktop capture on (#4516).
-  if (asked.length > 0 && !desktopCapture) return null;
   if (asked.length > EXTENSION_SCOPE_IDS.length || !asked.every(isScope)) return null;
+  // Capture scopes for Ludy Desktop stay refused unless the deployment turned desktop capture on (#4516).
+  if ((asked.includes('meetings') || asked.includes('agenda')) && !desktopCapture) return null;
   if (asked.includes('agenda') && !asked.includes('meetings')) return null;
   if (!extensionClientAllowsScopes('desktop', asked)) return null;
   const deviceName = (params.get('device') ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);

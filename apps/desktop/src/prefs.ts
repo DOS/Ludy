@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Per-person desktop preferences (notifications + Quick Add global hotkey, #4886, ADR-0059).
+// Both switches default to OFF per person. Pure Node/TS with injected FileIO for Electron-free unit testing.
+import type { FileIO } from './token-store.ts';
+
+export const DEFAULT_QUICK_ADD_ACCELERATOR = 'CommandOrControl+Shift+L';
+export const QUICK_ADD_ACCELERATOR_PRESETS = [
+  'CommandOrControl+Shift+L',
+  'CommandOrControl+Shift+K',
+  'Alt+Shift+L',
+  'Alt+Shift+N',
+] as const;
+
+export interface DesktopPrefs {
+  notificationsEnabled: boolean;
+  quickAddEnabled: boolean;
+  quickAddAccelerator: string;
+}
+
+export const DEFAULT_DESKTOP_PREFS: Readonly<DesktopPrefs> = Object.freeze({
+  notificationsEnabled: false,
+  quickAddEnabled: false,
+  quickAddAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+});
+
+const MODIFIER_ALIASES: Readonly<Record<string, string>> = {
+  commandorcontrol: 'CommandOrControl',
+  cmdorctrl: 'CommandOrControl',
+  command: 'Command',
+  cmd: 'Command',
+  control: 'Control',
+  ctrl: 'Control',
+  alt: 'Alt',
+  option: 'Alt',
+  altgr: 'AltGr',
+  shift: 'Shift',
+  super: 'Super',
+  meta: 'Super',
+};
+
+const SPECIAL_KEYS: Readonly<Record<string, string>> = {
+  space: 'Space',
+  tab: 'Tab',
+  enter: 'Return',
+  return: 'Return',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  insert: 'Insert',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  up: 'Up',
+  down: 'Down',
+  left: 'Left',
+  right: 'Right',
+  plus: 'Plus',
+  minus: '-',
+  comma: ',',
+  period: '.',
+  slash: '/',
+  backslash: '\\',
+  semicolon: ';',
+  quote: "'",
+  bracketleft: '[',
+  bracketright: ']',
+};
+
+const SINGLE_KEY = /^[A-Za-z0-9]$/;
+const FUNCTION_KEY = /^F([1-9]|1[0-9]|2[0-4])$/i;
+const PUNCTUATION_KEY = /^[.,/\\;\-'[\]]$/;
+
+export type AcceleratorCheck = { ok: true; accelerator: string } | { ok: false; reason: string };
+
+/** Validates and normalizes an Electron globalShortcut accelerator string for Windows and macOS. */
+export function validateAccelerator(raw: string): AcceleratorCheck {
+  if (typeof raw !== 'string') return { ok: false, reason: 'Phím tắt phải là chuỗi ký tự' };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) {
+    return { ok: false, reason: 'Phím tắt phải dài từ 1 đến 64 ký tự' };
+  }
+  const tokens = trimmed.split('+').map((part) => part.trim()).filter((part) => part.length > 0);
+  if (tokens.length < 2) {
+    return { ok: false, reason: 'Phím tắt phải có ít nhất một phím bổ trợ (Ctrl/Cmd, Alt hoặc Shift) và một phím chính' };
+  }
+
+  const modifiers: string[] = [];
+  const seenModifiers = new Set<string>();
+  let mainKey: string | null = null;
+
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    const mod = MODIFIER_ALIASES[lower];
+    if (mod) {
+      if (!seenModifiers.has(mod)) {
+        seenModifiers.add(mod);
+        modifiers.push(mod);
+      }
+      continue;
+    }
+    if (mainKey !== null) {
+      return { ok: false, reason: 'Phím tắt chỉ được chọn một phím chính' };
+    }
+    if (SINGLE_KEY.test(token)) {
+      mainKey = token.toUpperCase();
+    } else if (FUNCTION_KEY.test(token)) {
+      mainKey = token.toUpperCase();
+    } else if (Object.hasOwn(SPECIAL_KEYS, lower)) {
+      mainKey = SPECIAL_KEYS[lower]!;
+    } else if (PUNCTUATION_KEY.test(token)) {
+      mainKey = token;
+    } else {
+      return { ok: false, reason: `Phím "${token}" không được hỗ trợ cho phím tắt toàn cục` };
+    }
+  }
+
+  if (modifiers.length === 0 || mainKey === null) {
+    return { ok: false, reason: 'Phím tắt phải có ít nhất một phím bổ trợ và một phím chính' };
+  }
+  return { ok: true, accelerator: `${modifiers.join('+')}+${mainKey}` };
+}
+
+/** Formats an accelerator string into a human-friendly label for Windows or macOS UI. */
+export function formatAcceleratorLabel(accelerator: string, platform: NodeJS.Platform = process.platform): string {
+  const isMac = platform === 'darwin';
+  return accelerator
+    .split('+')
+    .map((part) => {
+      if (part === 'CommandOrControl') return isMac ? 'Cmd' : 'Ctrl';
+      if (part === 'Command') return 'Cmd';
+      if (part === 'Control') return 'Ctrl';
+      if (part === 'Alt') return isMac ? 'Option' : 'Alt';
+      return part;
+    })
+    .join('+');
+}
+
+export function prefsKeyFor(identity: { ludyUrl: string; orgId?: string | null; userId?: string | null }): string {
+  const orgPart = identity.orgId && identity.orgId.length > 0 ? identity.orgId : 'org';
+  const userPart = identity.userId && identity.userId.length > 0 ? identity.userId : 'org';
+  return `${identity.ludyUrl}|${orgPart}|${userPart}`;
+}
+
+function sanitizePrefs(raw: unknown): DesktopPrefs {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_DESKTOP_PREFS };
+  }
+  const rec = raw as Record<string, unknown>;
+  const checkedAcc = typeof rec.quickAddAccelerator === 'string' ? validateAccelerator(rec.quickAddAccelerator) : null;
+  return {
+    notificationsEnabled: rec.notificationsEnabled === true,
+    quickAddEnabled: rec.quickAddEnabled === true,
+    quickAddAccelerator: checkedAcc?.ok ? checkedAcc.accelerator : DEFAULT_QUICK_ADD_ACCELERATOR,
+  };
+}
+
+export interface PrefsStore {
+  get(key: string): Promise<DesktopPrefs>;
+  set(key: string, next: DesktopPrefs): Promise<DesktopPrefs>;
+}
+
+const PREFS_VERSION = 1;
+
+/** Persists per-person desktop preferences in `prefs.json`, defaulting everything OFF for each new person. */
+export function createPrefsStore(options: { file: string; io: FileIO }): PrefsStore {
+  const { file, io } = options;
+  let cache: Record<string, DesktopPrefs> | null = null;
+
+  async function loadAll(): Promise<Record<string, DesktopPrefs>> {
+    if (cache !== null) return cache;
+    const rawBytes = await io.read(file).catch(() => null);
+    if (rawBytes === null) {
+      cache = {};
+      return cache;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as { v?: unknown; profiles?: unknown };
+      if (parsed.v !== PREFS_VERSION || parsed.profiles === null || typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles)) {
+        cache = {};
+        return cache;
+      }
+      const next: Record<string, DesktopPrefs> = {};
+      for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
+        if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
+      }
+      cache = next;
+      return cache;
+    } catch {
+      cache = {};
+      return cache;
+    }
+  }
+
+  return {
+    async get(key) {
+      const all = await loadAll();
+      const hit = all[key];
+      return hit ? { ...hit } : { ...DEFAULT_DESKTOP_PREFS };
+    },
+    async set(key, next) {
+      const all = await loadAll();
+      const clean = sanitizePrefs(next);
+      all[key] = clean;
+      const encoded = Buffer.from(`${JSON.stringify({ v: PREFS_VERSION, profiles: all }, null, 2)}\n`, 'utf8');
+      await io.write(file, encoded);
+      return { ...clean };
+    },
+  };
+}
