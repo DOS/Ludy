@@ -489,12 +489,17 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_id, display_name, connected_by)
-         VALUES ($1, $2, 'zalo', 'ext-scope-zalo', 'Canary OA', $3)`,
+        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by)
+         VALUES ($1, $2, 'desk.agent', $3)`,
+        [orgA, users.member, users.ownerA],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox', 'ext-scope-sandbox', 'Canary OA', $3)`,
         [orgA, channelId, users.ownerA],
       );
       await c.query(
-        `INSERT INTO crove_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, customer_display_name, status, last_message_at, last_inbound_at)
+        `INSERT INTO crove_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, subject, status, last_message_at, last_inbound_at)
          VALUES
            ($1, $2, $4, 'direct', 't1', 'SECRET_CUSTOMER_NAME', 'new', now(), now()),
            ($1, $3, $4, 'direct', 't2', 'OTHER_CUSTOMER_NAME', 'new', now(), now())`,
