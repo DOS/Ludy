@@ -692,25 +692,46 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     let priceOrgId = '';
     const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => priceOrgId);
 
-    const xmlBody = (items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) => {
+    type XmlBodyItem = {
+      description: string;
+      tchat?: 1 | 3 | undefined;
+      qty?: number | string | null | undefined;
+      unitPrice?: number | string | null | undefined;
+      amount?: number | string | undefined;
+    };
+
+    const xmlBody = (items: ReadonlyArray<XmlBodyItem>) => {
       const built = items.map((item, i) => {
-        const amount = new Decimal(item.qty).times(item.unitPrice);
+        const tchat = item.tchat ?? 1;
+        const rawAmount =
+          item.amount !== undefined
+            ? new Decimal(item.amount)
+            : item.qty !== undefined && item.qty !== null && item.unitPrice !== undefined && item.unitPrice !== null
+              ? new Decimal(item.qty).times(item.unitPrice)
+              : null;
+        if (rawAmount === null) {
+          throw new Error(`xmlBody item ${i + 1} requires amount or both qty and unitPrice`);
+        }
+        const contribution = tchat === 3 && rawAmount.isPositive() ? rawAmount.negated() : rawAmount;
+        const unitTag = tchat === 3 ? '' : '<DVTinh>Cái</DVTinh>';
+        const qtyTag = item.qty !== undefined && item.qty !== null ? `<SLuong>${new Decimal(item.qty).toFixed()}</SLuong>` : '';
+        const unitPriceTag = item.unitPrice !== undefined && item.unitPrice !== null ? `<DGia>${new Decimal(item.unitPrice).toFixed()}</DGia>` : '';
         return {
-          amount,
-          row: `<HHDVu><TChat>1</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu><DVTinh>Cái</DVTinh><SLuong>${item.qty}</SLuong><DGia>${item.unitPrice}</DGia><ThTien>${amount.toFixed()}</ThTien><TSuat>10%</TSuat></HHDVu>`,
+          contribution,
+          row: `<HHDVu><TChat>${tchat}</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu>${unitTag}${qtyTag}${unitPriceTag}<ThTien>${rawAmount.toFixed()}</ThTien><TSuat>10%</TSuat></HHDVu>`,
         };
       });
       const rows = built.map((b) => b.row).join('');
-      const subtotal = built.reduce((acc, b) => acc.plus(b.amount), new Decimal(0));
+      const subtotal = built.reduce((acc, b) => acc.plus(b.contribution), new Decimal(0));
       const vat = subtotal.times('0.1').toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
       const total = subtotal.plus(vat);
       return `<DSHHDVu>${rows}</DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal.toFixed()}</ThTien><TThue>${vat.toFixed()}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal.toFixed()}</TgTCThue><TgTThue>${vat.toFixed()}</TgTThue><TgTTTBSo>${total.toFixed()}</TgTTTBSo></TToan>`;
     };
 
-    const bookXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>
+    const bookXml = async (number: string, date: string, items: ReadonlyArray<XmlBodyItem>) =>
       approveXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank: BANK, body: xmlBody(items) }), number));
 
-    const checkXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>
+    const checkXml = async (number: string, date: string, items: ReadonlyArray<XmlBodyItem>) =>
       anomaliesXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank: BANK, body: xmlBody(items) }), number));
 
     beforeAll(async () => {
@@ -752,6 +773,75 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
           { description: 'Văn phòng phẩm Bút bi', qty: 5, unitPrice: 16000 },
         ]),
       ).toEqual([]);
+    });
+
+    it('disqualifies an earlier invoice and skips the current invoice when a TChat=3 discount line omits unit_price under the same key (#2424)', async () => {
+      // Earlier booked invoice with both a priced TChat=1 line and an unpriced TChat=3 discount line (DGia omitted -> unit_price IS NULL)
+      // under the same normalized description key is disqualified from that key's historical price baseline.
+      await bookXml('9521', '2026-09-12', [
+        { description: 'Văn phòng phẩm Kẹp bướm', qty: 10, unitPrice: 10000 },
+        { description: 'Văn phòng phẩm Kẹp bướm', tchat: 3, amount: 10000 },
+      ]);
+
+      const storedLines = await admin(
+        async (c) =>
+          (
+            await c.query<{ line_no: number; description: string; unit_price: string | null; amount: string }>(
+              `SELECT l.line_no, l.description, l.unit_price::text, l.amount::text
+               FROM ludy_finance.purchase_line l
+               JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
+               WHERE d.org_id = $1 AND d.invoice_number = '9521'
+               ORDER BY l.line_no`,
+              [priceOrgId],
+            )
+          ).rows,
+      );
+      expect(storedLines).toHaveLength(2);
+      const [pricedLine, discountLine] = storedLines;
+      expect(pricedLine).toMatchObject({ line_no: 1, description: 'Văn phòng phẩm Kẹp bướm' });
+      expect(pricedLine?.unit_price).not.toBeNull();
+      expect(new Decimal(pricedLine?.unit_price ?? '0').toFixed()).toBe('10000');
+      expect(new Decimal(pricedLine?.amount ?? '0').toFixed()).toBe('100000');
+      expect(discountLine).toMatchObject({ line_no: 2, description: 'Văn phòng phẩm Kẹp bướm', unit_price: null });
+      expect(new Decimal(discountLine?.amount ?? '0').toFixed()).toBe('-10000');
+
+      expect(await checkXml('9522', '2026-09-13', [{ description: 'Văn phòng phẩm Kẹp bướm', qty: 10, unitPrice: 15000 }])).toEqual([]);
+
+      // After 3 unambiguous priced earlier invoices (4000, 10000, 10000 -> median 10000), a new invoice carrying both
+      // a jump-priced TChat=1 line (15000) and an unpriced TChat=3 discount line under the same key skips priceCheck cleanly.
+      await bookXml('9523', '2026-09-14', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 4000 }]);
+      await bookXml('9524', '2026-09-15', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 10000 }]);
+      await bookXml('9525', '2026-09-16', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 10000 }]);
+
+      expect(await checkXml('9526', '2026-09-17', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 15000 }])).toMatchObject([
+        { id: 'anomaly_price', status: 'warn', code: 'anomaly_price.jump', params: { item: 'Văn phòng phẩm Bìa còng', usual: '10000', current: '15000', percent: '50' } },
+      ]);
+
+      const withDiscountId = await proposeXml(
+        xmlWith(BASIC_XML, {
+          number: '9527',
+          date: '2026-09-17',
+          bank: BANK,
+          body: xmlBody([
+            { description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 15000 },
+            { description: 'Văn phòng phẩm Bìa còng', tchat: 3, amount: 15000 },
+          ]),
+        }),
+        '9527',
+      );
+      const withDiscountChecks = await admin(
+        async (c) =>
+          (
+            await c.query<{ checks: Array<{ id: string; status: string; code: string; params?: Record<string, string> }> }>(
+              `SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+              [priceOrgId, withDiscountId],
+            )
+          ).rows[0]?.checks ?? [],
+      );
+      expect(withDiscountId).toEqual(expect.any(String));
+      expect(withDiscountChecks.some((c) => c.id === 'lines_sum' && c.status === 'pass')).toBe(true);
+      expect(withDiscountChecks.filter((c) => c.id.startsWith('anomaly'))).toEqual([]);
+      expect(withDiscountChecks.filter((c) => c.status === 'fail')).toEqual([]);
     });
   });
   describe('history stays inside the legal entity (#2423)', () => {
