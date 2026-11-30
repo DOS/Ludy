@@ -59,19 +59,7 @@ const unavailableMediaPort: ReceiptMediaPort = {
   pickImage: async () => ({ status: 'unavailable' }),
 };
 
-let activeMediaPort: ReceiptMediaPort = unavailableMediaPort;
-
-/** Registers a native camera/photo-picker bridge at app startup (e.g. expo-image-picker wrapper). */
-export function registerReceiptMediaPort(port: ReceiptMediaPort | null): void {
-  activeMediaPort = port ?? unavailableMediaPort;
-}
-
-export const deviceReceiptMedia: ReceiptMediaPort = {
-  isCameraAvailable: () => activeMediaPort.isCameraAvailable(),
-  isLibraryAvailable: () => activeMediaPort.isLibraryAvailable(),
-  capturePhoto: () => activeMediaPort.capturePhoto(),
-  pickImage: () => activeMediaPort.pickImage(),
-};
+export const deviceReceiptMedia: ReceiptMediaPort = unavailableMediaPort;
 
 /**
  * Reads local receipt bytes from a device URI using fetch(). Only safe local device schemes are permitted so a corrupted

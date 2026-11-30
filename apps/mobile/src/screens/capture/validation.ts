@@ -90,10 +90,6 @@ export function normalizeReceiptMimeType(raw: string | null | undefined): Accept
   return MIME_ALIASES[base] ?? null;
 }
 
-export function extensionForReceiptMime(mimeType: AcceptedReceiptMimeType): string {
-  return EXTENSIONS[mimeType];
-}
-
 /**
  * Strips path separators and control characters and aligns the file extension with the validated MIME type.
  */
