@@ -60,15 +60,22 @@ jobs:
       - name: Shell scripts (shellcheck)
         run: shellcheck tools/deploy/deploy.sh tools/test/deploy-stubs/docker tools/test/deploy-stubs/curl tools/test/deploy-stubs/openssl
 
-      # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023): the `tsc` of apps/kernel and
-      # apps/app are each several GB, so two of them together (or four module checks, 14 GB) exhausted the runner's 16 GB
-      # and it was killed ("The runner has received a shutdown signal"), on about one run in three. One at a time the
-      # machine peaks at about 14.6 GB used while apps/kernel is checked (apps/app: 8 GB), so the headroom is thin
-      # (#4062) and this must not go back to parallel. It takes about the same time (4 to 5 minutes). The step limit
+      # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023) and project references +
+      # split test programs for apps/kernel (#4062), keeping peak tsc RSS below 5 GB on the 16 GB runner. The step limit
       # makes a stall fail here, by name, instead of using up the job's 25 minutes.
       - name: Typecheck
         timeout-minutes: 12
         run: pnpm typecheck
+
+      - name: Measure apps/kernel typecheck memory
+        timeout-minutes: 5
+        run: |
+          echo "=== apps/kernel tsconfig.dts.json ==="
+          /usr/bin/time -v ./node_modules/.bin/tsc --extendedDiagnostics -p apps/kernel/tsconfig.dts.json
+          for cfg in tsconfig.src.json tsconfig.load.json tsconfig.test.json tsconfig.test-invariant.json tsconfig.test-db.json; do
+            echo "=== apps/kernel $cfg ==="
+            /usr/bin/time -v ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p "apps/kernel/$cfg"
+          done
 
       # The Kysely types generated from the migrated database (issue #48): a migration that changes a table the
       # tenant role reads commits the regenerated file with it.

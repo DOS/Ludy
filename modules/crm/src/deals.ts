@@ -8,7 +8,7 @@
 // An edit or a move sends the version the caller read, so a second person's save in between is refused instead of
 // overwritten. The audit rows and the activity on the party's timeline hold ids, field names and stage names, never a
 // title, an amount or a lost reason (they may name a person, and audit rows outlive an erasure).
-import { sql } from 'kysely';
+import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import {
   CONVERSATION_LIST_MAX,
   DEAL_PAGE_SIZE,
@@ -37,7 +37,7 @@ import {
   type PipelineStage,
 } from '@ludy/kernel-contract';
 import { filterCondition, sortTerms } from '@ludy/kernel';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
@@ -176,7 +176,15 @@ export function view(r: Row, canDelete: boolean): Deal {
 // How far a duplicate chain is followed: the database refuses to build one (PARTY_DUPLICATE_CHAIN), so the walk is a guard that ends at the kept party and never loops.
 const DUPLICATE_CHAIN_MAX = 10;
 
-export function base(ctx: Reader) {
+export type DealBaseDb = Database & {
+  d: Database['ludy_crm.deal'];
+  p: Database['ludy_kernel.party'];
+  s: Database['ludy_crm.pipeline_stage'];
+  n: Nullable<Database['ludy_crm.deal_next_step']>;
+  k: Nullable<unknown>;
+};
+
+export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 's' | 'n' | 'k', Row> {
   return ctx.trx
     .selectFrom('ludy_crm.deal as d')
     .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))

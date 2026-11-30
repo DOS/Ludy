@@ -1003,9 +1003,19 @@ function shouldRequireSignedFeed(
     'requireSigned' | 'allowUnsigned' | 'expectedPublisherThumbprint' | 'expectedTeamId' | 'expectedManifestPublicKey'
   >,
 ): boolean {
-  if (options.requireSigned !== undefined) return options.requireSigned;
-  if (options.expectedPublisherThumbprint || options.expectedTeamId || options.expectedManifestPublicKey) return true;
-  if (options.allowUnsigned === true && isLiteralLoopbackHost(feedHostname)) return false;
+  const isLoopback = isLiteralLoopbackHost(feedHostname);
+  const hasPinnedTrust = Boolean(options.expectedPublisherThumbprint || options.expectedTeamId || options.expectedManifestPublicKey);
+  if (options.requireSigned === false) {
+    if (!isLoopback) {
+      throw new UpdateFeedError('UNSIGNED_FEED', 'Refused unsigned update feed on a non-loopback host');
+    }
+    if (hasPinnedTrust) {
+      throw new UpdateFeedError('UNSIGNED_FEED', 'Refused unsigned update mode when a trusted publisher pin is configured');
+    }
+    return false;
+  }
+  if (options.requireSigned === true || hasPinnedTrust) return true;
+  if (options.allowUnsigned === true && isLoopback) return false;
   return true;
 }
 
