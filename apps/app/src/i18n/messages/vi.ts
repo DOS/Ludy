@@ -11074,13 +11074,13 @@ export const vi = {
       noListsHint: 'Xuất danh sách hóa đơn bán ra từ cổng thuế rồi bấm Tải danh sách lên.',
       listStatus: {
         ownSales: '{count, plural, other {# dòng}} mua vào, đã bỏ qua',
-        otherBuyers: '{count, plural, other {# dòng}} của người bán khác, đã bỏ qua',
+        otherBuyers: '{count, plural, other {# dòng}} của người bán khác hoặc pháp nhân khác, đã bỏ qua',
       },
       droppedTitle: 'Đã bỏ qua {count, plural, other {# dòng}} không phải hóa đơn bán ra của công ty',
       droppedHint:
         'Thường là do tệp xuất lẫn cả hóa đơn mua vào hoặc hóa đơn của doanh nghiệp khác. Nhưng nếu mã số thuế người bán trên một dòng bị ghi sai, hóa đơn bán ra đó sẽ bị sót khỏi đối chiếu, nên hãy rà lại các dòng này trong tệp.',
       droppedOwnSales: '{file}: {count, plural, other {# dòng}} ghi người mua là chính công ty (hóa đơn mua vào)',
-      droppedOtherBuyers: '{file}: {count, plural, other {# dòng}} ghi người bán là doanh nghiệp khác',
+      droppedOtherBuyers: '{file}: {count, plural, other {# dòng}} là hóa đơn của người bán khác hoặc pháp nhân khác',
       summaryLine:
         'Cổng thuế có {portal, plural, other {# hóa đơn bán ra}}: {matched, plural, other {# hóa đơn}} khớp, {inbox, plural, other {# hóa đơn}} đang chờ duyệt.',
       unvaluedSummary:
@@ -18772,7 +18772,7 @@ export const vi = {
       MARKETPLACE_SETTLEMENT_POSTED: 'Kỳ đối soát này của sàn đã được hạch toán',
       MARKETPLACE_SETTLEMENT_WAITING_DELIVERY: 'Kỳ đối soát còn dòng chưa có ngày giao hàng: chờ ngày giao rồi mới ghi sổ',
       MARKETPLACE_SETTLEMENT_WAITING_VAT_RATE: 'Chưa có thuế suất GTGT cho ngày giao hàng của một số dòng bán: hãy nhập trong Cài đặt, mục Kế toán, rồi ghi sổ',
-      MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH: 'Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán khác với cuối kỳ; hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán trước khi hạch toán',
+      MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH: 'Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán hoặc phiên bản hệ thống tài khoản khác với cuối kỳ; hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán hoặc ngày đổi hệ thống tài khoản trước khi hạch toán',
       MARKETPLACE_TAX_RATE_UNCONFIRMED: 'Tỷ lệ thuế của ngành nghề chưa được kế toán xác nhận: chờ kế toán xác nhận',
       MARKETPLACE_FEE_CLEARING_RETIRED: 'Bù trừ phí sàn đã ngưng: phí sàn giữ lại ghi nợ 331 khi sàn trả, hóa đơn phí ghi có 331 và tự bù trừ',
       MARKETPLACE_COLUMNS_REFUSED: 'Chưa lưu được cách đọc các cột này: có cột chứa thông tin người mua, một trường hoặc một cột bị dùng hai lần, hoặc thiếu cột mã đơn hàng hay số lượng',
