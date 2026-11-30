@@ -9,7 +9,7 @@ import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import type { PartnerApp } from '../src/marketplace-partner-app.ts';
-import { MAX_MARKETPLACE_PUSH_BYTES } from '../src/marketplace-push-hook.ts';
+import { MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush } from '../src/marketplace-push-hook.ts';
 import { marketplacePushSignature } from '../src/marketplace-push.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 
@@ -138,6 +138,46 @@ describe('the app-level marketplace push route: the per-address limit is its own
 });
 
 describe('the app-level marketplace push route: the budgets are charged by verified pushes only', () => {
+  it('gives a seller\'s token back when the provider budget then drops its push, and takes nothing from either for a forged one', async () => {
+    const calls = { orgless: 0 };
+    const runtime = {
+      orgless: async () => {
+        calls.orgless += 1;
+        return undefined;
+      },
+    } as unknown as Runtime;
+    const taken: string[] = [];
+    const refunded: string[] = [];
+    const seller = {
+      take: (key: string) => {
+        taken.push(key);
+        return { allowed: true, retryAfterSeconds: 0 };
+      },
+      refund: (key: string) => void refunded.push(key),
+    };
+    const providerTaken: string[] = [];
+    const provider = {
+      take: (key: string) => {
+        providerTaken.push(key);
+        return { allowed: false, retryAfterSeconds: 1 };
+      },
+    };
+    const good = push(1);
+    const verified = await acceptMarketplaceAppPush(runtime, 'lazada', APP, { authorization: sign(good), body: enc(good) }, { seller, provider }, 'http://localhost:8080');
+    expect(verified).toEqual({ status: 200 });
+    // The seller was charged first, the provider refused, so the seller's token went back; nothing was stored.
+    expect(taken).toEqual([`lazada:${SELLER}`]);
+    expect(providerTaken).toEqual(['lazada']);
+    expect(refunded).toEqual([`lazada:${SELLER}`]);
+    expect(calls.orgless).toBe(0);
+    // A forged push touches neither budget.
+    const forged = await acceptMarketplaceAppPush(runtime, 'lazada', APP, { authorization: sign(good, 'another-secret'), body: enc(good) }, { seller, provider }, 'http://localhost:8080');
+    expect(forged).toEqual({ status: 200 });
+    expect(taken).toHaveLength(1);
+    expect(providerTaken).toHaveLength(1);
+    expect(refunded).toHaveLength(1);
+  });
+
   it('lets junk spend nothing of the provider budget the platform\'s genuine pushes use', async () => {
     const { calls, post } = fixture({ appBudget: new RateLimiter({ perMinute: 2 }) });
     const good = push(1);

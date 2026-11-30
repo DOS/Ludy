@@ -364,7 +364,7 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     // A budget of ONE verified push a minute, still unspent: forged, stale and unsigned traffic (which a stranger can send without limit but the per-address one) does not touch it...
     const good = lazadaBody(7);
     for (let i = 0; i < 5; i++) expect((await postApp(appOneBudget, 'lazada', good, deploymentSign(good, `another-secret-${i}`))).status).toBe(200);
-    expect((await app.request(`${PUBLIC_URL}/api/marketplace/lazada/webhook`, { method: 'POST', body: good })).status).toBe(200);
+    expect((await appOneBudget.request(`${PUBLIC_URL}/api/marketplace/lazada/webhook`, { method: 'POST', body: good })).status).toBe(200);
     expect(orgless.count).toBe(before);
     // ...so the platform's genuine push still gets in (both partner connections of the seller)...
     expect((await postApp(appOneBudget, 'lazada', good, deploymentSign(good))).status).toBe(200);

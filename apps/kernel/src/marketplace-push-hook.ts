@@ -47,6 +47,8 @@ export interface MarketplacePushRequest {
 
 export interface MarketplacePushBudget {
   take(key: string): { allowed: boolean; retryAfterSeconds: number };
+  // Gives back one token a take(key) spent (the RateLimiter has it): the app route returns a seller's token when the provider's budget then refuses the push.
+  refund?(key: string): void;
 }
 
 export async function acceptMarketplacePush(
@@ -93,8 +95,9 @@ export async function acceptMarketplacePush(
 // so unsigned or forged traffic can never spend what the platform's genuine pushes use.
 export const MARKETPLACE_APP_PUSHES_PER_MINUTE = 6000;
 // Requests one client address sends a minute to the app route, counted for every request ahead of the signature (the cost of junk is bounded here, per address, not by the provider's budget). It is the app route's own limit,
-// not the key route's: the platform pushes for all its sellers from a few egress addresses, so the key route's 1200 would bind long before the provider budget does. Over it: an empty 2xx, never a 429.
-export const MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE = 3000;
+// not the key route's: the platform pushes for all its sellers from a few egress addresses, so the key route's 1200 would bind long before the provider budget does. It equals the provider's budget on purpose: no single
+// genuine egress address (or every platform address behind a proxy that is not counted, one bucket) is limited before the whole app is. Over it: an empty 2xx, never a 429.
+export const MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE = MARKETPLACE_APP_PUSHES_PER_MINUTE;
 
 // The API's half of a push to Ludy's OWN partner app (#5491, slice 4): the one callback address of the app, no hook key. The platform signs with the DEPLOYMENT's app secret, which is not a tenant credential and is
 // in this process's environment, so the signature is checked HERE, before any database work: a forged, stale or unreadable push is answered with an EMPTY 2xx and nothing is stored or counted, so a stranger who
@@ -121,8 +124,13 @@ export async function acceptMarketplaceAppPush(
   const verified = verifyAppPush(adapter, app, { authorization, body: request.body, requestUrl }, now);
   if (verified.verdict !== 'ok') return { status: 200 };
   // The push names a seller: one seller's burst is dropped past its budget (a burst of orders is coalesced into one poll anyway), then the provider's budget for the whole app. Both are charged for a VERIFIED push only.
-  if (!budgets.seller.take(`${adapter}:${verified.sellerRef}`).allowed) return { status: 200 };
-  if (!budgets.provider.take(adapter).allowed) return { status: 200 };
+  // A push the provider's budget then drops gives the seller's token back, so a minute in which the whole app is over budget does not also drain every seller's own.
+  const sellerKey = `${adapter}:${verified.sellerRef}`;
+  if (!budgets.seller.take(sellerKey).allowed) return { status: 200 };
+  if (!budgets.provider.take(adapter).allowed) {
+    budgets.seller.refund?.(sellerKey);
+    return { status: 200 };
+  }
   // The verifier reads the signature case-insensitively, so a hex-case variant of the same push must not get a second dedupe key: store and key on the lower-case form (the relay verifies it the same way).
   const signature = authorization.toLowerCase();
   const dedupe = marketplacePushDedupeKey(signature, request.body);

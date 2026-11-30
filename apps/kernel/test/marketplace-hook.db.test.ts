@@ -412,6 +412,8 @@ suite('Marketplace push hook (#4316)', () => {
       await rows('UPDATE ludy_finance.marketplace_connection SET partner_app = false WHERE org_id = $1 AND id = $2', [orgId, partner]);
       expect(await pushSet(owner, partner)).toMatchObject({ status: 200, body: { adapter: 'shopee', created: true } });
       expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [partner])).toHaveLength(1);
+      // The hook is this test's own; the connection stays (no later test counts this org's connections or hooks unfiltered).
+      await rows('DELETE FROM ludy_finance.marketplace_hook WHERE org_id = $1 AND marketplace_connection_id = $2', [orgId, partner]);
     });
   });
 
