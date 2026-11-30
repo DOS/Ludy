@@ -1,5 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "include": ["test"],
-  "exclude": ["test/**/*.db.test.ts", "test/invariant"]
-}

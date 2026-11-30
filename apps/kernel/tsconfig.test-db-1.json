@@ -1,4 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "include": ["test/[a-l]*.db.test.ts"]
-}

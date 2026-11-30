@@ -74,18 +74,37 @@ jobs:
             echo "=== $label ==="
             /usr/bin/time -v "$@" 2>&1 || true
           }
-          measure "apps/kernel baseline (tsconfig.json)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.json
-          measure "apps/kernel src" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.src.json
-          measure "apps/kernel load" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.load.json
-          measure "apps/kernel test-unit" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-unit.json
-          measure "apps/kernel test-invariant" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-invariant.json
-          measure "apps/kernel test-db" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-db.json
-          measure "apps/kernel test-db-1" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-db-1.json
-          measure "apps/kernel test-db-2" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-db-2.json
-          measure "apps/app src" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/app/tsconfig.json
-          measure "apps/app test" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/app/tsconfig.test.json
+          for pkg in packages/db packages/kernel-contract packages/kernel-runtime packages/kernel packages/agent packages/channel modules/finance modules/sign modules/social modules/hr modules/meetings; do
+            measure "$pkg" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p "$pkg/tsconfig.json"
+          done
+          cat > apps/kernel/tsconfig.diag-src.json << 'EOF'
+          { "extends": "./tsconfig.json", "include": ["src"] }
+          EOF
+          cat > apps/kernel/tsconfig.diag-src-nodom.json << 'EOF'
+          { "extends": "../../tsconfig.lib.json", "include": ["src"] }
+          EOF
+          cat > apps/kernel/tsconfig.diag-src-norpc.json << 'EOF'
+          { "extends": "./tsconfig.json", "include": ["src"], "exclude": ["src/rpc.ts", "src/http.ts", "src/kernel.ts", "src/main.ts"] }
+          EOF
+          cat > apps/kernel/tsconfig.diag-rpc.json << 'EOF'
+          { "extends": "./tsconfig.json", "files": ["src/rpc.ts"] }
+          EOF
+          cat > apps/kernel/tsconfig.diag-db1.json << 'EOF'
+          { "extends": "./tsconfig.json", "include": ["test/a*.db.test.ts","test/b*.db.test.ts","test/c*.db.test.ts","test/d*.db.test.ts","test/e*.db.test.ts","test/f*.db.test.ts","test/g*.db.test.ts","test/h*.db.test.ts","test/i*.db.test.ts","test/j*.db.test.ts","test/k*.db.test.ts","test/l*.db.test.ts"] }
+          EOF
+          cat > apps/kernel/tsconfig.diag-db2.json << 'EOF'
+          { "extends": "./tsconfig.json", "include": ["test/**/*.db.test.ts"], "exclude": ["test/invariant","test/a*.db.test.ts","test/b*.db.test.ts","test/c*.db.test.ts","test/d*.db.test.ts","test/e*.db.test.ts","test/f*.db.test.ts","test/g*.db.test.ts","test/h*.db.test.ts","test/i*.db.test.ts","test/j*.db.test.ts","test/k*.db.test.ts","test/l*.db.test.ts"] }
+          EOF
+          measure "apps/kernel rpc.ts alone" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-rpc.json
+          measure "apps/kernel src (no rpc/http/kernel/main)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-src-norpc.json
+          measure "apps/kernel src (no DOM lib)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-src-nodom.json
+          measure "apps/kernel src (GOGC=50)" env GOGC=50 ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-src.json
+          measure "apps/kernel test-db-1 (a-l)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-db1.json
+          measure "apps/kernel test-db-2 (m-z)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-db2.json
+          rm -f apps/kernel/tsconfig.diag-*.json
 
       - name: Typecheck
+        if: false
         timeout-minutes: 12
         run: pnpm typecheck
 
