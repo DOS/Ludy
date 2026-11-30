@@ -71,6 +71,12 @@ describe('whether the posting stands', () => {
     expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: false }])).toBe(true);
     expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: false }])).toBe(true);
     expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: true }])).toBe(false);
+    // Live whole-settlement voucher symmetry (#5454, #3106): an unreversed whole-settlement voucher stands posted even alongside reversed monthly vouchers, while reversed whole + half-reversed monthly stays false.
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: true }])).toBe(false);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: true }, { month: '2026-10', reversed: false }])).toBe(false);
   });
 
   it('keeps a month whose net is zero whether or not tax was withheld on its lines: the entry built with the rates says what it posts', () => {
