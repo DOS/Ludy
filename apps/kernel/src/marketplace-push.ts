@@ -94,19 +94,49 @@ export function verifyMarketplacePush(adapter: string, secret: string, push: Mar
   if (!sameSignature(signed, push.authorization)) return 'refused';
 
   // Signed by this connection's app secret: now, and only now, the body is read. It must name this connection's shop or seller and a fresh time.
-  let body: unknown;
-  try {
-    body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(push.body));
-  } catch {
-    return 'dropped';
-  }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'dropped';
-  const named = refOf((body as Record<string, unknown>)[adapter === 'lazada' ? 'seller_id' : 'shop_id']);
+  const named = pushBodyRef(adapter, push.body, now);
   const own = connectionRef(adapter, secret);
   if (named === null || own === null || named !== own) return 'dropped';
-  const stamp = (body as Record<string, unknown>).timestamp;
-  // TikTok and Shopee send seconds, Lazada milliseconds.
-  const at = typeof stamp === 'number' && Number.isFinite(stamp) ? (adapter === 'lazada' ? stamp : stamp * 1000) : Number.NaN;
-  if (!(at >= now - MARKETPLACE_PUSH_MAX_AGE_MS && at <= now + MARKETPLACE_PUSH_FUTURE_SLACK_MS)) return 'dropped';
   return 'ok';
+}
+
+// The shop or seller a push's body names, and only when the body is a JSON object with a fresh time: null for anything else (not UTF-8, not JSON, not an object, no shop or seller, a time too old or too far
+// ahead). Called ONLY after a signature passed. TikTok and Shopee send seconds, Lazada milliseconds.
+export function pushBodyRef(adapter: MarketplacePushAdapter, bytes: Uint8Array, now: number): string | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return null;
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
+  const named = refOf((body as Record<string, unknown>)[adapter === 'lazada' ? 'seller_id' : 'shop_id']);
+  if (named === null) return null;
+  const stamp = (body as Record<string, unknown>).timestamp;
+  const at = typeof stamp === 'number' && Number.isFinite(stamp) ? (adapter === 'lazada' ? stamp : stamp * 1000) : Number.NaN;
+  return at >= now - MARKETPLACE_PUSH_MAX_AGE_MS && at <= now + MARKETPLACE_PUSH_FUTURE_SLACK_MS ? named : null;
+}
+
+// The push of Ludy's OWN partner app (#5491, slice 4): signed with the DEPLOYMENT's app secret (the app's fields, not a connection's secret), checked at the API's edge before anything is stored. `ok` carries the
+// seller or shop the verified body names, which the database then maps to the connections of that seller; `refused`: the signature is not the app's; `dropped`: anything else that makes the push unusable (no
+// address for Shopee, an unreadable body, a stale time, the app has no such field).
+export type AppPushVerdict = { verdict: 'ok'; sellerRef: string } | { verdict: 'refused' | 'dropped' };
+
+export function verifyAppPush(adapter: string, app: { readonly fill: Readonly<Record<string, string>> }, push: MarketplacePush, now: number = Date.now()): AppPushVerdict {
+  if (!isMarketplacePushAdapter(adapter)) return { verdict: 'dropped' };
+  let signed: string;
+  if (adapter === 'shopee') {
+    const key = app.fill.partnerKey;
+    // Shopee signs the address too: a push stored without one cannot be checked.
+    if (key === undefined || push.requestUrl === null) return { verdict: 'dropped' };
+    signed = marketplacePushSignature(adapter, { key, requestUrl: push.requestUrl }, push.body);
+  } else {
+    const key = app.fill.appSecret;
+    const appKey = app.fill.appKey;
+    if (key === undefined || appKey === undefined) return { verdict: 'dropped' };
+    signed = marketplacePushSignature(adapter, { appKey, key }, push.body);
+  }
+  if (!sameSignature(signed, push.authorization)) return { verdict: 'refused' };
+  const sellerRef = pushBodyRef(adapter, push.body, now);
+  return sellerRef === null ? { verdict: 'dropped' } : { verdict: 'ok', sellerRef };
 }
