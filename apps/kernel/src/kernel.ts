@@ -614,12 +614,18 @@ export function lazadaPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_LAZAD
 // The adapters this deployment runs on Ludy's OWN partner app, with the app (#5491): only an adapter that is offered (named in MARKETPLACE_PROVIDERS) AND has its app's pair set. The API verifies the pushes of the app's
 // one callback address with it (slice 4) and the worker resolves a partner connection's push with it; neither ever returns, logs or stores it.
 export function marketplacePartnerAppsOf(
-  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET'>>,
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> &
+    Partial<Pick<Config, 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>,
 ): Readonly<Record<string, PartnerApp>> {
   const out: Record<string, PartnerApp> = {};
   const named = new Set(config.MARKETPLACE_PROVIDERS.split(',').map((id) => id.trim()));
   const lazada = lazadaPartnerApp(config);
   if (lazada && named.has('lazada')) out.lazada = lazada;
+  // TikTok Shop and Shopee (#5491, slice 5): the same gating, so the app-level route and the relay know every app a deployment runs, under the adapter's id.
+  const tiktok = tiktokPartnerApp(config);
+  if (tiktok && named.has('tiktok_shop')) out.tiktok_shop = tiktok;
+  const shopee = shopeePartnerApp(config);
+  if (shopee && named.has('shopee')) out.shopee = shopee;
   return out;
 }
 

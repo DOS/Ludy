@@ -1000,7 +1000,7 @@ suite('marketplace connections (#2519)', () => {
   it('connects Shopee on Ludy\'s own partner app (#5491, slice 3): no key or shop typed, the newer unsigned consent address, the shop from the return sealed with the code, the worker trades with the deployment\'s key and seals NO partner key; a return with no shop fails closed and spends nothing', async () => {
     const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Shopee partner', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
     const providers = await call('providers', owner, undefined, shopeePartnerApp);
-    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'shopee', connectFields: [], partnerApp: true, push: false })]);
+    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'shopee', connectFields: [], partnerApp: true, push: true })]);
     expect(providers.text).not.toContain(shopeeDeployment.partnerKey);
     const input = connectInput({ adapter: 'shopee', platform: 'shopee', legalEntityId: entity, fields: {} });
     expect((await call('connections/connect', member, input, shopeePartnerApp)).status).toBe(403);
