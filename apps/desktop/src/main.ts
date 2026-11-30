@@ -35,7 +35,7 @@ import { createCaptureController, type CaptureDraft, type ConsentWindowViewState
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
-import { isExpectedUiOrigin, resolveUiBundleFile, UI_CSP } from './capture/ui-bundle.ts';
+import { isExpectedUiOrigin, isWindowMainFrameSender, resolveUiBundleFile, UI_CSP } from './capture/ui-bundle.ts';
 import type { QuickAddViewState } from './capture/ui/quick-add-ui.ts';
 import type { SettingsViewState } from './capture/ui/settings-ui.ts';
 import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
@@ -44,13 +44,10 @@ import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
 import { createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
 import {
+  createDesktopPrefsController,
   createPrefsStore,
-  DEFAULT_DESKTOP_PREFS,
   DEFAULT_QUICK_ADD_ACCELERATOR,
   formatAcceleratorLabel,
-  prefsKeyFor,
-  validateAccelerator,
-  type DesktopPrefs,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
 import { createLogger } from './redact.ts';
@@ -477,61 +474,69 @@ async function main(): Promise<void> {
     log,
   });
 
-  const isConsentSender = (senderId: number): boolean => Boolean(consentWindow && !consentWindow.isDestroyed() && senderId === consentWindow.webContents.id);
-  const isPillSender = (senderId: number): boolean => Boolean(pillWindow && !pillWindow.isDestroyed() && senderId === pillWindow.webContents.id);
+  const isConsentSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, consentWindow, CAPTURE_UI_SPECS.origin);
+  const isPillSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, pillWindow, CAPTURE_UI_SPECS.origin);
 
-  ipcMain.handle('desktop-capture:consent-init', (ev) => (isConsentSender(ev.sender.id) ? (lastConsentView ?? controller.openConsent()) : null));
-  ipcMain.handle('desktop-capture:refresh-windows', (ev) => (isConsentSender(ev.sender.id) ? controller.refreshWindows() : []));
-  ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev.sender.id) ? controller.refreshAgenda() : []));
+  ipcMain.handle('desktop-capture:consent-init', (ev) => (isConsentSender(ev) ? (lastConsentView ?? controller.openConsent()) : null));
+  ipcMain.handle('desktop-capture:refresh-windows', (ev) => (isConsentSender(ev) ? controller.refreshWindows() : []));
+  ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev) ? controller.refreshAgenda() : []));
   ipcMain.handle('desktop-capture:copy-notice', (ev, lang: RecordingNoticeLanguage) => {
-    if (!isConsentSender(ev.sender.id)) return;
+    if (!isConsentSender(ev)) return;
     clipboard.writeText(noticeToCopy(lang === 'en' ? 'en' : 'vi').text);
   });
   ipcMain.handle('desktop-capture:start', (ev, draft: CaptureDraft) => {
-    if (!isConsentSender(ev.sender.id)) return { ok: false, error: 'INVALID_SENDER' };
+    if (!isConsentSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
     if (draft.targetPid !== undefined && (!Number.isInteger(draft.targetPid) || draft.targetPid < 1 || draft.targetPid > 0x7fffffff)) {
       return { ok: false, error: 'Mã tiến trình ứng dụng không hợp lệ.' };
     }
     return controller.startCapture(draft);
   });
   ipcMain.handle('desktop-capture:cancel', (ev) => {
-    if (!isConsentSender(ev.sender.id)) return;
+    if (!isConsentSender(ev)) return;
     controller.cancelConsent();
   });
-  ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev.sender.id) ? lastPillView : null));
-  ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev.sender.id) ? controller.stopCapture('user') : undefined));
+  ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
+  ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
 
   const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
-  let activePrefsKey: string | null = null;
-  let currentPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
   let registeredAccelerator: string | null = null;
   let shortcutError: string | null = null;
-  let prefsLoadSeq = 0;
   let quickAddWindow: BrowserWindow | null = null;
   let settingsWindow: BrowserWindow | null = null;
   let openingQuickAdd: Promise<void> | null = null;
   let openingSettings: Promise<void> | null = null;
   let lastDesktopTrayJson = '';
 
+  const prefsController = createDesktopPrefsController<SettingsViewState>({
+    store: prefsStore,
+    applyCapabilities: () => syncDesktopCapabilities(),
+    buildState: () => buildSettingsViewState(),
+    onSignedOut: () => {
+      if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+    },
+  });
+
   const buildQuickAddViewState = (): QuickAddViewState => {
     const sess = desktop.currentSession();
+    const prefs = prefsController.current();
     return {
       orgSlug: sess?.orgSlug ?? null,
       notesEnabled: Boolean(sess?.notesEnabled),
-      acceleratorLabel: formatAcceleratorLabel(currentPrefs.quickAddAccelerator, process.platform),
+      acceleratorLabel: formatAcceleratorLabel(prefs.quickAddAccelerator, process.platform),
     };
   };
 
   const buildSettingsViewState = (): SettingsViewState => {
     const sess = desktop.currentSession();
+    const prefs = prefsController.current();
     return {
       orgSlug: sess?.orgSlug ?? null,
       notificationsAvailable: Boolean(sess?.notificationsEnabled),
       notesAvailable: Boolean(sess?.notesEnabled),
       reconnectNeeded: Boolean(sess?.d3ReconnectNeeded),
-      notificationsEnabled: currentPrefs.notificationsEnabled,
-      quickAddEnabled: currentPrefs.quickAddEnabled,
-      quickAddAccelerator: currentPrefs.quickAddAccelerator,
+      notificationsEnabled: prefs.notificationsEnabled,
+      quickAddEnabled: prefs.quickAddEnabled,
+      quickAddAccelerator: prefs.quickAddAccelerator,
       defaultAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
       platform: process.platform,
       shortcutError,
@@ -621,7 +626,7 @@ async function main(): Promise<void> {
   const notificationPoller = createNotificationPoller({
     fetch: globalThis.fetch,
     getSession: () => desktop.currentSession(),
-    isOptedIn: () => activePrefsKey !== null && currentPrefs.notificationsEnabled,
+    isOptedIn: () => prefsController.activeKey() !== null && prefsController.current().notificationsEnabled,
     showNotification({ title, body, onClick }) {
       if (!Notification.isSupported()) return;
       const osNote = new Notification({ title, body });
@@ -641,24 +646,25 @@ async function main(): Promise<void> {
     log,
   });
 
-  const syncDesktopCapabilities = (): void => {
+  const syncDesktopCapabilities = (): { shortcutError: string | null } => {
     const sess = desktop.currentSession();
-    const wantShortcut = Boolean(sess && sess.notesEnabled && currentPrefs.quickAddEnabled);
+    const prefs = prefsController.current();
+    const wantShortcut = Boolean(sess && sess.notesEnabled && prefs.quickAddEnabled);
     if (!wantShortcut) {
       unregisterQuickAddShortcut();
       shortcutError = null;
-    } else if (registeredAccelerator !== currentPrefs.quickAddAccelerator) {
+    } else if (registeredAccelerator !== prefs.quickAddAccelerator) {
       unregisterQuickAddShortcut();
       let ok = false;
       try {
-        ok = globalShortcut.register(currentPrefs.quickAddAccelerator, () => {
+        ok = globalShortcut.register(prefs.quickAddAccelerator, () => {
           void ensureQuickAddWindow();
         });
       } catch {
         ok = false;
       }
       if (ok) {
-        registeredAccelerator = currentPrefs.quickAddAccelerator;
+        registeredAccelerator = prefs.quickAddAccelerator;
         shortcutError = null;
       } else {
         registeredAccelerator = null;
@@ -671,10 +677,10 @@ async function main(): Promise<void> {
     const nextDesktopState = sess
       ? {
           notificationsAvailable: sess.notificationsEnabled,
-          notificationsEnabled: currentPrefs.notificationsEnabled,
+          notificationsEnabled: prefs.notificationsEnabled,
           quickAddAvailable: sess.notesEnabled,
-          quickAddEnabled: currentPrefs.quickAddEnabled,
-          quickAddAccelerator: currentPrefs.quickAddAccelerator,
+          quickAddEnabled: prefs.quickAddEnabled,
+          quickAddAccelerator: prefs.quickAddAccelerator,
           reconnectNeeded: sess.d3ReconnectNeeded,
           shortcutError,
         }
@@ -685,43 +691,15 @@ async function main(): Promise<void> {
       desktop.setDesktopState(nextDesktopState);
     }
     pushD3WindowStates();
+    return { shortcutError };
   };
 
   const syncAuthPrefs = (): void => {
-    const sess = desktop.currentSession();
-    const nextKey = sess ? prefsKeyFor({ ludyUrl: sess.ludyUrl, orgId: sess.orgId ?? sess.orgSlug, userId: sess.userId }) : null;
-    if (nextKey === activePrefsKey) {
-      syncDesktopCapabilities();
-      return;
-    }
-    activePrefsKey = nextKey;
-    currentPrefs = { ...DEFAULT_DESKTOP_PREFS };
-    if (nextKey === null) {
-      prefsLoadSeq += 1;
-      if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
-      syncDesktopCapabilities();
-      return;
-    }
-    syncDesktopCapabilities();
-    const seq = ++prefsLoadSeq;
-    void prefsStore.get(nextKey).then((loaded) => {
-      if (seq !== prefsLoadSeq || activePrefsKey !== nextKey) return;
-      currentPrefs = loaded;
-      syncDesktopCapabilities();
-    });
+    void prefsController.syncSession(desktop.currentSession());
   };
 
-  const isWindowMainFrameSender = (ev: IpcMainInvokeEvent, win: BrowserWindow | null): boolean =>
-    Boolean(
-      win &&
-        !win.isDestroyed() &&
-        ev.sender.id === win.webContents.id &&
-        ev.senderFrame !== null &&
-        ev.senderFrame === win.webContents.mainFrame &&
-        isExpectedUiOrigin(ev.senderFrame?.url, CAPTURE_UI_SPECS.origin),
-    );
-  const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow);
-  const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow);
+  const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
+  const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
@@ -744,42 +722,7 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev) ? buildSettingsViewState() : null));
   ipcMain.handle('desktop:settings-save', async (ev, patch: unknown) => {
     if (!isSettingsSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
-    if (
-      patch === null ||
-      typeof patch !== 'object' ||
-      Array.isArray(patch) ||
-      typeof (patch as { notificationsEnabled?: unknown }).notificationsEnabled !== 'boolean' ||
-      typeof (patch as { quickAddEnabled?: unknown }).quickAddEnabled !== 'boolean' ||
-      typeof (patch as { quickAddAccelerator?: unknown }).quickAddAccelerator !== 'string'
-    ) {
-      return { ok: false, error: 'Dữ liệu cài đặt không hợp lệ.', state: buildSettingsViewState() };
-    }
-    const typedPatch = patch as { notificationsEnabled: boolean; quickAddEnabled: boolean; quickAddAccelerator: string };
-    const sess = desktop.currentSession();
-    if (!sess || activePrefsKey === null) {
-      return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.', state: buildSettingsViewState() };
-    }
-    const accCheck = validateAccelerator(typedPatch.quickAddAccelerator);
-    if (!accCheck.ok) {
-      return { ok: false, error: accCheck.reason, state: buildSettingsViewState() };
-    }
-    const nextPrefs: DesktopPrefs = {
-      notificationsEnabled: typedPatch.notificationsEnabled,
-      quickAddEnabled: typedPatch.quickAddEnabled,
-      quickAddAccelerator: accCheck.accelerator,
-    };
-    prefsLoadSeq += 1;
-    currentPrefs = nextPrefs;
-    syncDesktopCapabilities();
-    if (nextPrefs.quickAddEnabled && sess.notesEnabled && shortcutError !== null) {
-      const regError = shortcutError;
-      currentPrefs = await prefsStore.set(activePrefsKey, { ...nextPrefs, quickAddEnabled: false });
-      syncDesktopCapabilities();
-      return { ok: false, error: regError, state: buildSettingsViewState() };
-    }
-    currentPrefs = await prefsStore.set(activePrefsKey, nextPrefs);
-    syncDesktopCapabilities();
-    return { ok: true, state: buildSettingsViewState() };
+    return prefsController.saveSettings(patch, desktop.currentSession());
   });
   ipcMain.handle('desktop:settings-open-web-notifications', (ev) => {
     if (!isSettingsSender(ev)) return;

@@ -159,32 +159,43 @@ const PREFS_VERSION = 1;
 export function createPrefsStore(options: { file: string; io: FileIO }): PrefsStore {
   const { file, io } = options;
   let cache: Record<string, DesktopPrefs> | null = null;
+  let loadPromise: Promise<Record<string, DesktopPrefs>> | null = null;
+  let writeChain: Promise<void> = Promise.resolve();
 
   const emptyMap = (): Record<string, DesktopPrefs> => Object.create(null) as Record<string, DesktopPrefs>;
 
-  async function loadAll(): Promise<Record<string, DesktopPrefs>> {
-    if (cache !== null) return cache;
-    const rawBytes = await io.read(file).catch(() => null);
-    if (rawBytes === null) {
-      cache = emptyMap();
-      return cache;
-    }
-    try {
-      const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as { v?: unknown; profiles?: unknown };
-      if (parsed.v !== PREFS_VERSION || parsed.profiles === null || typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles)) {
-        cache = emptyMap();
-        return cache;
+  function loadAll(): Promise<Record<string, DesktopPrefs>> {
+    if (cache !== null) return Promise.resolve(cache);
+    if (loadPromise !== null) return loadPromise;
+    const pending = (async (): Promise<Record<string, DesktopPrefs>> => {
+      try {
+        const rawBytes = await io.read(file).catch(() => null);
+        if (rawBytes === null) {
+          cache = emptyMap();
+          return cache;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as { v?: unknown; profiles?: unknown };
+          if (parsed.v !== PREFS_VERSION || parsed.profiles === null || typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles)) {
+            cache = emptyMap();
+            return cache;
+          }
+          const next = emptyMap();
+          for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
+            if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
+          }
+          cache = next;
+          return cache;
+        } catch {
+          cache = emptyMap();
+          return cache;
+        }
+      } finally {
+        loadPromise = null;
       }
-      const next = emptyMap();
-      for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
-        if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
-      }
-      cache = next;
-      return cache;
-    } catch {
-      cache = emptyMap();
-      return cache;
-    }
+    })();
+    loadPromise = pending;
+    return pending;
   }
 
   return {
@@ -194,12 +205,165 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
       return hit ? { ...hit } : { ...DEFAULT_DESKTOP_PREFS };
     },
     async set(key, next) {
-      const all = await loadAll();
       const clean = sanitizePrefs(next);
-      all[key] = clean;
-      const encoded = Buffer.from(`${JSON.stringify({ v: PREFS_VERSION, profiles: all }, null, 2)}\n`, 'utf8');
-      await io.write(file, encoded);
+      const runWrite = async (): Promise<void> => {
+        const all = await loadAll();
+        const candidate = emptyMap();
+        for (const [k, v] of Object.entries(all)) {
+          candidate[k] = v;
+        }
+        candidate[key] = clean;
+        const encoded = Buffer.from(`${JSON.stringify({ v: PREFS_VERSION, profiles: candidate }, null, 2)}\n`, 'utf8');
+        await io.write(file, encoded);
+        all[key] = clean;
+      };
+      const pending = writeChain.then(runWrite, runWrite);
+      writeChain = pending.catch(() => undefined);
+      await pending;
       return { ...clean };
+    },
+  };
+}
+
+export interface DesktopPrefsSessionInfo {
+  readonly ludyUrl: string;
+  readonly orgId?: string | null | undefined;
+  readonly orgSlug?: string | null | undefined;
+  readonly userId?: string | null | undefined;
+  readonly notesEnabled: boolean;
+}
+
+export type SettingsSaveResult<TState> =
+  | { ok: true; state: TState }
+  | { ok: false; error: string; state?: TState; stale?: true };
+
+export interface DesktopPrefsController<TState> {
+  activeKey(): string | null;
+  current(): DesktopPrefs;
+  syncSession(session: DesktopPrefsSessionInfo | null): Promise<void>;
+  saveSettings(patch: unknown, session: DesktopPrefsSessionInfo | null): Promise<SettingsSaveResult<TState>>;
+}
+
+export interface DesktopPrefsControllerDeps<TState> {
+  store: PrefsStore;
+  applyCapabilities: () => { shortcutError: string | null };
+  buildState: () => TState;
+  onSignedOut?: () => void;
+}
+
+/**
+ * Coordinates per-session desktop prefs loading and settings saves with sequence and key guards so a
+ * concurrent sign-out, account switch, or overlapping save never mutates a newer session's state.
+ */
+export function createDesktopPrefsController<TState>(deps: DesktopPrefsControllerDeps<TState>): DesktopPrefsController<TState> {
+  let activePrefsKey: string | null = null;
+  let currentPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
+  let lastPersistedPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
+  let prefsLoadSeq = 0;
+  let lastPersistedSeq = 0;
+
+  const keyForSession = (session: DesktopPrefsSessionInfo): string =>
+    prefsKeyFor({
+      ludyUrl: session.ludyUrl,
+      orgId: session.orgId ?? session.orgSlug ?? null,
+      userId: session.userId ?? null,
+    });
+
+  return {
+    activeKey() {
+      return activePrefsKey;
+    },
+    current() {
+      return { ...currentPrefs };
+    },
+    async syncSession(session) {
+      const nextKey = session ? keyForSession(session) : null;
+      if (nextKey === activePrefsKey) {
+        deps.applyCapabilities();
+        return;
+      }
+      activePrefsKey = nextKey;
+      currentPrefs = { ...DEFAULT_DESKTOP_PREFS };
+      lastPersistedPrefs = { ...DEFAULT_DESKTOP_PREFS };
+      if (nextKey === null) {
+        prefsLoadSeq += 1;
+        lastPersistedSeq = prefsLoadSeq;
+        deps.onSignedOut?.();
+        deps.applyCapabilities();
+        return;
+      }
+      const seq = ++prefsLoadSeq;
+      lastPersistedSeq = seq;
+      deps.applyCapabilities();
+      let loaded: DesktopPrefs;
+      try {
+        loaded = await deps.store.get(nextKey);
+      } catch {
+        return;
+      }
+      if (seq !== prefsLoadSeq || activePrefsKey !== nextKey) return;
+      currentPrefs = { ...loaded };
+      lastPersistedPrefs = { ...loaded };
+      lastPersistedSeq = seq;
+      deps.applyCapabilities();
+    },
+    async saveSettings(patch, session) {
+      if (
+        patch === null ||
+        typeof patch !== 'object' ||
+        Array.isArray(patch) ||
+        typeof (patch as { notificationsEnabled?: unknown }).notificationsEnabled !== 'boolean' ||
+        typeof (patch as { quickAddEnabled?: unknown }).quickAddEnabled !== 'boolean' ||
+        typeof (patch as { quickAddAccelerator?: unknown }).quickAddAccelerator !== 'string'
+      ) {
+        return { ok: false, error: 'Dữ liệu cài đặt không hợp lệ.', state: deps.buildState() };
+      }
+      const typedPatch = patch as { notificationsEnabled: boolean; quickAddEnabled: boolean; quickAddAccelerator: string };
+      if (!session || activePrefsKey === null) {
+        return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.', state: deps.buildState() };
+      }
+      if (keyForSession(session) !== activePrefsKey) {
+        return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
+      }
+      const accCheck = validateAccelerator(typedPatch.quickAddAccelerator);
+      if (!accCheck.ok) {
+        return { ok: false, error: accCheck.reason, state: deps.buildState() };
+      }
+      const nextPrefs: DesktopPrefs = {
+        notificationsEnabled: typedPatch.notificationsEnabled,
+        quickAddEnabled: typedPatch.quickAddEnabled,
+        quickAddAccelerator: accCheck.accelerator,
+      };
+      const saveSeq = ++prefsLoadSeq;
+      const savedKey = activePrefsKey;
+      currentPrefs = nextPrefs;
+      const { shortcutError } = deps.applyCapabilities();
+      const regError = nextPrefs.quickAddEnabled && session.notesEnabled && shortcutError !== null ? shortcutError : null;
+      const toPersist: DesktopPrefs = regError !== null ? { ...nextPrefs, quickAddEnabled: false } : nextPrefs;
+      let persisted: DesktopPrefs;
+      try {
+        persisted = await deps.store.set(savedKey, toPersist);
+      } catch {
+        if (saveSeq !== prefsLoadSeq || activePrefsKey !== savedKey) {
+          return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
+        }
+        currentPrefs = { ...lastPersistedPrefs };
+        deps.applyCapabilities();
+        return { ok: false, error: 'Không lưu được cài đặt.', state: deps.buildState() };
+      }
+      if (activePrefsKey === savedKey && saveSeq > lastPersistedSeq) {
+        lastPersistedPrefs = { ...persisted };
+        lastPersistedSeq = saveSeq;
+      }
+      if (saveSeq !== prefsLoadSeq || activePrefsKey !== savedKey) {
+        return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
+      }
+      currentPrefs = { ...persisted };
+      deps.applyCapabilities();
+      if (regError !== null) {
+        return { ok: false, error: regError, state: deps.buildState() };
+      }
+      return { ok: true, state: deps.buildState() };
     },
   };
 }
