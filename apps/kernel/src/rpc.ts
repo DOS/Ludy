@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_APP_PUSH_ADAPTERS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
@@ -931,14 +931,16 @@ export function createRpcHandler(
   // The e-invoice provider this deployment offers under an adapter id (EINVOICE_SANDBOX and, later, one switch per real adapter), or nothing.
   // Whether this deployment can give a seller a push address for an adapter (#4348): the adapter takes pushes (its id is on the contract's list), the API's public URL is an https URL a platform can reach and a credential
   // broker runs, which the push route needs too. The providers list tells the card with it, so the card is not drawn where the command would refuse.
-  // Not for an adapter that runs on Ludy's own partner app (#5491): one app has ONE callback address on the platform, but the push route has one key per connection in its address, so those connections are
-  // polled every 15 minutes until an app-level route exists (a later slice).
+  // On an adapter that runs on Ludy's own partner app (#5491) this is true too: a PARTNER connection gets pushes at the app's one callback address (no address to paste), an own-app connection its own key address.
+  // An adapter on a partner app whose pushes the app-level route cannot verify yet (not in MARKETPLACE_APP_PUSH_ADAPTERS) offers none: its connections are read every 15 minutes.
   const pushOffered = (adapter: string): boolean =>
     (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
-    marketplaceProviderOf(adapter)?.partnerApp === undefined &&
+    ((MARKETPLACE_APP_PUSH_ADAPTERS as readonly string[]).includes(adapter) || marketplaceProviderOf(adapter)?.partnerApp === undefined) &&
     marketplaceHookBaseUsable(channels?.apiUrl) &&
     channels?.broker !== undefined &&
     channels.broker.id !== 'none';
+  // Whether a connection runs on Ludy's own partner app (#5491): the deployment runs the adapter on one AND the connection holds the app's public id (kept beside the sealed secret; the secret is never opened here).
+  const isPartnerConnection = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): boolean => provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
   const marketplaceProviderOf = (id: string): MarketplaceProvider | undefined => (Object.hasOwn(channels?.marketplaceProviders ?? {}, id) ? channels?.marketplaceProviders?.[id] : undefined);
   const einvoiceProviderOf = (id: string): EInvoiceProvider | undefined => (Object.hasOwn(channels?.einvoiceProviders ?? {}, id) ? channels?.einvoiceProviders?.[id] : undefined);
   // The commands check the role again; this answers first, in words, before anything is sealed or called.
@@ -4851,6 +4853,10 @@ export function createRpcHandler(
             const provider = marketplaceProviderOf(adapter);
             if (!pushAdapter || !provider || !channels?.apiUrl || !pushOffered(pushAdapter)) {
               throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Sàn này chưa nhận thông báo đẩy ở hệ thống này');
+            }
+            // A connection on Ludy's own partner app has no address to make: its pushes arrive at the app's one callback address (#5491). An own-app connection of the same deployment still makes and rotates its own.
+            if (isPartnerConnection(row, provider)) {
+              throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
             }
             const made = await runtime.execute<{ adapter: (typeof MARKETPLACE_PUSH_ADAPTERS)[number]; key: string; created: boolean }>('finance.marketplace_connection.push_hook_set', { id: row.id }, { actor, orgId });
             return { adapter: made.adapter, address: marketplaceHookAddress(channels.apiUrl, made.adapter, made.key), created: made.created };
