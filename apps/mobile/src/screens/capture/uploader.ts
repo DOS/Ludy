@@ -744,7 +744,9 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
       forcePass = forcePass || queuedFollowUp.force;
     }
 
-    pendingRedrain.delete(key);
+    if (stoppedReason !== 'completed') {
+      pendingRedrain.delete(key);
+    }
     const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
     const remainingQueued = finalItems.filter((i) => i.status === 'queued').length;
     return {
@@ -766,6 +768,16 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
       if (!options?.isOffline && !options?.isReadOnly) {
         const prev = pendingRedrain.get(key);
         pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
+        // If our follow-up request arrived after the active drain exited its loop, chain a fresh drain pass
+        // once the active promise settles so callers always observe post-enqueue/post-retry items.
+        return existing.then((res) => {
+          if (pendingRedrain.has(key) && res.stoppedReason === 'completed') {
+            const followUp = pendingRedrain.get(key);
+            pendingRedrain.delete(key);
+            return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+          }
+          return res;
+        });
       }
       return existing;
     }

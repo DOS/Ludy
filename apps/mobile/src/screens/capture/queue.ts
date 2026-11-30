@@ -761,6 +761,12 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
       nextSlots = nextSlots.filter((s) => s.slotId !== evicted.slotId);
     }
 
+    const manifestJson = JSON.stringify({ v: QUEUE_VERSION, nextSlotId, slots: nextSlots });
+    // Fail closed if even a single slot's manifest entry would exceed Keychain's byte budget.
+    if (utf8ByteLength(manifestJson) > MAX_CHUNK_BYTES) {
+      return false;
+    }
+
     const slotId = activeSlot.slotId;
     const previous = await readSlotMeta(slotId);
     const staged = await readSlotStage(slotId);
@@ -817,7 +823,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
       updatedAt: nowMs,
     };
     await store.set(slotMetaKey(slotId), JSON.stringify(meta));
-    await store.set(MANIFEST_KEY, JSON.stringify({ v: QUEUE_VERSION, nextSlotId, slots: nextSlots }));
+    await store.set(MANIFEST_KEY, manifestJson);
     if (scope.orgSlug) {
       const existingOrgs = await readVerifiedOrgs();
       const nextOrgs = [
