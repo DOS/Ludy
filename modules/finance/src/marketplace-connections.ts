@@ -827,12 +827,16 @@ export async function marketplacePollDue(workerDb: Db, after: { orgId: string; i
 const marketplaceHookKey = () => randomBytes(16).toString('base64url');
 const marketplaceHookKeyHash = (key: string) => createHash('sha256').update(key, 'utf8').digest('hex');
 
-// What the definer's refusal of a connection that is no longer there or no longer active is to the caller: CHANNEL_NOT_ACTIVE, as when the command's own check sees it. Anything else is not this refusal.
+// What the definer's refusal of a connection that is no longer there or no longer active is to the caller: CHANNEL_NOT_ACTIVE, as when the command's own check sees it; and its refusal of a connection made on Ludy's own
+// partner app (#5550, L5) is the one rpc.ts gives such a connection: MARKETPLACE_PUSH_UNSUPPORTED, so the command is the same whoever runs it. Anything else is not these refusals.
 export function hookSetFailure(e: unknown): DomainError | null {
   const err = e as { code?: unknown; message?: unknown } | null;
-  return err !== null && typeof err === 'object' && err.code === '22023' && typeof err.message === 'string' && err.message.includes('MARKETPLACE_HOOK_NOT_FOUND')
-    ? new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối với sàn không còn hoạt động; hãy kết nối lại')
-    : null;
+  if (err === null || typeof err !== 'object' || err.code !== '22023' || typeof err.message !== 'string') return null;
+  if (err.message.includes('MARKETPLACE_HOOK_NOT_FOUND')) return new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối với sàn không còn hoạt động; hãy kết nối lại');
+  if (err.message.includes('MARKETPLACE_HOOK_PARTNER')) {
+    return new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
+  }
+  return null;
 }
 
 export const marketplaceConnectionPushHookSet = defineCommand({
