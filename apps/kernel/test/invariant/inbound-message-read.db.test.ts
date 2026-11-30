@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Database read guard on ludy_kernel.inbound_message (#2302): viewers and legal-entity-limited members
-// (in user or member_vy context), entity-limited org-chart agents, orphaned member_vy contexts, sealed
+// Database read guard on ludy_kernel.inbound_message (#2302): viewers and legal-entity-limited members,
+// all member_vy contexts (across every role including owners/admins/whole-org members via member_vy_sealed_closed
+// #5556), entity-limited, paused, retired, deleted, cross-org, or synthetic org-chart agent contexts, sealed
 // MCP/briefing contexts, unauthenticated connections, and foreign orgs read no row (and no body_text);
-// owners, admins, whole-org members, their member_vy runs, whole-org org-chart agents, and the system
-// context keep reading their org's rows, and kernel.inbound.text / kernel.inbound.recent behave identically.
+// owners, admins, whole-org members, active whole-org org-chart agents, and the system context keep reading
+// their org's rows, and kernel.inbound.text / kernel.inbound.recent behave identically.
 // Self-contained inside test/invariant/ (imports only packages under test and local fixtures).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -71,6 +72,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   };
 
   let orgChartAgent = { agentId: '', positionId: '', runId: '' };
+  let orgBAgentId = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -285,6 +287,13 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
       positionId: installed.positionId,
       runId: startedAgent.runId as string,
     };
+
+    const installedB = await rt.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(users.foreignOwner), orgId: orgB },
+    );
+    orgBAgentId = installedB.agentId;
   }, 300_000);
 
   afterAll(async () => {
@@ -318,13 +327,10 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     expect(await inContext(appUrl, enterMember(orgA, users.limited), readMails)).toEqual([]);
     expect(await inContext(appUrl, enterMember(orgA, users.limited), readBodies)).toEqual([]);
 
-    // Viewer and entity-limited member in member_vy context also read zero rows.
-    expect(
-      await inContext(workerUrl, enterMemberVy(orgA, vyActors.viewer.agentId, vyActors.viewer.runId), readMails),
-    ).toEqual([]);
-    expect(
-      await inContext(workerUrl, enterMemberVy(orgA, vyActors.limited.agentId, vyActors.limited.runId), readMails),
-    ).toEqual([]);
+    // All member_vy runs read zero rows on inbound_message via member_vy_sealed_closed (#5556), regardless of member role.
+    for (const vy of [vyActors.owner, vyActors.member, vyActors.limited, vyActors.viewer]) {
+      expect(await inContext(workerUrl, enterMemberVy(orgA, vy.agentId, vy.runId), readMails)).toEqual([]);
+    }
 
     // Orphaned member_vy (whose tenant_member row was removed) fails closed both on entry and under a sealed context.
     await expect(
@@ -398,27 +404,29 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
       ),
     ).toEqual([]);
 
-    // Sealed agent context with NULL agent id fails closed.
-    expect(
-      await asSealed(
-        {
-          v: 1,
-          org: orgA,
-          actor: 'agent',
-          user: null,
-          role: 'member',
-          agent: null,
-          run: randomUUID(),
-          position: null,
-          module: 'kernel',
-          max_risk: 'R0',
-          tainted: false,
-          le_scope: ['*'],
-          flags: [],
-        },
-        readMails,
-      ),
-    ).toEqual([]);
+    // Sealed agent context with NULL agent id, synthetic/nonexistent agent id, or cross-org active org_chart agent id fails closed.
+    for (const badAgent of [null, randomUUID(), orgBAgentId]) {
+      expect(
+        await asSealed(
+          {
+            v: 1,
+            org: orgA,
+            actor: 'agent',
+            user: null,
+            role: 'member',
+            agent: badAgent,
+            run: randomUUID(),
+            position: null,
+            module: 'kernel',
+            max_risk: 'R0',
+            tainted: false,
+            le_scope: ['*'],
+            flags: [],
+          },
+          readMails,
+        ),
+      ).toEqual([]);
+    }
 
     // Unauthenticated app and worker connections read zero rows.
     expect(await inContext(appUrl, async () => undefined, readMails)).toEqual([]);
@@ -429,7 +437,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     expect(foreignRows.map((r) => ({ id: r.id, body_text: r.body_text }))).toEqual([{ id: mailBId, body_text: SECRET_BODY_B }]);
   });
 
-  it('allows owners, admins, whole-org members, their member_vy runs, whole-org org-chart agents, and system context; blocks entity-limited org-chart agents', async () => {
+  it('allows owners, admins, whole-org members, active whole-org org-chart agents, and system context; blocks entity-limited, paused, retired, and deleted org-chart agents', async () => {
     const expectedOrgA: MailRow[] = [
       { id: mailAId, from_address: SECRET_FROM_A, subject: SECRET_SUBJECT_A, body_text: SECRET_BODY_A },
     ];
@@ -439,11 +447,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     }
     expect(await inContext(workerUrl, enterSystem(orgA), readMails)).toEqual(expectedOrgA);
 
-    for (const vy of [vyActors.owner, vyActors.member]) {
-      expect(await inContext(workerUrl, enterMemberVy(orgA, vy.agentId, vy.runId), readMails)).toEqual(expectedOrgA);
-    }
-
-    // Whole-org org-chart agent keeps its read (mcp-mail-closed); scoping the position to one entity blocks it.
+    // Whole-org active org-chart agent keeps its read (mcp-mail-closed, #5567); scoping the position to one entity blocks it.
     expect(
       await inContext(workerUrl, enterOrgAgent(orgA, orgChartAgent.agentId, orgChartAgent.runId), readMails),
     ).toEqual(expectedOrgA);
@@ -458,6 +462,50 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     expect(
       await inContext(workerUrl, enterOrgAgent(orgA, orgChartAgent.agentId, orgChartAgent.runId), readMails),
     ).toEqual([]);
+
+    // Paused, retired, and deleted org_chart agents fail closed even under a whole-org sealed agent context.
+    const ephemeralOrgAgentId = randomUUID();
+    const sealedEphemeralAgent = {
+      v: 1,
+      org: orgA,
+      actor: 'agent',
+      user: null,
+      role: 'member',
+      agent: ephemeralOrgAgentId,
+      run: randomUUID(),
+      position: null,
+      module: 'kernel',
+      max_risk: 'R0',
+      tainted: false,
+      le_scope: ['*'],
+      flags: [],
+    };
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, created_by, kind, status)
+         VALUES ($1, $2, 'finance.chief_accountant', 'Ephemeral Check', $3, 'org_chart', 'active')`,
+        [orgA, ephemeralOrgAgentId, users.owner],
+      );
+      await c.query('COMMIT');
+    });
+    expect(await asSealed(sealedEphemeralAgent, readMails)).toEqual(expectedOrgA);
+
+    for (const status of ['paused', 'retired'] as const) {
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.agent SET status = $3 WHERE org_id = $1 AND id = $2`, [orgA, ephemeralOrgAgentId, status]),
+      );
+      expect(await asSealed(sealedEphemeralAgent, readMails)).toEqual([]);
+    }
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`DELETE FROM ludy_kernel.agent WHERE org_id = $1 AND id = $2`, [orgA, ephemeralOrgAgentId]);
+      await c.query('COMMIT');
+    });
+    expect(await asSealed(sealedEphemeralAgent, readMails)).toEqual([]);
   });
 
   it('keeps kernel.inbound.recent and kernel.inbound.text working for whole-org readers and closed for viewers and limited members', async () => {
@@ -493,19 +541,8 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     );
     expect(limitedRecent).toEqual([]);
 
-    const limitedText = await rt
-      .query<{ subject: string | null; text: string | null }>('kernel.inbound.text', { id: mailAId }, { actor: asUser(users.limited), orgId: orgA })
-      .then(
-        (value) => ({ ok: true as const, value }),
-        (error: { code?: string }) => ({ ok: false as const, code: error.code ?? 'UNKNOWN' }),
-      );
-    expect(limitedText.ok ? limitedText.value : { code: limitedText.code }).not.toMatchObject({
-      text: SECRET_BODY_A,
-    });
-    if (limitedText.ok) {
-      expect(limitedText.value).toEqual({ subject: null, text: null });
-    } else {
-      expect(['NOT_FOUND', 'FORBIDDEN']).toContain(limitedText.code);
-    }
+    await expect(
+      rt.query('kernel.inbound.text', { id: mailAId }, { actor: asUser(users.limited), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
