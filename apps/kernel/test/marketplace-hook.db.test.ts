@@ -413,7 +413,11 @@ suite('Marketplace push hook (#4316)', () => {
       expect(await pushSet(owner)).toMatchObject({ status: 200, body: { adapter: 'tiktok_shop', created: false } });
     });
 
-    it('reads the connection ONCE, locked FOR SHARE, so a reconnect to Ludy\'s own app that marks it waits for the call and the call never fails on the foreign key (#5550 cleanup)', async () => {
+    // What this proves: while the call is open it holds the connection's row lock, so a reconnect to Ludy's own app (the UPDATE of the marker) has to wait. It does not tell the one-statement function from the two-statement one of
+    // 20270408000000 (both lock FOR SHARE); the unlink-in-the-gap ordering that the single read closes needs injected timing and is covered by reading the SQL.
+    it('holds the connection row lock while it decides, so a reconnect to Ludy\'s own app that marks it waits for the call (#5550 cleanup)', async () => {
+      // Self-contained: the marker is off whatever the test before it left.
+      await rows('UPDATE ludy_finance.marketplace_connection SET partner_app = false WHERE org_id = $1 AND id = $2', [orgId, pushConnectionId]);
       const hash = sha(randomBytes(16).toString('base64url'));
       const client = await pool.connect();
       try {
