@@ -1053,12 +1053,45 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await withAdmin((c) =>
       c.query(`INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'u', 't18', 'x')`, [orgA, `user:${owner}`]),
     );
-    await expect(
-      inAgentContext(orgA, actor, (c) => c.query(`UPDATE crove_kernel.idempotency_key SET response = '{"value": 1}' WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`])),
-    ).rejects.toMatchObject(forbidden);
-    await expect(
-      inAgentContext(orgA, actor, (c) => c.query(`DELETE FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`])),
-    ).rejects.toMatchObject(forbidden);
+    // Step 0 before v0.3.15 promotion (#5245): actor-scoped RLS hides user:<owner> rows from an agent context on UPDATE
+    // and DELETE before row triggers run (resolving with rowCount: 0), while main without that policy rejects with forbidden.
+    const idempotencyTable = dbIds ? dbIds.table('crove_kernel.idempotency_key') : 'crove_kernel.idempotency_key';
+    const hasActorScope = (
+      await withAdmin((c) =>
+        c.query<{ present: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM pg_catalog.pg_policy p
+             WHERE p.polrelid = $1::regclass
+               AND p.polname = 'idempotency_key_actor_scope'
+               AND NOT p.polpermissive
+           ) AS present`,
+          [idempotencyTable],
+        ),
+      )
+    ).rows[0]?.present === true;
+    const updateUserKey = () =>
+      inAgentContext(orgA, actor, (c) =>
+        c.query(`UPDATE crove_kernel.idempotency_key SET response = '{"value": 1}' WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
+      );
+    const deleteUserKey = () =>
+      inAgentContext(orgA, actor, (c) =>
+        c.query(`DELETE FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
+      );
+    if (hasActorScope) {
+      await expect(updateUserKey()).resolves.toMatchObject({ rowCount: 0 });
+      await expect(deleteUserKey()).resolves.toMatchObject({ rowCount: 0 });
+    } else {
+      await expect(updateUserKey()).rejects.toMatchObject(forbidden);
+      await expect(deleteUserKey()).rejects.toMatchObject(forbidden);
+    }
+    const untouchedUserKey = await withAdmin((c) =>
+      c.query<{ response: unknown }>(
+        `SELECT response FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2 AND key = 'u'`,
+        [orgA, `user:${owner}`],
+      ),
+    );
+    expect(untouchedUserKey.rows).toEqual([{ response: null }]);
 
     // Wake-ups: pending requests only; never claimed or done by an agent, taint never cleared, counts never lowered.
     const wake = await app.execute<{ taskId: string }>('kernel.task.create', { title: 'Đánh thức', assigneePositionId: other.positionId }, { actor: asUser(owner), orgId: orgA });

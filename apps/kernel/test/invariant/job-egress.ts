@@ -844,6 +844,11 @@ const NOT_RUNS: ReadonlySet<string> = new Set([
   // The stream's admission gate runs the bounded read.
   'apps/kernel/src/stream.ts: gate.run',
 ]);
+// Step 0 before v0.3.15 promotion: allowlisted non-context `.run(` calls landing from dev (not yet required on main).
+const PENDING_NOT_RUNS: ReadonlySet<string> = new Set([
+  // AsyncLocalStorage.run in the structured logger (#2181); main still uses store['run'] until dev promotes.
+  'apps/kernel/src/log.ts: store.run',
+]);
 const memberName = (n: N): string | null => (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' ? n.property.name : null);
 
 // A call of .run() or .tryRun(), whatever the context is called.
@@ -960,7 +965,7 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
     each(sources.get(file).program, (node) => {
       if (isNestedRun(node)) {
         const site = `${file}: ${textOf(node.callee)}`;
-        if (NOT_RUNS.has(site)) usedNotRuns.add(site);
+        if (NOT_RUNS.has(site) || PENDING_NOT_RUNS.has(site)) usedNotRuns.add(site);
         else nested(node);
         return;
       }

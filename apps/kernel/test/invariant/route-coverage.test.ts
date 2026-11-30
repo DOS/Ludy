@@ -119,6 +119,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/marketplace/:adapter/webhook':
+    "a marketplace's signed push to Ludy's OWN partner app (#5491, slice 4), pending on main before v0.3.15 promotion: adapter allowlist, per-address limit, per-provider budget and 16 KB cap run first, then signature verified with the deployment app secret before any database work; crove_finance.marketplace_app_push_put checks org_app_on for finance",
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
