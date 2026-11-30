@@ -20,6 +20,7 @@ import {
   createTemplateDraftRevisionTracker,
   nextFiltersAfterTemplateCreate,
   shouldApplySavedDraftRevision,
+  shouldPollTemplateDetail,
 } from '../src/routes/sign-templates.tsx';
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -768,6 +769,24 @@ describe('eSign templates UI components (#3526)', () => {
     });
     expect(canAutoSendTemplate(multiDocPending)).toBe(false);
     expect(canAutoSendTemplate(makeTemplateDetail({ documents: docs }))).toBe(true);
+    expect(shouldPollTemplateDetail(undefined)).toBe(false);
+    expect(shouldPollTemplateDetail(null)).toBe(false);
+    expect(
+      shouldPollTemplateDetail(
+        makeTemplateDetail({
+          template: { ...base.template, inspectStatus: 'pending', pageCount: null },
+        }),
+      ),
+    ).toBe(2000);
+    expect(shouldPollTemplateDetail(multiDocPending)).toBe(2000);
+    expect(shouldPollTemplateDetail(makeTemplateDetail({ documents: docs }))).toBe(false);
+    expect(
+      shouldPollTemplateDetail(
+        makeTemplateDetail({
+          documents: [docs[0]!, { ...docs[1]!, inspectStatus: 'failed', inspectError: 'Bad PDF', pageCount: null }],
+        }),
+      ),
+    ).toBe(false);
 
     const qc = new QueryClient();
     for (const locale of ['vi', 'en'] as const) {

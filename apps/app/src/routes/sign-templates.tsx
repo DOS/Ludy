@@ -186,6 +186,14 @@ export function canAutoSendTemplate(detail: SignTemplateDetail): boolean {
   return nonCc.every((r) => r.signerRole !== 'signer' || sigRoles.has(r.id));
 }
 
+/** Returns the detail polling interval (ms) while the template or any child bundle document is still inspecting. */
+export function shouldPollTemplateDetail(data: SignTemplateDetail | null | undefined): 2000 | false {
+  if (!data) return false;
+  if (data.template.inspectStatus === 'pending') return 2000;
+  if (data.documents?.some((d) => d.inspectStatus === 'pending')) return 2000;
+  return false;
+}
+
 export function nextFiltersAfterTemplateCreate(currentTab: TemplateFilterTab): {
   tab: TemplateFilterTab;
   searchQuery: string;
@@ -1308,7 +1316,7 @@ export function SignTemplatesPage() {
     queryKey: ['sign', 'templates', 'detail', resolvedSelectedId],
     queryFn: () => signApi.getTemplate(resolvedSelectedId!),
     enabled: Boolean(resolvedSelectedId),
-    refetchInterval: (query) => (query.state.data?.template.inspectStatus === 'pending' ? 2000 : false),
+    refetchInterval: (query) => shouldPollTemplateDetail(query.state.data),
   });
 
   const detail = detailQuery.data ?? null;
