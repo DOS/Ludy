@@ -86,7 +86,7 @@ const resolveExistingRealPath = (targetPath) => {
     missing.unshift(basename(cur));
     cur = parent;
   }
-  return join(realpathSync(cur), ...missing);
+  return join(realpathSync.native(cur), ...missing);
 };
 const isSameOrAncestor = (candidate, target) => {
   const rel = relative(candidate, target);
@@ -97,9 +97,12 @@ const protectedInputDirs = [
   src,
   join(root, 'icons'),
   join(root, '_locales'),
+  join(root, 'scripts'),
   ...Object.values(PACKAGES).map((file) => dirname(file)),
 ].map(resolveExistingRealPath);
-const protectedTargets = [repoRoot, root, ...Object.values(PACKAGES)].map(resolveExistingRealPath).concat(protectedInputDirs);
+const protectedTargets = [repoRoot, root, join(root, 'manifest.json'), join(root, 'package.json'), ...Object.values(PACKAGES)]
+  .map(resolveExistingRealPath)
+  .concat(protectedInputDirs);
 if (
   realDist === dirname(realDist) ||
   protectedTargets.some((target) => isSameOrAncestor(realDist, target)) ||

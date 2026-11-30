@@ -36,13 +36,17 @@ describe('extension build script --out safety guard', () => {
     expect(existsSync(resolve(extRoot, 'src', 'popup.ts'))).toBe(true);
   });
 
-  it('refuses --out targeting _locales or nested inside _locales, src, or icons', () => {
+  it('refuses --out targeting _locales, manifest/package files, or nested inside _locales, src, icons, or scripts', () => {
     const dangerousTargets = [
       resolve(extRoot, '_locales'),
       resolve(extRoot, '_locales', 'en'),
       resolve(extRoot, 'src', 'nested'),
       resolve(extRoot, 'src', '..nested'),
       resolve(extRoot, 'icons', 'nested'),
+      resolve(extRoot, 'scripts'),
+      resolve(extRoot, 'scripts', 'nested'),
+      resolve(extRoot, 'manifest.json'),
+      resolve(extRoot, 'package.json'),
     ];
     for (const target of dangerousTargets) {
       const result = runBuild(['--out', target]);
@@ -52,6 +56,20 @@ describe('extension build script --out safety guard', () => {
     expect(existsSync(resolve(extRoot, '_locales', 'en', 'messages.json'))).toBe(true);
     expect(existsSync(resolve(extRoot, 'src', 'popup.ts'))).toBe(true);
     expect(existsSync(resolve(extRoot, 'icons', 'icon-16.png'))).toBe(true);
+    expect(existsSync(resolve(extRoot, 'scripts', 'build.mjs'))).toBe(true);
+    expect(existsSync(resolve(extRoot, 'manifest.json'))).toBe(true);
+    expect(existsSync(resolve(extRoot, 'package.json'))).toBe(true);
+  });
+
+  it('refuses case-mismatched --out paths on case-insensitive filesystems (macOS APFS / Windows)', () => {
+    // Only run the uppercase SRC probe when the underlying filesystem resolves SRC to the existing src directory.
+    if (!existsSync(resolve(extRoot, 'SRC'))) return;
+    for (const target of [resolve(extRoot, 'SRC'), resolve(extRoot, 'SRC', 'nested')]) {
+      const result = runBuild(['--out', target]);
+      expect({ target, refused: result.status !== 0 }).toEqual({ target, refused: true });
+      expect(result.stderr).toContain('Refusing to write build output into');
+    }
+    expect(existsSync(resolve(extRoot, 'src', 'popup.ts'))).toBe(true);
   });
 
   it('refuses symlink --out paths pointing into protected targets or non-existent descendants inside them', () => {
