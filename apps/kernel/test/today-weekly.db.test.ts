@@ -171,13 +171,13 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     await o.wonDeal(c, 7, '9000000');
     await o.newDeal(d);
     // The books: a sale of 10 million 12 days ago and one of 4 million 2 days ago (receivables),
-    // 3 million received 3 days ago (cash), 500k paid out 1 day ago (bank), an internal 111<->112 transfer (nets to 0),
+    // 3 million received 3 days ago (cash), 500k paid out 1 day ago (cash), an internal 111->112 transfer (nets to 0, both accounts positive),
     // and a receipt posted & reversed inside the window (nets to 0).
     await o.entry(addDays(TODAY, -12), '131', '511', '10000000', o.entity, a);
     await o.entry(addDays(TODAY, -2), '131', '511', '4000000', o.entity, a);
     await o.entry(addDays(TODAY, -3), '111', '131', '3000000', o.entity, a);
-    await o.entry(addDays(TODAY, -1), '642', '112', '500000', o.entity, null);
-    await o.entry(addDays(TODAY, -1), '111', '112', '200000', o.entity, null);
+    await o.entry(addDays(TODAY, -1), '642', '111', '500000', o.entity, null);
+    await o.entry(addDays(TODAY, -1), '112', '111', '200000', o.entity, null);
     const revTarget = await o.entry(addDays(TODAY, -2), '112', '131', '900000', o.entity, a);
     await o.reverseEntry(addDays(TODAY, -1), revTarget, o.entity);
     // Tasks on the owner's seat: one past due, one in the future, one with no due time,
@@ -193,8 +193,7 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
     await o.exec(o.owner, 'kernel.task.set_status', { id: reopened.taskId, status: 'done' });
     await o.exec(o.owner, 'kernel.task.set_status', { id: reopened.taskId, status: 'todo' });
     const oldDone = await o.task('Xong tuần trước', undefined);
-    await o.exec(o.owner, 'kernel.task.set_status', { id: oldDone.taskId, status: 'done' });
-    await rows("UPDATE ludy_kernel.task SET done_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - interval '9 days' WHERE org_id = $1 AND id = $2", [o.orgId, oldDone.taskId]);
+    await rows("UPDATE ludy_kernel.task SET status = 'done', done_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - interval '9 days' WHERE org_id = $1 AND id = $2", [o.orgId, oldDone.taskId]);
 
     // Social: two posts published inside the window (one across two channels counts as 1 post), one 8 days ago (outside), one draft (unpublished).
     const ch1 = await o.channel('Page 1', 'facebook_page');
