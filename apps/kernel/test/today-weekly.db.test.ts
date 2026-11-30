@@ -122,7 +122,7 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
       });
       if (status !== 'draft') {
         await rows(
-          "UPDATE ludy_social.post_variant SET status = $2, published_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - make_interval(days => $3) + interval '9 hours' WHERE org_id = $1 AND post_id = $4",
+          "UPDATE ludy_social.post_variant SET status = $2, published_at = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' - make_interval(days => $3) + interval '9 hours', removed_at = CASE WHEN $2 = 'removed' THEN now() ELSE NULL END WHERE org_id = $1 AND post_id = $4",
           [orgId, status, daysAgo, postId],
         );
       }
