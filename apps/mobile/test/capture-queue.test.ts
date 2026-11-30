@@ -9,7 +9,11 @@ import {
   type CaptureScope,
   type QueuedReceiptItem,
 } from '../src/screens/capture/queue.ts';
-import { SERVER, memoryStore, nodeCrypto } from './helpers.ts';
+import {
+  clearCaptureConfigCache,
+  createCaptureQueueController,
+} from '../src/screens/capture/uploader.ts';
+import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
 
 const SCOPE_A: CaptureScope = {
   serverUrl: SERVER,
@@ -92,13 +96,48 @@ describe('capture persistent queue store', () => {
 
     // Cold restart with a brand new store instance over the same KeyValue backend.
     const store2 = createCaptureQueueStore(kv);
-    const reloaded = await store2.load(SCOPE_A);
-    expect(reloaded).toHaveLength(13);
-    // Interrupted 'uploading' item is automatically recovered to 'queued' on cold start.
-    expect(reloaded[0]?.id).toBe('item-1');
-    expect(reloaded[0]?.status).toBe('queued');
-    expect(reloaded[0]?.idempotencyKey).toBe('idem-1');
-    expect(reloaded[1]?.note).toContain('tiếng Việt');
+    const reloaded1 = await store2.load(SCOPE_A);
+    expect(reloaded1).toHaveLength(13);
+    // Interrupted 'uploading' item is automatically recovered to 'queued' on cold start and persisted.
+    expect(reloaded1[0]?.id).toBe('item-1');
+    expect(reloaded1[0]?.status).toBe('queued');
+    expect(reloaded1[0]?.idempotencyKey).toBe('idem-1');
+    expect(reloaded1[1]?.note).toContain('tiếng Việt');
+
+    // Second load on the same store instance must still see 'queued' (proving recovery was persisted to SecureStore).
+    const reloaded2 = await store2.load(SCOPE_A);
+    expect(reloaded2[0]?.id).toBe('item-1');
+    expect(reloaded2[0]?.status).toBe('queued');
+
+    // Draining via controller after cold start uploads the recovered item instead of stranding it.
+    clearCaptureConfigCache();
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const singleKv = memoryStore();
+    const crashedStore = createCaptureQueueStore(singleKv);
+    await crashedStore.save(SCOPE_A, [makeItem(1, { status: 'uploading', uri: 'file:///var/mobile/hoa-don-1.jpg' })]);
+
+    const restartStore = createCaptureQueueStore(singleKv);
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/files`]: [jsonResponse(200, { files: [{ fileId: 'file-recovered-1', duplicate: false }] })],
+    });
+    const controller = createCaptureQueueController({
+      store: restartStore,
+      crypto: nodeCrypto,
+      blobPort: {
+        readBytes: async () => jpegBytes,
+      },
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_600_000_000,
+    });
+
+    const firstLoad = await controller.load(SCOPE_A);
+    expect(firstLoad[0]?.status).toBe('queued');
+    const drained = await controller.drain(SCOPE_A);
+    expect(drained.uploadedCount).toBe(1);
+    expect(drained.items[0]?.status).toBe('uploaded');
+    expect(drained.items[0]?.serverFileId).toBe('file-recovered-1');
   });
 
   it('keeps manifest and verified org entries within Keychain byte limits across MAX_SCOPES', async () => {

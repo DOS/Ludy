@@ -687,14 +687,19 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
       const items = ((parsed as { items: unknown[] }).items)
         .map(parseQueuedItem)
         .filter((item): item is QueuedReceiptItem => item !== null);
+      if (isColdLoad && items.some((item) => item.status === 'uploading')) {
+        // On cold start, recover any item interrupted mid-upload back to 'queued' and persist it to SecureStore
+        // before marking the scope recovered so subsequent live loads and drains never read stale 'uploading'.
+        const recovered = items.map((item) =>
+          item.status === 'uploading'
+            ? { ...item, status: 'queued' as const, nextRetryAt: null }
+            : item,
+        );
+        const persisted = await saveUnlocked(scope, recovered);
+        return persisted.saved ? persisted.fitted : recovered;
+      }
       recoveredScopes.add(tupleKey);
-      if (!isColdLoad) return items;
-      // On cold start only, recover any item that was mid-upload when the process died back to 'queued'.
-      return items.map((item) =>
-        item.status === 'uploading'
-          ? { ...item, status: 'queued' as const, nextRetryAt: null }
-          : item,
-      );
+      return items;
     } catch {
       recoveredScopes.add(tupleKey);
       return [];
@@ -705,8 +710,8 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     scope: CaptureScope,
     items: readonly QueuedReceiptItem[],
     options?: QueueWriteOptions,
-  ): Promise<boolean> {
-    if (!hasValidScope(scope) || isWriteStale(options)) return false;
+  ): Promise<{ saved: boolean; fitted: QueuedReceiptItem[] }> {
+    if (!hasValidScope(scope) || isWriteStale(options)) return { saved: false, fitted: [] };
 
     const manifest = await readManifest();
     let pendingCleanup = await readCleanup();
@@ -764,7 +769,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     const manifestJson = JSON.stringify({ v: QUEUE_VERSION, nextSlotId, slots: nextSlots });
     // Fail closed if even a single slot's manifest entry would exceed Keychain's byte budget.
     if (utf8ByteLength(manifestJson) > MAX_CHUNK_BYTES) {
-      return false;
+      return { saved: false, fitted: [] };
     }
 
     const slotId = activeSlot.slotId;
@@ -778,7 +783,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     highestGenBySlot.set(slotId, nextGen);
 
     const sanitized = sanitizeItems(items);
-    const { chunks } = fitSlotChunks(sanitized);
+    const { chunks, fitted } = fitSlotChunks(sanitized);
 
     if (staged && staged.gen !== previous?.gen) {
       await removeChunks(slotId, staged.gen, staged.chunks);
@@ -786,7 +791,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
 
     if (isWriteStale(options)) {
       await store.remove(slotStageKey(slotId));
-      return false;
+      return { saved: false, fitted: [] };
     }
 
     const nextStage: SlotStage = { v: QUEUE_VERSION, slotId, gen: nextGen, chunks: chunks.length };
@@ -800,7 +805,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     if (isWriteStale(options)) {
       await removeChunks(slotId, nextGen, chunks.length);
       await store.remove(slotStageKey(slotId));
-      return false;
+      return { saved: false, fitted: [] };
     }
 
     const toClean = [...pendingCleanup];
@@ -837,7 +842,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     await store.remove(slotStageKey(slotId));
     await flushCleanup(toClean, { slotId, gen: nextGen });
     recoveredScopes.add(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
-    return true;
+    return { saved: true, fitted };
   }
 
   return {
@@ -884,7 +889,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
 
     save(scope, items, options) {
       if (!hasValidScope(scope) || isWriteStale(options)) return Promise.resolve(false);
-      return serialize(() => saveUnlocked(scope, items, options));
+      return serialize(async () => (await saveUnlocked(scope, items, options)).saved);
     },
 
     update<R = void>(
@@ -901,8 +906,8 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
         if (!hasValidScope(scope) || isWriteStale(options)) {
           return { saved: false, items: current, result: decision.result };
         }
-        const saved = await saveUnlocked(scope, decision.items, options);
-        return { saved, items: saved ? sanitizeItems(decision.items) : current, result: decision.result };
+        const writeResult = await saveUnlocked(scope, decision.items, options);
+        return { saved: writeResult.saved, items: writeResult.saved ? writeResult.fitted : current, result: decision.result };
       });
     },
 

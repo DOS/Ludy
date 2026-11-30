@@ -41,6 +41,7 @@ describe('receipt capture validation', () => {
 
   it('accepts only safe local device URI schemes', () => {
     expect(isSafeLocalReceiptUri('file:///var/mobile/receipt.jpg')).toBe(true);
+    expect(isSafeLocalReceiptUri('file:///var/mobile/my%20receipt.jpg')).toBe(true);
     expect(isSafeLocalReceiptUri('file://localhost/var/mobile/receipt.jpg')).toBe(true);
     expect(isSafeLocalReceiptUri('content://media/external/images/media/42')).toBe(true);
     expect(isSafeLocalReceiptUri('ph://ABC123')).toBe(true);
@@ -49,6 +50,11 @@ describe('receipt capture validation', () => {
     expect(isSafeLocalReceiptUri('file://evil.example/share/receipt.jpg')).toBe(false);
     expect(isSafeLocalReceiptUri('file:///var/mobile/../etc/passwd')).toBe(false);
     expect(isSafeLocalReceiptUri('file:///var/mobile/%2e%2e/secret.jpg')).toBe(false);
+    expect(isSafeLocalReceiptUri('file:///var/mobile/%2e./secret.jpg')).toBe(false);
+    expect(isSafeLocalReceiptUri('file:///var/mobile/.%2e/secret.jpg')).toBe(false);
+    expect(isSafeLocalReceiptUri('file:///var/mobile/a%2fb.jpg')).toBe(false);
+    expect(isSafeLocalReceiptUri('file:///var/mobile/a%5cb.jpg')).toBe(false);
+    expect(isSafeLocalReceiptUri('file:///var/mobile/%E0%A4%A.jpg')).toBe(false);
     expect(isSafeLocalReceiptUri('https://evil.example/receipt.jpg')).toBe(false);
     expect(isSafeLocalReceiptUri('http://127.0.0.1:8080/internal')).toBe(false);
     expect(isSafeLocalReceiptUri('javascript:alert(1)')).toBe(false);

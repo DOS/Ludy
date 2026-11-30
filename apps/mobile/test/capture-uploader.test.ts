@@ -577,4 +577,162 @@ describe('receipt capture uploader and idempotent drain controller', () => {
     expect(afterStalePoll).toHaveLength(1);
     expect(afterStalePoll[0]?.serverFileId).toBe('file-revived-1');
   });
+
+  it('finalizes an in-flight upload on phone lock / org switch instead of stranding it in uploading (success and transient error)', async () => {
+    clearCaptureConfigCache();
+    let nowMs = 1_764_600_000_000;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x05]);
+
+    // Case A: scope becomes inactive mid-upload (phone lock / org switch without clear()) and the upload succeeds.
+    {
+      const kv = memoryStore();
+      const store = createCaptureQueueStore(kv);
+      let scopeActive = true;
+      let uploadCalls = 0;
+
+      const fetchFn = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === `${SERVER}/api/config`) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        if (url === `${SERVER}/api/files`) {
+          uploadCalls += 1;
+          if (uploadCalls === 1) {
+            // Simulate phone lock / org switch while the first HTTP upload is in flight.
+            scopeActive = false;
+            return jsonResponse(200, { files: [{ fileId: 'file-locked-ok-1', duplicate: false }] });
+          }
+          return jsonResponse(200, { files: [{ fileId: 'file-after-unlock-2', duplicate: false }] });
+        }
+        throw new Error(`unexpected url ${url}`);
+      }) as typeof fetch;
+
+      const controller = createCaptureQueueController({
+        store,
+        crypto: nodeCrypto,
+        blobPort: fakeBlobPort(),
+        fetchFn,
+        getAccessToken: async () => 'token-valid',
+        now: () => nowMs,
+        isScopeActive: () => scopeActive,
+      });
+
+      const first = await controller.enqueue(
+        SCOPE,
+        {
+          asset: {
+            uri: 'file:///tmp/lock-1.jpg',
+            bytes: JPEG_BYTES,
+            filename: 'lock-1.jpg',
+            mimeType: 'image/jpeg',
+            sizeBytes: JPEG_BYTES.byteLength,
+          },
+        },
+        { autoDrain: false },
+      );
+      const second = await controller.enqueue(
+        SCOPE,
+        {
+          asset: {
+            uri: 'file:///tmp/lock-2.png',
+            bytes: pngBytes,
+            filename: 'lock-2.png',
+            mimeType: 'image/png',
+            sizeBytes: pngBytes.byteLength,
+          },
+        },
+        { autoDrain: false },
+      );
+      expect(first.ok && second.ok).toBe(true);
+      if (!first.ok || !second.ok) return;
+
+      const drain1 = await controller.drain(SCOPE);
+      expect(drain1.stoppedReason).toBe('stale-session');
+      expect(uploadCalls).toBe(1);
+
+      // Unlock / switch back to this org: first item (second enqueued, prepended) is finalized as 'uploaded'
+      // (never stranded in 'uploading'), its memory bytes were released, and the remaining item stays 'queued'.
+      scopeActive = true;
+      const persisted = await controller.load(SCOPE);
+      const itemA = persisted.find((i) => i.id === second.item.id);
+      const itemB = persisted.find((i) => i.id === first.item.id);
+      expect(itemA?.status).toBe('uploaded');
+      expect(itemA?.serverFileId).toBe('file-locked-ok-1');
+      expect(store.getMemoryBytes(SCOPE, second.item.id)).toBeNull();
+      expect(itemB?.status).toBe('queued');
+
+      const drain2 = await controller.drain(SCOPE);
+      expect(drain2.uploadedCount).toBe(1);
+      expect(drain2.items.every((i) => i.status === 'uploaded')).toBe(true);
+    }
+
+    // Case B: scope becomes inactive mid-upload and the upload hits a transient network error.
+    {
+      const kv = memoryStore();
+      const store = createCaptureQueueStore(kv);
+      let scopeActive = true;
+      const seenKeys: string[] = [];
+      let attempt = 0;
+
+      const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === `${SERVER}/api/config`) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        if (url === `${SERVER}/api/files`) {
+          const idem = headerValue(init?.headers, 'x-idempotency-key');
+          if (idem) seenKeys.push(idem);
+          attempt += 1;
+          if (attempt === 1) {
+            scopeActive = false;
+            throw new TypeError('Network request failed');
+          }
+          return jsonResponse(200, { files: [{ fileId: 'file-retried-after-unlock', duplicate: false }] });
+        }
+        throw new Error(`unexpected url ${url}`);
+      }) as typeof fetch;
+
+      const controller = createCaptureQueueController({
+        store,
+        crypto: nodeCrypto,
+        blobPort: fakeBlobPort(),
+        fetchFn,
+        getAccessToken: async () => 'token-valid',
+        now: () => nowMs,
+        isScopeActive: () => scopeActive,
+      });
+
+      const enq = await controller.enqueue(
+        SCOPE,
+        {
+          asset: {
+            uri: 'file:///tmp/lock-err.jpg',
+            bytes: JPEG_BYTES,
+            filename: 'lock-err.jpg',
+            mimeType: 'image/jpeg',
+            sizeBytes: JPEG_BYTES.byteLength,
+          },
+        },
+        { autoDrain: false },
+      );
+      expect(enq.ok).toBe(true);
+      if (!enq.ok) return;
+
+      const drain1 = await controller.drain(SCOPE);
+      expect(drain1.stoppedReason).toBe('stale-session');
+
+      // Unlock / switch back: item was cleanly reverted to 'queued' (never stranded in 'uploading').
+      scopeActive = true;
+      const afterError = await controller.load(SCOPE);
+      expect(afterError[0]?.status).toBe('queued');
+      expect(afterError[0]?.attempts).toBe(1);
+
+      nowMs += 10_000;
+      const drain2 = await controller.drain(SCOPE);
+      expect(drain2.uploadedCount).toBe(1);
+      expect(drain2.items[0]?.status).toBe('uploaded');
+      expect(drain2.items[0]?.serverFileId).toBe('file-retried-after-unlock');
+      expect(seenKeys).toEqual([enq.item.idempotencyKey, enq.item.idempotencyKey]);
+    }
+  });
 });

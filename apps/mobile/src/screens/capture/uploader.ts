@@ -635,7 +635,11 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
           };
         }
 
-        if (!isActive(scope, startEpoch)) {
+        // Only skip finalizing this completed upload if sign-out / clearScope bumped the store epoch.
+        // If the phone locked or the user switched orgs mid-upload (same epoch), finalize this single item
+        // in its own isolated (serverUrl, orgId, userId) slot so it is never stranded in 'uploading',
+        // then stop before starting any further items.
+        if (deps.store.epoch() !== startEpoch) {
           stoppedReason = 'stale-session';
           break;
         }
@@ -719,22 +723,29 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
               result: 'transient',
             };
           },
-          writeOpts(scope, startEpoch),
+          { expectedEpoch: startEpoch },
         );
-
-        if (applyRes.saved) emit();
 
         if (applyRes.result === 'uploaded') {
           uploadedCount += 1;
           deps.store.deleteMemoryBytes(scope, itemId);
         } else if (applyRes.result === 'auth' || applyRes.result === 'mfa') {
           stoppedReason = applyRes.result;
-          break;
         } else if (applyRes.result === 'permanent') {
           failedCount += 1;
         } else if (applyRes.result === 'transient') {
           const updatedItem = applyRes.items.find((i) => i.id === itemId);
           if (updatedItem?.status === 'failed') failedCount += 1;
+        }
+
+        if (applyRes.saved && isActive(scope, startEpoch)) emit();
+
+        if (!isActive(scope, startEpoch)) {
+          stoppedReason = 'stale-session';
+          break;
+        }
+        if (stoppedReason === 'auth' || stoppedReason === 'mfa') {
+          break;
         }
       }
 
@@ -762,24 +773,30 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
     scope: CaptureScope,
     options?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
   ): Promise<DrainResult> {
+    if (options?.isOffline || options?.isReadOnly) {
+      return deps.store.load(scope).then((items) => ({
+        items,
+        uploadedCount: 0,
+        failedCount: 0,
+        remainingQueued: items.filter((i) => i.status === 'queued').length,
+        stoppedReason: 'offline' as const,
+      }));
+    }
     const key = scopeKey(scope);
     const existing = activeDrains.get(key);
     if (existing) {
-      if (!options?.isOffline && !options?.isReadOnly) {
-        const prev = pendingRedrain.get(key);
-        pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
-        // If our follow-up request arrived after the active drain exited its loop, chain a fresh drain pass
-        // once the active promise settles so callers always observe post-enqueue/post-retry items.
-        return existing.then((res) => {
-          if (pendingRedrain.has(key) && res.stoppedReason === 'completed') {
-            const followUp = pendingRedrain.get(key);
-            pendingRedrain.delete(key);
-            return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
-          }
-          return res;
-        });
-      }
-      return existing;
+      const prev = pendingRedrain.get(key);
+      pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
+      // If our follow-up request arrived after the active drain exited its loop, chain a fresh drain pass
+      // once the active promise settles so callers always observe post-enqueue/post-retry items.
+      return existing.then((res) => {
+        if (pendingRedrain.has(key) && res.stoppedReason === 'completed') {
+          const followUp = pendingRedrain.get(key);
+          pendingRedrain.delete(key);
+          return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+        }
+        return res;
+      });
     }
     const run = drainInternal(scope, options).finally(() => {
       if (activeDrains.get(key) === run) {

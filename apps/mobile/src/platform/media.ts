@@ -36,10 +36,24 @@ export interface ReceiptBlobPort {
 
 const ALLOWED_LOCAL_URI_RE = /^(?:file|content|ph|assets-library):\/\//i;
 const SAFE_FILE_URI_RE = /^file:\/\/(?:localhost)?\//i;
-const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?=[\\/]|$)/;
+const SCHEME_AUTHORITY_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAX_LOCAL_URI_LENGTH = 2048;
+
+function hasUnsafeUriSegment(segment: string): boolean {
+  if (segment === '.' || segment === '..') return true;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return true;
+  }
+  if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+    return true;
+  }
+  return false;
+}
 
 export function isSafeLocalReceiptUri(uri: string | null | undefined): uri is string {
   if (typeof uri !== 'string') return false;
@@ -48,7 +62,11 @@ export function isSafeLocalReceiptUri(uri: string | null | undefined): uri is st
   if (CONTROL_CHAR_RE.test(trimmed)) return false;
   if (!ALLOWED_LOCAL_URI_RE.test(trimmed)) return false;
   if (/^file:\/\//i.test(trimmed) && !SAFE_FILE_URI_RE.test(trimmed)) return false;
-  if (PATH_TRAVERSAL_RE.test(trimmed) || /%2e%2e/i.test(trimmed)) return false;
+  const withoutSchemeAuthority = trimmed.replace(SCHEME_AUTHORITY_RE, '');
+  const pathOnly = withoutSchemeAuthority.split(/[?#]/, 1)[0] ?? '';
+  for (const segment of pathOnly.split(/[\\/]/)) {
+    if (segment && hasUnsafeUriSegment(segment)) return false;
+  }
   return true;
 }
 
