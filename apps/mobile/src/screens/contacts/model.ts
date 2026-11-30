@@ -18,27 +18,24 @@ import {
 
 export type ContactPage = Awaited<ReturnType<LudyClient['crm']['contacts']['list']>>;
 export type ContactRecord = ContactPage['items'][number];
-export type ContactDealsPage = Awaited<ReturnType<LudyClient['crm']['deals']['list']>>;
+type ContactDealsPage = Awaited<ReturnType<LudyClient['crm']['deals']['list']>>;
 export type ContactDeal = ContactDealsPage['items'][number];
 export type PipelineStage = Awaited<ReturnType<LudyClient['crm']['pipeline']['stages']>>[number];
 export type ContactConversationRef = Awaited<ReturnType<LudyClient['crm']['contacts']['conversations']>>[number];
-export type ContactNotePanel = Awaited<ReturnType<LudyClient['notes']['panel']>>;
+type ContactNotePanel = Awaited<ReturnType<LudyClient['notes']['panel']>>;
 export type ContactNoteSummary = ContactNotePanel['latest'][number];
 export type NoteVyStatus = Awaited<ReturnType<LudyClient['notes']['vyStatus']>>;
-export type NoteSummarizeResult = Awaited<ReturnType<LudyClient['notes']['summarize']>>;
 export type LinkedMeetingItem = Awaited<ReturnType<LudyClient['meetings']['links']['byTarget']>>[number];
 export type MeetingBriefStatus = Awaited<ReturnType<LudyClient['meetings']['brief']['status']>>;
-export type MeetingBriefAnswer = Awaited<ReturnType<LudyClient['meetings']['brief']['write']>>;
 
 // Matches saved-view `crm.party` search `text` limit (packages/kernel-contract/src/saved-view.ts, UTF-16 `.length <= 100`).
 export const CONTACT_SEARCH_MAX = 100;
 export const CONTACT_SEARCH_DEBOUNCE_MS = 300;
 export const CONTACT_SEARCH_PAGE_LIMIT = 20;
 export const CONTACT_OPEN_DEALS_LIMIT = 20;
-export const CONTACT_RECENT_MESSAGES_LIMIT = 3;
+const CONTACT_RECENT_MESSAGES_LIMIT = 3;
 export const QUICK_NOTE_TITLE_MAX = 200;
 export const QUICK_NOTE_BODY_MAX = 5000;
-export const DEFAULT_VY_NAME = 'Vy';
 
 const DECIMAL_2_RE = /^(\d{1,18})(?:\.(\d{1,2}))?$/;
 const QUICK_NOTE_DERIVED_TITLE_MAX = 80;
@@ -262,10 +259,6 @@ export function isContactForbiddenOrMissing(error: unknown): boolean {
   return status === 403 || status === 404;
 }
 
-export function isContactsAccessRefusal(error: unknown): boolean {
-  return isAuthBlockingError(error) || isContactForbiddenOrMissing(error);
-}
-
 export type QuickNoteTargetMode = 'notes' | 'conversation';
 
 export type QuickNoteValidationResult =
@@ -420,4 +413,4 @@ export function resolveVySummaryAvailability(params: {
   return { available: false, reason: 'no-source' };
 }
 
-export { isAuthBlockingError, isLikelyNetworkError, isRateLimitedError, isValidUuid, readErrorCodeAndStatus };
+export { isAuthBlockingError, isLikelyNetworkError, isRateLimitedError, readErrorCodeAndStatus };

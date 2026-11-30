@@ -126,7 +126,7 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
-export type HomeTab = 'approvals' | 'conversations' | 'contacts';
+type HomeTab = 'approvals' | 'conversations' | 'contacts';
 
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;

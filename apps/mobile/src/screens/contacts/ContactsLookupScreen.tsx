@@ -428,7 +428,7 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
           </Pressable>
         )}
         ListEmptyComponent={
-          isModuleDisabled ? null : contactsQuery.isPending && !isOffline ? (
+          isModuleDisabled ? undefined : contactsQuery.isPending && !isOffline ? (
             <View style={{ alignItems: 'center', gap: 10, paddingVertical: 24 }}>
               <ActivityIndicator
                 accessibilityLabel={debouncedQuery ? t('contacts.searching') : t('contacts.loading')}
@@ -443,7 +443,7 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
                   : t('contacts.emptyRecent')}
               </Body>
             </View>
-          ) : null
+          ) : undefined
         }
         ListFooterComponent={
           !isOffline && !isModuleDisabled && contactsQuery.hasNextPage ? (
@@ -455,7 +455,7 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
                 onPress={() => void contactsQuery.fetchNextPage()}
               />
             </View>
-          ) : null
+          ) : undefined
         }
       />
     </View>
