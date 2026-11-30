@@ -9187,6 +9187,9 @@ export const en = {
     reauthorizeEnded: 'The authorization given to the marketplace ended on {when}, so Ludy cannot pull new orders. An owner or admin should press Authorize again.',
     reauthorizeReconnect: 'The authorization given to the marketplace has ended or is about to end ({when}) and this connection cannot be authorized again right away. Re-enter your App Key and Secret, then authorize again: the connection, its orders and its poll position are kept, so there is no need to disconnect.',
     reauthorizePartnerChanged: "The authorization given to the marketplace has ended or is about to end ({when}), and Ludy's app for this marketplace has changed, so this connection cannot be authorized again. Disconnect it and connect again.",
+    reauthorizePartnerConnect: 'The authorization given to the marketplace has ended or is about to end ({when}) and this connection cannot be authorized again right away. An owner or admin should press Connect (there is nothing to type), then Authorize: the connection, its orders and its poll position are kept.',
+    renewalFailingAuthorize: 'Ludy could not renew the authorization given to the marketplace. An owner or admin should press Authorize again so that orders keep coming.',
+    renewalFailingConnect: 'Ludy could not renew the authorization given to the marketplace, and this connection cannot be authorized again right away. An owner or admin should connect it again.',
     discardWaiting: 'Also discard the orders of this connection still waiting for confirmation ({count}): nothing is posted, the originals are deleted on the retention that already applies',
     authorizeStates: {
       pending: 'Authorization received from the marketplace; it is being completed. Reload in a few seconds; after 15 minutes without a result it shows as failed and you press Authorize again.',
@@ -9258,6 +9261,18 @@ export const en = {
     shopeeCancel: 'Cancel',
     shopeeConsentFailed: 'The Shopee address could not be signed. Press Cancel, then Authorize, and try again; if it fails again, tell the system administrator.',
     shopeeNoCrypto: 'This browser cannot sign the address here, because the page is not opened over a secure (https) connection. Open Ludy at its https address and try again.',
+    // A connection on Ludy's own app has no key, secret or partner key to check or type (#5577): its lines say to authorize again, or to connect again when it cannot be authorized.
+    partnerWords: {
+      testRefused: {
+        authorize: 'The marketplace refused or withdrew the authorization. An owner or admin should press Authorize again.',
+        connect: 'The marketplace refused or withdrew the authorization. An owner or admin should press Connect (there is nothing to type), then Authorize.',
+      },
+      testNotAuthorizedShopee: 'The app is not authorized on Shopee yet, so no orders can be read. Press Authorize and sign in to the seller account on Shopee.',
+      pollRefused: {
+        authorize: 'The marketplace no longer accepts the authorization. An owner or admin should press Authorize again.',
+        connect: 'The marketplace no longer accepts the authorization. An owner or admin should press Connect (there is nothing to type), then Authorize.',
+      },
+    },
     // A connection made on Ludy's own app, when Ludy's app is no longer the one this deployment uses (#5500): there is no key of the seller's to fix.
     partnerAppChanged: {
       test: 'Ludy\'s app for this marketplace has changed, so this connection no longer works. Disconnect it and connect again.',
