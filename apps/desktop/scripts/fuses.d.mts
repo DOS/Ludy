@@ -9,6 +9,7 @@ export const DESKTOP_FUSE_CONFIG: {
   readonly [FuseV1Options.EnableNodeCliInspectArguments]: false;
   readonly [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true;
   readonly [FuseV1Options.OnlyLoadAppFromAsar]: true;
+  readonly [FuseV1Options.GrantFileProtocolExtraPrivileges]: false;
 };
 
 export const EXPECTED_DESKTOP_FUSES: ReadonlyArray<{
