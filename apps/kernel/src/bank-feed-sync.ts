@@ -74,11 +74,18 @@ export async function pruneBankFeedListings(
   deps: Pick<BankFeedSyncDeps, 'runtime'>,
   target: BankFeedSyncJob,
 ): Promise<{ removed: number; skipped: boolean }> {
+  const options = { actor: SYSTEM, orgId: target.orgId };
   try {
+    const listed = await deps.runtime.query<unknown[]>(
+      'finance.bank_feed.listed',
+      { connectionId: target.connectionId },
+      options,
+    );
+    if (listed.length === 0) return { removed: 0, skipped: false };
     const result = await deps.runtime.execute<{ removed: number }>(
       'finance.bank_feed.prune_listed',
       { connectionId: target.connectionId },
-      { actor: SYSTEM, orgId: target.orgId },
+      options,
     );
     return { removed: result.removed, skipped: false };
   } catch (error) {

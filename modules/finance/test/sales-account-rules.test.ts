@@ -219,7 +219,6 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
         if (text.includes('from "ludy_kernel"."legal_entity"') && text.includes('is_default')) return [{ id: ENTITY_ID, is_default: true }];
         if (text.includes('from "ludy_kernel"."legal_entity"')) return [{ id: ENTITY_ID, tax_code: '0101234564' }];
         if (text.includes('from "ludy_kernel"."tenant"')) return [{ tax_code: '0101234564' }];
-        if (text.includes('coalesce(duplicate_of, id)')) return [{ kept: KEPT_PARTY_ID }];
         if (text.includes('from "ludy_kernel"."party"')) return [{ id: KEPT_PARTY_ID }];
         return [];
       });
@@ -279,6 +278,34 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
     await rulesForSuggestion({ trx: noParty.trx, orgId: ORG_ID } as unknown as QueryContext, null, ENTITY_ID, 'purchase');
     expect(noParty.queries).toHaveLength(1);
     expect(noParty.queries.some((q) => q.sql.includes('IN (SELECT m.id'))).toBe(false);
+  });
+
+  it('skips vendor query for blank partyId and trims/lowercases padded uppercase UUID in rulesForSuggestion', async () => {
+    for (const blankPartyId of ['', '   ']) {
+      const blankParty = createFakeTrx(() => []);
+      const blankRules = await rulesForSuggestion({ trx: blankParty.trx, orgId: ORG_ID } as unknown as QueryContext, blankPartyId, ENTITY_ID, 'purchase');
+      expect(blankRules).toEqual([]);
+      expect(blankParty.queries).toHaveLength(1);
+      expect(blankParty.queries.some((q) => q.sql.includes('IN (SELECT m.id'))).toBe(false);
+    }
+
+    const paddedInput = `  ${DUP_HEX_PARTY_ID.toUpperCase()}  `;
+    const paddedUpper = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('from "ludy_finance"."categorization_rule"') && compiled.sql.includes('IN (SELECT m.id')) {
+        return [
+          { id: RULE_PURCHASE_ID, direction: 'purchase', match_kind: 'keyword', match_text: 'internet', label: 'Internet', debit_account: '242' },
+        ];
+      }
+      return [];
+    });
+    const paddedOut = await rulesForSuggestion({ trx: paddedUpper.trx, orgId: ORG_ID } as unknown as QueryContext, paddedInput, ENTITY_ID, 'purchase');
+    expect(paddedOut).toEqual([
+      { id: RULE_PURCHASE_ID, direction: 'purchase', vendor: true, kind: 'keyword', text: 'internet', label: 'Internet', account: '242' },
+    ]);
+    expect(paddedUpper.queries).toHaveLength(2);
+    expect(paddedUpper.queries[0]?.parameters).toContain(DUP_HEX_PARTY_ID);
+    expect(paddedUpper.queries[0]?.parameters).not.toContain(DUP_HEX_PARTY_ID.toUpperCase());
+    expect(paddedUpper.queries[0]?.parameters).not.toContain(paddedInput);
   });
 
   it('locks and canonicalizes duplicate party in learnFromApproval, throws 409 on concurrent merge without retry, and skips lock when nothing is learned', async () => {
@@ -346,6 +373,66 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
     );
     expect(emptyLearned).toEqual([]);
     expect(noLines.queries).toHaveLength(0);
+  });
+
+  it('skips DB queries on blank partyId and trims/lowercases padded uppercase partyId in learnFromApproval', async () => {
+    const userLine = { lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '242', reason: 'User', accountRule: { source: 'user' as const } };
+    const makeCtx = (trx: Transaction<Database>) =>
+      ({
+        trx,
+        orgId: ORG_ID,
+        actor: { type: 'user', userId: USER_ID, aal: 'aal2', sessionId: 's' },
+        now: new Date('2026-10-13T00:00:00Z'),
+        audit: () => undefined,
+      }) as unknown as CommandContext;
+
+    for (const blankPartyId of ['', '   ']) {
+      const blank = createFakeTrx(() => []);
+      const out = await learnFromApproval(makeCtx(blank.trx), {
+        direction: 'purchase',
+        partyId: blankPartyId,
+        documentId: DOC_ID,
+        lines: [userLine],
+      });
+      expect(out).toEqual([]);
+      expect(blank.queries).toHaveLength(0);
+    }
+
+    const paddedInput = `  ${DUP_HEX_PARTY_ID.toUpperCase()}  `;
+    const resolved = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('coalesce(duplicate_of, id)')) return [{ id: DUP_HEX_PARTY_ID, kept: KEPT_HEX_PARTY_ID }];
+      if (compiled.sql.includes('insert into "ludy_finance"."categorization_rule"')) return [{ id: RULE_CREATED_ID, created: true }];
+      return [];
+    });
+    const learnedResolved = await learnFromApproval(makeCtx(resolved.trx), {
+      direction: 'purchase',
+      partyId: paddedInput,
+      documentId: DOC_ID,
+      lines: [userLine],
+    });
+    expect(learnedResolved).toEqual([{ ruleId: RULE_CREATED_ID, lineNo: 1, account: '242', created: true }]);
+    const partyLookup = resolved.queries.find((q) => q.sql.includes('from "ludy_kernel"."party"') && !q.sql.toLowerCase().includes('for share'));
+    expect(partyLookup?.parameters).toEqual([ORG_ID, DUP_HEX_PARTY_ID]);
+    const partyLock = resolved.queries.find((q) => q.sql.includes('from "ludy_kernel"."party"') && q.sql.toLowerCase().includes('for share'));
+    expect(partyLock?.parameters).toEqual([ORG_ID, KEPT_HEX_PARTY_ID, DUP_HEX_PARTY_ID]);
+    const insertResolved = resolved.queries.find((q) => q.sql.includes('insert into "ludy_finance"."categorization_rule"'));
+    expect(insertResolved?.parameters).toContain(KEPT_HEX_PARTY_ID);
+    expect(insertResolved?.parameters).not.toContain(paddedInput);
+
+    const missing = createFakeTrx((compiled) =>
+      compiled.sql.includes('insert into "ludy_finance"."categorization_rule"') ? [{ id: RULE_CREATED_ID, created: true }] : [],
+    );
+    const learnedFallback = await learnFromApproval(makeCtx(missing.trx), {
+      direction: 'purchase',
+      partyId: paddedInput,
+      documentId: DOC_ID,
+      lines: [userLine],
+    });
+    expect(learnedFallback).toEqual([{ ruleId: RULE_CREATED_ID, lineNo: 1, account: '242', created: true }]);
+    const insertFallback = missing.queries.find((q) => q.sql.includes('insert into "ludy_finance"."categorization_rule"'));
+    expect(insertFallback?.parameters).toContain(DUP_HEX_PARTY_ID);
+    expect(insertFallback?.parameters).not.toContain(paddedInput);
+    expect(insertFallback?.parameters).not.toContain(DUP_HEX_PARTY_ID.toUpperCase());
   });
 
   it('locks and canonicalizes duplicate and uppercase hex vendorPartyId in createCategorizationRule and audits kept id', async () => {

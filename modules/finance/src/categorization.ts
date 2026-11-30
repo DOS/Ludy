@@ -33,6 +33,13 @@ export const RULE_LIST_LIMIT = 500;
 // The reason finance.purchase.revise gave a line a user picked before #1399 marked it with accountRule.
 const USER_CHOSEN_REASON = 'Người dùng chọn';
 
+// Normalizes an optional party UUID caller argument so null, empty, and whitespace-only values are skipped uniformly.
+function normalizeOptionalPartyId(partyId: string | null): string | null {
+  if (partyId === null) return null;
+  const trimmed = partyId.trim();
+  return trimmed.length > 0 ? trimmed.toLowerCase() : null;
+}
+
 // Resolves a party to its canonical kept party id (coalesce(duplicate_of, id)), or null when missing from this org.
 // Write paths pass lock: true to lock both the asked party and its kept party FOR SHARE in one sorted query (matching
 // kernel.party.mark_duplicate), failing with 409 PARTY_CHANGING if duplicate_of changes before the lock lands.
@@ -41,7 +48,8 @@ async function canonicalPartyId(
   partyId: string,
   opts?: { lock?: boolean },
 ): Promise<string | null> {
-  const normalizedPartyId = partyId.toLowerCase();
+  const normalizedPartyId = normalizeOptionalPartyId(partyId);
+  if (normalizedPartyId === null) return null;
   const first = await ctx.trx
     .selectFrom('ludy_kernel.party')
     .select(['id', sql<string>`coalesce(duplicate_of, id)`.as('kept')])
@@ -80,7 +88,7 @@ export async function rulesForSuggestion(
   direction: DocumentDirection = 'purchase',
 ): Promise<LearnedRule[]> {
   const sale = direction === 'sale';
-  const normalizedPartyId = partyId === null ? null : partyId.toLowerCase();
+  const normalizedPartyId = normalizeOptionalPartyId(partyId);
   const load = async (vendor: boolean) => {
     if (vendor && normalizedPartyId === null) return [];
     const base = ctx.trx
@@ -150,6 +158,8 @@ export async function learnFromApproval(
   },
 ): Promise<Array<{ ruleId: string; lineNo: number; account: string; created: boolean }>> {
   if (ctx.actor.type !== 'user') return [];
+  const normalizedPartyId = normalizeOptionalPartyId(input.partyId);
+  if (normalizedPartyId === null) return [];
   const direction = input.direction ?? 'purchase';
   const sale = direction === 'sale';
   const byText = new Map<string, (typeof input.lines)[number]>();
@@ -161,7 +171,7 @@ export async function learnFromApproval(
     if (!kept || money(line.amount).abs().greaterThan(money(kept.amount).abs())) byText.set(text, line);
   }
   if (byText.size === 0) return [];
-  const keptPartyId = (await canonicalPartyId(ctx, input.partyId, { lock: true })) ?? input.partyId.toLowerCase();
+  const keptPartyId = (await canonicalPartyId(ctx, normalizedPartyId, { lock: true })) ?? normalizedPartyId;
   const learned: Array<{ ruleId: string; lineNo: number; account: string; created: boolean }> = [];
   for (const [text, line] of [...byText.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const provenance = {

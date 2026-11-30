@@ -19569,7 +19569,7 @@ export const vi = {
       AUDIT_EXPORT_TOO_LARGE: 'Nhật ký khớp bộ lọc có hơn 10.000 dòng; hãy thu hẹp bộ lọc rồi xuất lại',
       AUDIT_RANGE: 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc',
       PERIOD_TOO_LARGE: 'Kỳ này có quá nhiều hóa đơn hoặc bút toán để lập báo cáo một lần; hãy chọn kỳ ngắn hơn',
-      TAX_CODE_REQUIRED: 'Tổ chức chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi thử lại.',
+      TAX_CODE_REQUIRED: 'Pháp nhân này chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi thử lại.',
       PERIOD_KIND_MISMATCH: 'Tổ chức khai thuế GTGT theo kỳ khác nên không xuất được tờ khai XML này. Chọn kỳ đúng loại đã đăng ký, hoặc đổi kỳ khai thuế GTGT trong Cài đặt.',
       TAXPAYER_NAME_REQUIRED: 'Tổ chức chưa có tên. Nhập tên tổ chức trong Cài đặt rồi xuất lại.',
       // Ludy Social and connected channels.
