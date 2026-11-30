@@ -71,6 +71,7 @@ interface ConversationThreadScreenProps {
   salesCoworkerName: string;
   members: readonly OrgMember[];
   isVisible?: boolean;
+  isReadOnly?: boolean;
   onBack: () => void;
   onRefreshList: () => void;
 }
@@ -123,6 +124,7 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
     salesCoworkerName,
     members,
     isVisible = true,
+    isReadOnly = false,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -259,9 +261,9 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
 
       return live;
     },
-    enabled: cacheLoaded && accessDeniedError === null,
+    enabled: !isReadOnly && cacheLoaded && accessDeniedError === null,
     refetchInterval: (query) => {
-      if (!isThreadShown || accessDeniedError !== null) return false;
+      if (isReadOnly || !isThreadShown || accessDeniedError !== null) return false;
       if (query.state.status === 'error') {
         return isAccessRefusalError(query.state.error) ? false : THREAD_POLL_MS;
       }
@@ -326,6 +328,7 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
   const aiConfigQuery = useQuery<boolean>({
     queryKey: ['server-config-ai', serverUrl],
     queryFn: () => fetchDeploymentAiEnabled(serverUrl, { forceRefresh: true }),
+    enabled: !isReadOnly,
     staleTime: 60_000,
     retry: false,
   });
@@ -335,10 +338,10 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
     retriedAiConfigRef.current = false;
   }, [serverUrl, orgSlug, conversationId]);
 
-  const isNetworkOffline = Boolean(detailQuery.isError && isLikelyNetworkError(detailQuery.error));
+  const isNetworkOffline = Boolean(isReadOnly || (detailQuery.isError && isLikelyNetworkError(detailQuery.error)));
   const rawError = detailQuery.error ?? accessDeniedError;
   const isNonNetworkError = Boolean(
-    accessDeniedError !== null || (detailQuery.isError && !isLikelyNetworkError(detailQuery.error)),
+    !isReadOnly && (accessDeniedError !== null || (detailQuery.isError && !isLikelyNetworkError(detailQuery.error))),
   );
   const liveDetail = isNonNetworkError || isNetworkOffline ? undefined : detailQuery.data;
   // Wait for permission verification before revealing cached messages; only fall back to cache once offline error is confirmed.
