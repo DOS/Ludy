@@ -54,10 +54,11 @@ const { AccountRulesCard } = await import('../src/routes/account-rules.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
-const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
-
 function setSelectValue(node: FakeDomNode, nextValue: string): void {
-  valueSetter.call(node, nextValue);
+  // Update option.selected (keeping FakeDomNode._value empty) so React's updateOptions resets select.value cleanly.
+  for (const opt of node.options) {
+    opt.selected = opt.value === nextValue;
+  }
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
