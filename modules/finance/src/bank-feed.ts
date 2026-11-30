@@ -534,10 +534,23 @@ export const bankFeedHook = defineQuery({
   },
 });
 
+function isBankFeedHookNotFound(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    const pgError = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (pgError.code === '22023' && typeof pgError.message === 'string' && pgError.message.includes('BANK_FEED_HOOK_NOT_FOUND')) {
+      return true;
+    }
+    current = pgError.cause;
+  }
+  return false;
+}
+
 // Disconnects a bank feed connection (#4382): owners and admins only. Acquires the channel advisory lock first, rotates
-// any existing webhook key to a discarded hash (dropping waiting notices and retiring the old key hash before revoking),
-// revokes the channel connection (dropping its sealed credential), and prunes cached listed accounts while leaving mapped
-// accounts and imported bank lines untouched.
+// any existing webhook key to a discarded hash inside a SAVEPOINT (preserving the bank_feed_hook -> channel_connection
+// lock order with ludy_finance.bank_feed_hook_put_notice while recovering cleanly if a concurrent mark_expired flips
+// status before bank_feed_hook_set runs, #5443), revokes the channel connection (dropping its sealed credential), and
+// prunes cached listed accounts while leaving mapped accounts and imported bank lines untouched.
 export const bankFeedDisconnect = defineCommand({
   name: 'finance.bank_feed.disconnect',
   input: zBankFeedDisconnect,
@@ -562,6 +575,8 @@ export const bankFeedDisconnect = defineCommand({
         : `${advisoryLockKey('crove.channel', ctx.orgId, target.provider)}:`;
       await acquireAdvisoryXactLock(ctx.trx, channelKey);
     }
+    // Keep this read unlocked (no FOR UPDATE) so bank_feed_hook_set locks bank_feed_hook before kernel.channel.disconnect
+    // locks channel_connection FOR UPDATE, matching ludy_finance.bank_feed_hook_put_notice and preventing 40P01 deadlocks.
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['status'])
@@ -569,6 +584,7 @@ export const bankFeedDisconnect = defineCommand({
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!row) throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
+    let previousStatus = row.status;
     let hookInvalidated = false;
     if (row.status === 'active') {
       const { rows: hookRows } = await sql<{ created_at: Date | string }>`
@@ -577,13 +593,33 @@ export const bankFeedDisconnect = defineCommand({
         // Rotate to a freshly generated random hash whose plaintext is discarded immediately: overwrites the stored
         // SHA-256 and fires bank_feed_hook_rotate_cleanup_trg to drop waiting notices before status becomes revoked.
         const discardedHash = bankFeedHookKeyHash(bankFeedHookKey());
-        await sql`SELECT ludy_finance.bank_feed_hook_set(${input.connectionId}::uuid, ${discardedHash})`.execute(ctx.trx);
-        hookInvalidated = true;
+        await sql`SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+        try {
+          await sql`SELECT ludy_finance.bank_feed_hook_set(${input.connectionId}::uuid, ${discardedHash})`.execute(ctx.trx);
+          await sql`RELEASE SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+          hookInvalidated = true;
+        } catch (error: unknown) {
+          try {
+            await sql`ROLLBACK TO SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+            await sql`RELEASE SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+          } catch {
+            // Keep the original failure if the connection or transaction can no longer roll back.
+          }
+          if (!isBankFeedHookNotFound(error)) throw error;
+          const rechecked = await ctx.trx
+            .selectFrom('ludy_kernel.channel_connection')
+            .select(['status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .executeTakeFirst();
+          if (!rechecked || rechecked.status === 'active') throw error;
+          previousStatus = rechecked.status;
+        }
       }
     }
     const disconnected = await ctx.run<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', { connectionId: input.connectionId });
     await ctx.run<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: input.connectionId });
-    ctx.audit({ connectionId: input.connectionId, provider: target.provider, previousStatus: row.status, hookInvalidated });
+    ctx.audit({ connectionId: input.connectionId, provider: target.provider, previousStatus, hookInvalidated });
     return disconnected;
   },
 });

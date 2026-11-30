@@ -3161,4 +3161,519 @@ suite('bank statement import (#326)', () => {
       }
     }, 60_000);
   });
+
+  // #5443, #4382: finance.bank_feed.disconnect preserves the bank_feed_hook -> channel_connection lock order matching
+  // ludy_finance.bank_feed_hook_put_notice (zero 40P01 deadlock) and wraps bank_feed_hook_set in a SAVEPOINT so a
+  // concurrent mark_expired race (22023 BANK_FEED_HOOK_NOT_FOUND) recovers cleanly without aborting the outer txn.
+  describe('concurrent disconnect, hook ingress, and SAVEPOINT recovery (#5443, #4382)', () => {
+    const setupHookedConnectionOrg = async (orgName: string) => {
+      const testOwner: Account = { subject: randomUUID(), email: `owner-5443-${randomUUID().slice(0, 8)}@bank.test`, session: randomUUID(), userId: '' };
+      const me = await rpc('me/get', await tokenFor(testOwner), undefined, null);
+      expect(me.status).toBe(200);
+      testOwner.userId = String(me.body?.userId);
+
+      const created = await rpc('org/create', await tokenFor(testOwner), { name: orgName, idempotencyKey: randomUUID() }, null);
+      expect(created.status).toBe(200);
+      const testSlug = String(created.body?.slug);
+      const testOrgId = String(created.body?.orgId);
+
+      const connected = await rpc('bankFeeds/connectSandbox', await tokenFor(testOwner), { displayName: 'Sandbox khóa đồng thời' }, testSlug, feedApp);
+      expect(connected.status).toBe(200);
+      const connectionId = String(connected.body.connectionId);
+
+      expect((await sync(connectionId, testOrgId)).accounts).toBe(2);
+      const hookSet = await rpc('bankFeeds/hookSet', await tokenFor(testOwner), { connectionId }, testSlug, feedApp);
+      expect(hookSet.status).toBe(200);
+      const hookKey = String(hookSet.body.key);
+      const expectedHookHash = sha256Hex(hookKey);
+
+      const hooksBefore = (
+        await admin((c) =>
+          c.query<{ id: string; key_sha256: string }>(
+            'SELECT id, key_sha256 FROM ludy_finance.bank_feed_hook WHERE org_id = $1 AND channel_connection_id = $2',
+            [testOrgId, connectionId],
+          ),
+        )
+      ).rows;
+      expect(hooksBefore).toHaveLength(1);
+      expect(hooksBefore[0]?.key_sha256).toBe(expectedHookHash);
+
+      return { testOwner, testSlug, testOrgId, connectionId, hookId: hooksBefore[0]!.id, expectedHookHash, hooksBefore };
+    };
+
+    const closeHookTestOrg = async (testOrgId: string) => {
+      await admin(async (c) => {
+        await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND status = 'active'`, [testOrgId]);
+        await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [testOrgId]);
+      });
+    };
+
+    const mfaActor = (who: Account) => ({
+      type: 'user' as const,
+      userId: who.userId,
+      aal: 'aal2' as const,
+      sessionId: who.session,
+      mfaAt: Math.floor(Date.now() / 1000),
+    });
+
+    const waitBlockedOnPid = async (
+      blockingPid: number,
+      queryPattern: string,
+      settled: () => boolean,
+      settledError: () => unknown,
+    ): Promise<number> => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        if (settled()) {
+          const err = settledError();
+          throw new Error(`disconnect settled before blocking on ${queryPattern} (pid ${blockingPid})${err ? `: ${String(err)}` : ''}`);
+        }
+        const blocked = (
+          await admin((c) =>
+            c.query<{ pid: number }>(
+              `SELECT a.pid
+                 FROM pg_catalog.pg_stat_activity a
+                WHERE a.datname = pg_catalog.current_database()
+                  AND a.state = 'active'
+                  AND a.wait_event_type = 'Lock'
+                  AND a.query ILIKE $2
+                  AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))
+                LIMIT 1`,
+              [blockingPid, queryPattern],
+            ),
+          )
+        ).rows;
+        if (blocked[0]) return blocked[0].pid;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`Timed out waiting for ${queryPattern} to block on pid ${blockingPid}`);
+    };
+
+    it('preserves bank_feed_hook -> channel_connection lock order against concurrent bank_feed_hook_put_notice with zero deadlock', async () => {
+      const { testOwner, testOrgId, connectionId, hookId, expectedHookHash } = await setupHookedConnectionOrg('Công ty Khóa Hook #5443');
+
+      const appUrl = new URL(adminUrl);
+      appUrl.username = 'ludy_app';
+      appUrl.password = 'test-app-pw';
+      const txA = new pg.Client({ connectionString: appUrl.toString() });
+      let txOpen = false;
+      let disconnectPromise: Promise<{ connectionId: string; status: 'revoked' }> | undefined;
+
+      try {
+        await txA.connect();
+        const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+        expect(typeof txAPid).toBe('number');
+
+        // Transaction A runs real bank_feed_hook_put_notice uncommitted: holds tenant FOR SHARE, bank_feed_hook FOR UPDATE,
+        // channel_connection FOR SHARE, and slot 0 FOR UPDATE.
+        await txA.query('BEGIN');
+        txOpen = true;
+        const putRes = await txA.query<{ put: string }>(
+          'SELECT ludy_finance.bank_feed_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
+          [hookId, expectedHookHash, randomUUID(), '20261130120000000', 'a'.repeat(128), '{"probe":true}'],
+        );
+        expect(putRes.rows).toEqual([{ put: 'accepted' }]);
+
+        let disconnectSettled = false;
+        let disconnectError: unknown = null;
+        disconnectPromise = api
+          .execute<{ connectionId: string; status: 'revoked' }>(
+            'finance.bank_feed.disconnect',
+            { connectionId },
+            { actor: mfaActor(testOwner), orgId: testOrgId, idempotencyKey: randomUUID() },
+          )
+          .then((res) => {
+            disconnectSettled = true;
+            return res;
+          })
+          .catch((error: unknown) => {
+            disconnectSettled = true;
+            disconnectError = error;
+            throw error;
+          });
+
+        // Disconnect passes channel_connection without FOR UPDATE and blocks deterministically on bank_feed_hook inside bank_feed_hook_set.
+        const blockedPid = await waitBlockedOnPid(txAPid!, '%bank_feed_hook_set%', () => disconnectSettled, () => disconnectError);
+        expect(blockedPid).toBeGreaterThan(0);
+        expect(disconnectSettled).toBe(false);
+
+        await txA.query('COMMIT');
+        txOpen = false;
+
+        const disconnected = await disconnectPromise;
+        expect(disconnected).toEqual({ connectionId, status: 'revoked' });
+
+        const channelRow = (
+          await admin((c) =>
+            c.query<{ status: string; status_reason: string | null }>(
+              'SELECT status, status_reason FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+              [testOrgId, connectionId],
+            ),
+          )
+        ).rows[0];
+        expect(channelRow).toEqual({ status: 'revoked', status_reason: 'disconnected' });
+
+        const hooksAfter = (
+          await admin((c) =>
+            c.query<{ id: string; key_sha256: string }>(
+              'SELECT id, key_sha256 FROM ludy_finance.bank_feed_hook WHERE org_id = $1 AND channel_connection_id = $2',
+              [testOrgId, connectionId],
+            ),
+          )
+        ).rows;
+        expect(hooksAfter).toHaveLength(1);
+        expect(hooksAfter[0]?.key_sha256).not.toBe(expectedHookHash);
+
+        const waitingNotices = Number(
+          (
+            await admin((c) =>
+              c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.bank_feed_webhook_notice WHERE org_id = $1 AND hook_id = $2', [testOrgId, hookId]),
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        expect(waitingNotices).toBe(0);
+
+        const credCount = Number(
+          (await admin((c) => c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [testOrgId, connectionId]))).rows[0]?.n ?? 0,
+        );
+        expect(credCount).toBe(0);
+
+        const remainingListed = Number(
+          (
+            await admin((c) =>
+              c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.bank_feed_listed_account WHERE org_id = $1 AND channel_connection_id = $2', [testOrgId, connectionId]),
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        expect(remainingListed).toBe(0);
+
+        const audits = (
+          await admin((c) =>
+            c.query<{ detail: Record<string, unknown> }>(
+              `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.disconnect' AND target_id = $2 AND outcome = 'ok'`,
+              [testOrgId, connectionId],
+            ),
+          )
+        ).rows;
+        expect(audits).toHaveLength(1);
+        expect(audits[0]?.detail).toMatchObject({
+          connectionId,
+          provider: 'bank_sandbox',
+          previousStatus: 'active',
+          hookInvalidated: true,
+        });
+      } finally {
+        if (txOpen) await txA.query('ROLLBACK').catch(() => {});
+        if (disconnectPromise) await disconnectPromise.catch(() => {});
+        await txA.end().catch(() => {});
+        await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice WHERE org_id = $1', [testOrgId])).catch(() => {});
+        await closeHookTestOrg(testOrgId);
+      }
+    });
+
+    it('disconnects an expired hook-enabled connection cleanly with hookInvalidated false', async () => {
+      const { testOwner, testOrgId, connectionId, expectedHookHash, hooksBefore } = await setupHookedConnectionOrg('Công ty Ngắt Kết Nối Hết Hạn #5443');
+      try {
+        await admin((c) =>
+          c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired', status_reason = 'owner_left' WHERE org_id = $1 AND id = $2`, [testOrgId, connectionId]),
+        );
+
+        const disconnected = await api.execute<{ connectionId: string; status: 'revoked' }>(
+          'finance.bank_feed.disconnect',
+          { connectionId },
+          { actor: mfaActor(testOwner), orgId: testOrgId, idempotencyKey: randomUUID() },
+        );
+        expect(disconnected).toEqual({ connectionId, status: 'revoked' });
+
+        const channelRow = (
+          await admin((c) =>
+            c.query<{ status: string; status_reason: string | null }>(
+              'SELECT status, status_reason FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+              [testOrgId, connectionId],
+            ),
+          )
+        ).rows[0];
+        expect(channelRow).toEqual({ status: 'revoked', status_reason: 'disconnected' });
+
+        const hooksAfter = (
+          await admin((c) =>
+            c.query<{ id: string; key_sha256: string }>(
+              'SELECT id, key_sha256 FROM ludy_finance.bank_feed_hook WHERE org_id = $1 AND channel_connection_id = $2',
+              [testOrgId, connectionId],
+            ),
+          )
+        ).rows;
+        expect(hooksAfter).toEqual(hooksBefore);
+        expect((await admin((c) => c.query('SELECT * FROM ludy_finance.bank_feed_hook_lookup($1, $2)', ['bank_sandbox', expectedHookHash]))).rows).toEqual([]);
+
+        const credCount = Number(
+          (await admin((c) => c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [testOrgId, connectionId]))).rows[0]?.n ?? 0,
+        );
+        expect(credCount).toBe(0);
+
+        const remainingListed = Number(
+          (
+            await admin((c) =>
+              c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.bank_feed_listed_account WHERE org_id = $1 AND channel_connection_id = $2', [testOrgId, connectionId]),
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        expect(remainingListed).toBe(0);
+
+        const audits = (
+          await admin((c) =>
+            c.query<{ detail: Record<string, unknown> }>(
+              `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.disconnect' AND target_id = $2 AND outcome = 'ok'`,
+              [testOrgId, connectionId],
+            ),
+          )
+        ).rows;
+        expect(audits).toHaveLength(1);
+        expect(audits[0]?.detail).toMatchObject({
+          connectionId,
+          provider: 'bank_sandbox',
+          previousStatus: 'expired',
+          hookInvalidated: false,
+        });
+      } finally {
+        await closeHookTestOrg(testOrgId);
+      }
+    });
+
+    it('recovers via SAVEPOINT when status flips to expired before bank_feed_hook_set and rethrows non-expired failures', async () => {
+      // 1. Recovery path: status flips to 'expired' right after row read, before bank_feed_hook_set executes.
+      const rec = await setupHookedConnectionOrg('Công ty Savepoint Phục Hồi #5443');
+      const txA = new pg.Client({ connectionString: adminUrl });
+      let txAOpen = false;
+      let recDisconnect: Promise<{ connectionId: string; status: 'revoked' }> | undefined;
+      try {
+        await txA.connect();
+        const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+        expect(typeof txAPid).toBe('number');
+
+        await txA.query('BEGIN');
+        txAOpen = true;
+        await txA.query('LOCK TABLE ludy_finance.bank_feed_hook IN ACCESS EXCLUSIVE MODE');
+
+        let recSettled = false;
+        let recError: unknown = null;
+        recDisconnect = api
+          .execute<{ connectionId: string; status: 'revoked' }>(
+            'finance.bank_feed.disconnect',
+            { connectionId: rec.connectionId },
+            { actor: mfaActor(rec.testOwner), orgId: rec.testOrgId, idempotencyKey: randomUUID() },
+          )
+          .then((res) => {
+            recSettled = true;
+            return res;
+          })
+          .catch((error: unknown) => {
+            recSettled = true;
+            recError = error;
+            throw error;
+          });
+
+        // Wait deterministically until disconnect has already read row.status = 'active' and blocks at bank_feed_hook_status.
+        const blockedPid = await waitBlockedOnPid(txAPid!, '%bank_feed_hook_status%', () => recSettled, () => recError);
+        expect(blockedPid).toBeGreaterThan(0);
+
+        await txA.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired', status_reason = 'owner_left' WHERE org_id = $1 AND id = $2`, [
+          rec.testOrgId,
+          rec.connectionId,
+        ]);
+        await txA.query('COMMIT');
+        txAOpen = false;
+
+        // bank_feed_hook_set hits 22023 BANK_FEED_HOOK_NOT_FOUND, SAVEPOINT rolls back cleanly, outer txn completes revoke + prune.
+        const disconnected = await recDisconnect;
+        expect(disconnected).toEqual({ connectionId: rec.connectionId, status: 'revoked' });
+
+        const channelRow = (
+          await admin((c) =>
+            c.query<{ status: string; status_reason: string | null }>(
+              'SELECT status, status_reason FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+              [rec.testOrgId, rec.connectionId],
+            ),
+          )
+        ).rows[0];
+        expect(channelRow).toEqual({ status: 'revoked', status_reason: 'disconnected' });
+
+        const hooksAfter = (
+          await admin((c) =>
+            c.query<{ id: string; key_sha256: string }>(
+              'SELECT id, key_sha256 FROM ludy_finance.bank_feed_hook WHERE org_id = $1 AND channel_connection_id = $2',
+              [rec.testOrgId, rec.connectionId],
+            ),
+          )
+        ).rows;
+        expect(hooksAfter).toEqual(rec.hooksBefore);
+        expect((await admin((c) => c.query('SELECT * FROM ludy_finance.bank_feed_hook_lookup($1, $2)', ['bank_sandbox', rec.expectedHookHash]))).rows).toEqual([]);
+
+        const credCount = Number(
+          (await admin((c) => c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [rec.testOrgId, rec.connectionId]))).rows[0]?.n ?? 0,
+        );
+        expect(credCount).toBe(0);
+
+        const remainingListed = Number(
+          (
+            await admin((c) =>
+              c.query<{ n: string }>(
+                'SELECT count(*) AS n FROM ludy_finance.bank_feed_listed_account WHERE org_id = $1 AND channel_connection_id = $2',
+                [rec.testOrgId, rec.connectionId],
+              ),
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        expect(remainingListed).toBe(0);
+
+        const audits = (
+          await admin((c) =>
+            c.query<{ detail: Record<string, unknown> }>(
+              `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.disconnect' AND target_id = $2 AND outcome = 'ok'`,
+              [rec.testOrgId, rec.connectionId],
+            ),
+          )
+        ).rows;
+        expect(audits).toHaveLength(1);
+        expect(audits[0]?.detail).toMatchObject({
+          connectionId: rec.connectionId,
+          provider: 'bank_sandbox',
+          previousStatus: 'expired',
+          hookInvalidated: false,
+        });
+      } finally {
+        if (txAOpen) await txA.query('ROLLBACK').catch(() => {});
+        if (recDisconnect) await recDisconnect.catch(() => {});
+        await txA.end().catch(() => {});
+        await closeHookTestOrg(rec.testOrgId);
+      }
+
+      // 2. Non-BANK_FEED_HOOK_NOT_FOUND error inside the SAVEPOINT (55P03 lock timeout during rotation cleanup) rethrows.
+      const errCase = await setupHookedConnectionOrg('Công ty Savepoint Lỗi Khác #5443');
+      const appUrl = new URL(adminUrl);
+      appUrl.username = 'ludy_app';
+      appUrl.password = 'test-app-pw';
+      const lockTimeoutPool = createPool({ connectionString: appUrl.toString(), max: 1, resetOnRelease: false });
+      const lockTimeoutRuntime = new Runtime(createDb(lockTimeoutPool), {
+        manifests: TEST_MANIFESTS,
+        sessions: createSessionStatusSource('off'),
+        stepUp: 'required',
+      }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      });
+      const txB = new pg.Client({ connectionString: adminUrl });
+      let txBOpen = false;
+      try {
+        await lockTimeoutPool.query("SET lock_timeout = '50ms'");
+        await txB.connect();
+        await txB.query('BEGIN');
+        txBOpen = true;
+        await txB.query('LOCK TABLE ludy_finance.bank_feed_webhook_notice IN ACCESS EXCLUSIVE MODE');
+
+        await expect(
+          lockTimeoutRuntime.execute(
+            'finance.bank_feed.disconnect',
+            { connectionId: errCase.connectionId },
+            { actor: mfaActor(errCase.testOwner), orgId: errCase.testOrgId, idempotencyKey: randomUUID() },
+          ),
+        ).rejects.toMatchObject({ code: 'INTERNAL', status: 500 });
+
+        await txB.query('ROLLBACK');
+        txBOpen = false;
+
+        const connRow = (
+          await admin((c) => c.query<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [errCase.testOrgId, errCase.connectionId]))
+        ).rows[0];
+        expect(connRow?.status).toBe('active');
+        const credCount = Number(
+          (await admin((c) => c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [errCase.testOrgId, errCase.connectionId]))).rows[0]?.n ?? 0,
+        );
+        expect(credCount).toBe(1);
+        const okAudits = (
+          await admin((c) =>
+            c.query(
+              `SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.disconnect' AND target_id = $2 AND outcome = 'ok'`,
+              [errCase.testOrgId, errCase.connectionId],
+            ),
+          )
+        ).rows;
+        expect(okAudits).toEqual([]);
+      } finally {
+        if (txBOpen) await txB.query('ROLLBACK').catch(() => {});
+        await txB.end().catch(() => {});
+        await lockTimeoutPool.end().catch(() => {});
+        await closeHookTestOrg(errCase.testOrgId);
+      }
+
+      // 3. BANK_FEED_HOOK_NOT_FOUND while rechecked status is still 'active' (provider no longer bank_*) rethrows.
+      const activeNotFound = await setupHookedConnectionOrg('Công ty Savepoint Active Rethrow #5443');
+      const txC = new pg.Client({ connectionString: adminUrl });
+      let txCOpen = false;
+      let activeDisconnect: Promise<{ connectionId: string; status: 'revoked' }> | undefined;
+      try {
+        await txC.connect();
+        const txCPid = (await txC.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+        expect(typeof txCPid).toBe('number');
+
+        await txC.query('BEGIN');
+        txCOpen = true;
+        await txC.query('LOCK TABLE ludy_finance.bank_feed_hook IN ACCESS EXCLUSIVE MODE');
+
+        let settled = false;
+        let err: unknown = null;
+        activeDisconnect = api
+          .execute<{ connectionId: string; status: 'revoked' }>(
+            'finance.bank_feed.disconnect',
+            { connectionId: activeNotFound.connectionId },
+            { actor: mfaActor(activeNotFound.testOwner), orgId: activeNotFound.testOrgId, idempotencyKey: randomUUID() },
+          )
+          .then((res) => {
+            settled = true;
+            return res;
+          })
+          .catch((e: unknown) => {
+            settled = true;
+            err = e;
+            throw e;
+          });
+
+        await waitBlockedOnPid(txCPid!, '%bank_feed_hook_status%', () => settled, () => err);
+        await txC.query(`UPDATE ludy_kernel.channel_connection SET provider = 'telegram' WHERE org_id = $1 AND id = $2`, [
+          activeNotFound.testOrgId,
+          activeNotFound.connectionId,
+        ]);
+        await txC.query('COMMIT');
+        txCOpen = false;
+
+        await expect(activeDisconnect).rejects.toMatchObject({ code: 'INTERNAL', status: 500 });
+
+        const connRow = (
+          await admin((c) =>
+            c.query<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [
+              activeNotFound.testOrgId,
+              activeNotFound.connectionId,
+            ]),
+          )
+        ).rows[0];
+        expect(connRow?.status).toBe('active');
+        const credCount = Number(
+          (
+            await admin((c) =>
+              c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2', [
+                activeNotFound.testOrgId,
+                activeNotFound.connectionId,
+              ]),
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        expect(credCount).toBe(1);
+      } finally {
+        if (txCOpen) await txC.query('ROLLBACK').catch(() => {});
+        if (activeDisconnect) await activeDisconnect.catch(() => {});
+        await txC.end().catch(() => {});
+        await closeHookTestOrg(activeNotFound.testOrgId);
+      }
+    });
+  });
 });

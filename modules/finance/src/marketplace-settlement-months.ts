@@ -190,11 +190,13 @@ export async function postingsOf(ctx: Ctx, settlementIds: readonly string[]): Pr
 }
 
 // Whether the settlement's posting stands. All the months of a settlement are posted together by one proposal in one transaction. When an earlier posting was reversed in full and the settlement was
-// re-posted (#3106), the older reversed vouchers remain in the append-only table alongside the new live vouchers: it is posted when at least one voucher stands and no reversed month lacks a live
-// replacement (a whole-settlement voucher has `month === null` and only one voucher; one month reversed without a live replacement means the settlement is half reversed and the payout waits).
+// re-posted (#3106), the older reversed vouchers remain in the append-only table alongside the new live vouchers: it is posted when at least one voucher stands (an unreversed whole-settlement voucher
+// with `month === null` stands for the whole settlement, and otherwise no reversed month lacks a live replacement; one month reversed without a live replacement means the settlement is half reversed and
+// the payout waits).
 export const settlementPosted = (postings: readonly SettlementPostings[]): boolean => {
   const live = postings.filter((p) => !p.reversed);
   if (live.length === 0) return false;
+  if (live.some((p) => p.month === null)) return true;
   const liveMonths = new Set(live.map((p) => p.month));
   return postings.every((p) => !p.reversed || p.month === null || liveMonths.has(p.month));
 };
