@@ -14,15 +14,15 @@ import { createDbClient, resolveDbIdentifiers, type DbIdentifiers } from './fixt
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const PRIVATE = 'crove_finance.misa_callback_enqueue_for(text,text,uuid[],integer[],boolean[],text[],text[])';
-const AMIS_ENQUEUE = 'crove_finance.misa_amis_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])';
-const ASP_ENQUEUE = 'crove_finance.misa_asp_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])';
-const CLAIM = 'crove_finance.misa_amis_callback_claim(integer)';
-const TABLE = 'crove_finance.misa_amis_callback_pending';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const PRIVATE = 'ludy_finance.misa_callback_enqueue_for(text,text,uuid[],integer[],boolean[],text[],text[])';
+const AMIS_ENQUEUE = 'ludy_finance.misa_amis_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])';
+const ASP_ENQUEUE = 'ludy_finance.misa_asp_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])';
+const CLAIM = 'ludy_finance.misa_amis_callback_claim(integer)';
+const TABLE = 'ludy_finance.misa_amis_callback_pending';
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 
 suite('the MISA callback product (#4113)', () => {
-  const dbName = `crove_test_misa_callback_product_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_misa_callback_product_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -47,7 +47,7 @@ suite('the MISA callback product (#4113)', () => {
   });
 
   async function one<T extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<T | undefined> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return (await client.query<T>(text, values)).rows[0];
@@ -70,10 +70,10 @@ suite('the MISA callback product (#4113)', () => {
 
   it('writes only the machinery table from the private enqueue, and reads no tenant table', async () => {
     const got = await proc(PRIVATE);
-    expect(got?.src).not.toMatch(/misa_amis_push|misa_amis_connection|crove_kernel\./);
+    expect(got?.src).not.toMatch(/misa_amis_push|misa_amis_connection|ludy_kernel\./);
     const writes = [...(got?.src.matchAll(/(?<!\bfor\s)\b(?:insert\s+into|update|delete\s+from)\s+([a-z_.]+)/gi) ?? [])];
     expect(writes.length).toBeGreaterThan(0);
-    for (const write of writes) expect(write[1], write[0]).toBe('crove_finance.misa_amis_callback_pending');
+    for (const write of writes) expect(write[1], write[0]).toBe('ludy_finance.misa_amis_callback_pending');
   });
 
   it('makes the ASP enqueue a definer pinned to pg_catalog and pg_temp that only the API login runs, with no grant to PUBLIC', async () => {
@@ -81,7 +81,7 @@ suite('the MISA callback product (#4113)', () => {
     expect(got?.secdef).toBe(true);
     expect(got?.config).toEqual(['search_path=pg_catalog, pg_temp']);
     expect(got?.acl ?? '').not.toMatch(/(^|[{,])=X\//);
-    for (const role of ROLES) expect(await canExecute(role, ASP_ENQUEUE), `${ASP_ENQUEUE} ${role}`).toBe(role === 'crove_app');
+    for (const role of ROLES) expect(await canExecute(role, ASP_ENQUEUE), `${ASP_ENQUEUE} ${role}`).toBe(role === 'ludy_app');
   });
 
   it('has each enqueue pass its own product to the private function and name nothing else, so a restatement cannot tag a result with the other product', async () => {
@@ -89,11 +89,11 @@ suite('the MISA callback product (#4113)', () => {
     const asp = await proc(ASP_ENQUEUE);
     expect(amis?.src).toMatch(/misa_callback_enqueue_for\(\s*'amis'\s*,/);
     expect(asp?.src).toMatch(/misa_callback_enqueue_for\(\s*'asp'\s*,/);
-    for (const src of [amis?.src, asp?.src]) expect(src, 'a wrapper names no table').not.toMatch(/misa_amis_push|misa_amis_connection|misa_amis_callback_pending|crove_kernel\./);
+    for (const src of [amis?.src, asp?.src]) expect(src, 'a wrapper names no table').not.toMatch(/misa_amis_push|misa_amis_connection|misa_amis_callback_pending|ludy_kernel\./);
   });
 
   it('carries the product on the machinery row, limited to the two products, and keeps a replay to one row per product', async () => {
-    const col = await one<{ nullable: string; type: string }>("SELECT is_nullable AS nullable, data_type AS type FROM information_schema.columns WHERE table_schema = 'crove_finance' AND table_name = 'misa_amis_callback_pending' AND column_name = 'product'");
+    const col = await one<{ nullable: string; type: string }>("SELECT is_nullable AS nullable, data_type AS type FROM information_schema.columns WHERE table_schema = 'ludy_finance' AND table_name = 'misa_amis_callback_pending' AND column_name = 'product'");
     expect(col).toEqual({ nullable: 'NO', type: 'text' });
     const checks = await one<{ defs: string }>("SELECT string_agg(pg_get_constraintdef(oid), ' | ') AS defs FROM pg_constraint WHERE conrelid = $1::regclass AND contype = 'c'", [TABLE]);
     expect(checks?.defs).toMatch(/product = ANY \(ARRAY\['amis'::text, 'asp'::text\]\)/);

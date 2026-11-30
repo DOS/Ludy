@@ -54,7 +54,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -89,10 +89,10 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     const { orgId } = await createOrg(rt, user(owner), `Cong ty Guard ${randomUUID().slice(0, 6)}`);
     const adminUser = twoApprovers ? await identity('admin') : null;
     if (adminUser) {
-      await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser]));
+      await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser]));
     }
     const supplier = randomUUID();
-    await admin((c) => c.query("INSERT INTO crove_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nha cung cap 3770')", [orgId, supplier]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nha cung cap 3770')", [orgId, supplier]));
     return { orgId, owner, admin: adminUser, supplier };
   }
 
@@ -109,15 +109,15 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
-        "INSERT INTO crove_finance.purchase_document (org_id, id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total) VALUES ($1, $2, $3, $4, '2026-10-01', $5::numeric - 10, 10, $5)",
+        "INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total) VALUES ($1, $2, $3, $4, '2026-10-01', $5::numeric - 10, 10, $5)",
         [o.orgId, doc, o.supplier, `inv-${doc.slice(0, 8)}`, total],
       );
       await c.query(
-        "INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'guard test', 'finance.purchase_document', $3)",
+        "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'guard test', 'finance.purchase_document', $3)",
         [o.orgId, entry, doc],
       );
       await c.query(
-        "INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)",
+        "INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)",
         [o.orgId, entry],
       );
       await c.query('COMMIT');
@@ -136,20 +136,20 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const app = new URL(adminUrl);
-    app.username = dbIds.roleName('crove_app');
+    app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
     const worker = new URL(adminUrl);
-    worker.username = dbIds.roleName('crove_worker');
+    worker.username = dbIds.roleName('ludy_worker');
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    adminClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await adminClient.connect();
-    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds);
-    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 });
+    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
 
     db = createDb(runtimePool);
     const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
@@ -177,7 +177,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     const doc1Extra = await invoice(o);
     const account1 = (
       await rows<{ id: string; number_hash: string; hash_key_id: string }>(
-        "SELECT id, number_hash, hash_key_id FROM crove_finance.supplier_bank_account WHERE org_id = $1 AND status = 'active'",
+        "SELECT id, number_hash, hash_key_id FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND status = 'active'",
         [o.orgId],
       )
     )[0];
@@ -191,7 +191,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     const doc2 = await invoice(o2);
     const account2 = (
       await rows<{ id: string; number_hash: string; hash_key_id: string }>(
-        "SELECT id, number_hash, hash_key_id FROM crove_finance.supplier_bank_account WHERE org_id = $1 AND status = 'active'",
+        "SELECT id, number_hash, hash_key_id FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND status = 'active'",
         [o2.orgId],
       )
     )[0];
@@ -205,15 +205,15 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     const otherOrgProposal = randomUUID();
     await unguarded(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.proposal (org_id, id, kind, command, status, title, payload, authors, eligible_approvers, legal_entity_id)
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, authors, eligible_approvers, legal_entity_id)
          VALUES ($1, $2, 'finance.supplier_payment', 'finance.supplier_payment.record', 'approved', 'Chi nha cung cap', '{}'::jsonb, $3::jsonb, $4::uuid[],
-                 (SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default))`,
+                 (SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default))`,
         [o.orgId, ownOrgProposal, JSON.stringify([{ type: 'user', id: o.admin }]), [o.owner, o.admin]],
       );
       await c.query(
-        `INSERT INTO crove_kernel.proposal (org_id, id, kind, command, status, title, payload, authors, eligible_approvers, legal_entity_id)
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, authors, eligible_approvers, legal_entity_id)
          VALUES ($1, $2, 'finance.supplier_payment', 'finance.supplier_payment.record', 'approved', 'Chi nha cung cap', '{}'::jsonb, $3::jsonb, $4::uuid[],
-                 (SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default))`,
+                 (SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default))`,
         [o2.orgId, otherOrgProposal, JSON.stringify([{ type: 'user', id: o.owner }]), [o2.owner]],
       );
     });
@@ -224,7 +224,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
         await c.query('BEGIN');
         await enterUser(c, who, o.orgId);
         const res = await c.query<{ hold_reason: string | null; payable_after: Date | null }>(
-          `INSERT INTO crove_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
+          `INSERT INTO ludy_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
            VALUES ($1, $2, $3, 110, 'VND', $4, $5, $6, $7, $8, now()) RETURNING hold_reason, payable_after`,
           [o.orgId, o.supplier, doc1, accountId1, numberHash1, hashKeyId1, proposalId, who],
         );
@@ -238,13 +238,13 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     };
 
     const insertAsWorker = async (proposalId: string) => {
-      const wc = createDbClient({ connectionString: workerUrl }, dbIds);
+      const wc = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
       await wc.connect();
       try {
         await wc.query('BEGIN');
-        await wc.query('SELECT crove_kernel.enter_system_context($1::uuid)', [o.orgId]);
+        await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
         await wc.query(
-          `INSERT INTO crove_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
+          `INSERT INTO ludy_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
            VALUES ($1, $2, $3, 110, 'VND', $4, $5, $6, $7, $8, now())`,
           [o.orgId, o.supplier, doc1, accountId1, numberHash1, hashKeyId1, proposalId, o.owner],
         );
@@ -256,7 +256,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     };
 
     // Disable b_supplier_payment_proposal to exercise c_supplier_payment_guard (supplier_payment_guard) directly as defence in depth.
-    await admin((c) => c.query('ALTER TABLE crove_finance.supplier_payment DISABLE TRIGGER b_supplier_payment_proposal'));
+    await admin((c) => c.query('ALTER TABLE ludy_finance.supplier_payment DISABLE TRIGGER b_supplier_payment_proposal'));
     try {
       // Positive control (rolled back): when the proposal IS readable in o, supplier_bank_account FOR SHARE, purchase_document, and the guard all pass.
       const readable = await insertAsApp(o.owner, ownOrgProposal, false);
@@ -275,14 +275,14 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
       // Staff (database owner) keeps the count rule alone when no proposal row exists for proposal_id:
       // 2-approver org (v_single = false) -> no hold; 1-owner org (v_single = true) -> 24h new_account hold.
       const staffMulti = await rows<{ hold_reason: string | null; payable_after: Date | null }>(
-        `INSERT INTO crove_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
+        `INSERT INTO ludy_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
          VALUES ($1, $2, $3, 110, 'VND', $4, $5, $6, $7, $8, now()) RETURNING hold_reason, payable_after`,
         [o.orgId, o.supplier, doc1, accountId1, numberHash1, hashKeyId1, randomUUID(), o.owner],
       );
       expect(staffMulti[0]).toEqual({ hold_reason: null, payable_after: null });
 
       const staffSingle = await rows<{ hold_reason: string | null; payable_after: Date | null; approved_at: Date }>(
-        `INSERT INTO crove_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
+        `INSERT INTO ludy_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
          VALUES ($1, $2, $3, 110, 'VND', $4, $5, $6, $7, $8, now()) RETURNING hold_reason, payable_after, approved_at`,
         [o2.orgId, o2.supplier, doc2, accountId2, numberHash2, hashKeyId2, randomUUID(), o2.owner],
       );
@@ -294,14 +294,14 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
 
       // Staff insert naming a real self-approved proposal in a 2-approver org still applies the N1 24h hold.
       const staffSelf = await rows<{ hold_reason: string | null; payable_after: Date | null }>(
-        `INSERT INTO crove_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
+        `INSERT INTO ludy_finance.supplier_payment (org_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, proposal_id, approved_by, approver_step_up_at)
          VALUES ($1, $2, $3, 110, 'VND', $4, $5, $6, $7, $8, now()) RETURNING hold_reason, payable_after`,
         [o.orgId, o.supplier, doc1Extra, accountId1, numberHash1, hashKeyId1, ownOrgProposal, o.admin],
       );
       expect(staffSelf[0]?.hold_reason).toBe('new_account');
       expect(staffSelf[0]?.payable_after).not.toBeNull();
     } finally {
-      await admin((c) => c.query('ALTER TABLE crove_finance.supplier_payment ENABLE TRIGGER b_supplier_payment_proposal'));
+      await admin((c) => c.query('ALTER TABLE ludy_finance.supplier_payment ENABLE TRIGGER b_supplier_payment_proposal'));
     }
   });
 });

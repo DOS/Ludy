@@ -1,5 +1,5 @@
 // Tasks and task comments per legal entity (#1762, plan §4.6 RLS, Phase 1 exit criterion 2, kernel tables included) on
-// PostgreSQL 17, as the real login roles: the API role (crove_app) for users, the worker role (crove_worker) for system
+// PostgreSQL 17, as the real login roles: the API role (ludy_app) for users, the worker role (ludy_worker) for system
 // and agent actors.
 //   - A task about a record of one entity (its source_ref names a proposal or a finance record) takes that entity, a
 //     delegated or escalated task its parent's; any other task stays org-level. A comment goes with its task.
@@ -38,7 +38,7 @@ interface TaskRow {
 }
 
 suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
-  const dbName = `crove_test_task_le_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_task_le_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -60,7 +60,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -69,9 +69,9 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
     }
   }
 
-  // Runs SQL as crove_app inside a member's context, always rolled back.
+  // Runs SQL as ludy_app inside a member's context, always rolled back.
   async function asMember<T>(userId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds);
+    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -85,10 +85,10 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
 
   function connect(upgraded = false) {
     const runtimeFor = (url: string, sessionRole?: 'crove_app' | 'crove_worker') => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole } : undefined);
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole, canonicalizeCatalog: false } : { canonicalizeCatalog: false });
       pools.push(pool);
       // Before the upgrade no context token key: the database is at a version before enter_user_context. After it the
-      // suite's key (CROVE_CONTEXT_TOKEN_KEY, which migrate installed): #1822 step 2 revokes enter_context from crove_app.
+      // suite's key (CROVE_CONTEXT_TOKEN_KEY, which migrate installed): #1822 step 2 revokes enter_context from ludy_app.
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, ...(upgraded ? {} : { contextTokenKey: null }) }).register({
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
@@ -114,7 +114,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   }
 
   const entityOf = (taskId: string) =>
-    admin(async (c) => (await c.query<{ e: string | null }>('SELECT legal_entity_id AS e FROM crove_kernel.task WHERE id = $1', [taskId])).rows[0]?.e);
+    admin(async (c) => (await c.query<{ e: string | null }>('SELECT legal_entity_id AS e FROM ludy_kernel.task WHERE id = $1', [taskId])).rows[0]?.e);
 
   const listed = async (actor: ReturnType<typeof asUser> | AgentActor, runtime = app) =>
     (await runtime.query<{ tasks: TaskRow[] }>('kernel.task.list', {}, { actor, orgId })).tasks.map((t) => t.id);
@@ -123,7 +123,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   const proposalOf = (c: pg.Client, entity: string, title: string) =>
     c
       .query<{ id: string }>(
-        `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, legal_entity_id)
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, legal_entity_id)
          VALUES ($1, 't1762', 't1762.prop', $3, '{}', ARRAY[$2::uuid], '[]', $4) RETURNING id`,
         [orgId, owner, title, entity],
       )
@@ -133,7 +133,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
     const columns = Object.keys(values);
     return c
       .query<{ id: string }>(
-        `INSERT INTO crove_kernel.task (org_id, ${columns.join(', ')}) VALUES ($1, ${columns.map((_, i) => `$${i + 2}`).join(', ')}) RETURNING id`,
+        `INSERT INTO ludy_kernel.task (org_id, ${columns.join(', ')}) VALUES ($1, ${columns.map((_, i) => `$${i + 2}`).join(', ')}) RETURNING id`,
         [orgId, ...Object.values(values)],
       )
       .then((r) => r.rows[0]?.id as string);
@@ -164,16 +164,16 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
     accountantB = await person('accountant-b');
     ({ orgId } = await createOrg(app, asUser(owner), 'T1762'));
     await admin(async (c) => {
-      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       branch = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner])
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner])
       ).rows[0]?.id as string;
       for (const [user, entity] of [
         [accountantA, defaultEntity],
         [accountantB, branch],
       ] as const) {
-        await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
-        await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
           orgId,
           user,
           entity,
@@ -213,7 +213,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
       legacy.orgTask = await insertTask(c, { title: 'Việc chung', source: 'human', created_by_type: 'user' });
       // A person's own task worded like a review keeps its title.
       legacy.general = await insertTask(c, { title: 'Rà soát đề xuất: ngân sách quý', source: 'human', created_by_type: 'user' });
-      await c.query(`INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'Kết quả kiểm tra đề xuất "Hoá đơn chi nhánh"', 'agent')`, [
+      await c.query(`INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'Kết quả kiểm tra đề xuất "Hoá đơn chi nhánh"', 'agent')`, [
         orgId,
         legacy.review,
       ]);
@@ -221,15 +221,15 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     // Connections opened before the migration may hold plans of the tables as they were.
     for (const pool of pools.splice(0)) await pool.end();
     connect(true);
@@ -256,7 +256,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
       Object.fromEntries(
         (
           await c.query<{ id: string; title: string; kept: boolean }>(
-            `SELECT id, title, updated_at = '2026-10-01T00:00:00Z'::timestamptz AS kept FROM crove_kernel.task WHERE org_id = $1`,
+            `SELECT id, title, updated_at = '2026-10-01T00:00:00Z'::timestamptz AS kept FROM ludy_kernel.task WHERE org_id = $1`,
             [orgId],
           )
         ).rows.map(
@@ -291,10 +291,10 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
 
     // In SQL: no comment of the branch's task is read or written in A's context; the org-level task's are.
     await asMember(accountantA, async (c) => {
-      const read = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_kernel.task_comment WHERE task_id = ANY($1::uuid[])', [[legacy.review, legacy.orgTask]]);
+      const read = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.task_comment WHERE task_id = ANY($1::uuid[])', [[legacy.review, legacy.orgTask]]);
       expect(read.rows[0]?.n).toBe(1);
       await expect(
-        c.query(`INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'user')`, [orgId, legacy.review]),
+        c.query(`INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'user')`, [orgId, legacy.review]),
       ).rejects.toMatchObject({ code: '42501' });
     });
     // A task named in another entity, or a child of a task it cannot read, is refused.
@@ -307,10 +307,10 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   });
 
   it('keeps the entity of a task once written, and refuses one that differs from its record', async () => {
-    await expect(admin((c) => c.query('UPDATE crove_kernel.task SET legal_entity_id = $2 WHERE id = $1', [legacy.review, defaultEntity]))).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
-    await expect(admin((c) => c.query('UPDATE crove_kernel.task SET legal_entity_id = $2 WHERE id = $1', [legacy.orgTask, branch]))).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+    await expect(admin((c) => c.query('UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE id = $1', [legacy.review, defaultEntity]))).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+    await expect(admin((c) => c.query('UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE id = $1', [legacy.orgTask, branch]))).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
     const proposal = await admin(async (c) =>
-      (await c.query<{ id: string }>(`SELECT source_ref->>'id' AS id FROM crove_kernel.task WHERE id = $1`, [legacy.review])).rows[0]?.id as string,
+      (await c.query<{ id: string }>(`SELECT source_ref->>'id' AS id FROM ludy_kernel.task WHERE id = $1`, [legacy.review])).rows[0]?.id as string,
     );
     await expect(
       admin((c) => insertTask(c, { title: 'Sai', kind: 'proposal_review', source: 'event', source_ref: ref(proposal), created_by_type: 'system', legal_entity_id: defaultEntity })),
@@ -319,7 +319,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
     const single = await asMember(accountantA, (c) =>
       c
         .query<{ e: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, source, source_ref, created_by_type) VALUES ($1, 'Về chi nhánh', 'human', $2, 'user') RETURNING legal_entity_id AS e`,
+          `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type) VALUES ($1, 'Về chi nhánh', 'human', $2, 'user') RETURNING legal_entity_id AS e`,
           [orgId, ref(proposal)],
         )
         .then((r) => r.rows[0]?.e),
@@ -328,11 +328,11 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
     const accountantC = await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 't1762', subject: randomUUID(), email: 'accountant-c@t1762.test', name: null });
     await admin(async (c) => {
       const second = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 2', 'branch', $2) RETURNING id`, [orgId, owner])
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 2', 'branch', $2) RETURNING id`, [orgId, owner])
       ).rows[0]?.id as string;
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, accountantC]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, accountantC]);
       for (const entity of [defaultEntity, second]) {
-        await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
           orgId,
           accountantC,
           entity,
@@ -341,7 +341,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
       }
     });
     await asMember(accountantC, async (c) => {
-      expect((await c.query<{ s: string[] }>('SELECT crove_kernel.ctx_le_scope() AS s')).rows[0]?.s).toHaveLength(2);
+      expect((await c.query<{ s: string[] }>('SELECT ludy_kernel.ctx_le_scope() AS s')).rows[0]?.s).toHaveLength(2);
       await expect(insertTask(c, { title: 'Về chi nhánh', source: 'human', source_ref: ref(proposal), created_by_type: 'user' })).rejects.toThrow(/LEGAL_ENTITY_MISMATCH/);
     });
     // A person's task stays org-level.
@@ -367,14 +367,14 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
     const { proposalId } = await app.execute<{ proposalId: string }>('kernel.proposal.request', voucher, { actor: asUser(accountantB), orgId, idempotencyKey: randomUUID() });
     const eventId = await admin(
       async (c) =>
-        (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.proposal.created' AND payload->>'proposalId' = $2`, [orgId, proposalId]))
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.proposal.created' AND payload->>'proposalId' = $2`, [orgId, proposalId]))
           .rows[0]?.id as string,
     );
     await worker.execute('kernel.agent.dispatch_event', { eventId }, { actor: SYSTEM, orgId });
     const review = await admin(
       async (c) =>
         (
-          await c.query<{ id: string }>(`SELECT id FROM crove_kernel.task WHERE org_id = $1 AND kind = 'proposal_review' AND assignee_position_id = $2 AND source_ref->>'id' = $3`, [
+          await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.task WHERE org_id = $1 AND kind = 'proposal_review' AND assignee_position_id = $2 AND source_ref->>'id' = $3`, [
             orgId,
             agentB.positionId,
             proposalId,

@@ -13,14 +13,14 @@ import { createDbClient, resolveDbIdentifiers, type DbIdentifiers } from './fixt
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const ENQUEUE = 'crove_finance.misa_amis_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])';
-const CLAIM = 'crove_finance.misa_amis_callback_claim(integer)';
-const DONE = 'crove_finance.misa_amis_callback_done(bigint[])';
-const SWEEP = 'crove_finance.misa_amis_callback_sweep()';
-const TABLE = 'crove_finance.misa_amis_callback_pending';
+const ENQUEUE = 'ludy_finance.misa_amis_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])';
+const CLAIM = 'ludy_finance.misa_amis_callback_claim(integer)';
+const DONE = 'ludy_finance.misa_amis_callback_done(bigint[])';
+const SWEEP = 'ludy_finance.misa_amis_callback_sweep()';
+const TABLE = 'ludy_finance.misa_amis_callback_pending';
 
 suite('the MISA AMIS callback definers (#3903)', () => {
-  const dbName = `crove_test_misa_callback_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_misa_callback_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -45,7 +45,7 @@ suite('the MISA AMIS callback definers (#3903)', () => {
   });
 
   async function one<T extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<T | undefined> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return (await client.query<T>(text, values)).rows[0];
@@ -65,10 +65,10 @@ suite('the MISA AMIS callback definers (#3903)', () => {
 
   it('are executable as the design says: the API login runs the enqueue alone, the worker login the claim, done and sweep alone', async () => {
     const matrix: Array<[string, Record<string, boolean>]> = [
-      [ENQUEUE, { crove_app: true, crove_worker: false, crove_tenant: false, crove_definer_tenant: false, crove_auth_reader: false }],
-      [CLAIM, { crove_app: false, crove_worker: true, crove_tenant: false, crove_definer_tenant: false, crove_auth_reader: false }],
-      [DONE, { crove_app: false, crove_worker: true, crove_tenant: false, crove_definer_tenant: false, crove_auth_reader: false }],
-      [SWEEP, { crove_app: false, crove_worker: true, crove_tenant: false, crove_definer_tenant: false, crove_auth_reader: false }],
+      [ENQUEUE, { ludy_app: true, ludy_worker: false, ludy_tenant: false, ludy_definer_tenant: false, ludy_auth_reader: false }],
+      [CLAIM, { ludy_app: false, ludy_worker: true, ludy_tenant: false, ludy_definer_tenant: false, ludy_auth_reader: false }],
+      [DONE, { ludy_app: false, ludy_worker: true, ludy_tenant: false, ludy_definer_tenant: false, ludy_auth_reader: false }],
+      [SWEEP, { ludy_app: false, ludy_worker: true, ludy_tenant: false, ludy_definer_tenant: false, ludy_auth_reader: false }],
     ];
     for (const [fn, roles] of matrix) {
       for (const [role, allowed] of Object.entries(roles)) {
@@ -81,7 +81,7 @@ suite('the MISA AMIS callback definers (#3903)', () => {
   it('keeps the table to the definers: row level security on, and no login, tenant or definer role holds a privilege on it', async () => {
     const rls = await one<{ on: boolean }>("SELECT relrowsecurity AS on FROM pg_class WHERE oid = $1::regclass", [TABLE]);
     expect(rls?.on).toBe(true);
-    for (const role of ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader']) {
+    for (const role of ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader']) {
       for (const privilege of ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
         const got = await one<{ ok: boolean }>('SELECT has_table_privilege($1, $2::regclass, $3) AS ok', [role, TABLE, privilege]);
         expect(got?.ok, `${role} ${privilege}`).toBe(false);
@@ -99,20 +99,20 @@ suite('the MISA AMIS callback definers (#3903)', () => {
   it('does not write a tenant table or read one from the enqueue, and the claim writes only the machinery table', async () => {
     const enqueue = await one<{ src: string }>('SELECT prosrc AS src FROM pg_proc WHERE oid = $1::regprocedure', [ENQUEUE]);
     // The enqueue names the machinery table alone.
-    expect(enqueue?.src).not.toMatch(/misa_amis_push|misa_amis_connection|crove_kernel\./);
+    expect(enqueue?.src).not.toMatch(/misa_amis_push|misa_amis_connection|ludy_kernel\./);
     const claim = await one<{ src: string }>('SELECT prosrc AS src FROM pg_proc WHERE oid = $1::regprocedure', [CLAIM]);
     // The claim reads the push row, the connection and the tenant and checks the app switch; every write names the machinery table.
-    expect(claim?.src).toMatch(/crove_kernel\.org_app_on\(x\.org_id, 'finance'\)/);
+    expect(claim?.src).toMatch(/ludy_kernel\.org_app_on\(x\.org_id, 'finance'\)/);
     // (`FOR UPDATE SKIP LOCKED` is a row lock, not a write: an UPDATE is a statement start, not preceded by FOR.)
-    for (const write of claim?.src.matchAll(/(?<!\bfor\s)\b(?:insert\s+into|update|delete\s+from)\s+([a-z_.]+)/gi) ?? []) expect(write[1], write[0]).toBe('crove_finance.misa_amis_callback_pending');
+    for (const write of claim?.src.matchAll(/(?<!\bfor\s)\b(?:insert\s+into|update|delete\s+from)\s+([a-z_.]+)/gi) ?? []) expect(write[1], write[0]).toBe('ludy_finance.misa_amis_callback_pending');
     const sweep = await one<{ src: string }>('SELECT prosrc AS src FROM pg_proc WHERE oid = $1::regprocedure', [SWEEP]);
-    expect(sweep?.src).not.toMatch(/misa_amis_push|misa_amis_connection|crove_kernel\./);
-    for (const write of sweep?.src.matchAll(/(?<!\bfor\s)\b(?:insert\s+into|update|delete\s+from)\s+([a-z_.]+)/gi) ?? []) expect(write[1], write[0]).toBe('crove_finance.misa_amis_callback_pending');
+    expect(sweep?.src).not.toMatch(/misa_amis_push|misa_amis_connection|ludy_kernel\./);
+    for (const write of sweep?.src.matchAll(/(?<!\bfor\s)\b(?:insert\s+into|update|delete\s+from)\s+([a-z_.]+)/gi) ?? []) expect(write[1], write[0]).toBe('ludy_finance.misa_amis_callback_pending');
   });
 
   it('has an index on the push table that leads with org_refid, so the claim does not scan every organisation (the unique key leads with org_id)', async () => {
     const got = await one<{ n: number }>(
-      "SELECT count(*)::int AS n FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] WHERE n.nspname = 'crove_finance' AND c.relname = 'misa_amis_push' AND a.attname = 'org_refid' AND i.indisvalid",
+      "SELECT count(*)::int AS n FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] WHERE n.nspname = 'ludy_finance' AND c.relname = 'misa_amis_push' AND a.attname = 'org_refid' AND i.indisvalid",
     );
     expect(got?.n).toBeGreaterThanOrEqual(1);
   });

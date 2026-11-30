@@ -1,5 +1,5 @@
 // Invariant suite (Decision 7): who may read the outbox lag behind the worker's back-pressure (issue #894, plan §4.9).
-// Only the worker login role may execute crove_kernel.outbox_lag_seconds, a pinned definer across orgs that refuses any
+// Only the worker login role may execute ludy_kernel.outbox_lag_seconds, a pinned definer across orgs that refuses any
 // other session even with EXECUTE granted by mistake. Keep this directory self-contained:
 // import package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser
 // URL; each run creates and drops its own database.
@@ -11,20 +11,20 @@ import { createDbClient, resolveDbIdentifiers, setActiveRolePasswords, type DbId
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const FN = 'crove_kernel.outbox_lag_seconds()';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+const FN = 'ludy_kernel.outbox_lag_seconds()';
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('outbox lag invariants on PostgreSQL (#894)', () => {
-  const dbName = `crove_test_outboxlaginv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_outboxlaginv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
   let workerUrl = '';
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -43,15 +43,15 @@ suite('outbox lag invariants on PostgreSQL (#894)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
   });
 
   afterAll(async () => {
@@ -76,22 +76,22 @@ suite('outbox lag invariants on PostgreSQL (#894)', () => {
       );
       return { matrix: rows, shape: defs };
     });
-    expect(matrix).toEqual([{ role: 'crove_worker' }]);
+    expect(matrix).toEqual([{ role: 'ludy_worker' }]);
     expect(shape).toEqual([{ definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false }]);
 
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_kernel.outbox_lag_seconds()'))).rejects.toThrow(/permission denied for function outbox_lag_seconds/);
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_kernel.outbox_lag_seconds()'))).rejects.toThrow(/permission denied for function outbox_lag_seconds/);
     // The worker reads one number.
-    const lag = await withClient(workerUrl, (c) => c.query<{ lag: number }>('SELECT crove_kernel.outbox_lag_seconds() AS lag'));
+    const lag = await withClient(workerUrl, (c) => c.query<{ lag: number }>('SELECT ludy_kernel.outbox_lag_seconds() AS lag'));
     expect(lag.rows).toHaveLength(1);
     expect(lag.rows[0]?.lag).toBeGreaterThanOrEqual(0);
 
-    // The session_user check holds on its own: with EXECUTE granted to crove_app (rolled back), it is refused.
+    // The session_user check holds on its own: with EXECUTE granted to ludy_app (rolled back), it is refused.
     await withClient(adminUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`GRANT EXECUTE ON FUNCTION ${FN} TO crove_app`);
-        await c.query('SET SESSION AUTHORIZATION crove_app');
-        await expect(c.query('SELECT crove_kernel.outbox_lag_seconds()')).rejects.toMatchObject({ code: '42501', message: 'OUTBOX_LAG_WORKER_ONLY' });
+        await c.query(`GRANT EXECUTE ON FUNCTION ${FN} TO ludy_app`);
+        await c.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(c.query('SELECT ludy_kernel.outbox_lag_seconds()')).rejects.toMatchObject({ code: '42501', message: 'OUTBOX_LAG_WORKER_ONLY' });
       } finally {
         await c.query('ROLLBACK');
       }

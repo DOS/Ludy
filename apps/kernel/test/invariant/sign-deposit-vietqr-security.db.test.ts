@@ -80,7 +80,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
   const asSystem = { type: 'system' as const, component: 'sign-worker' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -174,7 +174,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'dep-sec-app-pw', crove_worker: 'dep-sec-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'dep-sec-app-pw', ludy_worker: 'dep-sec-worker-pw' }, dbIds);
 
     const login = (role: string, pw: string) => {
       const url = new URL(adminUrl);
@@ -183,9 +183,9 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       return url.toString();
     };
 
-    appUrl = login('crove_app', 'dep-sec-app-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds);
+    appUrl = login('ludy_app', 'dep-sec-app-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     workerDb = createDb(workerPool);
 
@@ -298,7 +298,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
     const uploadPng = await ingestQrPng(asOwner(), 'upload', 'non-qr-upload');
     const socialPng = await ingestQrPng(asOwner(), 'social', 'non-qr-social');
 
-    const c = createDbClient({ connectionString: appUrl }, dbIds);
+    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -365,11 +365,11 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
     const tenantUrl = (() => {
       const url = new URL(adminUrl);
-      url.username = dbIds ? dbIds.roleName('crove_app') : 'ludy_app';
+      url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'dep-sec-app-pw';
       return url.toString();
     })();
-    const guardClient = createDbClient({ connectionString: tenantUrl }, dbIds);
+    const guardClient = createDbClient({ connectionString: tenantUrl }, dbIds, { canonicalizeCatalog: false });
     await guardClient.connect();
     try {
       // 1. Integer VND CHECK constraint rejects fractional amounts and allows exact integer values

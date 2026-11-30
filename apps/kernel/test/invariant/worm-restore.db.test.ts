@@ -33,10 +33,10 @@ const suite = ADMIN ? describe : describe.skip;
 
 suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
   const stamp = `${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-  const dbName = `crove_test_worm_restore_${stamp}`;
-  const copyName = `crove_test_worm_restored_${stamp}`;
+  const dbName = `ludy_test_worm_restore_${stamp}`;
+  const copyName = `ludy_test_worm_restored_${stamp}`;
   // A database cloned before anything was archived, with an archive store of its own, for the forged restore.
-  const forgedName = `crove_test_worm_forged_${stamp}`;
+  const forgedName = `ludy_test_worm_forged_${stamp}`;
   let dir = '';
   let forgedDir = '';
   let store: LocalArchiveStore;
@@ -51,15 +51,15 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
     if (user) [url.username, url.password] = [dbIds ? dbIds.roleName(user[0]) : user[0], user[1]];
     return url.toString();
   };
-  const APP: [string, string] = ['crove_app', 'test-app-pw'];
-  const WORKER: [string, string] = ['crove_worker', 'test-worker-pw'];
+  const APP: [string, string] = ['ludy_app', 'test-app-pw'];
+  const WORKER: [string, string] = ['ludy_worker', 'test-worker-pw'];
   function dbFor(name: string, user: [string, string]): Db {
-    const pool = createDbPool({ connectionString: urlOf(name, user), max: 2 }, dbIds);
+    const pool = createDbPool({ connectionString: urlOf(name, user), max: 2 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     return createDb(pool);
   }
   async function client<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -71,16 +71,16 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
   const journalVoucher = (name: string) =>
     client(urlOf(name, APP), async (c) => {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const { rows } = await c.query<{ id: string }>(
-        `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, '2026-10-01', 'worm restore') RETURNING id`,
+        `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, '2026-10-01', 'worm restore') RETURNING id`,
         [orgId],
       );
       const lines = [
         { line_no: 1, account_code: '6422', debit: '100000', credit: '0' },
         { line_no: 2, account_code: '331', debit: '0', credit: '100000' },
       ];
-      await c.query(`SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'worm restore', 'finance.journal_voucher', $1::uuid, $2::jsonb)`, [
+      await c.query(`SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'worm restore', 'finance.journal_voucher', $1::uuid, $2::jsonb)`, [
         rows[0]!.id,
         JSON.stringify(lines),
       ]);
@@ -91,11 +91,11 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
     client(urlOf(name), async (c) => {
       await c.query(`SET session_replication_role = replica`);
       const recent = `> now() - interval '10 minutes'`;
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
-      for (const table of ['crove_finance.journal_entry', 'crove_finance.journal_voucher', 'crove_kernel.number_series']) {
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
+      for (const table of ['ludy_finance.journal_entry', 'ludy_finance.journal_voucher', 'ludy_kernel.number_series']) {
         await c.query(`UPDATE ${table} SET created_at = created_at - make_interval(mins => $1) WHERE created_at ${recent}`, [minutes]);
       }
-      await c.query(`UPDATE crove_kernel.number_allocation SET allocated_at = allocated_at - make_interval(mins => $1) WHERE allocated_at ${recent}`, [minutes]);
+      await c.query(`UPDATE ludy_kernel.number_allocation SET allocated_at = allocated_at - make_interval(mins => $1) WHERE allocated_at ${recent}`, [minutes]);
     });
   const archive = async (name: string) => {
     const worker = dbFor(name, WORKER);
@@ -113,7 +113,7 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
     await client(ADMIN as string, (c) => c.query(`CREATE DATABASE ${dbName}`));
     await migrate({ adminUrl: urlOf(dbName), dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(urlOf(dbName));
-    await setActiveRolePasswords(urlOf(dbName), { crove_app: APP[1], crove_worker: WORKER[1] }, dbIds);
+    await setActiveRolePasswords(urlOf(dbName), { ludy_app: APP[1], ludy_worker: WORKER[1] }, dbIds);
     const db = dbFor(dbName, APP);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'worm-restore', email: 'worm-restore@example.com', name: null });
@@ -202,12 +202,12 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
   it("lets only the worker read the restore check's own audit events", async () => {
     const allowed = await client(urlOf(copyName), async (c) => {
       const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r
-         WHERE has_function_privilege(r, 'crove_kernel.archive_reseed_audit(timestamptz)', 'EXECUTE')`,
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.archive_reseed_audit(timestamptz)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
-    expect(allowed).toEqual(['crove_worker']);
+    expect(allowed).toEqual(['ludy_worker']);
   });
 
   it('bounds the restore acknowledgement after a passing post-restore full pass so nightly verification returns to incremental mode while still catching post-ack tampering (#2169)', async () => {
@@ -267,9 +267,9 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
     await client(urlOf(copyName), async (c) => {
       await c.query('BEGIN');
       await c.query(`SET LOCAL session_replication_role = replica`);
-      const { rows } = await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1', [orgId]);
+      const { rows } = await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1', [orgId]);
       await c.query(
-        `INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, created_at)
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, created_at)
          VALUES ($1::uuid, $2::uuid, '2026-10-01', 'restamped', 'finance.journal_voucher', gen_random_uuid(), $3::uuid, $4::timestamptz)`,
         [orgId, lostEntryId, rows[0]!.id, futureStamp],
       );
@@ -288,7 +288,7 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
       await client(urlOf(copyName), async (c) => {
         await c.query('BEGIN');
         await c.query(`SET LOCAL session_replication_role = replica`);
-        await c.query('DELETE FROM crove_finance.journal_entry WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, lostEntryId]);
+        await c.query('DELETE FROM ludy_finance.journal_entry WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, lostEntryId]);
         await c.query('COMMIT');
       });
     }
@@ -299,13 +299,13 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
     // An audit event of a batch the restored database had recorded at the backup point.
     const id = await client(urlOf(copyName), async (c) => {
       const { rows } = await c.query<{ id: string }>(
-        `SELECT a.id FROM crove_kernel.audit_event a WHERE a.occurred_at < (SELECT window_to FROM crove_kernel.archive_batch WHERE seq = $1)
+        `SELECT a.id FROM ludy_kernel.audit_event a WHERE a.occurred_at < (SELECT window_to FROM ludy_kernel.archive_batch WHERE seq = $1)
          ORDER BY a.occurred_at LIMIT 1`,
         [recordedAtBackup],
       );
       await c.query('BEGIN');
       await c.query(`SET LOCAL session_replication_role = replica`);
-      await c.query('DELETE FROM crove_kernel.audit_event WHERE id = $1', [rows[0]!.id]);
+      await c.query('DELETE FROM ludy_kernel.audit_event WHERE id = $1', [rows[0]!.id]);
       await c.query('COMMIT');
       return rows[0]!.id;
     });
@@ -335,13 +335,13 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
       await c.query('BEGIN');
       await c.query(`SET LOCAL session_replication_role = replica`);
       const { rows } = await c.query<{ id: string; seq: string }>(
-        `SELECT e.id, b.seq::text AS seq FROM crove_finance.journal_entry e
-         JOIN crove_kernel.archive_batch b ON e.created_at >= b.window_from AND e.created_at < b.window_to
+        `SELECT e.id, b.seq::text AS seq FROM ludy_finance.journal_entry e
+         JOIN ludy_kernel.archive_batch b ON e.created_at >= b.window_from AND e.created_at < b.window_to
          ORDER BY e.created_at LIMIT 1`,
       );
       expect(rows).toHaveLength(1);
-      await c.query('DELETE FROM crove_finance.journal_entry WHERE id = $1', [rows[0]!.id]);
-      await c.query('DELETE FROM crove_kernel.archive_batch WHERE seq >= $1', [rows[0]!.seq]);
+      await c.query('DELETE FROM ludy_finance.journal_entry WHERE id = $1', [rows[0]!.id]);
+      await c.query('DELETE FROM ludy_kernel.archive_batch WHERE seq >= $1', [rows[0]!.seq]);
       await c.query('COMMIT');
       return Number(rows[0]!.seq);
     });

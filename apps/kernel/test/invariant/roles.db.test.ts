@@ -49,13 +49,13 @@ const ELIGIBLE_PROBE = defineQuery({
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Actor = { type: 'user'; userId: string; aal: 'aal1' | 'aal2'; sessionId?: string; mfaAt?: number };
 
 suite('role assignments on PostgreSQL (#1279)', () => {
-  const dbName = `crove_test_roles_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_roles_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -74,14 +74,14 @@ suite('role assignments on PostgreSQL (#1279)', () => {
   });
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -95,7 +95,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       return await fn(app);
     } finally {
       await app.query('ROLLBACK');
@@ -105,7 +105,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
   const scopeOf = (userId: string, orgId: string) =>
     inContext(userId, orgId, async (c) => {
       const { rows } = await c.query<{ ctx: { le_scope: string[] }; scope: string[] }>(
-        `SELECT current_setting('crove.ctx')::jsonb AS ctx, crove_kernel.ctx_le_scope() AS scope`,
+        `SELECT current_setting('ludy.ctx')::jsonb AS ctx, ludy_kernel.ctx_le_scope() AS scope`,
       );
       expect(rows[0]?.ctx.le_scope).toEqual(rows[0]?.scope);
       return rows[0]?.scope;
@@ -119,14 +119,14 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     const [admin, member, viewer, chief] = [await person('admin'), await person('member'), await person('viewer'), await person('chief')];
     await withAdmin((c) =>
       c.query(
-        "INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member')",
+        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member')",
         [orgId, admin, member, viewer, chief],
       ),
     );
-    const defaultEntity = await withAdmin(async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string);
+    const defaultEntity = await withAdmin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string);
     const branch = await withAdmin(
       async (c) =>
-        (await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner]))
+        (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner]))
           .rows[0]?.id as string,
     );
     const exec = <T>(actor: Actor, command: string, input: unknown) => rt.execute<T>(command, input, { actor, orgId, idempotencyKey: randomUUID() });
@@ -146,16 +146,16 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands, ...GATE_PROBES],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ELIGIBLE_PROBE],
@@ -174,8 +174,8 @@ suite('role assignments on PostgreSQL (#1279)', () => {
 
   it('seeds the built-in roles of the plan, and only the chief accountant grants permissions', async () => {
     const { roles, permissions } = await withAdmin(async (c) => ({
-      roles: (await c.query<{ key: string; module: string; scope: string }>('SELECT key, module, scope FROM crove_kernel.role ORDER BY key')).rows,
-      permissions: (await c.query<{ role_key: string; permission: string }>('SELECT role_key, permission FROM crove_kernel.role_permission ORDER BY 1, 2')).rows,
+      roles: (await c.query<{ key: string; module: string; scope: string }>('SELECT key, module, scope FROM ludy_kernel.role ORDER BY key')).rows,
+      permissions: (await c.query<{ role_key: string; permission: string }>('SELECT role_key, permission FROM ludy_kernel.role_permission ORDER BY 1, 2')).rows,
     }));
     expect(roles.map((r) => r.key)).toEqual([...BUILTIN_ROLE_KEYS].sort());
     // The entity chief accountant (#1507) is limited to its legal entities and grants their period unlock alone.
@@ -207,7 +207,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
         await c.query<{ tbl: string; role: string; op: string }>(
           `SELECT t AS tbl, r AS role, p AS op FROM unnest($1::text[]) t, unnest($2::text[]) r, unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
            WHERE has_table_privilege(r, t, p) ORDER BY 1, 2, 3`,
-          [['crove_kernel.role', 'crove_kernel.role_permission', 'crove_kernel.role_assignment'], ROLES],
+          [['ludy_kernel.role', 'ludy_kernel.role_permission', 'ludy_kernel.role_assignment'], ROLES],
         )
       ).rows,
       functions: (
@@ -215,48 +215,48 @@ suite('role assignments on PostgreSQL (#1279)', () => {
           `SELECT p.oid::regprocedure::text AS fn, p.prosecdef AS definer, p.proconfig AS config,
                   ARRAY(SELECT r FROM unnest($1::text[]) r WHERE has_function_privilege(r, p.oid, 'EXECUTE') ORDER BY r) AS callers
            FROM pg_proc p
-           WHERE p.oid IN ('crove_kernel.role_assignment_grant(uuid,text,uuid)'::regprocedure, 'crove_kernel.role_assignment_revoke(uuid)'::regprocedure,
-                           'crove_kernel.assert_role_manager()'::regprocedure, 'crove_kernel.ctx_has_permission(text)'::regprocedure)
+           WHERE p.oid IN ('ludy_kernel.role_assignment_grant(uuid,text,uuid)'::regprocedure, 'ludy_kernel.role_assignment_revoke(uuid)'::regprocedure,
+                           'ludy_kernel.assert_role_manager()'::regprocedure, 'ludy_kernel.ctx_has_permission(text)'::regprocedure)
            ORDER BY 1`,
           [ROLES],
         )
       ).rows,
     }));
     expect(grants).toEqual([]);
-    // crove_tenant and the roles that are members of it; the definers refuse all but an owner's user context.
-    const tenantOnly = ['crove_app', 'crove_definer_tenant', 'crove_tenant', 'crove_worker'];
+    // ludy_tenant and the roles that are members of it; the definers refuse all but an owner's user context.
+    const tenantOnly = ['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker'];
     const pinned = ['search_path=pg_catalog, pg_temp'];
     expect(functions).toEqual([
-      { fn: 'crove_kernel.assert_role_manager()', definer: false, config: pinned, callers: [] },
-      { fn: 'crove_kernel.ctx_has_permission(text)', definer: false, config: pinned, callers: tenantOnly },
-      { fn: 'crove_kernel.role_assignment_grant(uuid,text,uuid)', definer: true, config: pinned, callers: tenantOnly },
-      { fn: 'crove_kernel.role_assignment_revoke(uuid)', definer: true, config: pinned, callers: tenantOnly },
+      { fn: 'ludy_kernel.assert_role_manager()', definer: false, config: pinned, callers: [] },
+      { fn: 'ludy_kernel.ctx_has_permission(text)', definer: false, config: pinned, callers: tenantOnly },
+      { fn: 'ludy_kernel.role_assignment_grant(uuid,text,uuid)', definer: true, config: pinned, callers: tenantOnly },
+      { fn: 'ludy_kernel.role_assignment_revoke(uuid)', definer: true, config: pinned, callers: tenantOnly },
     ]);
 
     // A raw write in the owner's own context is refused by privilege.
     await expect(
       inContext(o.owner, o.orgId, (c) =>
-        c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'finance.chief_accountant', $2)`, [o.orgId, o.member]),
+        c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'finance.chief_accountant', $2)`, [o.orgId, o.member]),
       ),
     ).rejects.toThrow(/permission denied/);
-    await expect(inContext(o.owner, o.orgId, (c) => c.query(`INSERT INTO crove_kernel.role (key, module, scope) VALUES ('kernel.root', 'kernel', 'org')`))).rejects.toThrow(
+    await expect(inContext(o.owner, o.orgId, (c) => c.query(`INSERT INTO ludy_kernel.role (key, module, scope) VALUES ('kernel.root', 'kernel', 'org')`))).rejects.toThrow(
       /permission denied/,
     );
     await expect(
-      inContext(o.owner, o.orgId, (c) => c.query(`INSERT INTO crove_kernel.role_permission (role_key, permission) VALUES ('finance.viewer', 'finance.period.unlock')`)),
+      inContext(o.owner, o.orgId, (c) => c.query(`INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('finance.viewer', 'finance.period.unlock')`)),
     ).rejects.toThrow(/permission denied/);
 
     // The definer called directly by an admin, a member, or the worker in the system context grants nothing.
     for (const user of [o.admin, o.member, o.viewer]) {
       await expect(
-        inContext(user, o.orgId, (c) => c.query(`SELECT * FROM crove_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [user])),
+        inContext(user, o.orgId, (c) => c.query(`SELECT * FROM ludy_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [user])),
       ).rejects.toMatchObject({ code: '42501', message: 'ROLE_MANAGE_FORBIDDEN' });
     }
     const worker = await connect(workerUrl);
     await worker.query('BEGIN');
     try {
-      await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [o.orgId]);
-      await expect(worker.query(`SELECT * FROM crove_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [o.member])).rejects.toMatchObject({
+      await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+      await expect(worker.query(`SELECT * FROM ludy_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [o.member])).rejects.toMatchObject({
         code: '42501',
         message: 'ROLE_MANAGE_FORBIDDEN',
       });
@@ -265,11 +265,11 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     }
     // No context at all.
     const app = await connect(appUrl);
-    await expect(app.query(`SELECT * FROM crove_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [o.member])).rejects.toMatchObject({
+    await expect(app.query(`SELECT * FROM ludy_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [o.member])).rejects.toMatchObject({
       code: '42501',
       message: 'NO_CONTEXT',
     });
-    expect((await withAdmin((c) => c.query('SELECT 1 FROM crove_kernel.role_assignment WHERE org_id = $1', [o.orgId]))).rowCount).toBe(0);
+    expect((await withAdmin((c) => c.query('SELECT 1 FROM ludy_kernel.role_assignment WHERE org_id = $1', [o.orgId]))).rowCount).toBe(0);
   });
 
   it('lets only an owner assign and revoke, with fresh MFA, audited, and refuses what the scope rules forbid', async () => {
@@ -306,7 +306,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
       async (c) =>
         (
           await c.query<{ command: string; outcome: string; actor_id: string; detail: Record<string, unknown> }>(
-            `SELECT command, outcome, actor_id, detail FROM crove_kernel.audit_event
+            `SELECT command, outcome, actor_id, detail FROM ludy_kernel.audit_event
              WHERE org_id = $1 AND command LIKE 'kernel.member.role.%' AND outcome = 'ok' ORDER BY occurred_at, id`,
             [o.orgId],
           )
@@ -327,7 +327,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     ]);
     const refused = await withAdmin(
       async (c) =>
-        (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.audit_event WHERE org_id = $1 AND command LIKE 'kernel.member.role.%' AND outcome <> 'ok'`, [o.orgId]))
+        (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command LIKE 'kernel.member.role.%' AND outcome <> 'ok'`, [o.orgId]))
           .rows[0]?.n,
     );
     expect(refused).toBeGreaterThanOrEqual(refusals.length + 6);
@@ -341,7 +341,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     const scoped = await o.assign(asMfa(o.owner), o.viewer, 'external_accountant', o.branch);
     expect(await scopeOf(o.viewer, o.orgId)).toEqual([o.branch]);
     // RLS shows the scoped viewer only that entity.
-    const visible = await inContext(o.viewer, o.orgId, async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity ORDER BY id')).rows.map((r) => r.id));
+    const visible = await inContext(o.viewer, o.orgId, async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity ORDER BY id')).rows.map((r) => r.id));
     expect(visible).toEqual([o.branch]);
     const second = await o.assign(asMfa(o.owner), o.viewer, 'external_accountant', o.defaultEntity);
     expect(await scopeOf(o.viewer, o.orgId)).toEqual([o.branch, o.defaultEntity].sort());
@@ -352,14 +352,14 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await expect(o.revoke(asMfa(o.owner), scoped.assignmentId)).rejects.toMatchObject({ code: 'ROLE_REVOKE_WIDENS_SCOPE', status: 409 });
     expect(await scopeOf(o.viewer, o.orgId)).toEqual([o.branch]);
     // The definer refuses it too, whatever calls it.
-    await expect(inContext(o.owner, o.orgId, (c) => c.query('SELECT * FROM crove_kernel.role_assignment_revoke($1::uuid)', [scoped.assignmentId]))).rejects.toMatchObject({
+    await expect(inContext(o.owner, o.orgId, (c) => c.query('SELECT * FROM ludy_kernel.role_assignment_revoke($1::uuid)', [scoped.assignmentId]))).rejects.toMatchObject({
       message: 'ROLE_REVOKE_WIDENS_SCOPE',
     });
 
     // An org-wide role would lift the scoped viewer to every entity too: refused the same way, in the definer as well.
     await expect(o.assign(asMfa(o.owner), o.viewer, 'finance.viewer')).rejects.toMatchObject({ code: 'ROLE_GRANT_WIDENS_SCOPE', status: 409 });
     await expect(
-      inContext(o.owner, o.orgId, (c) => c.query(`SELECT * FROM crove_kernel.role_assignment_grant($1::uuid, 'finance.viewer', NULL)`, [o.viewer])),
+      inContext(o.owner, o.orgId, (c) => c.query(`SELECT * FROM ludy_kernel.role_assignment_grant($1::uuid, 'finance.viewer', NULL)`, [o.viewer])),
     ).rejects.toMatchObject({ message: 'ROLE_GRANT_WIDENS_SCOPE' });
     expect(await scopeOf(o.viewer, o.orgId)).toEqual([o.branch]);
     // A member who already holds an org-wide role stays org-wide when given an entity role too.
@@ -369,7 +369,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
 
     // Removing the member removes their assignments; they enter no more.
     await o.exec(asMfa(o.owner), 'kernel.member.remove', { userId: o.viewer });
-    expect((await withAdmin((c) => c.query('SELECT 1 FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2', [o.orgId, o.viewer]))).rowCount).toBe(0);
+    expect((await withAdmin((c) => c.query('SELECT 1 FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2', [o.orgId, o.viewer]))).rowCount).toBe(0);
     await expect(scopeOf(o.viewer, o.orgId)).rejects.toMatchObject({ message: 'NOT_A_MEMBER' });
   });
 
@@ -389,13 +389,13 @@ suite('role assignments on PostgreSQL (#1279)', () => {
       });
     }
     const roleOf = async () =>
-      (await withAdmin((c) => c.query<{ role: string }>('SELECT role FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [o.orgId, o.member]))).rows[0]?.role;
+      (await withAdmin((c) => c.query<{ role: string }>('SELECT role FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [o.orgId, o.member]))).rows[0]?.role;
     expect(await roleOf()).toBe('admin');
     // Nothing else of the demotion happened either: the admin invites they sent are still pending.
     expect(
       (
         await withAdmin((c) =>
-          c.query(`SELECT 1 FROM crove_kernel.member_invite WHERE org_id = $1 AND invited_by = $2 AND status = 'pending'`, [o.orgId, o.member]),
+          c.query(`SELECT 1 FROM ludy_kernel.member_invite WHERE org_id = $1 AND invited_by = $2 AND status = 'pending'`, [o.orgId, o.member]),
         )
       ).rowCount,
     ).toBe(1);
@@ -404,7 +404,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
       async (c) =>
         (
           await c.query<{ detail: Record<string, unknown> }>(
-            `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'failed' AND target_id = $2 AND detail->>'role' = 'member'`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'failed' AND target_id = $2 AND detail->>'role' = 'member'`,
             [o.orgId, o.member],
           )
         ).rows[0]?.detail,
@@ -438,9 +438,9 @@ suite('role assignments on PostgreSQL (#1279)', () => {
         const app = await connect(appUrl);
         await app.query('BEGIN');
         try {
-          await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+          await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
           const { rows } = await app.query<{ id: string }>(
-            `SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'test', 'test', $1::uuid, $2::jsonb) AS id`,
+            `SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'test', 'test', $1::uuid, $2::jsonb) AS id`,
             [
               randomUUID(),
               JSON.stringify([
@@ -465,7 +465,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
       ).proposalId;
     const approve = (actor: Actor, id: string) => o.exec<{ journalEntryId: string }>(actor, 'kernel.proposal.approve', { id, revision: 1 });
     const snapshot = async (id: string) =>
-      withAdmin(async (c) => (await c.query<{ e: string[] }>('SELECT eligible_approvers AS e FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0]?.e ?? []);
+      withAdmin(async (c) => (await c.query<{ e: string[] }>('SELECT eligible_approvers AS e FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0]?.e ?? []);
 
     // A plain member is refused by the gate, before any step-up.
     const before = await request(await post(o.orgId, o.owner));
@@ -479,7 +479,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await expect(approve(asUser(o.chief), p1)).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
     await expect(approve(asMfa(o.chief), p1)).resolves.toMatchObject({ journalEntryId: expect.any(String) });
     const row = await withAdmin(
-      async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE command = 'kernel.proposal.approve' AND target_id = $1 AND outcome = 'ok'`, [p1])).rows[0],
+      async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'kernel.proposal.approve' AND target_id = $1 AND outcome = 'ok'`, [p1])).rows[0],
     );
     expect(row?.detail).toMatchObject({ policy: { P12: 'pass', P10: 'pass' }, eligible_approvers: 3 });
     // The earlier proposal's snapshot was taken before: an approver added later does not approve it.
@@ -503,7 +503,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await expect(approve(asMfa(o.chief), p2)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await expect(approve(asMfa(o.owner), p2)).resolves.toMatchObject({ journalEntryId: expect.any(String) });
     const selfApproved = await withAdmin(
-      async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE command = 'kernel.proposal.approve' AND target_id = $1 AND outcome = 'ok'`, [p2])).rows[0],
+      async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'kernel.proposal.approve' AND target_id = $1 AND outcome = 'ok'`, [p2])).rows[0],
     );
     expect(selfApproved?.detail).toMatchObject({ policy: { P12: 'pass', P10: 'self_approved' }, eligible_approvers: 1 });
   });
@@ -514,7 +514,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     const unlock = (actor: Actor) => o.exec(actor, 'finance.period.unlock', { month: '2026-01', reason: 'Sửa sai sót' });
     // An admin or a member without the role is refused by the gate; a raw call of the definer too.
     for (const user of [o.admin, o.chief]) await expect(unlock(asMfa(user))).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    await expect(inContext(o.chief, o.orgId, (c) => c.query(`SELECT crove_finance.unlock_period('2026-01-01'::date)`))).rejects.toMatchObject({
+    await expect(inContext(o.chief, o.orgId, (c) => c.query(`SELECT ludy_finance.unlock_period('2026-01-01'::date)`))).rejects.toMatchObject({
       code: '42501',
       message: 'PERIOD_LOCK_FORBIDDEN',
     });
@@ -547,7 +547,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     expect([await unlockable(o.owner, o.branch), await unlockable(o.owner, o.defaultEntity)]).toEqual([true, true]);
     // The other entity's month: refused by the database, through the command and raw.
     await expect(unlock(asMfa(o.chief), o.defaultEntity)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    await expect(inContext(o.chief, o.orgId, (c) => c.query(`SELECT crove_finance.unlock_period('2026-01-01'::date, $1::uuid)`, [o.defaultEntity]))).rejects.toMatchObject({
+    await expect(inContext(o.chief, o.orgId, (c) => c.query(`SELECT ludy_finance.unlock_period('2026-01-01'::date, $1::uuid)`, [o.defaultEntity]))).rejects.toMatchObject({
       code: '42501',
       message: 'PERIOD_LOCK_FORBIDDEN',
     });
@@ -563,7 +563,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await expect(unlock(asMfa(o.member), o.branch)).resolves.toMatchObject({ lockedThrough: null });
     // The default entity's month is still locked; an org-wide chief accountant unlocks it as before.
     const wide = await person('wide');
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
     await o.assign(asMfa(o.owner), wide, 'finance.chief_accountant');
     await expect(unlock(asMfa(wide), o.defaultEntity)).resolves.toMatchObject({ lockedThrough: null });
   });
@@ -573,7 +573,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await o.assign(asMfa(o.owner), o.chief, 'finance.accountant');
     await o.assign(asMfa(o.owner), o.chief, 'finance.entity_chief_accountant', o.branch);
     const wide = await person('wide');
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
     await o.assign(asMfa(o.owner), wide, 'finance.chief_accountant');
     const run = (actor: Actor, command: string, legalEntityId: string) => o.exec(actor, command, { legalEntityId });
     const FORBIDDEN = { code: 'FORBIDDEN', status: 403 };
@@ -608,14 +608,14 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     // The accountant preset needs an org-wide chief accountant: the entity one is not one.
     await expect(o.exec(asMfa(o.owner), 'kernel.org.set_approval_preset', { preset: 'accountant' })).rejects.toMatchObject({ code: 'NO_CHIEF_ACCOUNTANT', status: 422 });
     const wide = await person('wide');
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
     const wideRole = await o.assign(asMfa(o.owner), wide, 'finance.chief_accountant');
     await o.exec(asMfa(o.owner), 'kernel.org.set_approval_preset', { preset: 'accountant' });
     // Who may approve a ledger proposal: P12's list in the runtime and the database's gate (#1793) agree, without the
     // entity chief accountant.
     expect(await rt.query<string[]>('t1507.eligible', {}, { actor: asUser(o.owner), orgId: o.orgId })).toEqual([wide]);
     const gate = await inContext(o.owner, o.orgId, async (c) =>
-      (await c.query<{ ids: string[] }>(`SELECT crove_kernel.approval_eligible_now($1::uuid, 'finance.purchase.record') AS ids`, [o.orgId])).rows[0]?.ids,
+      (await c.query<{ ids: string[] }>(`SELECT ludy_kernel.approval_eligible_now($1::uuid, 'finance.purchase.record') AS ids`, [o.orgId])).rows[0]?.ids,
     );
     expect(gate).toEqual([wide]);
     // Revoking the org-wide one would leave the preset without a chief accountant: refused, the entity one counts for
@@ -643,7 +643,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await o.assign(asMfa(o.owner), o.chief, 'finance.accountant');
     await o.assign(asMfa(o.owner), o.chief, 'finance.entity_chief_accountant', o.branch);
     const wide = await person('wide');
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, wide]));
     await o.assign(asMfa(o.owner), wide, 'finance.chief_accountant');
     const mark = (actor: Actor, legalEntityId: string, period = '2026-09') =>
       o.exec(actor, 'finance.vat.return_mark', { period, done: true, figures: { carriedIn: '0', deductible: '0', carriedOut: '100000' }, legalEntityId });
@@ -664,7 +664,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await expect(
       inContext(o.chief, o.orgId, (c) =>
         c.query(
-          `INSERT INTO crove_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
+          `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
            VALUES ($1, $2, '2026-08', 'filed', 'entered', 0, 0, 0, $3)`,
           [o.orgId, o.defaultEntity, o.chief],
         ),
@@ -697,7 +697,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await expect(mark(undefined)).resolves.toMatchObject({ done: true });
     const filed = await withAdmin(
       async (c) =>
-        (await c.query<{ entity: string }>(`SELECT legal_entity_id AS entity FROM crove_finance.vat_return_filed WHERE org_id = $1 AND marked_by = $2`, [o.orgId, o.member])).rows,
+        (await c.query<{ entity: string }>(`SELECT legal_entity_id AS entity FROM ludy_finance.vat_return_filed WHERE org_id = $1 AND marked_by = $2`, [o.orgId, o.member])).rows,
     );
     expect(filed).toEqual([{ entity: o.branch }]);
   });
@@ -709,7 +709,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await o.assign(asMfa(o.owner), o.chief, 'finance.accountant');
     await o.assign(asMfa(o.owner), o.chief, 'finance.entity_chief_accountant', o.branch);
     const [wide, only] = [await person('wide'), await person('only')];
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')", [o.orgId, wide, only]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')", [o.orgId, wide, only]));
     await o.assign(asMfa(o.owner), wide, 'finance.chief_accountant');
     // The entity role alone limits its holder to the branch: the default entity is out of their sight.
     await o.assign(asMfa(o.owner), only, 'finance.entity_chief_accountant', o.branch);
@@ -757,7 +757,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     const o = await org();
     await expect(o.assign(asMfa(o.owner), o.viewer, 'finance.chief_accountant')).rejects.toMatchObject({ code: 'ROLE_PRIVILEGED_FOR_VIEWER', status: 422 });
     await expect(
-      inContext(o.owner, o.orgId, (c) => c.query(`SELECT * FROM crove_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [o.viewer])),
+      inContext(o.owner, o.orgId, (c) => c.query(`SELECT * FROM ludy_kernel.role_assignment_grant($1::uuid, 'finance.chief_accountant', NULL)`, [o.viewer])),
     ).rejects.toMatchObject({ message: 'ROLE_PRIVILEGED_FOR_VIEWER' });
     // A role without permissions is fine.
     await expect(o.assign(asMfa(o.owner), o.viewer, 'finance.viewer')).resolves.toMatchObject({ created: true });
@@ -767,7 +767,7 @@ suite('role assignments on PostgreSQL (#1279)', () => {
     await o.exec(asUser(o.owner), 'finance.period.lock', { month: '2026-01' });
     await o.exec(asMfa(o.owner), 'kernel.member.change_role', { userId: o.chief, role: 'viewer' });
     await expect(o.exec(asMfa(o.chief), 'finance.period.unlock', { month: '2026-01', reason: 'Sửa sai sót' })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    await expect(inContext(o.chief, o.orgId, (c) => c.query(`SELECT crove_finance.unlock_period('2026-01-01'::date)`))).rejects.toMatchObject({
+    await expect(inContext(o.chief, o.orgId, (c) => c.query(`SELECT ludy_finance.unlock_period('2026-01-01'::date)`))).rejects.toMatchObject({
       message: 'PERIOD_LOCK_FORBIDDEN',
     });
     await expect(o.exec(asMfa(o.chief), 'kernel.proposal.approve', { id: randomUUID(), revision: 1 })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });

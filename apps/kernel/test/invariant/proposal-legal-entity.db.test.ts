@@ -1,5 +1,5 @@
 // Proposals per legal entity and agents' position scopes (#1538, plan §4.6, owner decision 2026-10-29, option (b)) on
-// PostgreSQL 17, as the real login roles: the API role (crove_app) for users, the worker role (crove_worker) for system
+// PostgreSQL 17, as the real login roles: the API role (ludy_app) for users, the worker role (ludy_worker) for system
 // and agent actors.
 //   - Positions written before 20261104010000 get the scope '{*}'; a new position gets the org's default entity
 //     unless its owner names '{*}' or entities of the org; anything else is refused.
@@ -57,7 +57,7 @@ const proposal1538 = defineCommand({
 }) as CommandDef<unknown, unknown>;
 
 suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538)', () => {
-  const dbName = `crove_test_proposal_le_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_proposal_le_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -80,7 +80,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -89,13 +89,13 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     }
   }
 
-  // Runs SQL as crove_worker inside the agent's context, always rolled back.
+  // Runs SQL as ludy_worker inside the agent's context, always rolled back.
   async function inAgentContext<T>(actor: AgentActor, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: workerUrl }, dbIds);
+    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
+      await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
       return await fn(c);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
@@ -105,10 +105,10 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
 
   function connect(upgraded = false, inputHash: InputHashMode = 'keyed') {
     const runtimeFor = (url: string, sessionRole?: 'crove_app' | 'crove_worker') => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole } : undefined);
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole, canonicalizeCatalog: false } : { canonicalizeCatalog: false });
       pools.push(pool);
       // Before the upgrade no context token key: the database is at a version before enter_user_context. After it the
-      // suite's key (CROVE_CONTEXT_TOKEN_KEY, which migrate installed): #1822 step 2 revokes enter_context from crove_app.
+      // suite's key (CROVE_CONTEXT_TOKEN_KEY, which migrate installed): #1822 step 2 revokes enter_context from ludy_app.
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, ...(upgraded ? {} : { contextTokenKey: null }), inputHash }).register({
         commands: [...kernelCommands, ...financeCommands, prepare1538, proposal1538],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
@@ -134,10 +134,10 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
   }
 
   const scopeOf = async (positionId: string) =>
-    admin(async (c) => (await c.query<{ s: string[] }>('SELECT le_scope AS s FROM crove_kernel.position WHERE id = $1', [positionId])).rows[0]?.s);
+    admin(async (c) => (await c.query<{ s: string[] }>('SELECT le_scope AS s FROM ludy_kernel.position WHERE id = $1', [positionId])).rows[0]?.s);
 
   async function newestEvent(type: string): Promise<string> {
-    return admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY id DESC LIMIT 1', [orgId, type])).rows[0]?.id as string);
+    return admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY id DESC LIMIT 1', [orgId, type])).rows[0]?.id as string);
   }
 
   // An agent asks for a proposal from its own task, and the worker creates it.
@@ -154,7 +154,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     return admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, source, source_ref, created_by_type)
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, source, source_ref, created_by_type)
            VALUES ($1, 'Duyệt', 'proposal_review', $2, 'event', $3, 'system') RETURNING id`,
           [orgId, positionId, JSON.stringify({ type: 'kernel.proposal', id: proposalId })],
         )
@@ -186,16 +186,16 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     accountantB = await person('accountant-b');
     ({ orgId } = await createOrg(app, asUser(owner), 'T1538'));
     await admin(async (c) => {
-      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       branch = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner])
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner])
       ).rows[0]?.id as string;
       for (const [user, entity] of [
         [accountantA, defaultEntity],
         [accountantB, branch],
       ] as const) {
-        await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
-        await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
           orgId,
           user,
           entity,
@@ -205,41 +205,41 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
       // Written before the migration: a position with the old empty scope, and a proposal left without an entity (the
       // stamp's trigger off, as for a row a writer limited to other entities left without one).
       legacyPosition = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.position (org_id, title, module, role_key) VALUES ($1, 'Cũ', 'finance', $2) RETURNING id`, [orgId, TEMPLATE])
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.position (org_id, title, module, role_key) VALUES ($1, 'Cũ', 'finance', $2) RETURNING id`, [orgId, TEMPLATE])
       ).rows[0]?.id as string;
-      await c.query('ALTER TABLE crove_kernel.proposal DISABLE TRIGGER b_legal_entity');
+      await c.query('ALTER TABLE ludy_kernel.proposal DISABLE TRIGGER b_legal_entity');
       legacyProposal = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
            VALUES ($1, 't1538', 't1538.prop', 'Cũ', '{}', ARRAY[$2::uuid], '[]') RETURNING id`,
           [orgId, owner],
         )
       ).rows[0]?.id as string;
-      await c.query('ALTER TABLE crove_kernel.proposal ENABLE ALWAYS TRIGGER b_legal_entity');
+      await c.query('ALTER TABLE ludy_kernel.proposal ENABLE ALWAYS TRIGGER b_legal_entity');
       // A branch's voucher asked for before the migration: its payload names the branch, its stamp the default entity.
       legacyBranchProposal = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
            VALUES ($1, 't1538', 't1538.prop', 'Chi nhánh cũ', $3, ARRAY[$2::uuid], '[]') RETURNING id`,
           [orgId, owner, JSON.stringify({ legalEntityId: branch.toUpperCase() })],
         )
       ).rows[0]?.id as string;
     });
-    const stampedBefore = await admin(async (c) => (await c.query<{ e: string }>('SELECT legal_entity_id AS e FROM crove_kernel.proposal WHERE id = $1', [legacyBranchProposal])).rows[0]?.e);
+    const stampedBefore = await admin(async (c) => (await c.query<{ e: string }>('SELECT legal_entity_id AS e FROM ludy_kernel.proposal WHERE id = $1', [legacyBranchProposal])).rows[0]?.e);
     expect(stampedBefore).toBe(defaultEntity);
     expect(await scopeOf(legacyPosition)).toEqual([]);
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     // Connections opened before the migration may hold plans of the tables as they were.
     for (const pool of pools.splice(0)) await pool.end();
     connect(true);
@@ -257,14 +257,14 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
 
   it("gives positions written before the migration every entity, a proposal the entity its payload names, and one left without any the default entity", async () => {
     expect(await scopeOf(legacyPosition)).toEqual(['*']);
-    const entityOf = (id: string) => admin(async (c) => (await c.query<{ e: string }>('SELECT legal_entity_id AS e FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0]?.e);
+    const entityOf = (id: string) => admin(async (c) => (await c.query<{ e: string }>('SELECT legal_entity_id AS e FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0]?.e);
     expect(await entityOf(legacyProposal)).toBe(defaultEntity);
     expect(await entityOf(legacyBranchProposal)).toBe(branch);
     // The branch's accountant still sees its branch's proposal written before the migration.
     const seen = (await app.query<Array<{ id: string }>>('kernel.inbox.list', {}, { actor: asUser(accountantB), orgId })).map((p) => p.id);
     expect(seen).toContain(legacyBranchProposal);
     expect(seen).not.toContain(legacyProposal);
-    await expect(admin((c) => c.query('UPDATE crove_kernel.proposal SET legal_entity_id = $2 WHERE id = $1', [legacyProposal, branch]))).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+    await expect(admin((c) => c.query('UPDATE ludy_kernel.proposal SET legal_entity_id = $2 WHERE id = $1', [legacyProposal, branch]))).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
   });
 
   it("scopes a new position to the default entity unless the owner names '*' or entities of the org, and refuses anything else", async () => {
@@ -279,7 +279,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
 
     // The commands refuse another org's or an unknown entity, and the same entity twice.
     const { orgId: other } = await createOrg(app, asUser(owner), 'T1538 khác');
-    const otherEntity = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1', [other])).rows[0]?.id as string);
+    const otherEntity = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1', [other])).rows[0]?.id as string);
     for (const leScope of [[otherEntity], [randomUUID()], [branch, branch]]) {
       await expect(app.execute('kernel.position.update', { id: plain.positionId, leScope }, { actor: asMfa(owner), orgId }), JSON.stringify(leScope)).rejects.toMatchObject({
         code: 'POSITION_SCOPE_INVALID',
@@ -293,7 +293,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     }
     // The database refuses them too, whoever writes.
     for (const scope of [['*', branch], [otherEntity], [branch, branch], [branch.toUpperCase()], ['x']]) {
-      await expect(admin((c) => c.query('UPDATE crove_kernel.position SET le_scope = $2 WHERE id = $1', [plain.positionId, scope])), JSON.stringify(scope)).rejects.toThrow(
+      await expect(admin((c) => c.query('UPDATE ludy_kernel.position SET le_scope = $2 WHERE id = $1', [plain.positionId, scope])), JSON.stringify(scope)).rejects.toThrow(
         /POSITION_SCOPE_INVALID/,
       );
     }
@@ -319,7 +319,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     const ofDefault = await app.execute<{ proposalId: string }>('kernel.proposal.request', voucher(defaultEntity), { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
     const stamped = await admin(async (c) =>
       Object.fromEntries(
-        (await c.query<{ id: string; e: string }>('SELECT id, legal_entity_id AS e FROM crove_kernel.proposal WHERE id = ANY($1::uuid[])', [[ofBranch.proposalId, ofDefault.proposalId]])).rows.map(
+        (await c.query<{ id: string; e: string }>('SELECT id, legal_entity_id AS e FROM ludy_kernel.proposal WHERE id = ANY($1::uuid[])', [[ofBranch.proposalId, ofDefault.proposalId]])).rows.map(
           (r) => [r.id, r.e],
         ),
       ),
@@ -341,7 +341,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     });
     // Its proposal's activity rows are the branch's too.
     const rows = await admin(async (c) =>
-      (await c.query<{ e: string | null }>(`SELECT legal_entity_id AS e FROM crove_kernel.activity WHERE record_type = 'kernel.proposal' AND record_id = $1`, [ofBranch.proposalId])).rows.map(
+      (await c.query<{ e: string | null }>(`SELECT legal_entity_id AS e FROM ludy_kernel.activity WHERE record_type = 'kernel.proposal' AND record_id = $1`, [ofBranch.proposalId])).rows.map(
         (r) => r.e,
       ),
     );
@@ -362,7 +362,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     expect(ofBranch.proposalId).not.toBeNull();
     const stamped = await admin(async (c) =>
       Object.fromEntries(
-        (await c.query<{ id: string; e: string }>('SELECT id, legal_entity_id AS e FROM crove_kernel.proposal WHERE id = ANY($1::uuid[])', [[ofDefault.proposalId, ofBranch.proposalId]])).rows.map(
+        (await c.query<{ id: string; e: string }>('SELECT id, legal_entity_id AS e FROM ludy_kernel.proposal WHERE id = ANY($1::uuid[])', [[ofDefault.proposalId, ofBranch.proposalId]])).rows.map(
           (r) => [r.id, r.e],
         ),
       ),
@@ -372,7 +372,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     const approver = await liveAgent([branch]);
     // Reads: the branch's proposal only.
     const visible = await inAgentContext(approver.actor, async (c) =>
-      (await c.query<{ id: string }>('SELECT id FROM crove_kernel.proposal WHERE id = ANY($1::uuid[])', [[ofDefault.proposalId, ofBranch.proposalId]])).rows.map((r) => r.id),
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.proposal WHERE id = ANY($1::uuid[])', [[ofDefault.proposalId, ofBranch.proposalId]])).rows.map((r) => r.id),
     );
     expect(visible).toEqual([ofBranch.proposalId]);
 
@@ -380,14 +380,14 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     const newestCreated = (proposalId: string) =>
       admin(
         async (c) =>
-          (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.proposal.created' AND payload->>'proposalId' = $2`, [orgId, proposalId]))
+          (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.proposal.created' AND payload->>'proposalId' = $2`, [orgId, proposalId]))
             .rows[0]?.id as string,
       );
     const reviews = async (proposalId: string) => {
       await worker.execute('kernel.agent.dispatch_event', { eventId: await newestCreated(proposalId) }, { actor: SYSTEM, orgId });
       return admin(async (c) =>
         (
-          await c.query<{ p: string }>(`SELECT assignee_position_id AS p FROM crove_kernel.task WHERE org_id = $1 AND kind = 'proposal_review' AND source_ref->>'id' = $2`, [
+          await c.query<{ p: string }>(`SELECT assignee_position_id AS p FROM ludy_kernel.task WHERE org_id = $1 AND kind = 'proposal_review' AND source_ref->>'id' = $2`, [
             orgId,
             proposalId,
           ])
@@ -414,7 +414,7 @@ suite('proposals per legal entity and agent position scopes on PostgreSQL (#1538
     await expect(worker.execute('kernel.agent.proposal.approve', { eventId: approved }, { actor: SYSTEM, orgId })).resolves.toEqual({ approved: false, reason: 'not_eligible' });
     await app.execute('kernel.position.update', { id: approver.positionId, leScope: [branch] }, { actor: asMfa(owner), orgId });
     await expect(worker.execute('kernel.agent.proposal.approve', { eventId: approved }, { actor: SYSTEM, orgId })).resolves.toEqual({ approved: true, reason: null });
-    const status = await admin(async (c) => (await c.query<{ status: string; agent: string }>('SELECT status, decided_by_agent AS agent FROM crove_kernel.proposal WHERE id = $1', [ofBranch.proposalId])).rows[0]);
+    const status = await admin(async (c) => (await c.query<{ status: string; agent: string }>('SELECT status, decided_by_agent AS agent FROM ludy_kernel.proposal WHERE id = $1', [ofBranch.proposalId])).rows[0]);
     expect(status).toEqual({ status: 'executed', agent: approver.agentId });
   });
 

@@ -17,7 +17,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('no TRUNCATE for Crove roles', () => {
-  const dbName = `crove_test_truncate_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_truncate_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -42,12 +42,12 @@ suite('no TRUNCATE for Crove roles', () => {
   });
 
   it('grants TRUNCATE on no table of a crove_* schema to any Crove role, directly or through a role it can act as', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       const { rows: roles } = await admin.query<{ rolname: string }>(`SELECT rolname FROM pg_catalog.pg_roles WHERE ((rolname LIKE 'crove\\_%' OR rolname LIKE 'ludy\\_%') AND rolname NOT LIKE '%\\_test\\_%' AND rolname NOT LIKE 'crove\\_test%' AND rolname NOT LIKE 'ludy\\_test%' AND rolname <> 'ludy_migrate_test') ORDER BY rolname`);
       // The login, group, definer-owner and module roles all exist after the migrations.
-      expect(roles.map((r) => r.rolname)).toEqual(expect.arrayContaining(['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']));
+      expect(roles.map((r) => r.rolname)).toEqual(expect.arrayContaining(['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']));
       const { rows: tables } = await admin.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND c.relkind IN ('r', 'p')`,

@@ -24,7 +24,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('eSign meeting minutes are bound to the minutes by the server (#4532)', () => {
-  const dbName = `crove_test_sign_mtg_rev_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_mtg_rev_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
   let appDb: ReturnType<typeof createDb>;
@@ -98,10 +98,10 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     ).items;
 
   const storedRevision = async (envelopeId: string): Promise<string | null> =>
-    (await adminPool!.query<{ r: string | null }>('SELECT source_revision AS r FROM crove_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, envelopeId])).rows[0]!.r;
+    (await adminPool!.query<{ r: string | null }>('SELECT source_revision AS r FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, envelopeId])).rows[0]!.r;
 
   const currentRevision = async (meetingId: string): Promise<string | null> =>
-    (await adminPool!.query<{ r: string | null }>('SELECT crove_sign.meeting_minutes_revision_raw($1::uuid, $2::uuid) AS r', [orgId, meetingId])).rows[0]!.r;
+    (await adminPool!.query<{ r: string | null }>('SELECT ludy_sign.meeting_minutes_revision_raw($1::uuid, $2::uuid) AS r', [orgId, meetingId])).rows[0]!.r;
 
   beforeAll(async () => {
     const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
@@ -114,14 +114,14 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     const ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'mtg-rev-app-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'mtg-rev-app-pw' }, ids);
 
     const loginUrl = new URL(adminUrl);
-    loginUrl.username = 'crove_app';
+    loginUrl.username = 'ludy_app';
     loginUrl.password = 'mtg-rev-app-pw';
 
-    adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids);
-    appPool = createDbPool({ connectionString: loginUrl.toString(), max: 4 }, ids);
+    adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: loginUrl.toString(), max: 4 }, ids, { canonicalizeCatalog: false });
     appDb = createDb(appPool);
 
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS })
@@ -135,11 +135,11 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     orgId = (await createOrg(runtime, asUser(ownerId), 'Cong ty TNHH Bien Ban')).orgId;
     // #4703: once the org setting "Ký biên bản họp" exists it is off by default and the server refuses to create a minutes envelope while it is off. These cases create them, so the org turns it
     // on; before the setting's column exists the update finds no column (42703) and is skipped.
-    await adminPool.query('UPDATE crove_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgId]).catch((error: { code?: string }) => {
+    await adminPool.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgId]).catch((error: { code?: string }) => {
       if (error.code !== '42703') throw error;
     });
     await adminPool.query(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member'), ($1::uuid, $3::uuid, 'member')`,
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member'), ($1::uuid, $3::uuid, 'member')`,
       [orgId, recorderId, attendeeId],
     );
   }, 120_000);
@@ -167,17 +167,17 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     const client = await appPool!.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(attendeeId, orgId)]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(attendeeId, orgId)]);
       await expect(
         client.query(
-          `INSERT INTO crove_sign.envelope (
+          `INSERT INTO ludy_sign.envelope (
              org_id, title, status, routing_mode, source_kind, source_id,
              source_file_id, source_storage_key, source_generation, source_sha256,
              inspect_status, created_by
            )
            SELECT $1::uuid, 'SQL Probe', 'draft', 'parallel', 'meeting_minutes', $2::uuid,
                   f.id, f.storage_key, f.generation, f.sha256, 'pending', $3::uuid
-           FROM crove_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $4::uuid`,
+           FROM ludy_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $4::uuid`,
           [orgId, meetingId, attendeeId, attendeeFile],
         ),
       ).rejects.toThrow(/row-level security policy/);
@@ -202,14 +202,14 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     const insert = async (kind: string, sourceId: string | null) => {
       const id = randomUUID();
       const res = await adminPool!.query(
-        `INSERT INTO crove_sign.envelope (
+        `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_id,
            source_file_id, source_storage_key, source_generation, source_sha256,
            inspect_status, created_by, source_revision
          )
          SELECT $1::uuid, $2::uuid, 'Forged', 'draft', 'parallel', $3, $4::uuid,
                 f.id, f.storage_key, f.generation, f.sha256, 'pending', $5::uuid, repeat('f', 64)
-         FROM crove_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $6::uuid`,
+         FROM ludy_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $6::uuid`,
         [orgId, id, kind, sourceId, recorderId, fileId],
       );
       expect(res.rowCount).toBe(1);
@@ -222,7 +222,7 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
 
     const made = await create(recorderId, meetingId, await ingestPdf(recorderId, `mine-${randomUUID()}`));
     await expect(
-      adminPool!.query(`UPDATE crove_sign.envelope SET source_revision = repeat('0', 64) WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, made.envelopeId]),
+      adminPool!.query(`UPDATE ludy_sign.envelope SET source_revision = repeat('0', 64) WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, made.envelopeId]),
     ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/ENVELOPE_IMMUTABLE/) });
     expect(await storedRevision(made.envelopeId)).toBe(revision);
   });
@@ -274,7 +274,7 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
       name: 'Other Owner',
     });
     const otherOrgId = (await createOrg(runtime, asUser(otherOwnerId), 'Cong ty Khac')).orgId;
-    await adminPool!.query('UPDATE crove_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [otherOrgId]).catch((error: { code?: string }) => {
+    await adminPool!.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [otherOrgId]).catch((error: { code?: string }) => {
       if (error.code !== '42703') throw error;
     });
     const { meetingId: otherMeetingId } = await runtime.execute<{ meetingId: string }>(
@@ -292,15 +292,15 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     );
     await runtime.execute('meetings.summary.save', { meetingId: otherMeetingId, summary: 'Bi mat org B', decisions: ['Quyet dinh B'] }, { actor: asUser(otherOwnerId), orgId: otherOrgId });
     await runtime.execute('meetings.result.publish', { meetingId: otherMeetingId, confirmed: true }, { actor: asUser(otherOwnerId), orgId: otherOrgId });
-    const otherRev = (await adminPool!.query<{ r: string | null }>('SELECT crove_sign.meeting_minutes_revision_raw($1::uuid, $2::uuid) AS r', [otherOrgId, otherMeetingId])).rows[0]!.r;
+    const otherRev = (await adminPool!.query<{ r: string | null }>('SELECT ludy_sign.meeting_minutes_revision_raw($1::uuid, $2::uuid) AS r', [otherOrgId, otherMeetingId])).rows[0]!.r;
     expect(otherRev).toMatch(/^[0-9a-f]{64}$/);
 
     const queryRevisionAs = async (userId: string, targetMeetingId: string): Promise<string | null> => {
       const client = await appPool!.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-        const { rows } = await client.query<{ r: string | null }>('SELECT crove_sign.meeting_minutes_revision($1::uuid) AS r', [targetMeetingId]);
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        const { rows } = await client.query<{ r: string | null }>('SELECT ludy_sign.meeting_minutes_revision($1::uuid) AS r', [targetMeetingId]);
         return rows[0]?.r ?? null;
       } finally {
         await client.query('ROLLBACK').catch(() => {});
@@ -321,18 +321,18 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
       const client = await appPool!.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(ownerId, orgId)]);
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(ownerId, orgId)]);
         await client.query('SAVEPOINT sp_cross_org');
         await expect(
           client.query(
-            `INSERT INTO crove_sign.envelope (
+            `INSERT INTO ludy_sign.envelope (
                org_id, title, status, routing_mode, source_kind, source_id,
                source_file_id, source_storage_key, source_generation, source_sha256,
                inspect_status, created_by
              )
              SELECT $1::uuid, 'Forged Cross Org', 'draft', 'parallel', 'meeting_minutes', $2::uuid,
                     f.id, f.storage_key, f.generation, f.sha256, 'pending', $3::uuid
-             FROM crove_kernel.file f WHERE f.org_id = $4::uuid AND f.id = $5::uuid`,
+             FROM ludy_kernel.file f WHERE f.org_id = $4::uuid AND f.id = $5::uuid`,
             [otherOrgId, otherMeetingId, ownerId, orgId, ownerFile],
           ),
         ).rejects.toThrow(/row-level security policy/);
@@ -345,7 +345,7 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
 
     await probeCrossOrgInsert();
     expect(
-      (await adminPool!.query<{ n: string }>('SELECT count(*)::text AS n FROM crove_sign.envelope WHERE org_id = $1::uuid', [otherOrgId])).rows[0]?.n,
+      (await adminPool!.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_sign.envelope WHERE org_id = $1::uuid', [otherOrgId])).rows[0]?.n,
     ).toBe('0');
 
     // 4. Contextless INSERT from unprivileged app role (without enter_user_context) targeting orgId or otherOrgId:
@@ -368,7 +368,7 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
             : [targetOrgId, targetMeetingId, ownerFile, 'a'.repeat(64), actorUserId, forgedRevision];
         await expect(
           client.query(
-            `INSERT INTO crove_sign.envelope (
+            `INSERT INTO ludy_sign.envelope (
                org_id, title, status, routing_mode, source_kind, source_id,
                source_file_id, source_storage_key, source_generation, source_sha256,
                inspect_status, created_by${extraCol}
@@ -392,7 +392,7 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     // Verify BEFORE INSERT trigger order: install an alphabetical later trigger (`z_assert_legacy_on_cross_org`) that fails if
     // `envelope_minutes_revision` did NOT short-circuit cross-org or contextless `NEW.source_revision` to `'legacy'` before RLS ran.
     await adminPool!.query(
-      `CREATE FUNCTION crove_sign.z_assert_legacy_on_cross_org() RETURNS trigger
+      `CREATE FUNCTION ludy_sign.z_assert_legacy_on_cross_org() RETURNS trigger
        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
        BEGIN
          IF NEW.source_revision IS DISTINCT FROM 'legacy' THEN
@@ -403,7 +403,7 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     );
     try {
       await adminPool!.query(
-        'CREATE TRIGGER z_assert_legacy_on_cross_org BEFORE INSERT ON crove_sign.envelope FOR EACH ROW EXECUTE FUNCTION crove_sign.z_assert_legacy_on_cross_org()',
+        'CREATE TRIGGER z_assert_legacy_on_cross_org BEFORE INSERT ON ludy_sign.envelope FOR EACH ROW EXECUTE FUNCTION ludy_sign.z_assert_legacy_on_cross_org()',
       );
       await probeCrossOrgInsert();
       await probeContextlessAppInsert(orgId, attendeesMeetingId, ownerId);
@@ -411,8 +411,8 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
       await probeContextlessAppInsert(orgId, attendeesMeetingId, ownerId, 'f'.repeat(64));
       await probeContextlessAppInsert(otherOrgId, otherMeetingId, ownerId, 'f'.repeat(64));
     } finally {
-      await adminPool!.query('DROP TRIGGER IF EXISTS z_assert_legacy_on_cross_org ON crove_sign.envelope');
-      await adminPool!.query('DROP FUNCTION IF EXISTS crove_sign.z_assert_legacy_on_cross_org()');
+      await adminPool!.query('DROP TRIGGER IF EXISTS z_assert_legacy_on_cross_org ON ludy_sign.envelope');
+      await adminPool!.query('DROP FUNCTION IF EXISTS ludy_sign.z_assert_legacy_on_cross_org()');
     }
 
     // No-context admin insert targeting otherOrgId / otherMeetingId still computes the real minutes revision,
@@ -420,41 +420,41 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     const adminRowId = randomUUID();
     const otherFileId = await ingestPdf(otherOwnerId, `admin-other-${randomUUID()}`, otherOrgId);
     await adminPool!.query(
-      `INSERT INTO crove_sign.envelope (
+      `INSERT INTO ludy_sign.envelope (
          org_id, id, title, status, routing_mode, source_kind, source_id,
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by
        )
        SELECT $1::uuid, $2::uuid, 'Admin Insert', 'draft', 'parallel', 'meeting_minutes', $3::uuid,
               f.id, f.storage_key, f.generation, f.sha256, 'pending', $4::uuid
-       FROM crove_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $5::uuid`,
+       FROM ludy_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $5::uuid`,
       [otherOrgId, adminRowId, otherMeetingId, otherOwnerId, otherFileId],
     );
     const adminStored = (
-      await adminPool!.query<{ r: string | null }>('SELECT source_revision AS r FROM crove_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [otherOrgId, adminRowId])
+      await adminPool!.query<{ r: string | null }>('SELECT source_revision AS r FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [otherOrgId, adminRowId])
     ).rows[0]?.r;
     expect(adminStored).toMatch(/^[0-9a-f]{64}$/);
     expect(adminStored).toBe(otherRev);
 
     const standaloneRowId = randomUUID();
     await adminPool!.query(
-      `INSERT INTO crove_sign.envelope (
+      `INSERT INTO ludy_sign.envelope (
          org_id, id, title, status, routing_mode, source_kind, source_id,
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by, source_revision
        )
        SELECT $1::uuid, $2::uuid, 'Admin Standalone', 'draft', 'parallel', 'standalone', NULL,
               f.id, f.storage_key, f.generation, f.sha256, 'pending', $3::uuid, repeat('f', 64)
-       FROM crove_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $4::uuid`,
+       FROM ludy_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $4::uuid`,
       [otherOrgId, standaloneRowId, otherOwnerId, otherFileId],
     );
     const standaloneStored = (
-      await adminPool!.query<{ r: string | null }>('SELECT source_revision AS r FROM crove_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [otherOrgId, standaloneRowId])
+      await adminPool!.query<{ r: string | null }>('SELECT source_revision AS r FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid', [otherOrgId, standaloneRowId])
     ).rows[0]?.r;
     expect(standaloneStored).toBeNull();
 
     await expect(
-      adminPool!.query(`UPDATE crove_sign.envelope SET source_revision = repeat('0', 64) WHERE org_id = $1::uuid AND id = $2::uuid`, [otherOrgId, adminRowId]),
+      adminPool!.query(`UPDATE ludy_sign.envelope SET source_revision = repeat('0', 64) WHERE org_id = $1::uuid AND id = $2::uuid`, [otherOrgId, adminRowId]),
     ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/ENVELOPE_IMMUTABLE/) });
   });
 });

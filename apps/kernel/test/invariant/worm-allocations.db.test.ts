@@ -43,7 +43,7 @@ const byRef = (a: Row, b: Row) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 const suite = ADMIN ? describe : describe.skip;
 
 suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #1596)', () => {
-  const dbName = `crove_test_worm_allocations_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_worm_allocations_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -61,7 +61,7 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
   const voids: Array<[string, string]> = [];
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -79,11 +79,11 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
 
   // One transaction in the owner's context, committed.
   async function asOwner<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds);
+    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const out = await fn(c);
       await c.query('COMMIT');
       return out;
@@ -99,7 +99,7 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
   async function journalVoucher(date: string): Promise<void> {
     const row = await asOwner(async (c) => {
       const { rows } = await c.query<{ id: string; allocation: string }>(
-        `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, $2, 'worm numbering')
+        `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, $2, 'worm numbering')
          RETURNING id, number_allocation_id AS allocation`,
         [orgId, date],
       );
@@ -108,7 +108,7 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
         { line_no: 1, account_code: '6422', debit: '100000', credit: '0' },
         { line_no: 2, account_code: '331', debit: '0', credit: '100000' },
       ];
-      await c.query(`SELECT crove_finance.post_journal_entry($1::date, 'worm numbering', 'finance.journal_voucher', $2::uuid, $3::jsonb)`, [
+      await c.query(`SELECT ludy_finance.post_journal_entry($1::date, 'worm numbering', 'finance.journal_voucher', $2::uuid, $3::jsonb)`, [
         date,
         v.id,
         JSON.stringify(lines),
@@ -122,11 +122,11 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
   async function voidedNumber(): Promise<void> {
     const pair = await asOwner(async (c) => {
       const { rows } = await c.query<{ allocation_id: string }>(
-        `SELECT allocation_id FROM crove_kernel.allocate_number(NULL, 'test.worm', '2026-10-01', 'test.record', $1::uuid)`,
+        `SELECT allocation_id FROM ludy_kernel.allocate_number(NULL, 'test.worm', '2026-10-01', 'test.record', $1::uuid)`,
         [randomUUID()],
       );
       const allocation = rows[0]!.allocation_id;
-      const voided = await c.query<{ id: string }>(`SELECT crove_kernel.void_number($1, 'lập nhầm') AS id`, [allocation]);
+      const voided = await c.query<{ id: string }>(`SELECT ludy_kernel.void_number($1, 'lập nhầm') AS id`, [allocation]);
       return [allocation, voided.rows[0]!.id] as [string, string];
     });
     voids.push(pair);
@@ -137,12 +137,12 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
       const recent = `> now() - interval '10 minutes'`;
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
-      for (const table of ['crove_finance.journal_entry', 'crove_finance.cash_voucher', 'crove_finance.journal_voucher', 'crove_finance.purchase_document_void']) {
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
+      for (const table of ['ludy_finance.journal_entry', 'ludy_finance.cash_voucher', 'ludy_finance.journal_voucher', 'ludy_finance.purchase_document_void']) {
         await c.query(`UPDATE ${table} SET created_at = created_at - make_interval(mins => $1) WHERE created_at ${recent}`, [minutes]);
       }
-      await c.query(`UPDATE crove_kernel.number_allocation SET allocated_at = allocated_at - make_interval(mins => $1) WHERE allocated_at ${recent}`, [minutes]);
-      await c.query(`UPDATE crove_kernel.number_void SET voided_at = voided_at - make_interval(mins => $1) WHERE voided_at ${recent}`, [minutes]);
+      await c.query(`UPDATE ludy_kernel.number_allocation SET allocated_at = allocated_at - make_interval(mins => $1) WHERE allocated_at ${recent}`, [minutes]);
+      await c.query(`UPDATE ludy_kernel.number_void SET voided_at = voided_at - make_interval(mins => $1) WHERE voided_at ${recent}`, [minutes]);
     });
   }
 
@@ -159,11 +159,11 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    appUrl = login('crove_app', 'test-app-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     worker = createDb(workerPool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'worm-allocations', email: 'worm-allocations@example.com', name: null });
@@ -186,13 +186,13 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
   it('lets only the worker run the allocation hashes', async () => {
     const allowed = await admin(async (c) => {
       const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r
-         WHERE has_function_privilege(r, 'crove_kernel.archive_allocation_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.archive_allocation_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
-    expect(allowed).toEqual(['crove_worker']);
-    await expect(sql`SELECT * FROM crove_kernel.archive_allocation_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
+    expect(allowed).toEqual(['ludy_worker']);
+    await expect(sql`SELECT * FROM ludy_kernel.archive_allocation_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
   });
 
   it('anchors the numbers made before the switch in the first version 4 batch, and later ones in their own window', async () => {
@@ -202,7 +202,7 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
     await age(120);
     const v3To = new Date(Date.now() - 90 * 60_000).toISOString();
     const hashes = async (fn: string) =>
-      (await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ${sql.raw(`crove_kernel.${fn}`)}(${EPOCH}::timestamptz, ${v3To}::timestamptz)`.execute(worker)).rows.map(
+      (await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ${sql.raw(`ludy_kernel.${fn}`)}(${EPOCH}::timestamptz, ${v3To}::timestamptz)`.execute(worker)).rows.map(
         (r): Row => [r.ref, r.row_sha256],
       );
     const v3Rows = [...(await hashes('archive_row_hashes')), ...(await hashes('archive_number_hashes')), ...(await hashes('archive_entity_hashes'))].sort(byRef);
@@ -220,7 +220,7 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
       chainSha256: chainSha256(GENESIS_SHA256, 1, EPOCH, v3To, v3Hash),
     };
     await store.put(archiveKey(1), new TextEncoder().encode(JSON.stringify(v3)));
-    await sql`SELECT crove_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v3To}::timestamptz, ${v3Rows.length}::int, ${v3Hash}, ${v3.chainSha256}, ${archiveKey(1)})`.execute(worker);
+    await sql`SELECT ludy_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v3To}::timestamptz, ${v3Rows.length}::int, ${v3Hash}, ${v3.chainSha256}, ${archiveKey(1)})`.execute(worker);
     expect(v3Rows.some(([ref]) => ref.startsWith('number:') || ref.startsWith('number_void:') || ref.startsWith('voucher_number:'))).toBe(false);
 
     // After the switch: another voucher and voided number.
@@ -252,8 +252,8 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
     }
     // Ground truth: one number row per allocation, one void row per void.
     const counts = await admin(async (c) => ({
-      allocations: Number((await c.query(`SELECT count(*) AS n FROM crove_kernel.number_allocation`)).rows[0].n),
-      voids: Number((await c.query(`SELECT count(*) AS n FROM crove_kernel.number_void`)).rows[0].n),
+      allocations: Number((await c.query(`SELECT count(*) AS n FROM ludy_kernel.number_allocation`)).rows[0].n),
+      voids: Number((await c.query(`SELECT count(*) AS n FROM ludy_kernel.number_void`)).rows[0].n),
     }));
     expect(refs.filter((r) => r.startsWith('number:'))).toHaveLength(counts.allocations);
     expect(refs.filter((r) => r.startsWith('number_void:'))).toHaveLength(counts.voids);
@@ -275,10 +275,10 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
   it('fails the verifier on the version 4 batches when the database owner rewrites a void, deletes one, renumbers an allocation, moves a series to another entity or moves a voucher to another period', async () => {
     const [[firstVoided, rewritten], [secondVoided, deleted]] = voids as [[string, string], [string, string]];
     const [[movedVoucher, renumbered]] = vouchers as [[string, string]];
-    const tables = ['crove_kernel.number_void', 'crove_kernel.number_allocation', 'crove_kernel.number_series', 'crove_finance.journal_voucher'];
+    const tables = ['ludy_kernel.number_void', 'ludy_kernel.number_allocation', 'ludy_kernel.number_series', 'ludy_finance.journal_voucher'];
     await admin(async (c) => {
       const branch = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Cần Thơ', 'branch', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Cần Thơ', 'branch', $2) RETURNING id`, [
           orgId,
           userId,
         ])
@@ -286,14 +286,14 @@ suite('WORM fact stream: number allocations and voids on PostgreSQL (#1594, #159
       for (const table of tables) {
         await c.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
       }
-      await c.query(`UPDATE crove_kernel.number_void SET reason = 'không có gì' WHERE org_id = $1 AND id = $2`, [orgId, rewritten]);
-      await c.query(`DELETE FROM crove_kernel.number_void WHERE org_id = $1 AND id = $2`, [orgId, deleted]);
-      await c.query(`UPDATE crove_kernel.number_allocation SET number = number + 100 WHERE org_id = $1 AND id = $2`, [orgId, renumbered]);
-      await c.query(`UPDATE crove_finance.journal_voucher SET number_period = '2025' WHERE org_id = $1 AND id = $2`, [orgId, movedVoucher]);
+      await c.query(`UPDATE ludy_kernel.number_void SET reason = 'không có gì' WHERE org_id = $1 AND id = $2`, [orgId, rewritten]);
+      await c.query(`DELETE FROM ludy_kernel.number_void WHERE org_id = $1 AND id = $2`, [orgId, deleted]);
+      await c.query(`UPDATE ludy_kernel.number_allocation SET number = number + 100 WHERE org_id = $1 AND id = $2`, [orgId, renumbered]);
+      await c.query(`UPDATE ludy_finance.journal_voucher SET number_period = '2025' WHERE org_id = $1 AND id = $2`, [orgId, movedVoucher]);
       // The series of the voided numbers moves to the branch; the allocations keep their own entity.
       await c.query(
-        `UPDATE crove_kernel.number_series SET legal_entity_id = $3
-         WHERE org_id = $1 AND id = (SELECT series_id FROM crove_kernel.number_allocation WHERE org_id = $1 AND id = $2)`,
+        `UPDATE ludy_kernel.number_series SET legal_entity_id = $3
+         WHERE org_id = $1 AND id = (SELECT series_id FROM ludy_kernel.number_allocation WHERE org_id = $1 AND id = $2)`,
         [orgId, firstVoided, branch],
       );
       for (const table of tables) {

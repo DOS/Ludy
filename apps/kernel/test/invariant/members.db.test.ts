@@ -39,7 +39,7 @@ interface Account {
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
 
 suite('member role changes and removal on PostgreSQL (issue #36)', () => {
-  const dbName = `crove_test_members_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_members_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -50,7 +50,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
   const account = (name: string): Account => ({ subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@members.test`, session: randomUUID(), userId: '' });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -125,7 +125,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
 
   async function roles(orgId: string): Promise<Record<string, Role>> {
     return admin(async (c) => {
-      const { rows } = await c.query<{ user_id: string; role: Role }>('SELECT user_id, role FROM crove_kernel.tenant_member WHERE org_id = $1', [orgId]);
+      const { rows } = await c.query<{ user_id: string; role: Role }>('SELECT user_id, role FROM ludy_kernel.tenant_member WHERE org_id = $1', [orgId]);
       return Object.fromEntries(rows.map((r) => [r.user_id, r.role]));
     });
   }
@@ -133,7 +133,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
   async function audit(orgId: string, command: string) {
     return admin(async (c) => {
       const { rows } = await c.query<{ actor_id: string; outcome: string; target_id: string | null; detail: Record<string, unknown> }>(
-        'SELECT actor_id, outcome, target_id, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY occurred_at, id',
+        'SELECT actor_id, outcome, target_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY occurred_at, id',
         [orgId, command],
       );
       return rows;
@@ -150,11 +150,11 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     // Session check "off" still checks Crove's own session record and membership in the request transaction.
     const config = loadConfig({
@@ -256,22 +256,22 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
 
     // The API login role in B's context cannot update or delete A's membership rows, nor move a row into A.
     const touched = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${b.orgId}::uuid, ${contextToken(ownerB.userId, b.orgId)}::text)`.execute(trx);
-      const updated = await sql`UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = ${a.orgId}::uuid`.execute(trx);
-      const deleted = await sql`DELETE FROM crove_kernel.tenant_member WHERE org_id = ${a.orgId}::uuid`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${b.orgId}::uuid, ${contextToken(ownerB.userId, b.orgId)}::text)`.execute(trx);
+      const updated = await sql`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = ${a.orgId}::uuid`.execute(trx);
+      const deleted = await sql`DELETE FROM ludy_kernel.tenant_member WHERE org_id = ${a.orgId}::uuid`.execute(trx);
       return Number(updated.numAffectedRows ?? 0) + Number(deleted.numAffectedRows ?? 0);
     });
     expect(touched).toBe(0);
     await expect(
       db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${b.orgId}::uuid, ${contextToken(ownerB.userId, b.orgId)}::text)`.execute(trx);
-        await sql`UPDATE crove_kernel.tenant_member SET org_id = ${a.orgId}::uuid WHERE user_id = ${memberB.userId}::uuid`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${b.orgId}::uuid, ${contextToken(ownerB.userId, b.orgId)}::text)`.execute(trx);
+        await sql`UPDATE ludy_kernel.tenant_member SET org_id = ${a.orgId}::uuid WHERE user_id = ${memberB.userId}::uuid`.execute(trx);
       }),
       // Since #35 tenant roles may update only the role column, so the privilege check refuses before RLS would.
     ).rejects.toThrow(/permission denied for table tenant_member|row-level security/);
     expect(await roles(a.orgId)).toEqual(beforeA);
     // None of B's owner's refusals reached A's audit: the 404s are recorded only in the org the caller was in.
-    const inA = await admin((c) => c.query('SELECT 1 FROM crove_kernel.audit_event WHERE org_id = $1 AND actor_id = $2', [a.orgId, ownerB.userId]));
+    const inA = await admin((c) => c.query('SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND actor_id = $2', [a.orgId, ownerB.userId]));
     expect(inA.rowCount).toBe(0);
   });
 
@@ -319,10 +319,10 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
           : rpc('org/removeMember', token, { userId: target.userId, idempotencyKey: randomUUID() }, slug);
 
       // Hold both owner rows so the two commands are certainly in flight together, then let them race.
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
       await holder.connect();
       await holder.query('BEGIN');
-      await holder.query("SELECT 1 FROM crove_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' FOR UPDATE", [orgId]);
+      await holder.query("SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' FOR UPDATE", [orgId]);
       const racing = Promise.all([act(tokenX, y), act(tokenY, x)]);
       await waitForLockWaiters(2);
       await holder.query('COMMIT');
@@ -346,10 +346,10 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
         [z, 'owner'],
       ]);
       const [tokenX, tokenY] = await Promise.all([tokenFor(x, { mfa: true }), tokenFor(y, { mfa: true })]);
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
       await holder.connect();
       await holder.query('BEGIN');
-      await holder.query("SELECT 1 FROM crove_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' FOR UPDATE", [orgId]);
+      await holder.query("SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' FOR UPDATE", [orgId]);
       const first = rpc('org/changeMemberRole', tokenX, { userId: y.userId, role: 'admin', idempotencyKey: randomUUID() }, slug);
       await waitForLockWaiters(1);
       const stale =
@@ -369,7 +369,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
       expect(after[z.userId]).toBe('owner');
       expect(after[w.userId]).toBeUndefined();
       // The stale owner's invite was not created either.
-      const invites = await admin((c) => c.query('SELECT 1 FROM crove_kernel.member_invite WHERE org_id = $1 AND email = $2', [orgId, w.email.toLowerCase()]));
+      const invites = await admin((c) => c.query('SELECT 1 FROM ludy_kernel.member_invite WHERE org_id = $1 AND email = $2', [orgId, w.email.toLowerCase()]));
       expect(invites.rowCount).toBe(0);
     }
   });
@@ -385,10 +385,10 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
     expect(invited.status).toBe(200);
     const token = String(invited.body?.acceptPath).split('#')[1];
     // The other membership, inserted and not yet committed, from a separate connection.
-    const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+    const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await holder.connect();
     await holder.query('BEGIN');
-    await holder.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, target.userId]);
+    await holder.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, target.userId]);
     const racing = rpc('invites/accept', await tokenFor(target), { token }, null);
     await waitForLockWaiters(1);
     await holder.query('COMMIT');
@@ -407,13 +407,13 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
       const { rows: found } = await c.query<{ role: string; can: boolean; definer: boolean; config: string[] }>(
         `SELECT r AS role, has_function_privilege(r, p.oid, 'EXECUTE') AS can, p.prosecdef AS definer, p.proconfig AS config
          FROM pg_proc p CROSS JOIN unnest($1::text[]) r
-         WHERE p.oid = 'crove_kernel.tenant_member_keeps_owner()'::regprocedure ORDER BY r`,
-        [['crove_app', 'crove_definer_tenant', 'crove_tenant', 'crove_worker']],
+         WHERE p.oid = 'ludy_kernel.tenant_member_keeps_owner()'::regprocedure ORDER BY r`,
+        [['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker']],
       );
       return found;
     });
     expect(rows).toEqual(
-      ['crove_app', 'crove_definer_tenant', 'crove_tenant', 'crove_worker'].map((role) => ({
+      ['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker'].map((role) => ({
         role,
         can: false,
         definer: true,
@@ -421,7 +421,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
       })),
     );
     const publicGrant = await admin((c) =>
-      c.query(`SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'crove_kernel.tenant_member_keeps_owner()'::regprocedure AND a.grantee = 0`),
+      c.query(`SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'ludy_kernel.tenant_member_keeps_owner()'::regprocedure AND a.grantee = 0`),
     );
     expect(publicGrant.rowCount).toBe(0);
   });
@@ -474,20 +474,20 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
     // The database owner is refused too: a demotion, a delete and a move to another org.
     const other = await orgWith(second, []);
     await admin(async (c) => {
-      const demote = "UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2";
+      const demote = "UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2";
       await expect(c.query(demote, [orgId, owner.userId])).rejects.toThrow(/LAST_OWNER/);
-      await expect(c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, owner.userId])).rejects.toThrow(/LAST_OWNER/);
-      const move = 'UPDATE crove_kernel.tenant_member SET org_id = $1 WHERE org_id = $2 AND user_id = $3';
+      await expect(c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, owner.userId])).rejects.toThrow(/LAST_OWNER/);
+      const move = 'UPDATE ludy_kernel.tenant_member SET org_id = $1 WHERE org_id = $2 AND user_id = $3';
       await expect(c.query(move, [other.orgId, orgId, owner.userId])).rejects.toThrow(/LAST_OWNER/);
       // Checked at commit, not per statement: a transaction may hand the org to another owner.
       await c.query('BEGIN');
-      await c.query("UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, owner.userId]);
-      await c.query("UPDATE crove_kernel.tenant_member SET role = 'owner' WHERE org_id = $1 AND user_id = $2", [orgId, member.userId]);
+      await c.query("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, owner.userId]);
+      await c.query("UPDATE ludy_kernel.tenant_member SET role = 'owner' WHERE org_id = $1 AND user_id = $2", [orgId, member.userId]);
       await c.query('COMMIT');
     });
     expect(await ownerRows()).toEqual([member.userId]);
     // The refusal maps to the commands' answer.
-    const raw = await admin((c) => c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1', [orgId]).catch((e: unknown) => e));
+    const raw = await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1', [orgId]).catch((e: unknown) => e));
     expect(toDomainError(raw)).toBeInstanceOf(DomainError);
     expect(toDomainError(raw)).toMatchObject({ code: 'LAST_OWNER', status: 409 });
     expect(Object.keys(await roles(orgId))).toHaveLength(2);
@@ -496,18 +496,18 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
   it('serializes the owner check: two transactions demoting the two owners at once leave exactly one', async () => {
     const { x, y } = await signInAll('x', 'y');
     const { orgId } = await orgWith(x, [[y, 'owner']]);
-    const tx = createDbClient({ connectionString: adminUrl }, dbIds);
-    const ty = createDbClient({ connectionString: adminUrl }, dbIds);
+    const tx = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const ty = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await Promise.all([tx.connect(), ty.connect()]);
     try {
       // Each transaction demotes a different owner, so neither waits on the other's row, and each still sees the
       // other's owner as committed.
       await tx.query('BEGIN');
-      await tx.query("UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, x.userId]);
+      await tx.query("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, x.userId]);
       await ty.query('BEGIN');
-      await ty.query("UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, y.userId]);
+      await ty.query("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, y.userId]);
       // Hold the org's check so both commits are certainly checking at the same time.
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
       await holder.connect();
       await holder.query('BEGIN');
       await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('kernel.tenant_member.owner:' || $1::text, 0))", [orgId]);
@@ -534,10 +534,10 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
   it('has no org deletion the backstop would need to allow: deleting a tenant is refused', async () => {
     const { owner } = await signInAll('owner');
     const { orgId } = await orgWith(owner, []);
-    await expect(admin((c) => c.query('DELETE FROM crove_kernel.tenant WHERE org_id = $1', [orgId]))).rejects.toThrow(
+    await expect(admin((c) => c.query('DELETE FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]))).rejects.toThrow(
       /append-only|violates foreign key constraint "[^"]+" on table "[^"]+"/,
     );
-    expect(await admin((c) => c.query('SELECT 1 FROM crove_kernel.tenant WHERE org_id = $1', [orgId]))).toMatchObject({ rowCount: 1 });
+    expect(await admin((c) => c.query('SELECT 1 FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]))).toMatchObject({ rowCount: 1 });
     expect(await roles(orgId)).toEqual({ [owner.userId]: 'owner' });
   });
 

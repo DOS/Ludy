@@ -102,7 +102,7 @@ suite('eSign KYC worker authorization, recovery cursor, and re-enable race invar
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -149,9 +149,9 @@ suite('eSign KYC worker authorization, recovery cursor, and re-enable race invar
     const appUrl = login('ludy_app', 'kyc-wb-app-pw');
     const workerUrl = login('ludy_worker', 'kyc-wb-worker-pw');
 
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     workerDb = createDb(workerPool);
 
     const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });

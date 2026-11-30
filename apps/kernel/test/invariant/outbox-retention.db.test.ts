@@ -1,6 +1,6 @@
 // Outbox retention (issue #997, plan §4.9) on a real PostgreSQL 17. Events older than 30 days are archived to the
 // WORM store one org day at a time, then deleted; nothing else may delete an outbox event. Checked here:
-//   - only the worker runs the retention functions, and no runtime role touches crove_kernel.outbox_archive;
+//   - only the worker runs the retention functions, and no runtime role touches ludy_kernel.outbox_archive;
 //   - a plain DELETE or UPDATE of outbox_event fails for every role, the database owner included, and so does a
 //     DELETE that names the purge setting without an archived day;
 //   - a day newer than 30 days, or not archived, is refused; a day whose rows changed after archiving rolls back;
@@ -28,16 +28,16 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const RETENTION_FUNCTIONS = [
-  'crove_kernel.outbox_archive_due(int,int)',
-  'crove_kernel.outbox_archive_rows(uuid,date)',
-  'crove_kernel.outbox_archive_record(uuid,date,text,text,int)',
-  'crove_kernel.outbox_archive_purge(uuid,date,int)',
+  'ludy_kernel.outbox_archive_due(int,int)',
+  'ludy_kernel.outbox_archive_rows(uuid,date)',
+  'ludy_kernel.outbox_archive_record(uuid,date,text,text,int)',
+  'ludy_kernel.outbox_archive_purge(uuid,date,int)',
 ];
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('outbox retention: archive, then delete (#997)', () => {
-  const dbName = `crove_test_outbox_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_outbox_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -49,7 +49,7 @@ suite('outbox retention: archive, then delete (#997)', () => {
   const orgs: string[] = [];
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -69,7 +69,7 @@ suite('outbox retention: archive, then delete (#997)', () => {
   const event = (orgId: string, createdAt: string, type = 'test.event') =>
     admin(async (c) => {
       const { rows } = await c.query<{ id: string }>(
-        `INSERT INTO crove_kernel.outbox_event (org_id, type, payload, created_at) VALUES ($1, $2, $3, $4) RETURNING id`,
+        `INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, created_at) VALUES ($1, $2, $3, $4) RETURNING id`,
         [orgId, type, JSON.stringify({ n: randomUUID() }), createdAt],
       );
       return rows[0]?.id as string;
@@ -77,7 +77,7 @@ suite('outbox retention: archive, then delete (#997)', () => {
   const count = (orgId: string, from: string, to: string) =>
     admin(async (c) => {
       const { rows } = await c.query<{ n: string }>(
-        `SELECT count(*) AS n FROM crove_kernel.outbox_event WHERE org_id = $1 AND created_at >= $2 AND created_at < $3`,
+        `SELECT count(*) AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND created_at >= $2 AND created_at < $3`,
         [orgId, from, to],
       );
       return Number(rows[0]?.n);
@@ -99,10 +99,10 @@ suite('outbox retention: archive, then delete (#997)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 2 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     worker = createDb(workerPool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     for (const name of ['a', 'b']) {
@@ -128,49 +128,49 @@ suite('outbox retention: archive, then delete (#997)', () => {
     const grants = await admin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string; allowed: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS allowed
-         FROM unnest($1::text[]) f CROSS JOIN unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r`,
+         FROM unnest($1::text[]) f CROSS JOIN unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r`,
         [RETENTION_FUNCTIONS],
       );
       return rows.filter((r) => r.allowed).map((r) => `${r.role} ${r.fn}`);
     });
-    expect(grants.sort()).toEqual(RETENTION_FUNCTIONS.map((f) => `crove_worker ${f}`).sort());
+    expect(grants.sort()).toEqual(RETENTION_FUNCTIONS.map((f) => `ludy_worker ${f}`).sort());
     const tableGrants = await admin(async (c) => {
       const { rows } = await c.query<{ grantee: string }>(
-        `SELECT grantee FROM information_schema.role_table_grants WHERE table_schema = 'crove_kernel' AND table_name = 'outbox_archive'
-           AND grantee IN ('crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober', 'PUBLIC')`,
+        `SELECT grantee FROM information_schema.role_table_grants WHERE table_schema = 'ludy_kernel' AND table_name = 'outbox_archive'
+           AND grantee IN ('ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober', 'PUBLIC')`,
       );
       return rows;
     });
     expect(tableGrants).toEqual([]);
     // The app's login role cannot call them, even with a valid org and day.
-    await expect(sql`SELECT crove_kernel.outbox_archive_purge(${orgs[0]}::uuid, '2020-01-01'::date, 30)`.execute(db)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT ludy_kernel.outbox_archive_purge(${orgs[0]}::uuid, '2020-01-01'::date, 30)`.execute(db)).rejects.toThrow(/permission denied/);
   });
 
   it('refuses a plain delete or update of an event for every role, the database owner included', async () => {
     const old = daysAgo(40);
     const id = await event(orgs[0] as string, old);
     await admin(async (c) => {
-      await expect(c.query('DELETE FROM crove_kernel.outbox_event WHERE id = $1', [id])).rejects.toThrow(/append-only/);
-      await expect(c.query(`UPDATE crove_kernel.outbox_event SET type = 'x' WHERE id = $1`, [id])).rejects.toThrow(/append-only/);
-      await expect(c.query('TRUNCATE crove_kernel.outbox_event')).rejects.toThrow(/append-only/);
+      await expect(c.query('DELETE FROM ludy_kernel.outbox_event WHERE id = $1', [id])).rejects.toThrow(/append-only/);
+      await expect(c.query(`UPDATE ludy_kernel.outbox_event SET type = 'x' WHERE id = $1`, [id])).rejects.toThrow(/append-only/);
+      await expect(c.query('TRUNCATE ludy_kernel.outbox_event')).rejects.toThrow(/append-only/);
       // Naming the purge setting is not enough: the day is not archived.
       await c.query('BEGIN');
-      await c.query(`SELECT set_config('crove.outbox_purge', $1, true)`, [`${orgs[0]}:${day(old)}`]);
-      await expect(c.query('DELETE FROM crove_kernel.outbox_event WHERE id = $1', [id])).rejects.toThrow(/append-only/);
+      await c.query(`SELECT set_config('ludy.outbox_purge', $1, true)`, [`${orgs[0]}:${day(old)}`]);
+      await expect(c.query('DELETE FROM ludy_kernel.outbox_event WHERE id = $1', [id])).rejects.toThrow(/append-only/);
       await c.query('ROLLBACK');
     });
     // The worker cannot delete outside the purge either.
-    await expect(sql`DELETE FROM crove_kernel.outbox_event WHERE id = ${id}::uuid`.execute(worker)).rejects.toThrow(/permission denied|append-only/);
+    await expect(sql`DELETE FROM ludy_kernel.outbox_event WHERE id = ${id}::uuid`.execute(worker)).rejects.toThrow(/permission denied|append-only/);
   });
 
   it('refuses a day newer than 30 days or not archived', async () => {
     const recent = daysAgo(5);
     await event(orgs[0] as string, recent);
-    await expect(sql`SELECT crove_kernel.outbox_archive_record(${orgs[0]}::uuid, ${day(recent)}::date, 'k', ${'a'.repeat(64)}, 1)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_TOO_RECENT/);
-    await expect(sql`SELECT crove_kernel.outbox_archive_purge(${orgs[0]}::uuid, ${day(recent)}::date, 30)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_TOO_RECENT/);
+    await expect(sql`SELECT ludy_kernel.outbox_archive_record(${orgs[0]}::uuid, ${day(recent)}::date, 'k', ${'a'.repeat(64)}, 1)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_TOO_RECENT/);
+    await expect(sql`SELECT ludy_kernel.outbox_archive_purge(${orgs[0]}::uuid, ${day(recent)}::date, 30)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_TOO_RECENT/);
     // A keep period below 30 days counts as 30.
-    await expect(sql`SELECT crove_kernel.outbox_archive_purge(${orgs[0]}::uuid, ${day(recent)}::date, 1)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_TOO_RECENT/);
-    await expect(sql`SELECT crove_kernel.outbox_archive_purge(${orgs[0]}::uuid, ${day(daysAgo(60))}::date, 30)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_NOT_ARCHIVED/);
+    await expect(sql`SELECT ludy_kernel.outbox_archive_purge(${orgs[0]}::uuid, ${day(recent)}::date, 1)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_TOO_RECENT/);
+    await expect(sql`SELECT ludy_kernel.outbox_archive_purge(${orgs[0]}::uuid, ${day(daysAgo(60))}::date, 30)`.execute(worker)).rejects.toThrow(/OUTBOX_DAY_NOT_ARCHIVED/);
   });
 
   it('archives each due org day, deletes exactly its events, keeps recent ones, and changes nothing on a second run', async () => {
@@ -204,10 +204,10 @@ suite('outbox retention: archive, then delete (#997)', () => {
     const a = orgs[0] as string;
     const old = daysAgo(50);
     const id = await event(a, old);
-    await admin((c) => c.query('INSERT INTO crove_kernel.outbox_pending (org_id, event_id) VALUES ($1, $2)', [a, id]));
+    await admin((c) => c.query('INSERT INTO ludy_kernel.outbox_pending (org_id, event_id) VALUES ($1, $2)', [a, id]));
     expect(await archiveOutbox(worker, store)).toMatchObject({ archived: 1, purged: 0, deferred: 1 });
     expect(await count(a, `${day(old)}T00:00:00Z`, nextDay(old))).toBe(1);
-    await admin((c) => c.query('DELETE FROM crove_kernel.outbox_pending WHERE event_id = $1', [id]));
+    await admin((c) => c.query('DELETE FROM ludy_kernel.outbox_pending WHERE event_id = $1', [id]));
     expect(await archiveOutbox(worker, store)).toMatchObject({ archived: 0, purged: 1, deferred: 0 });
   });
 
@@ -216,12 +216,12 @@ suite('outbox retention: archive, then delete (#997)', () => {
     const old = daysAgo(55);
     await event(a, old);
     // Archived with one event, then a backdated one appears (only the database owner can write that).
-    const due = await sql<{ org_id: string; day: string }>`SELECT org_id, day::text AS day FROM crove_kernel.outbox_archive_due(30, 10) WHERE org_id = ${a}::uuid`.execute(worker);
+    const due = await sql<{ org_id: string; day: string }>`SELECT org_id, day::text AS day FROM ludy_kernel.outbox_archive_due(30, 10) WHERE org_id = ${a}::uuid`.execute(worker);
     expect(due.rows.map((r) => r.day)).toEqual([day(old)]);
     const { archiveOutboxDay } = await import('../../src/outbox-retention.ts');
     await archiveOutboxDay(worker, store, a, day(old));
     await event(a, daysAgo(55, '12:00:00'));
-    await expect(sql`SELECT crove_kernel.outbox_archive_purge(${a}::uuid, ${day(old)}::date, 30)`.execute(worker)).rejects.toThrow(/OUTBOX_PURGE_MISMATCH/);
+    await expect(sql`SELECT ludy_kernel.outbox_archive_purge(${a}::uuid, ${day(old)}::date, 30)`.execute(worker)).rejects.toThrow(/OUTBOX_PURGE_MISMATCH/);
     expect(await count(a, `${day(old)}T00:00:00Z`, nextDay(old))).toBe(2);
   });
 });

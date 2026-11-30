@@ -69,7 +69,7 @@ suite('WhatsApp received_at anchoring and clock-skew invariants (#5047)', () => 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -145,18 +145,18 @@ suite('WhatsApp received_at anchoring and clock-skew invariants (#5047)', () => 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(user) : user;
       u.password = password;
       return u.toString();
     };
-    const appUrl = login('crove_app', 'test-app-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const appUrl = login('ludy_app', 'test-app-pw');
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(appPool);
     appDb = createDb(appPool);
-    const workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     pools.push(workerPool);
     workerDb = createDb(workerPool);
 

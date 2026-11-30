@@ -5,8 +5,8 @@
 //     none. Only its SHA-256 is stored. Tickets go only to members of the org, with a valid token.
 //   - A removed member's stream closes with `membership` within the re-check interval, a stream whose session the
 //     owner revoked in the org with `session_revoked_in_org`.
-//   - Only crove_app may execute stream_ticket_issue and stream_ticket_redeem, nobody stream_notify, and no role may
-//     read crove_kernel.stream_ticket.
+//   - Only ludy_app may execute stream_ticket_issue and stream_ticket_redeem, nobody stream_notify, and no role may
+//     read ludy_kernel.stream_ticket.
 //   - Failed redeems are capped per client address: past the cap the address is refused (429) before the database is
 //     asked, other addresses are not, and a successful redeem costs nothing.
 // Keep this file self-contained: import package code under test, never helpers from outside test/invariant/. Set
@@ -38,7 +38,7 @@ const SECRET = 'stream-invariant-secret-0123456789-abcdefghij';
 const ISSUER = 'http://localhost:9999';
 // The re-check interval of every stream in this file.
 const RECHECK_SECONDS = 1;
-const ROLES = ['crove_app', 'crove_tenant', 'crove_worker', 'crove_definer_tenant', 'crove_prober', 'crove_reporter'];
+const ROLES = ['ludy_app', 'ludy_tenant', 'ludy_worker', 'ludy_definer_tenant', 'ludy_prober', 'ludy_reporter'];
 
 const suite = ADMIN ? describe : describe.skip;
 
@@ -48,7 +48,7 @@ interface SseEvent {
 }
 
 suite('invariant: the invalidation stream', () => {
-  const dbName = `crove_test_stream_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_stream_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -63,7 +63,7 @@ suite('invariant: the invalidation stream', () => {
   const userIds = new Map<string, string>();
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -204,11 +204,11 @@ suite('invariant: the invalidation stream', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),
@@ -337,7 +337,7 @@ suite('invariant: the invalidation stream', () => {
     const a = orgs.get('ownerA') as { slug: string; orgId: string };
     const t = await ticket('ownerA', a.slug);
     expect(t.status).toBe(200);
-    const stored = await admin(async (c) => (await c.query<{ ticket_hash: string }>('SELECT ticket_hash FROM crove_kernel.stream_ticket')).rows);
+    const stored = await admin(async (c) => (await c.query<{ ticket_hash: string }>('SELECT ticket_hash FROM ludy_kernel.stream_ticket')).rows);
     expect(stored.map((r) => r.ticket_hash)).toContain(sha256Hex(new TextEncoder().encode(t.ticket as string)));
     expect(stored.map((r) => r.ticket_hash)).not.toContain(t.ticket);
     const first = await open(t.ticket as string);
@@ -346,7 +346,7 @@ suite('invariant: the invalidation stream', () => {
     expect(second.response.status).toBe(401);
     expect(await second.response.json()).toMatchObject({ code: 'STREAM_TICKET_INVALID' });
     await first.cancel();
-    const left = await admin(async (c) => (await c.query<{ ticket_hash: string }>('SELECT ticket_hash FROM crove_kernel.stream_ticket')).rows);
+    const left = await admin(async (c) => (await c.query<{ ticket_hash: string }>('SELECT ticket_hash FROM ludy_kernel.stream_ticket')).rows);
     expect(left.map((r) => r.ticket_hash)).not.toContain(sha256Hex(new TextEncoder().encode(t.ticket as string)));
   });
 
@@ -403,31 +403,31 @@ suite('invariant: the invalidation stream', () => {
     expect((await open(unknown(), '2001:db8:1:2:ffff::1')).response.status).toBe(429);
   });
 
-  it('lets only crove_app issue and redeem tickets, nobody call stream_notify, and no role read the table', async () => {
+  it('lets only ludy_app issue and redeem tickets, nobody call stream_notify, and no role read the table', async () => {
     const rows = await admin(async (c) =>
       (
         await c.query<{ fn: string; role: string; can: boolean }>(
           `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can
-           FROM unnest(ARRAY['crove_kernel.stream_ticket_issue(text, uuid, uuid, uuid, text, bigint, timestamptz, integer, integer)',
-                             'crove_kernel.stream_ticket_redeem(text)', 'crove_kernel.stream_notify()']) f,
+           FROM unnest(ARRAY['ludy_kernel.stream_ticket_issue(text, uuid, uuid, uuid, text, bigint, timestamptz, integer, integer)',
+                             'ludy_kernel.stream_ticket_redeem(text)', 'ludy_kernel.stream_notify()']) f,
                 unnest($1::text[]) r`,
           [ROLES],
         )
       ).rows,
     );
     const granted = rows.filter((r) => r.can).map((r) => `${r.fn.split('(')[0]}:${r.role}`);
-    expect(granted.sort()).toEqual(['crove_kernel.stream_ticket_issue:crove_app', 'crove_kernel.stream_ticket_redeem:crove_app']);
+    expect(granted.sort()).toEqual(['ludy_kernel.stream_ticket_issue:ludy_app', 'ludy_kernel.stream_ticket_redeem:ludy_app']);
     const table = await admin(async (c) =>
       (
         await c.query<{ role: string; privilege: string }>(
           `SELECT r AS role, p AS privilege FROM unnest($1::text[]) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
-           WHERE has_table_privilege(r, 'crove_kernel.stream_ticket', p)`,
+           WHERE has_table_privilege(r, 'ludy_kernel.stream_ticket', p)`,
           [ROLES],
         )
       ).rows,
     );
     expect(table).toEqual([]);
-    const rls = await admin(async (c) => (await c.query<{ on: boolean }>(`SELECT relrowsecurity AS on FROM pg_class WHERE oid = 'crove_kernel.stream_ticket'::regclass`)).rows);
+    const rls = await admin(async (c) => (await c.query<{ on: boolean }>(`SELECT relrowsecurity AS on FROM pg_class WHERE oid = 'ludy_kernel.stream_ticket'::regclass`)).rows);
     expect(rls).toEqual([{ on: true }]);
   });
 });

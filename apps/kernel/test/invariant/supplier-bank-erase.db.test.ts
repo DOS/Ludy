@@ -31,14 +31,13 @@ import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
-const TOMBSTONE_FN = 'crove_finance.supplier_bank_account_erase_tombstone(uuid,timestamptz)';
+const TOMBSTONE_FN = 'ludy_finance.supplier_bank_account_erase_tombstone(uuid,timestamptz)';
 const GUARD_FNS = [
-  'crove_finance.supplier_bank_account_guard()',
-  'crove_finance.supplier_bank_account_change_guard()',
-  'crove_finance.supplier_payment_guard()',
+  'ludy_finance.supplier_bank_account_guard()',
+  'ludy_finance.supplier_bank_account_change_guard()',
+  'ludy_finance.supplier_payment_guard()',
 ] as const;
 const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
-const canonical = (role: string): string => role.replace(/^(crove|ludy)_/, 'crove_');
 
 const NUMBER = '0123 4567 8901';
 const OTHER = '9988776655';
@@ -65,7 +64,7 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -83,10 +82,10 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     const adminUser = await identity('admin');
     const member = await identity('member');
     await admin(async (c) => {
-      await c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [orgId, adminUser, member]);
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [orgId, adminUser, member]);
     });
     const supplier = randomUUID();
-    await admin((c) => c.query("INSERT INTO crove_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nha cung cap thu')", [orgId, supplier]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nha cung cap thu')", [orgId, supplier]));
     return { orgId, owner, admin: adminUser, member, supplier };
   }
 
@@ -104,20 +103,20 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     adminUrl = dbBase.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const app = new URL(adminUrl);
-    app.username = dbIds.roleName('crove_app');
+    app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
     const worker = new URL(adminUrl);
-    worker.username = dbIds.roleName('crove_worker');
+    worker.username = dbIds.roleName('ludy_worker');
     worker.password = 'test-worker-pw';
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    adminClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await adminClient.connect();
-    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds);
-    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 });
-    workerClient = createDbClient({ connectionString: worker.toString() }, dbIds);
+    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerClient = createDbClient({ connectionString: worker.toString() }, dbIds, { canonicalizeCatalog: false });
     await workerClient.connect();
 
     db = createDb(runtimePool);
@@ -167,11 +166,10 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
           ORDER BY 1`,
         [resolved(signature)],
       );
-      return acl.map((r) => canonical(r.grantee));
+      return acl.map((r) => r.grantee);
     };
 
-    // canonical() normalizes post-Stage-7 ludy_app to crove_app for db-identifiers.ts compatibility across brands.
-    expect(await granted(TOMBSTONE_FN)).toEqual(['crove_app']);
+    expect(await granted(TOMBSTONE_FN)).toEqual(['ludy_app']);
     const tombstoneAudit = await auditRoleFunctionExecute(adminClient, dbIds, TOMBSTONE_FN, ['crove_app'], 'non_system');
     expect(tombstoneAudit.rows.some((r) => r.rolname === tombstoneAudit.activeAllowed[0] && r.ok)).toBe(true);
     expect(tombstoneAudit.rows.filter((r) => r.ok !== r.expected)).toEqual([]);
@@ -197,42 +195,42 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     // Reject forged tombstone inserts and NULL-hash inserts across supplier_bank_account and supplier_bank_account_change.
     await expect(
       rows(
-        `INSERT INTO crove_finance.supplier_bank_account (org_id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4)
+        `INSERT INTO ludy_finance.supplier_bank_account (org_id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4)
          VALUES ($1, $2, 'Raw', 'ludy:s1:x', 'ludy:s1:x', 'erased', 'subject:v1', '****')`,
         [o.orgId, o.supplier],
       ),
     ).rejects.toThrow(/SUPPLIER_BANK_ACCOUNT_STATE|supplier_bank_account/);
     await expect(
       rows(
-        `INSERT INTO crove_finance.supplier_bank_account_change (org_id, party_id, account_id, kind, new_number_hash, step_up_at)
+        `INSERT INTO ludy_finance.supplier_bank_account_change (org_id, party_id, account_id, kind, new_number_hash, step_up_at)
          VALUES ($1, $2, $3, 'added', 'erased', now())`,
         [o.orgId, o.supplier, account.id],
       ),
     ).rejects.toThrow(/SUPPLIER_BANK_CHANGE_IMMUTABLE/);
     await expect(
       rows(
-        `INSERT INTO crove_finance.supplier_bank_account_change (org_id, party_id, account_id, kind, step_up_at)
+        `INSERT INTO ludy_finance.supplier_bank_account_change (org_id, party_id, account_id, kind, step_up_at)
          VALUES ($1, $2, $3, 'added', now())`,
         [o.orgId, o.supplier, account.id],
       ),
     ).rejects.toThrow(/supplier_bank_account_change_hash_ck/);
     await expect(
       rows(
-        `INSERT INTO crove_finance.supplier_bank_account_change (org_id, party_id, account_id, kind, step_up_at)
+        `INSERT INTO ludy_finance.supplier_bank_account_change (org_id, party_id, account_id, kind, step_up_at)
          VALUES ($1, $2, $3, 'retired', now())`,
         [o.orgId, o.supplier, account.id],
       ),
     ).rejects.toThrow(/supplier_bank_account_change_hash_ck/);
 
     // Superuser outside definer cannot rewrite last4, number_hash, or change history, even when setting ludy.supplier_bank_erase directly.
-    await expect(rows("UPDATE crove_finance.supplier_bank_account SET number_hash = 'erased', last4 = '****' WHERE org_id = $1 AND id = $2", [o.orgId, account.id])).rejects.toThrow(
+    await expect(rows("UPDATE ludy_finance.supplier_bank_account SET number_hash = 'erased', last4 = '****' WHERE org_id = $1 AND id = $2", [o.orgId, account.id])).rejects.toThrow(
       /SUPPLIER_BANK_ACCOUNT_STATE/,
     );
-    await expect(rows("UPDATE crove_finance.supplier_bank_account_change SET new_number_hash = 'erased' WHERE org_id = $1 AND account_id = $2 AND kind = 'added'", [o.orgId, account.id])).rejects.toThrow(
+    await expect(rows("UPDATE ludy_finance.supplier_bank_account_change SET new_number_hash = 'erased' WHERE org_id = $1 AND account_id = $2 AND kind = 'added'", [o.orgId, account.id])).rejects.toThrow(
       /SUPPLIER_BANK_CHANGE_IMMUTABLE/,
     );
     await expect(
-      rows("UPDATE crove_finance.supplier_bank_account_change SET changed_at = now() - interval '1 day', new_number_hash = 'erased' WHERE org_id = $1 AND account_id = $2 AND kind = 'added'", [
+      rows("UPDATE ludy_finance.supplier_bank_account_change SET changed_at = now() - interval '1 day', new_number_hash = 'erased' WHERE org_id = $1 AND account_id = $2 AND kind = 'added'", [
         o.orgId,
         account.id,
       ]),
@@ -242,7 +240,7 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
         await c.query('BEGIN');
         try {
           await c.query("SELECT pg_catalog.set_config('ludy.supplier_bank_erase', $1, true)", [`${o.orgId}:${o.supplier}`]);
-          await c.query("UPDATE crove_finance.supplier_bank_account SET number_hash = 'erased', last4 = '****' WHERE org_id = $1 AND id = $2", [o.orgId, account.id]);
+          await c.query("UPDATE ludy_finance.supplier_bank_account SET number_hash = 'erased', last4 = '****' WHERE org_id = $1 AND id = $2", [o.orgId, account.id]);
           await c.query('COMMIT');
         } catch (error) {
           await c.query('ROLLBACK');
@@ -252,15 +250,15 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     ).rejects.toThrow(/SUPPLIER_BANK_ACCOUNT_STATE/);
 
     // Superuser changed_at backdating alone (outside actor context, hashes untouched) remains allowed for time-window tests.
-    await expect(rows("UPDATE crove_finance.supplier_bank_account_change SET changed_at = now() - interval '35 days' WHERE org_id = $1 AND account_id = $2 AND kind = 'added'", [o.orgId, account.id])).resolves.toBeDefined();
+    await expect(rows("UPDATE ludy_finance.supplier_bank_account_change SET changed_at = now() - interval '35 days' WHERE org_id = $1 AND account_id = $2 AND kind = 'added'", [o.orgId, account.id])).resolves.toBeDefined();
 
     // Worker login is denied EXECUTE on erase_tombstone.
-    await expect(workerClient.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier])).rejects.toThrow(/permission denied/);
+    await expect(workerClient.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier])).rejects.toThrow(/permission denied/);
 
     // App login checks: no context, non-owner, missing/stale step-up, GUC spoof UPDATEs, active account, active subject key.
     const appClient = await appPool.connect();
     try {
-      await expect(appClient.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier])).rejects.toThrow(/NO_CONTEXT/);
+      await expect(appClient.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier])).rejects.toThrow(/NO_CONTEXT/);
 
       const runAs = async (who: string, fn: (c: pg.PoolClient) => Promise<unknown>) => {
         await appClient.query('BEGIN');
@@ -275,42 +273,42 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
         }
       };
 
-      await expect(runAs(o.admin, (c) => c.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_ERASE_FORBIDDEN/);
-      await expect(runAs(o.member, (c) => c.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_ERASE_FORBIDDEN/);
-      await expect(runAs(o.owner, (c) => c.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, NULL)', [o.supplier]))).rejects.toThrow(/STEP_UP_REQUIRED/);
+      await expect(runAs(o.admin, (c) => c.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_ERASE_FORBIDDEN/);
+      await expect(runAs(o.member, (c) => c.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_ERASE_FORBIDDEN/);
+      await expect(runAs(o.owner, (c) => c.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, NULL)', [o.supplier]))).rejects.toThrow(/STEP_UP_REQUIRED/);
       await expect(
-        runAs(o.owner, (c) => c.query("SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, pg_catalog.now() - interval '6 minutes')", [o.supplier])),
+        runAs(o.owner, (c) => c.query("SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, pg_catalog.now() - interval '6 minutes')", [o.supplier])),
       ).rejects.toThrow(/STEP_UP_REQUIRED/);
       await expect(
-        runAs(o.owner, (c) => c.query("SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, pg_catalog.now() + interval '2 minutes')", [o.supplier])),
+        runAs(o.owner, (c) => c.query("SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, pg_catalog.now() + interval '2 minutes')", [o.supplier])),
       ).rejects.toThrow(/STEP_UP_REQUIRED/);
 
       // Direct UPDATE by ludy_app even with spoofed GUC fails permission/guard checks.
       await expect(
         runAs(o.owner, async (c) => {
           await c.query("SELECT pg_catalog.set_config('ludy.supplier_bank_erase', $1, true)", [`${o.orgId}:${o.supplier}`]);
-          await c.query("UPDATE crove_finance.supplier_bank_account SET number_hash = 'erased', last4 = '****' WHERE org_id = $1 AND id = $2", [o.orgId, account.id]);
+          await c.query("UPDATE ludy_finance.supplier_bank_account SET number_hash = 'erased', last4 = '****' WHERE org_id = $1 AND id = $2", [o.orgId, account.id]);
         }),
       ).rejects.toThrow(/permission denied|SUPPLIER_BANK_ACCOUNT_STATE/);
       await expect(
         runAs(o.owner, async (c) => {
           await c.query("SELECT pg_catalog.set_config('ludy.supplier_bank_erase', $1, true)", [`${o.orgId}:${o.supplier}`]);
-          await c.query("UPDATE crove_finance.supplier_bank_account_change SET new_number_hash = 'erased' WHERE org_id = $1 AND account_id = $2", [o.orgId, account.id]);
+          await c.query("UPDATE ludy_finance.supplier_bank_account_change SET new_number_hash = 'erased' WHERE org_id = $1 AND account_id = $2", [o.orgId, account.id]);
         }),
       ).rejects.toThrow(/permission denied|SUPPLIER_BANK_CHANGE_IMMUTABLE/);
       await expect(
         runAs(o.owner, async (c) => {
           await c.query("SELECT pg_catalog.set_config('ludy.supplier_bank_erase', $1, true)", [`${o.orgId}:${o.supplier}`]);
-          await c.query("UPDATE crove_finance.supplier_payment SET number_hash = 'erased' WHERE org_id = $1 AND party_id = $2", [o.orgId, o.supplier]);
+          await c.query("UPDATE ludy_finance.supplier_payment SET number_hash = 'erased' WHERE org_id = $1 AND party_id = $2", [o.orgId, o.supplier]);
         }),
       ).rejects.toThrow(/permission denied|SUPPLIER_PAYMENT_STATE/);
 
       // Without shredding subject:<partyId>, even an owner with fresh step-up and retired-only accounts is refused SUPPLIER_BANK_KEY_ACTIVE.
-      await expect(runAs(o.owner, (c) => c.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_KEY_ACTIVE/);
+      await expect(runAs(o.owner, (c) => c.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_KEY_ACTIVE/);
 
       // While an active account exists, direct owner call refuses SUPPLIER_BANK_ACCOUNT_ACTIVE.
       await execute(o, 'finance.supplier_bank_account.add', { partyId: o.supplier, bankName: 'ACB', accountHolder: HOLDER, accountNumber: OTHER }, o.owner);
-      await expect(runAs(o.owner, (c) => c.query('SELECT * FROM crove_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_ACCOUNT_ACTIVE/);
+      await expect(runAs(o.owner, (c) => c.query('SELECT * FROM ludy_finance.supplier_bank_account_erase_tombstone($1::uuid, now())', [o.supplier]))).rejects.toThrow(/SUPPLIER_BANK_ACCOUNT_ACTIVE/);
     } finally {
       appClient.release();
     }
@@ -326,17 +324,17 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
 
     // Full erase via command succeeds, and departing member FK cleanup (ON DELETE SET NULL on created_by/changed_by) still works on tombstoned rows.
     await execute(o, 'finance.supplier_bank_account.erase', { partyId: o.supplier }, o.owner);
-    await admin((c) => c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [o.orgId, o.admin]));
+    await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [o.orgId, o.admin]));
     const cleanedAccount = (
       await rows<{ created_by: string | null; number_hash: string; last4: string }>(
-        'SELECT created_by, number_hash, last4 FROM crove_finance.supplier_bank_account WHERE org_id = $1 AND id = $2',
+        'SELECT created_by, number_hash, last4 FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND id = $2',
         [o.orgId, account.id],
       )
     )[0];
     expect(cleanedAccount).toEqual({ created_by: null, number_hash: 'erased', last4: '****' });
     const cleanedChange = (
       await rows<{ changed_by: string | null; old_number_hash: string | null; new_number_hash: string | null }>(
-        "SELECT changed_by, old_number_hash, new_number_hash FROM crove_finance.supplier_bank_account_change WHERE org_id = $1 AND account_id = $2 AND kind = 'added'",
+        "SELECT changed_by, old_number_hash, new_number_hash FROM ludy_finance.supplier_bank_account_change WHERE org_id = $1 AND account_id = $2 AND kind = 'added'",
         [o.orgId, account.id],
       )
     )[0];

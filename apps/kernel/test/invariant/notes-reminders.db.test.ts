@@ -22,11 +22,11 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 const SECRET = 'Gọi khách xin sao kê tháng 10';
-const CLAIM = 'SELECT * FROM crove_notes.todo_reminders_claim(100)';
+const CLAIM = 'SELECT * FROM ludy_notes.todo_reminders_claim(100)';
 const suite = ADMIN ? describe : describe.skip;
 
 suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
-  const dbName = `crove_test_notes_reminders_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_notes_reminders_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -43,7 +43,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -54,7 +54,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
 
   // Runs fn as a login role in a context, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -77,17 +77,17 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -106,9 +106,9 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     }
     orgId = (await createOrg(api.runtime, asUser(users.owner), 'Nhắc việc')).orgId;
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.mine, users.other]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.mine, users.other]);
       await c.query(
-        `INSERT INTO crove_notes.todo (org_id, id, owner_user_id, title, details, status, done_at, sort_key, remind_at, deleted_at) VALUES
+        `INSERT INTO ludy_notes.todo (org_id, id, owner_user_id, title, details, status, done_at, sort_key, remind_at, deleted_at) VALUES
            ($1, $2, $7, $8, $8, 'open', NULL, 'a', now() - interval '1 minute', NULL),
            ($1, $3, $7, $8, NULL, 'done', now(), 'b', now() - interval '1 minute', NULL),
            ($1, $4, $7, $8, NULL, 'cancelled', NULL, 'c', now() - interval '1 minute', NULL),
@@ -125,7 +125,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     const { taskId } = await api.runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Việc thử', assigneePositionId: installed.positionId }, { actor: asUser(users.owner), orgId });
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_notes.todo (org_id, id, owner_user_id, title, status, task_id, sort_key, remind_at) VALUES ($1, $2, $3, $4, 'handed_over', $5, 'f', now() - interval '1 minute')`,
+        `INSERT INTO ludy_notes.todo (org_id, id, owner_user_id, title, status, task_id, sort_key, remind_at) VALUES ($1, $2, $3, $4, 'handed_over', $5, 'f', now() - interval '1 minute')`,
         [orgId, todos.handed, users.mine, SECRET, taskId],
       ),
     );
@@ -145,21 +145,21 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
   it('refuses the claim to every login and context but the worker login outside every context', async () => {
     const callers: Array<[string, string, (c: pg.Client) => Promise<unknown>]> = [
       ['the app login, no context', appUrl, async () => {}],
-      ['the to-do owner', appUrl, (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.mine, orgId)])],
-      ['an owner of the org', appUrl, (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.owner, orgId)])],
-      ['the system context', workerUrl, (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId])],
-      ['an agent context', workerUrl, (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId])],
+      ['the to-do owner', appUrl, (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.mine, orgId)])],
+      ['an owner of the org', appUrl, (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.owner, orgId)])],
+      ['the system context', workerUrl, (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId])],
+      ['an agent context', workerUrl, (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId])],
     ];
     for (const [name, url, enter] of callers) {
       expect(await outcome(inContext(url, enter, (c) => c.query(CLAIM))), name).toMatchObject({ ok: false, code: '42501' });
     }
     // The check notes.todo.remind makes is the worker's, in the org's system context only, and answers an owner or null.
-    const check = 'SELECT crove_notes.todo_reminder_owner($1::uuid, now()) AS owner';
+    const check = 'SELECT ludy_notes.todo_reminder_owner($1::uuid, now()) AS owner';
     const noContext: [string, string, (c: pg.Client) => Promise<unknown>] = ['the worker login, no context', workerUrl, async () => {}];
     for (const [name, url, enter] of [...callers.filter(([n]) => n !== 'the system context'), noContext]) {
       expect(await outcome(inContext(url, enter, (c) => c.query(check, [todos.open]))), name).toMatchObject({ ok: false, code: '42501' });
     }
-    const answer = await inContext(workerUrl, (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]), (c) => c.query(check, [todos.ahead]));
+    const answer = await inContext(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]), (c) => c.query(check, [todos.ahead]));
     expect(answer.fields.map((f) => f.name)).toEqual(['owner']);
     // Never claimed, so not a reminder to send.
     expect(answer.rows).toEqual([{ owner: null }]);
@@ -167,7 +167,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
 
   it('claims a due reminder once, with ids and times only, and never one of a done, cancelled or deleted to-do', async () => {
     const claim = async () => {
-      const c = createDbClient({ connectionString: workerUrl }, dbIds);
+      const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
       await c.connect();
       try {
         return await c.query(CLAIM);
@@ -192,19 +192,19 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     expect(await remind(input)).toEqual({ sent: 0 });
     expect(await remind({ todoId: todos.open, remindAt: new Date(Date.parse(remindAt) + 60_000).toISOString() })).toEqual({ sent: 0 });
     for (const todoId of [todos.done, todos.cancelled, todos.handed, todos.trashed, todos.ahead, randomUUID()]) expect(await remind({ todoId, remindAt }), todoId).toEqual({ sent: 0 });
-    const rows = await admin(async (c) => (await c.query(`SELECT * FROM crove_kernel.notification WHERE org_id = $1 AND kind = 'notes.todo_due'`, [orgId])).rows);
+    const rows = await admin(async (c) => (await c.query(`SELECT * FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'notes.todo_due'`, [orgId])).rows);
     expect(rows.map((r: { user_id: string; subject_type: string; subject_id: string; detail: unknown }) => [r.user_id, r.subject_type, r.subject_id, r.detail])).toEqual([
       [users.mine, 'notes.todo', todos.open, {}],
     ]);
     const written = await admin(async (c) => [
       ...rows,
-      ...(await c.query(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'notes.todo.remind'`, [orgId])).rows,
-      ...(await c.query(`SELECT payload FROM crove_kernel.outbox_event WHERE org_id = $1`, [orgId])).rows,
+      ...(await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.todo.remind'`, [orgId])).rows,
+      ...(await c.query(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1`, [orgId])).rows,
     ]);
     expect(JSON.stringify(written)).not.toContain(SECRET);
     // No member but the owner is notified, and nobody but a system command writes one.
     await expect(
-      inContext(appUrl, (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.other, orgId)]), (c) => c.query(`SELECT * FROM crove_kernel.notification WHERE kind = 'notes.todo_due'`)),
+      inContext(appUrl, (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users.other, orgId)]), (c) => c.query(`SELECT * FROM ludy_kernel.notification WHERE kind = 'notes.todo_due'`)),
     ).resolves.toMatchObject({ rowCount: 0 });
     await expect(app.execute('notes.todo.remind', input, { actor: asUser(users.other), orgId })).rejects.toMatchObject({ status: 403 });
   });
@@ -214,7 +214,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     const ids = Array.from({ length: count }, () => randomUUID());
     await admin(async (c) => {
       for (const [i, id] of ids.entries()) {
-        await c.query(`INSERT INTO crove_notes.todo (org_id, id, owner_user_id, title, status, sort_key, remind_at) VALUES ($1, $2, $3, $4, 'open', $5, now() - interval '1 minute')`, [
+        await c.query(`INSERT INTO ludy_notes.todo (org_id, id, owner_user_id, title, status, sort_key, remind_at) VALUES ($1, $2, $3, $4, 'open', $5, now() - interval '1 minute')`, [
           orgId,
           id,
           users.other,
@@ -228,8 +228,8 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
 
   it('never returns a reminder to two claims running at once, and one claim does not wait for the other (#1752)', async () => {
     const ids = await dueTodos(3);
-    const first = createDbClient({ connectionString: workerUrl }, dbIds);
-    const second = createDbClient({ connectionString: workerUrl }, dbIds);
+    const first = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const second = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
     await first.connect();
     await second.connect();
     try {
@@ -253,7 +253,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
       await first.end();
       await second.end();
     }
-    const marked = await admin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM crove_notes.todo WHERE org_id = $1 AND id = ANY($2::uuid[]) AND reminded_at IS NOT NULL`, [orgId, ids])).rows[0]);
+    const marked = await admin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM ludy_notes.todo WHERE org_id = $1 AND id = ANY($2::uuid[]) AND reminded_at IS NOT NULL`, [orgId, ids])).rows[0]);
     expect(marked).toEqual({ n: 3 });
   });
 
@@ -262,8 +262,8 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
   // meets a row another claim marked. It is the second guard for an edit that drops the lock, so it is pinned in the
   // function's definition instead.
   it('keeps the re-check of reminded_at in the claim UPDATE (#1752)', async () => {
-    const def = await admin(async (c) => (await c.query<{ d: string }>(`SELECT pg_get_functiondef('crove_notes.todo_reminders_claim(integer)'::regprocedure) AS d`)).rows[0]?.d ?? '');
-    const update = def.slice(def.indexOf('UPDATE crove_notes.todo'), def.indexOf('RETURNING'));
+    const def = await admin(async (c) => (await c.query<{ d: string }>(`SELECT pg_get_functiondef('ludy_notes.todo_reminders_claim(integer)'::regprocedure) AS d`)).rows[0]?.d ?? '');
+    const update = def.slice(def.indexOf('UPDATE ludy_notes.todo'), def.indexOf('RETURNING'));
     expect(update).toMatch(/WHERE[\s\S]*t\.reminded_at IS NULL/);
     expect(def).toContain('FOR UPDATE SKIP LOCKED');
   });
@@ -278,19 +278,19 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     expect(claimed.map((r) => r.id)).toEqual([todoId]);
     const remindAt = (claimed[0] as { remind_at: Date }).remind_at.toISOString();
     const owner = () =>
-      inContext(workerUrl, (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]), (c) =>
-        c.query<{ owner: string | null }>('SELECT crove_notes.todo_reminder_owner($1::uuid, $2::timestamptz) AS owner', [todoId, remindAt]),
+      inContext(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]), (c) =>
+        c.query<{ owner: string | null }>('SELECT ludy_notes.todo_reminder_owner($1::uuid, $2::timestamptz) AS owner', [todoId, remindAt]),
       ).then((r) => r.rows[0]?.owner);
     expect(await owner()).toBe(users.other);
-    await admin((c) => c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.other]));
+    await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.other]));
     try {
       // The definer no longer answers the former member, and the command writes no notification for them.
       expect(await owner()).toBeNull();
       expect(await worker.execute('notes.todo.remind', { todoId, remindAt }, { actor: { type: 'system', component: 'notes' }, orgId })).toEqual({ sent: 0 });
-      const rows = await admin(async (c) => (await c.query(`SELECT 1 FROM crove_kernel.notification WHERE org_id = $1 AND kind = 'notes.todo_due' AND subject_id = $2`, [orgId, todoId])).rowCount);
+      const rows = await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'notes.todo_due' AND subject_id = $2`, [orgId, todoId])).rowCount);
       expect(rows).toBe(0);
     } finally {
-      await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.other]));
+      await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.other]));
     }
   });
 });

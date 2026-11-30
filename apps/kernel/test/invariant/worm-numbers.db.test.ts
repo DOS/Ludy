@@ -38,7 +38,7 @@ const EPOCH = new Date(0).toISOString();
 const suite = ADMIN ? describe : describe.skip;
 
 suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => {
-  const dbName = `crove_test_worm_numbers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_worm_numbers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -53,7 +53,7 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
   let voidedDocument = '';
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -71,12 +71,12 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
 
   async function post(amount: string): Promise<void> {
     await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgId}::uuid, ${contextToken(userId, orgId)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(userId, orgId)}::text)`.execute(trx);
       const lines = [
         { line_no: 1, account_code: '6422', debit: amount, credit: '0' },
         { line_no: 2, account_code: '331', debit: '0', credit: amount },
       ];
-      await sql`SELECT crove_finance.post_journal_entry('2026-10-01', 'worm numbers test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb)`.execute(trx);
+      await sql`SELECT ludy_finance.post_journal_entry('2026-10-01', 'worm numbers test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb)`.execute(trx);
     });
   }
 
@@ -87,7 +87,7 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
       await c.query(
-        `INSERT INTO crove_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount)
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount)
          VALUES ($1, $2, 'cash_receipt', $3, '2026-10-01', '1111', 'thu tiền', $4)`,
         [orgId, id, number, amount],
       );
@@ -101,8 +101,8 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
       const recent = `> now() - interval '10 minutes'`;
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
-      for (const table of ['crove_finance.journal_entry', 'crove_finance.cash_voucher', 'crove_finance.journal_voucher', 'crove_finance.purchase_document_void']) {
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
+      for (const table of ['ludy_finance.journal_entry', 'ludy_finance.cash_voucher', 'ludy_finance.journal_voucher', 'ludy_finance.purchase_document_void']) {
         await c.query(`UPDATE ${table} SET created_at = created_at - make_interval(mins => $1) WHERE created_at ${recent}`, [minutes]);
       }
     });
@@ -118,10 +118,10 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     worker = createDb(workerPool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'worm-numbers', email: 'worm-numbers@example.com', name: null });
@@ -144,13 +144,13 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
   it('lets only the worker run the number hashes', async () => {
     const allowed = await admin(async (c) => {
       const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r
-         WHERE has_function_privilege(r, 'crove_kernel.archive_number_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.archive_number_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
-    expect(allowed).toEqual(['crove_worker']);
-    await expect(sql`SELECT * FROM crove_kernel.archive_number_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
+    expect(allowed).toEqual(['ludy_worker']);
+    await expect(sql`SELECT * FROM ludy_kernel.archive_number_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
   });
 
   it('anchors the numbers made before the switch in the first version 2 batch, and later ones in their own window', async () => {
@@ -160,7 +160,7 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
     await age(120);
     const v1To = new Date(Date.now() - 90 * 60_000).toISOString();
     const v1Rows = (
-      await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM crove_kernel.archive_row_hashes(${EPOCH}::timestamptz, ${v1To}::timestamptz)`.execute(worker)
+      await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ludy_kernel.archive_row_hashes(${EPOCH}::timestamptz, ${v1To}::timestamptz)`.execute(worker)
     ).rows
       .map((r): [string, string] => [r.ref, r.row_sha256])
       .sort((a, b) => (a[0] < b[0] ? -1 : 1));
@@ -176,7 +176,7 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
       chainSha256: chainSha256(GENESIS_SHA256, 1, EPOCH, v1To, v1Hash),
     };
     await store.put(archiveKey(1), new TextEncoder().encode(JSON.stringify(v1)));
-    await sql`SELECT crove_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v1To}::timestamptz, ${v1Rows.length}::int, ${v1Hash}, ${v1.chainSha256}, ${archiveKey(1)})`.execute(worker);
+    await sql`SELECT ludy_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v1To}::timestamptz, ${v1Rows.length}::int, ${v1Hash}, ${v1.chainSha256}, ${archiveKey(1)})`.execute(worker);
     expect(v1Rows.some(([ref]) => ref.startsWith('cash_voucher:'))).toBe(false);
 
     // After the switch: another entry, a voucher, a journal voucher and a void.
@@ -185,8 +185,8 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
     voidedDocument = randomUUID();
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`INSERT INTO crove_finance.journal_voucher (org_id, number, voucher_date, description) VALUES ($1, 1, '2026-10-01', 'kết chuyển')`, [orgId]);
-      await c.query(`INSERT INTO crove_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason) VALUES ($1, $2, $3, 'nhập trùng')`, [orgId, voidedDocument, randomUUID()]);
+      await c.query(`INSERT INTO ludy_finance.journal_voucher (org_id, number, voucher_date, description) VALUES ($1, 1, '2026-10-01', 'kết chuyển')`, [orgId]);
+      await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason) VALUES ($1, $2, $3, 'nhập trùng')`, [orgId, voidedDocument, randomUUID()]);
     });
     await age(60);
     expect(await writeArchive(worker, store, { lagSeconds: 600 })).toBeGreaterThan(0);
@@ -227,12 +227,12 @@ suite('WORM fact stream: voucher numbers and voids on PostgreSQL (#977)', () => 
   it('fails the verifier when the database owner renumbers a voucher, changes its amount or drops a void', async () => {
     const [renumbered, changed] = vouchers;
     await admin(async (c) => {
-      await c.query(`ALTER TABLE crove_finance.cash_voucher DISABLE TRIGGER USER`);
-      await c.query(`UPDATE crove_finance.cash_voucher SET number = number + 100 WHERE org_id = $1 AND id = $2`, [orgId, renumbered]);
-      await c.query(`UPDATE crove_finance.cash_voucher SET amount = amount + 1 WHERE org_id = $1 AND id = $2`, [orgId, changed]);
-      await c.query(`ALTER TABLE crove_finance.cash_voucher ENABLE TRIGGER USER`);
+      await c.query(`ALTER TABLE ludy_finance.cash_voucher DISABLE TRIGGER USER`);
+      await c.query(`UPDATE ludy_finance.cash_voucher SET number = number + 100 WHERE org_id = $1 AND id = $2`, [orgId, renumbered]);
+      await c.query(`UPDATE ludy_finance.cash_voucher SET amount = amount + 1 WHERE org_id = $1 AND id = $2`, [orgId, changed]);
+      await c.query(`ALTER TABLE ludy_finance.cash_voucher ENABLE TRIGGER USER`);
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`DELETE FROM crove_finance.purchase_document_void WHERE org_id = $1 AND document_id = $2`, [orgId, voidedDocument]);
+      await c.query(`DELETE FROM ludy_finance.purchase_document_void WHERE org_id = $1 AND document_id = $2`, [orgId, voidedDocument]);
     });
     const result = await verifyArchive(worker, store);
     expect(result.ok).toBe(false);

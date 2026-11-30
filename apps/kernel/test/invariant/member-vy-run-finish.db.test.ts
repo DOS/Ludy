@@ -24,10 +24,10 @@ const MIGRATIONS = fileURLToPath(
   new URL("../../../../supabase/migrations", import.meta.url),
 );
 const suite = ADMIN ? describe : describe.skip;
-const FN = "crove_kernel.member_vy_run_finish(uuid,text,text)";
+const FN = "ludy_kernel.member_vy_run_finish(uuid,text,text)";
 
 suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
-  const dbName = `crove_test_member_vy_fin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_member_vy_fin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = "";
   let dbIds: DbIdentifiers | undefined;
   let appUrl = "";
@@ -41,7 +41,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
   let agentId = "";
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -55,7 +55,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     fn: (c: pg.Client) => Promise<T>,
     commit = false,
   ): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query("BEGIN");
@@ -80,7 +80,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
   const systemEnter =
     (org = orgId) =>
     (c: pg.Client) =>
-      c.query("SELECT crove_kernel.enter_system_context($1::uuid)", [org]);
+      c.query("SELECT ludy_kernel.enter_system_context($1::uuid)", [org]);
   const finish = (
     run: string,
     status: string | null,
@@ -95,7 +95,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
         async (c) =>
           (
             await c.query<{ r: boolean }>(
-              "SELECT crove_kernel.member_vy_run_finish($1::uuid, $2::text, $3::text) AS r",
+              "SELECT ludy_kernel.member_vy_run_finish($1::uuid, $2::text, $3::text) AS r",
               [run, status, code],
             )
           ).rows[0]?.r,
@@ -108,17 +108,17 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     await admin(async (c) => {
       // One running run per agent: an earlier case's run is put away first.
       await c.query(
-        `UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`,
+        `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`,
         [orgId, agentId],
       );
       await c.query("SET session_replication_role = replica");
       await c.query(
-        `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
         [orgId, runId, agentId],
       );
       await c.query("SET session_replication_role = DEFAULT");
       await c.query(
-        `INSERT INTO crove_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, status, body, error_code, tainted, private_read, expires_at)
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, status, body, error_code, tainted, private_read, expires_at)
          VALUES ($1, $2, $3, 'notes.summary', 'note', $4, $5, CASE WHEN $5 = 'ready' THEN 'x' END, CASE WHEN $5 = 'failed' THEN 'AI_STOPPED' END, true, true, now() + interval '30 minutes')`,
         [orgId, member, runId, randomUUID(), resultStatus],
       );
@@ -130,7 +130,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
       async (c) =>
         (
           await c.query<{ status: string; error: string | null }>(
-            "SELECT status, error FROM crove_kernel.ai_run WHERE id = $1",
+            "SELECT status, error FROM ludy_kernel.ai_run WHERE id = $1",
             [run],
           )
         ).rows[0],
@@ -140,7 +140,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
       async (c) =>
         (
           await c.query<{ status: string; error_code: string | null }>(
-            "SELECT status, error_code FROM crove_kernel.member_vy_result WHERE run_id = $1",
+            "SELECT status, error_code FROM ludy_kernel.member_vy_result WHERE run_id = $1",
             [run],
           )
         ).rows[0],
@@ -158,8 +158,8 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     dbIds = await resolveDbIdentifiers(adminUrl);
     FEAT = await admin((c) => aiRunFeature(c));
     await setActiveRolePasswords(adminUrl, {
-      crove_app: "test-app-pw",
-      crove_worker: "test-worker-pw",
+      ludy_app: "test-app-pw",
+      ludy_worker: "test-worker-pw",
     }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -167,9 +167,9 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = login("crove_app", "test-app-pw");
-    workerUrl = login("crove_worker", "test-worker-pw");
-    const pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+    appUrl = login("ludy_app", "test-app-pw");
+    workerUrl = login("ludy_worker", "test-worker-pw");
+    const pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -204,7 +204,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     ).orgId;
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
         [orgId, member],
       );
       has =
@@ -218,7 +218,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
       // The binding triggers need the member's own context; this fixture sets them aside for the agent row alone.
       await c.query("SET session_replication_role = replica");
       await c.query(
-        `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
         [orgId, agentId, member],
       );
       await c.query("SET session_replication_role = DEFAULT");
@@ -244,14 +244,14 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     const { rows } = await admin((c) =>
       c.query<{ definer: boolean; config: string[]; callers: string[] }>(
         `SELECT p.prosecdef AS definer, p.proconfig AS config,
-                ARRAY(SELECT r FROM unnest(ARRAY['crove_app', 'crove_tenant', 'crove_definer_tenant', 'crove_worker']) r WHERE has_function_privilege(r, p.oid, 'EXECUTE')) AS callers
+                ARRAY(SELECT r FROM unnest(ARRAY['ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_worker']) r WHERE has_function_privilege(r, p.oid, 'EXECUTE')) AS callers
          FROM pg_proc p WHERE p.oid = to_regprocedure('${FN}')`,
       ),
     );
     expect(rows[0]).toEqual({
       definer: true,
       config: ["search_path=pg_catalog, pg_temp"],
-      callers: ["crove_worker"],
+      callers: ["ludy_worker"],
     });
   });
 
@@ -309,7 +309,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
         null,
         (c) =>
           c.query(
-            "SELECT crove_kernel.enter_user_context($1::uuid, $2::text)",
+            "SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)",
             [orgId, contextToken(member, orgId)],
           ),
         () => appUrl,
@@ -323,7 +323,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
         null,
         (c) =>
           c.query(
-            "SELECT crove_kernel.enter_user_context($1::uuid, $2::text)",
+            "SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)",
             [orgId, contextToken(owner, orgId)],
           ),
         () => appUrl,
@@ -332,7 +332,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     ).toMatchObject(forbidden);
     const memberMode = await finish(run, "succeeded", null, (c) =>
       c.query(
-        "SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
+        "SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
         [orgId, agentId, run],
       ),
     );

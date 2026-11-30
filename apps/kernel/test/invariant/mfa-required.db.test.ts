@@ -37,7 +37,7 @@ interface Account {
 type Factor = 'none' | 'verified' | 'unverified';
 
 suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126, self-host db adapter)', () => {
-  const dbName = `crove_test_mfa_required_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mfa_required_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -47,7 +47,7 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
   const orgs = new Map<string, string>();
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -138,7 +138,7 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     // Supabase Auth starts and runs its migrations as supabase_auth_admin, the owner of the auth schema.
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
     await admin(async (c) => {
@@ -163,9 +163,9 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
     });
     await applyAuthGrants({ adminUrl, timeoutMs: 5000, pollMs: 100 });
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),
@@ -209,21 +209,21 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
   it('grants the reader only user_id and status of auth.mfa_factors, never the factor secret', async () => {
     const { rows } = await sql(
       `SELECT column_name FROM information_schema.column_privileges
-       WHERE grantee = 'crove_auth_reader' AND table_schema = 'auth' AND table_name = 'mfa_factors' ORDER BY 1`,
+       WHERE grantee = 'ludy_auth_reader' AND table_schema = 'auth' AND table_name = 'mfa_factors' ORDER BY 1`,
     );
     expect(rows).toEqual([{ column_name: 'status' }, { column_name: 'user_id' }]);
-    const secret = await sql(`SELECT has_column_privilege('crove_auth_reader', 'auth.mfa_factors', 'secret', 'SELECT') AS secret`);
+    const secret = await sql(`SELECT has_column_privilege('ludy_auth_reader', 'auth.mfa_factors', 'secret', 'SELECT') AS secret`);
     expect(secret.rows).toEqual([{ secret: false }]);
-    // The factor reader belongs to crove_auth_reader and is reachable only through the session check.
+    // The factor reader belongs to ludy_auth_reader and is reachable only through the session check.
     const fn = await sql(
       `SELECT pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS definer, p.proconfig AS config,
-              has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app,
+              has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app,
               EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS public
-       FROM pg_proc p WHERE p.oid = 'crove_kernel.auth_user_has_verified_factor(uuid)'::regprocedure`,
+       FROM pg_proc p WHERE p.oid = 'ludy_kernel.auth_user_has_verified_factor(uuid)'::regprocedure`,
     );
-    expect(fn.rows).toEqual([{ owner: 'crove_auth_reader', definer: true, config: ['search_path=pg_catalog, pg_temp'], app: false, public: false }]);
+    expect(fn.rows).toEqual([{ owner: 'ludy_auth_reader', definer: true, config: ['search_path=pg_catalog, pg_temp'], app: false, public: false }]);
     // No session check without the assurance level is left to call.
-    const old = await sql(`SELECT to_regprocedure('crove_kernel.session_check(uuid, uuid, boolean, uuid)') AS fn`);
+    const old = await sql(`SELECT to_regprocedure('ludy_kernel.session_check(uuid, uuid, boolean, uuid)') AS fn`);
     expect(old.rows).toEqual([{ fn: null }]);
   });
 
@@ -235,12 +235,12 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
     }
     // Nothing was written: no session revoke, no file.
     const files = await sql(
-      `SELECT count(*)::int AS n FROM crove_kernel.file f JOIN crove_kernel.tenant t ON t.org_id = f.org_id WHERE t.slug = $1`,
+      `SELECT count(*)::int AS n FROM ludy_kernel.file f JOIN ludy_kernel.tenant t ON t.org_id = f.org_id WHERE t.slug = $1`,
       [orgs.get(user.subject)],
     );
     expect(files.rows).toEqual([{ n: 0 }]);
     const revokes = await sql(
-      `SELECT count(*)::int AS n FROM crove_kernel.auth_session s JOIN crove_kernel.user_account u ON u.id = s.user_id
+      `SELECT count(*)::int AS n FROM ludy_kernel.auth_session s JOIN ludy_kernel.user_account u ON u.id = s.user_id
        WHERE u.subject = $1 AND s.status = 'revoked'`,
       [user.subject],
     );
@@ -285,15 +285,15 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
 
   it('fails closed with 503 when the factor grant is missing, and re-running auth-grants restores it', async () => {
     const user = await account('none');
-    await sql('REVOKE SELECT (status) ON auth.mfa_factors FROM crove_auth_reader');
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
+    await sql('REVOKE SELECT (status) ON auth.mfa_factors FROM ludy_auth_reader');
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
     expect(await rpc('me/get', await tokenFor(user, 'aal1'))).toMatchObject({ status: 503, body: { code: 'AUTH_NOT_READY' } });
     await applyAuthGrants({ adminUrl, timeoutMs: 1000 });
     // Without the reader's row policy the check would see no factors at all: not ready either.
-    await sql('DROP POLICY crove_auth_reader_select ON auth.mfa_factors');
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
+    await sql('DROP POLICY ludy_auth_reader_select ON auth.mfa_factors');
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
     await applyAuthGrants({ adminUrl, timeoutMs: 1000 });
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: true }]);
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: true }]);
     expect((await rpc('me/get', await tokenFor(user, 'aal1'))).status).toBe(200);
   });
 
@@ -307,7 +307,7 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
       await c.query('ALTER TABLE auth.mfa_factors RENAME TO mfa_factors_moved');
     });
     try {
-      expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
+      expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
       for (const user of [plain, enrolled]) {
         const token = await tokenFor(user, 'aal1');
         expect(await rpc('me/get', token)).toMatchObject({ status: 503, body: { code: 'AUTH_NOT_READY' } });

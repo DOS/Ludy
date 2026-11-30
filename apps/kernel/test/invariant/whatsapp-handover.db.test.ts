@@ -64,7 +64,7 @@ const signZalo = (appId: string, body: string, timestamp: string, secret: string
   `mac=${createHash('sha256').update(appId + body + timestamp + secret).digest('hex')}`;
 
 suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3152)', () => {
-  const dbName = `crove_test_wa_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_wa_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -77,7 +77,7 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -151,18 +151,18 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(user) : user;
       u.password = password;
       return u.toString();
     };
-    const appUrl = login('crove_app', 'test-app-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const appUrl = login('ludy_app', 'test-app-pw');
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(appPool);
     appDb = createDb(appPool);
-    const workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     pools.push(workerPool);
     workerDb = createDb(workerPool);
 
@@ -279,7 +279,7 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
     expect(await zaloWithWaMac.json()).toEqual({ code: 'WEBHOOK_SIGNATURE' });
 
     // None of the cross-provider or malformed attempts parked any row.
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation_inbound_pending')).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation_inbound_pending')).toHaveLength(0);
 
     // Positive control: each route still accepts its own valid signature and parks only its own provider.
     const waOk = await app.request(WHATSAPP_WEBHOOK_PATH, {
@@ -294,12 +294,12 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       body: zaloBody,
     });
     expect(zaloOk.status).toBe(200);
-    const parked = await rows<{ provider: string }>('SELECT provider FROM crove_kernel.conversation_inbound_pending ORDER BY seq');
+    const parked = await rows<{ provider: string }>('SELECT provider FROM ludy_kernel.conversation_inbound_pending ORDER BY seq');
     expect(parked.map((r) => r.provider)).toEqual(['whatsapp', 'zalo_oa']);
 
     // Drain positive control pending rows through intake before testing handover isolation.
     await runConversationIntake({ workerDb, runtime: worker, log: () => undefined });
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation_inbound_pending')).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation_inbound_pending')).toHaveLength(0);
   });
 
   it('enforces one non-revoked organization per WhatsApp phone number (active and expired) and refuses unique index bypass', async () => {
@@ -327,7 +327,7 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
 
     // Active connection held by Org A refuses Org B with 409 CHANNEL_ACCOUNT_TAKEN.
     await expect(connectB(a.phoneId)).rejects.toMatchObject({ code: 'CHANNEL_ACCOUNT_TAKEN', status: 409 });
-    expect(await rows('SELECT 1 FROM crove_kernel.channel_connection WHERE org_id = $1 AND external_account_id = $2', [b.orgId, a.phoneId])).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.channel_connection WHERE org_id = $1 AND external_account_id = $2', [b.orgId, a.phoneId])).toHaveLength(0);
 
     // Even when Org A's connection is expired (not revoked), Org B is still refused.
     await worker.execute(
@@ -340,7 +340,7 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
     // Direct database insertion also enforces channel_connection_whatsapp_account_uq.
     await expect(
       rows(
-        "INSERT INTO crove_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, connected_by) VALUES ($1, 'whatsapp', $2, 'Bypass', 'active', $3)",
+        "INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, connected_by) VALUES ($1, 'whatsapp', $2, 'Bypass', 'active', $3)",
         [b.orgId, a.phoneId, b.owner],
       ),
     ).rejects.toMatchObject({ code: '23505', constraint: 'channel_connection_whatsapp_account_uq' });
@@ -382,8 +382,8 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       throw new Error(`Timed out waiting for lock condition: ${sqlText}`);
     };
 
-    const blocker = createDbClient({ connectionString: adminUrl }, dbIds);
-    const observer = createDbClient({ connectionString: adminUrl }, dbIds);
+    const blocker = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const observer = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await blocker.connect();
     await observer.connect();
     let disconnectPromise: Promise<unknown> | undefined;
@@ -392,7 +392,7 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
     let finalNoticeAt = 0;
     try {
       await blocker.query('BEGIN');
-      await blocker.query('SELECT id FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2 FOR KEY SHARE', [a.orgId, a.connectionId]);
+      await blocker.query('SELECT id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2 FOR KEY SHARE', [a.orgId, a.connectionId]);
 
       disconnectPromise = api.execute('kernel.channel.disconnect', { connectionId: a.connectionId }, { actor: asUser(a.owner), orgId: a.orgId });
       await waitUntil(
@@ -442,13 +442,13 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
     expect(discRes).toEqual({ connectionId: a.connectionId, status: 'revoked' });
     expect(connRes).toMatchObject({ reconnected: false });
 
-    const bConn = await rows<{ connected_at: Date }>('SELECT connected_at FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [b.orgId, connRes?.connectionId]);
+    const bConn = await rows<{ connected_at: Date }>('SELECT connected_at FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [b.orgId, connRes?.connectionId]);
     const bConnectedMs = new Date(bConn[0]?.connected_at as Date).getTime();
     expect(bConnectedMs).toBeGreaterThan(finalNoticeAt);
     expect(bConnectedMs).toBeGreaterThan(connectStartedAt);
 
     expect(await runConversationIntake({ workerDb, runtime: worker, log: () => undefined })).toMatchObject({ dropped: 0 });
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = ANY($1::uuid[])', [[a.orgId, b.orgId]])).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = ANY($1::uuid[])', [[a.orgId, b.orgId]])).toHaveLength(0);
 
     await new Promise((r) => setTimeout(r, 15));
     const freshNotice = waCustomerNotice(a.phoneId, '84900000088', String(Date.now()), 'Tin mới của tổ chức B');
@@ -462,8 +462,8 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       ).status,
     ).toBe(200);
     expect(await runConversationIntake({ workerDb, runtime: worker, log: () => undefined })).toMatchObject({ dropped: 0 });
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = $1', [b.orgId])).toHaveLength(1);
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = $1', [a.orgId])).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = $1', [b.orgId])).toHaveLength(1);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = $1', [a.orgId])).toHaveLength(0);
   });
 
   it('stamps connected_at after INSERT clears an uncommitted org_purge DELETE on channel_connection_whatsapp_account_uq', async () => {
@@ -478,15 +478,15 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       }
       throw new Error(`Timed out waiting for lock condition: ${sqlText}`);
     };
-    const purgeClient = createDbClient({ connectionString: adminUrl }, dbIds);
-    const observer = createDbClient({ connectionString: adminUrl }, dbIds);
+    const purgeClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const observer = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await purgeClient.connect();
     await observer.connect();
     let takerPromise: Promise<{ connectionId: string }> | undefined;
     let delayedNoticeAt = 0;
     try {
       await purgeClient.query('BEGIN');
-      await purgeClient.query('DELETE FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [purgedOrg.orgId, purgedOrg.connectionId]);
+      await purgeClient.query('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [purgedOrg.orgId, purgedOrg.connectionId]);
 
       const sealed = vault.seal(JSON.stringify({ accessToken: ACCESS_TOKEN, wabaId: '205000000000001' }), {
         orgId: takerOrg.orgId,
@@ -534,9 +534,9 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
     }
 
     const takerConn = await takerPromise;
-    const takerRow = await rows<{ connected_at: Date }>('SELECT connected_at FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [takerOrg.orgId, takerConn?.connectionId]);
+    const takerRow = await rows<{ connected_at: Date }>('SELECT connected_at FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [takerOrg.orgId, takerConn?.connectionId]);
     expect(new Date(takerRow[0]?.connected_at as Date).getTime()).toBeGreaterThan(delayedNoticeAt);
     expect(await runConversationIntake({ workerDb, runtime: worker, log: () => undefined })).toMatchObject({ dropped: 0 });
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = $1', [takerOrg.orgId])).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = $1', [takerOrg.orgId])).toHaveLength(0);
   });
 });

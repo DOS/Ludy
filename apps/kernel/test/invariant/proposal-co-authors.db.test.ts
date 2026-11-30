@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The co-authors of a proposal (#2736, finding F3 of the security review of #2731; plan §4.7 P10) on PostgreSQL 17, as the real login roles:
-// - a proposal's preparer may declare people it rests on besides the requester (the approver of the pay run a posting proposal posts); the column is `crove_kernel.proposal.co_authors`, and
+// - a proposal's preparer may declare people it rests on besides the requester (the approver of the pay run a posting proposal posts); the column is `ludy_kernel.proposal.co_authors`, and
 //   only a user's new pending proposal of a command in the list (finance.payroll_posting.record) may carry any: one to ten ids, none null. The system context, an agent, every other command,
 //   an approved proposal and an empty or null-holding list are refused, and nobody changes the column of a row that exists. The "no other author" rule of `authors` is untouched;
-// - the database gate (`crove_kernel.proposal_approve`) holds them back like authors, but they never grant: none of them approves while another eligible approver exists who is neither an author
+// - the database gate (`ludy_kernel.proposal_approve`) holds them back like authors, but they never grant: none of them approves while another eligible approver exists who is neither an author
 //   nor a co-author (FOUR_EYES_REQUIRED), and never under the accountant preset; the one-person path and the owner override are judged on the written authors alone, so a co-author list
 //   forged in raw SQL cannot let the requester approve their own posting; without co-authors the same person approves;
 // - the database and approval.ts decide every such case alike;
@@ -32,7 +32,7 @@ const REFUSED = { code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' };
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
-  const dbName = `crove_test_co_authors_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_co_authors_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -54,7 +54,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   let outsider = ''; // a user outside both orgs
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -66,7 +66,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   type Outcome<T> = { ok: true; value: T } | { ok: false; code: string | undefined; message: string };
   // One statement block in its own transaction, rolled back: a login role and the context it enters.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<Outcome<T>> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -85,17 +85,17 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     const db = createDb(pools[0] as pg.Pool);
     const id = await upsertIdentity(db, { issuer: 't2736', subject: randomUUID(), email: `chief2-${randomUUID().slice(0, 6)}@t2736.test`, name: null });
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [big.orgId, id]);
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [big.orgId, id, big.owner]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [big.orgId, id]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [big.orgId, id, big.owner]);
     });
     return id;
   }
   const asUserIn = <T>(o: Org, userId: string, fn: (c: pg.Client) => Promise<T>) =>
-    inContext(appUrl, (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]), fn);
-  const asSystemIn = <T>(o: Org, fn: (c: pg.Client) => Promise<T>) => inContext(workerUrl, (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [o.orgId]), fn);
+    inContext(appUrl, (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]), fn);
+  const asSystemIn = <T>(o: Org, fn: (c: pg.Client) => Promise<T>) => inContext(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]), fn);
 
   // The insert a requester's command makes: the requester alone among the authors, the co-authors beside them.
-  const insertSql = `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, authors, co_authors, request_input)
+  const insertSql = `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, authors, co_authors, request_input)
                      VALUES ($1, 'journal_voucher', $2, 'pending', 'T2736', '{}', $3::jsonb, $4::uuid[], '{}') RETURNING id`;
   const authorsOf = (userId: string) => JSON.stringify([{ type: 'user', id: userId }]);
 
@@ -103,7 +103,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   async function pending(o: Org, author: string, coAuthors: string[] | null, snapshot: string[], command = COMMAND): Promise<{ id: string; revision: number }> {
     return admin(async (c) => {
       const r = await c.query<{ id: string; revision: number }>(
-        `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, co_authors)
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, co_authors)
          VALUES ($1, 'journal_voucher', $2, 'pending', 'T2736', '{}', $3::uuid[], $4::jsonb, $5::uuid[]) RETURNING id, revision`,
         [o.orgId, command, snapshot, authorsOf(author), coAuthors],
       );
@@ -112,7 +112,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   }
   // The approval gate as the API's login role runs it; rolled back, so one proposal serves every approver.
   const approveAs = (o: Org, userId: string, p: { id: string; revision: number }) =>
-    asUserIn(o, userId, async (c) => (await c.query<{ r: Record<string, unknown> }>('SELECT crove_kernel.proposal_approve($1::uuid, $2::integer, gen_random_uuid()) AS r', [p.id, p.revision])).rows[0]?.r);
+    asUserIn(o, userId, async (c) => (await c.query<{ r: Record<string, unknown> }>('SELECT ludy_kernel.proposal_approve($1::uuid, $2::integer, gen_random_uuid()) AS r', [p.id, p.revision])).rows[0]?.r);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -124,16 +124,16 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     app = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
@@ -147,14 +147,14 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
       const ids: string[] = [];
       for (let i = 0; i < 2; i++) ids.push(await person(`${name}-admin${i}`));
       await admin(async (c) => {
-        for (const id of ids.slice(0, admins)) await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, id]);
+        for (const id of ids.slice(0, admins)) await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, id]);
       });
       // A chief accountant who is a plain member holding the ledger's approval permission org-wide, and a read-only viewer.
       const chief = await person(`${name}-chief`);
       const viewer = await person(`${name}-viewer`);
       await admin(async (c) => {
-        await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [orgId, chief, viewer]);
-        await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [orgId, chief, owner]);
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [orgId, chief, viewer]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [orgId, chief, owner]);
       });
       return { orgId, owner, admin: ids[0] as string, admin2: ids[1] as string, chief, viewer };
     };
@@ -192,7 +192,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     // Not in an approved proposal, and not from the system context (the worker reading a file, an agent's proposal).
     expect(
       await asUserIn(big, big.admin, (c) =>
-        c.query(`INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, authors, co_authors) VALUES ($1, 'journal_voucher', $2, 'approved', 'T2736', '{}', $3::jsonb, $4::uuid[])`, [
+        c.query(`INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, authors, co_authors) VALUES ($1, 'journal_voucher', $2, 'approved', 'T2736', '{}', $3::jsonb, $4::uuid[])`, [
           big.orgId,
           COMMAND,
           authorsOf(big.admin),
@@ -205,7 +205,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
 
   it('freezes the co-authors of a proposal that exists, for every writer', async () => {
     const p = await pending(big, big.admin, [big.owner], [big.owner, big.admin, big.admin2]);
-    const change = (set: string) => `UPDATE crove_kernel.proposal SET co_authors = ${set} WHERE org_id = $1 AND id = $2`;
+    const change = (set: string) => `UPDATE ludy_kernel.proposal SET co_authors = ${set} WHERE org_id = $1 AND id = $2`;
     for (const set of ['NULL', `ARRAY['${big.admin2}'::uuid]`, `ARRAY['${big.owner}'::uuid, '${big.admin2}'::uuid]`]) {
       expect(await asUserIn(big, big.admin, (c) => c.query(change(set), [big.orgId, p.id])), `admin: ${set}`).toMatchObject({ ok: false, ...REFUSED });
       expect(await asUserIn(big, big.owner, (c) => c.query(change(set), [big.orgId, p.id])), `owner: ${set}`).toMatchObject({ ok: false, ...REFUSED });
@@ -257,7 +257,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   });
 
   it('holds a co-author back under the accountant preset, as an author: if the only approver froze the run, nobody approves its posting', async () => {
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [big.orgId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [big.orgId]));
     try {
       // The chief accountant is the only eligible approver; the requester is an admin (who holds no approval right under this preset), and the chief froze the run (co-author).
       const withCo = await pending(big, big.admin, [big.chief], [big.chief]);
@@ -270,7 +270,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
       // Without co-authors the chief approves as usual.
       expect(await approveAs(big, big.chief, await pending(big, big.admin, null, [big.chief]))).toMatchObject({ ok: true });
     } finally {
-      await admin((c) => c.query(`UPDATE crove_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [big.orgId]));
+      await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [big.orgId]));
     }
   });
 
@@ -298,25 +298,25 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
       [big.viewer, outsider],
     ];
     const user = (id: string) => ({ type: 'user' as const, id });
-    const a = createDbClient({ connectionString: adminUrl }, dbIds);
+    const a = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await a.connect();
     try {
       let checked = 0;
       for (const preset of ['founder', 'accountant']) {
-        await a.query('UPDATE crove_kernel.tenant SET approval_preset = $2 WHERE org_id = $1', [big.orgId, preset]);
+        await a.query('UPDATE ludy_kernel.tenant SET approval_preset = $2 WHERE org_id = $1', [big.orgId, preset]);
         for (const snapshot of snapshots) {
           for (const w of written) {
             for (const c of co) {
               for (const actor of everyone) {
                 const contextUser = actor === outsider ? big.owner : actor;
                 const ts = await db.transaction().execute(async (trx) => {
-                  await sql`SELECT crove_kernel.enter_user_context(${big.orgId}::uuid, ${contextToken(contextUser, big.orgId)}::text)`.execute(trx);
+                  await sql`SELECT ludy_kernel.enter_user_context(${big.orgId}::uuid, ${contextToken(contextUser, big.orgId)}::text)`.execute(trx);
                   return decideApproval(trx, big.orgId, asUser(actor), { command: COMMAND, status: 'pending', eligible_approvers: snapshot, authors: w.map(user), co_authors: c.length ? c : null }, { lock: false });
                 });
                 const entries = [...w.map(user), ...c.map((id) => ({ type: 'co_author', id }))];
                 const inDb = (
                   await a.query<{ d: { reason: string; eligibleCount: number; selfApproved: boolean; fourEyes: string; preset: string; version: number } }>(
-                    'SELECT crove_kernel.proposal_approval_decide($1::uuid, $2, $3, $4::uuid[], $5::jsonb, $6::uuid, false) AS d',
+                    'SELECT ludy_kernel.proposal_approval_decide($1::uuid, $2, $3, $4::uuid[], $5::jsonb, $6::uuid, false) AS d',
                     [big.orgId, COMMAND, 'pending', snapshot, JSON.stringify(entries), actor],
                   )
                 ).rows[0]?.d;
@@ -336,7 +336,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
       expect(await approveAs(big, big.viewer, sample)).toMatchObject({ ok: false, message: 'NOT_ELIGIBLE' });
       expect(await asUserIn(big, outsider, (c) => c.query('SELECT 1'))).toMatchObject({ ok: false, message: 'NOT_A_MEMBER' });
     } finally {
-      await a.query(`UPDATE crove_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [big.orgId]);
+      await a.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [big.orgId]);
       await a.end();
     }
   });
@@ -352,7 +352,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     // while SQL accepts the entry type as a co-author (restricting only, never unlocking four-eyes or owner override).
     const insertRawAuthors = async (authors: unknown[], snapshot: string[]): Promise<{ id: string; revision: number } | null> =>
       admin(async (c) => {
-        const stmt = `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, co_authors)
+        const stmt = `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, co_authors)
                       VALUES ($1, 'journal_voucher', $2, 'pending', 'T2749', '{}', $3::uuid[], $4::jsonb, NULL) RETURNING id, revision`;
         try {
           const r = await c.query<{ id: string; revision: number }>(stmt, [big.orgId, COMMAND, snapshot, JSON.stringify(authors)]);
@@ -373,14 +373,14 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     const tsAndSql = async (authors: unknown[], snapshot: string[], actor: string) => {
       const contextUser = actor === outsider ? big.owner : actor;
       const ts = await db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${big.orgId}::uuid, ${contextToken(contextUser, big.orgId)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${big.orgId}::uuid, ${contextToken(contextUser, big.orgId)}::text)`.execute(trx);
         return decideApproval(trx, big.orgId, asUser(actor), { command: COMMAND, status: 'pending', eligible_approvers: snapshot, authors, co_authors: null }, { lock: false });
       });
       const sqlDecision = await admin(
         async (c) =>
           (
             await c.query<{ d: { reason: string; selfApproved: boolean; fourEyes: string } }>(
-              'SELECT crove_kernel.proposal_approval_decide($1::uuid, $2, $3, $4::uuid[], $5::jsonb, $6::uuid, false) AS d',
+              'SELECT ludy_kernel.proposal_approval_decide($1::uuid, $2, $3, $4::uuid[], $5::jsonb, $6::uuid, false) AS d',
               [big.orgId, COMMAND, 'pending', snapshot, JSON.stringify(authors), actor],
             )
           ).rows[0]?.d,
@@ -421,7 +421,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     if (p2) expect(await approveAs(big, big.owner, p2)).toMatchObject({ ok: false, message: expect.stringMatching(/^(FOUR_EYES_REQUIRED|NOT_ELIGIBLE)$/) });
 
     // Under the accountant preset, a chief accountant listed as co_author inside authors is refused by both TS and SQL.
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [big.orgId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1`, [big.orgId]));
     try {
       const chiefInAuthors = [{ type: 'user', id: big.admin }, { type: 'co_author', id: big.chief }];
       const p3 = await insertRawAuthors(chiefInAuthors, [big.chief]);
@@ -429,12 +429,12 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
       expect((await tsAndSql(chiefInAuthors, [big.chief], big.chief)).sqlDecision?.reason).toMatch(/^(four_eyes|not_eligible)$/);
       if (p3) expect(await approveAs(big, big.chief, p3)).toMatchObject({ ok: false, message: expect.stringMatching(/^(FOUR_EYES_REQUIRED|NOT_ELIGIBLE)$/) });
     } finally {
-      await admin((c) => c.query(`UPDATE crove_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [big.orgId]));
+      await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET approval_preset = 'founder' WHERE org_id = $1`, [big.orgId]));
     }
   });
 
   it('lists in the trigger the commands approval.ts lists', async () => {
-    const [row] = (await admin((c) => c.query<{ def: string }>(`SELECT pg_get_functiondef('crove_kernel.proposal_co_authors_guard()'::regprocedure) AS def`))).rows;
+    const [row] = (await admin((c) => c.query<{ def: string }>(`SELECT pg_get_functiondef('ludy_kernel.proposal_co_authors_guard()'::regprocedure) AS def`))).rows;
     const listed = /NEW\.command <> ALL \(ARRAY\[([^\]]*)\]\)/.exec(row?.def ?? '')?.[1] ?? '';
     const inDatabase = [...listed.matchAll(/'([^']+)'/g)].map((m) => m[1] as string).sort();
     expect(inDatabase).toEqual([...PROPOSAL_CO_AUTHOR_COMMANDS].sort());

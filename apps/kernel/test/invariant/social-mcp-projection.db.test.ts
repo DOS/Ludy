@@ -57,7 +57,7 @@ interface Queue {
 }
 
 suite('the privacy pins of the Social MCP reads (#3227)', () => {
-  const dbName = `crove_test_social_mcp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_social_mcp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -71,7 +71,7 @@ suite('the privacy pins of the Social MCP reads (#3227)', () => {
   const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read']): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -84,7 +84,7 @@ suite('the privacy pins of the Social MCP reads (#3227)', () => {
     const id = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3)`,
         [orgId, id, userId, `oauth-${id}`, `client-${id}`],
       ),
@@ -105,7 +105,7 @@ suite('the privacy pins of the Social MCP reads (#3227)', () => {
   async function channel(orgId: string, owner: string, name: string) {
     const id = randomUUID();
     await admin((c) =>
-      c.query('INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, id, 'sandbox', `acct-${id.slice(0, 8)}`, name, owner]),
+      c.query('INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, id, 'sandbox', `acct-${id.slice(0, 8)}`, name, owner]),
     );
     return id;
   }
@@ -128,11 +128,11 @@ suite('the privacy pins of the Social MCP reads (#3227)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
+    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...socialCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...socialQueries] });
@@ -142,7 +142,7 @@ suite('the privacy pins of the Social MCP reads (#3227)', () => {
     orgA = (await createOrg(runtime, browser(users.ownerA), 'Org A')).orgId;
     orgB = (await createOrg(runtime, browser(users.ownerB), 'Org B')).orgId;
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]);
     });
     conns.a1 = await channel(orgA, users.ownerA, 'Trang Facebook A');
     conns.a2 = await channel(orgA, users.ownerA, 'Kênh thứ hai');
@@ -174,10 +174,10 @@ suite('the privacy pins of the Social MCP reads (#3227)', () => {
     ids.out = await create(orgA, users.ownerA, { body: 'Bài đã đăng', channels: [{ connectionId: conns.a1 }] });
     ids.other = await create(orgB, users.ownerB, { body: 'Bài của tổ chức B', channels: [{ connectionId: conns.b1 }] });
     await admin(async (c) => {
-      await c.query("UPDATE crove_social.post_variant SET status = 'published', published_at = now(), external_post_id = 'platform-id-xyz', external_url = 'https://facebook.example/p/1' WHERE org_id = $1 AND post_id = $2", [orgA, ids.out]);
-      await c.query("UPDATE crove_social.post SET status = 'published' WHERE org_id = $1 AND id = $2", [orgA, ids.out]);
+      await c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now(), external_post_id = 'platform-id-xyz', external_url = 'https://facebook.example/p/1' WHERE org_id = $1 AND post_id = $2", [orgA, ids.out]);
+      await c.query("UPDATE ludy_social.post SET status = 'published' WHERE org_id = $1 AND id = $2", [orgA, ids.out]);
       // What must never reach a client: an assignee, and the review-time reminders and search text columns live on the rows too.
-      await c.query('UPDATE crove_social.post SET assignee_user_id = $3 WHERE org_id = $1 AND id = $2', [orgA, ids.human, users.adminA]);
+      await c.query('UPDATE ludy_social.post SET assignee_user_id = $3 WHERE org_id = $1 AND id = $2', [orgA, ids.human, users.adminA]);
     });
   }, 180_000);
 

@@ -2,7 +2,7 @@
 // Security and isolation invariants for Telegram bot webhooks, cross-org bot displacement, shared inbound backlog fairness,
 // non-admin chatBusiness redaction, and definer/machinery isolation (#5028, #4998, #3150, #3191).
 // Self-contained under apps/kernel/test/invariant/ (fixtures from ./fixtures only):
-//   - crove_kernel.telegram_webhook_lock has RLS enabled and zero direct role privileges; Telegram worker/intake definers pin search_path and EXECUTE grants;
+//   - ludy_kernel.telegram_webhook_lock has RLS enabled and zero direct role privileges; Telegram worker/intake definers pin search_path and EXECUTE grants;
 //   - cross-org bot takeover cleanly displaces the prior org off with BOT_TAKEN_OVER, notifies only owners/admins with zero cross-org leak,
 //     honors takenAt ordering, skips deleteWebhook during concurrent disable when live URL belongs to another org, and restricts null chat_bot_id displacement to chat_state='on';
 //   - cross-column chat_hook / chat_hook_next uniqueness trigger refuses duplicate hooks (23505), intake fails closed on ambiguous hooks, and per-org backlog shares cap at 1,000;
@@ -73,10 +73,8 @@ interface BotOrg {
   token: string;
 }
 
-const canonical = (role: string): string => role.replace(/^(crove|ludy)_/, 'crove_');
-
 suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction invariants (#5028)', () => {
-  const dbName = `crove_test_tg_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_tg_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers;
   const pools: pg.Pool[] = [];
@@ -98,7 +96,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     app.request(`${BASE}/${hook}`, { method: 'POST', headers: { 'content-type': 'application/json', ...signed(hook) }, body });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -164,7 +162,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       ),
     ).toBe('on');
     const [row] = await rows<{ chat_hook: string }>(
-      'SELECT chat_hook FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+      'SELECT chat_hook FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
       [o.orgId, o.connectionId],
     );
     return row?.chat_hook as string;
@@ -193,7 +191,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const login = (user: string, password: string) => {
       const u = new URL(adminUrl);
@@ -201,11 +199,11 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       u.password = password;
       return u.toString();
     };
-    const appUrl = login('crove_app', 'test-app-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const appUrl = login('ludy_app', 'test-app-pw');
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(appPool);
     appDb = createDb(appPool);
-    const workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     pools.push(workerPool);
     workerDb = createDb(workerPool);
 
@@ -244,7 +242,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     await admin(async (c) => {
       const lockRls = await c.query<{ rls: boolean }>(
         `SELECT relrowsecurity AS rls FROM pg_catalog.pg_class WHERE oid = pg_catalog.to_regclass($1)`,
-        [dbIds.table('crove_kernel.telegram_webhook_lock')],
+        [dbIds.table('ludy_kernel.telegram_webhook_lock')],
       );
       expect(lockRls.rows).toEqual([{ rls: true }]);
 
@@ -256,14 +254,14 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
           WHERE c.oid = pg_catalog.to_regclass($1)
             AND a.grantee <> c.relowner
           ORDER BY 1, 2`,
-        [dbIds.table('crove_kernel.telegram_webhook_lock')],
+        [dbIds.table('ludy_kernel.telegram_webhook_lock')],
       );
       expect(tableAcl.rows).toEqual([]);
 
       const tablePrivs = await auditRoleTablePrivileges(
         c,
         dbIds,
-        'crove_kernel.telegram_webhook_lock',
+        'ludy_kernel.telegram_webhook_lock',
         ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'],
         'non_system',
       );
@@ -282,7 +280,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
             AND a.attacl IS NOT NULL
             AND acl.grantee <> c.relowner
           ORDER BY 1, 2, 3`,
-        [dbIds.table('crove_kernel.telegram_webhook_lock')],
+        [dbIds.table('ludy_kernel.telegram_webhook_lock')],
       );
       expect(colAcl.rows).toEqual([]);
 
@@ -294,7 +292,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
             AND NOT r.rolsuper
             AND pg_catalog.has_any_column_privilege(r.oid, $1::regclass, p)
           ORDER BY 1, 2`,
-        [dbIds.table('crove_kernel.telegram_webhook_lock')],
+        [dbIds.table('ludy_kernel.telegram_webhook_lock')],
       );
       expect(colPrivs.rows).toEqual([]);
 
@@ -304,21 +302,21 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
           WHERE pg_catalog.has_table_privilege('public', $1::regclass, p)
              OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND pg_catalog.has_any_column_privilege('public', $1::regclass, p))
           ORDER BY 1`,
-        [dbIds.table('crove_kernel.telegram_webhook_lock')],
+        [dbIds.table('ludy_kernel.telegram_webhook_lock')],
       );
       expect(publicPrivs.rows).toEqual([]);
 
       const expectedGrants: Array<[string, readonly string[]]> = [
-        ['crove_kernel.conversation_chat_hook_connections(text)', ['crove_worker']],
-        ['crove_kernel.telegram_chat_hook_rekey_due(text,integer,timestamptz,uuid,uuid)', ['crove_worker']],
-        ['crove_kernel.telegram_chat_displace_due(integer)', ['crove_worker']],
-        ['crove_kernel.telegram_webhook_lock_acquire(text,uuid,integer)', ['crove_worker']],
-        ['crove_kernel.telegram_webhook_lock_release(text,uuid)', ['crove_worker']],
-        ['crove_kernel.telegram_chat_hook_rekey_counts()', ['crove_worker']],
-        ['crove_kernel.telegram_chat_other_orgs_with_bot(text,uuid)', ['crove_worker']],
-        ['crove_kernel.telegram_chat_other_org_holds_bot(text,uuid)', ['crove_worker']],
-        ['crove_kernel.telegram_inbound_enqueue(text,bytea)', ['crove_app']],
-        ['crove_kernel.channel_connection_chat_hook_unique()', []],
+        ['ludy_kernel.conversation_chat_hook_connections(text)', ['crove_worker']],
+        ['ludy_kernel.telegram_chat_hook_rekey_due(text,integer,timestamptz,uuid,uuid)', ['crove_worker']],
+        ['ludy_kernel.telegram_chat_displace_due(integer)', ['crove_worker']],
+        ['ludy_kernel.telegram_webhook_lock_acquire(text,uuid,integer)', ['crove_worker']],
+        ['ludy_kernel.telegram_webhook_lock_release(text,uuid)', ['crove_worker']],
+        ['ludy_kernel.telegram_chat_hook_rekey_counts()', ['crove_worker']],
+        ['ludy_kernel.telegram_chat_other_orgs_with_bot(text,uuid)', ['crove_worker']],
+        ['ludy_kernel.telegram_chat_other_org_holds_bot(text,uuid)', ['crove_worker']],
+        ['ludy_kernel.telegram_inbound_enqueue(text,bytea)', ['crove_app']],
+        ['ludy_kernel.channel_connection_chat_hook_unique()', []],
       ];
 
       for (const [signature, allowed] of expectedGrants) {
@@ -341,7 +339,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
             ORDER BY 1`,
           [dbIds.rewriteSql(signature)],
         );
-        expect(acl.rows.map((r) => [canonical(r.grantee), r.grantable])).toEqual([...allowed].map((role) => [role, false]));
+        expect(acl.rows.map((r) => [r.grantee, r.grantable])).toEqual([...allowed].map((role) => [dbIds.roleName(role), false]));
 
         const audit = await auditRoleFunctionExecute(c, dbIds, signature, allowed, 'non_system');
         expect(audit.rows.filter((r) => r.ok !== r.expected), signature).toEqual([]);
@@ -365,7 +363,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       email: `member1-${randomUUID().slice(0, 8)}@tg-inv.test`,
       name: null,
     })) as string;
-    await rows("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
       first.orgId,
       admin1,
       member1,
@@ -374,11 +372,11 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     const firstHook = await turnOn(first);
     // Park a notice on first's live hook before second takes over the bot.
     expect((await post(firstHook, update('Tin trước khi bị chiếm', 4100, 1))).status).toBe(200);
-    expect(await rows("SELECT 1 FROM crove_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(1);
+    expect(await rows("SELECT 1 FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(1);
     const secondHook = await turnOn(second);
 
     // Second org carries zero cross-org details in audit events.
-    const secondAudit = JSON.stringify(await rows('SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1', [second.orgId]));
+    const secondAudit = JSON.stringify(await rows('SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1', [second.orgId]));
     expect(secondAudit).not.toContain(first.orgId);
     expect(secondAudit).not.toContain(first.connectionId);
 
@@ -386,7 +384,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     expect(
       (
         await rows(
-          'SELECT chat_state, chat_hook, chat_hook_next, chat_bot_id, chat_hook_key_id, chat_displace_pending, chat_error FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+          'SELECT chat_state, chat_hook, chat_hook_next, chat_bot_id, chat_hook_key_id, chat_displace_pending, chat_error FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
           [first.orgId, first.connectionId],
         )
       )[0],
@@ -401,7 +399,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     });
 
     const notifs = await rows<{ user_id: string; subject_id: string; detail: unknown }>(
-      "SELECT user_id, subject_id, detail FROM crove_kernel.notification WHERE org_id = $1 AND kind = 'kernel.telegram_chat_displaced' ORDER BY user_id",
+      "SELECT user_id, subject_id, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'kernel.telegram_chat_displaced' ORDER BY user_id",
       [first.orgId],
     );
     expect(notifs.map((n) => n.user_id).sort()).toEqual([first.ownerId, admin1].sort());
@@ -412,11 +410,11 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
 
     // Retired hook drains pre-takeover parked notices without ingesting, and never enqueues post-takeover attempts.
     expect((await runConversationIntake({ workerDb, runtime: worker })).stored).toBe(0);
-    expect(await rows("SELECT 1 FROM crove_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(0);
+    expect(await rows("SELECT 1 FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(0);
     expect((await post(firstHook, update('Tin tới hook bị chiếm', 4101, 2))).status).toBe(200);
-    expect(await rows("SELECT 1 FROM crove_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(0);
+    expect(await rows("SELECT 1 FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(0);
     expect((await runConversationIntake({ workerDb, runtime: worker })).stored).toBe(0);
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = ANY($1::uuid[])', [[first.orgId, second.orgId]])).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = ANY($1::uuid[])', [[first.orgId, second.orgId]])).toHaveLength(0);
 
     // Stale takenAt guard keeps newer holder active.
     const staleRes = await worker.execute<{ displaced: boolean }>(
@@ -425,10 +423,10 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       { actor: SYSTEM, orgId: second.orgId },
     );
     expect(staleRes.displaced).toBe(false);
-    expect((await rows<{ chat_state: string }>('SELECT chat_state FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [second.orgId, second.connectionId]))[0]?.chat_state).toBe('on');
+    expect((await rows<{ chat_state: string }>('SELECT chat_state FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [second.orgId, second.connectionId]))[0]?.chat_state).toBe('on');
 
     // Null chat_bot_id displacement guard (#5028): refuses 'enabling'/'disabling', allows legacy 'on'.
-    await rows("UPDATE crove_kernel.channel_connection SET chat_state = 'enabling', chat_hook_next = $3, chat_bot_id = NULL WHERE org_id = $1 AND id = $2", [
+    await rows("UPDATE ludy_kernel.channel_connection SET chat_state = 'enabling', chat_hook_next = $3, chat_bot_id = NULL WHERE org_id = $1 AND id = $2", [
       second.orgId,
       second.connectionId,
       randomBytes(32).toString('base64url'),
@@ -442,7 +440,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
         )
       ).displaced,
     ).toBe(false);
-    await rows("UPDATE crove_kernel.channel_connection SET chat_state = 'disabling', chat_hook_next = NULL, chat_bot_id = NULL WHERE org_id = $1 AND id = $2", [
+    await rows("UPDATE ludy_kernel.channel_connection SET chat_state = 'disabling', chat_hook_next = NULL, chat_bot_id = NULL WHERE org_id = $1 AND id = $2", [
       second.orgId,
       second.connectionId,
     ]);
@@ -455,7 +453,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
         )
       ).displaced,
     ).toBe(false);
-    await rows("UPDATE crove_kernel.channel_connection SET chat_state = 'on', chat_hook_next = NULL, chat_bot_id = NULL WHERE org_id = $1 AND id = $2", [
+    await rows("UPDATE ludy_kernel.channel_connection SET chat_state = 'on', chat_hook_next = NULL, chat_bot_id = NULL WHERE org_id = $1 AND id = $2", [
       second.orgId,
       second.connectionId,
     ]);
@@ -472,7 +470,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     // Concurrent disable skips deleteWebhook when another org already holds live URL on Telegram.
     const nextFirstHook = await turnOn(first);
     expect(liveUrls.get(sharedToken)).toBe(`${APP_URL}${BASE}/${nextFirstHook}`);
-    await rows("UPDATE crove_kernel.channel_connection SET chat_state = 'on', chat_hook = $3, chat_hook_next = NULL, chat_bot_id = '811111111', chat_error = NULL WHERE org_id = $1 AND id = $2", [
+    await rows("UPDATE ludy_kernel.channel_connection SET chat_state = 'on', chat_hook = $3, chat_hook_next = NULL, chat_bot_id = '811111111', chat_error = NULL WHERE org_id = $1 AND id = $2", [
       second.orgId,
       second.connectionId,
       secondHook,
@@ -498,7 +496,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
 
     // Cross-column uniqueness trigger blocks collision between chat_hook and chat_hook_next across orgs.
     await expect(
-      rows("UPDATE crove_kernel.channel_connection SET chat_hook_next = $1, chat_state = 'enabling' WHERE org_id = $2 AND id = $3", [
+      rows("UPDATE ludy_kernel.channel_connection SET chat_hook_next = $1, chat_state = 'enabling' WHERE org_id = $2 AND id = $3", [
         h1,
         o2.orgId,
         o2.connectionId,
@@ -506,43 +504,43 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     ).rejects.toMatchObject({ code: '23505' });
 
     // Intake fails closed on ambiguous hook match without writing into either org.
-    await rows('ALTER TABLE crove_kernel.channel_connection DISABLE TRIGGER channel_connection_chat_hook_unique');
+    await rows('ALTER TABLE ludy_kernel.channel_connection DISABLE TRIGGER channel_connection_chat_hook_unique');
     try {
-      await rows("UPDATE crove_kernel.channel_connection SET chat_hook_next = $1, chat_state = 'enabling' WHERE org_id = $2 AND id = $3", [
+      await rows("UPDATE ludy_kernel.channel_connection SET chat_hook_next = $1, chat_state = 'enabling' WHERE org_id = $2 AND id = $3", [
         h1,
         o2.orgId,
         o2.connectionId,
       ]);
       const notice = wrapTelegramChatNotice(h1, Buffer.from(update('Trùng hook bất biến', 4201, 1), 'utf8'));
-      await expect(rows('SELECT crove_kernel.telegram_inbound_enqueue($1, $2::bytea)', [h1, notice])).rejects.toMatchObject({ code: '23505' });
-      expect(await rows('SELECT 1 FROM crove_kernel.conversation_inbound_pending')).toHaveLength(0);
-      await rows('INSERT INTO crove_kernel.conversation_inbound_pending (provider, body) VALUES ($1, $2)', ['telegram_chat', notice]);
+      await expect(rows('SELECT ludy_kernel.telegram_inbound_enqueue($1, $2::bytea)', [h1, notice])).rejects.toMatchObject({ code: '23505' });
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation_inbound_pending')).toHaveLength(0);
+      await rows('INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) VALUES ($1, $2)', ['telegram_chat', notice]);
       expect(await runConversationIntake({ workerDb, runtime: worker })).toEqual({ stored: 0, dropped: 1 });
-      expect(await rows('SELECT 1 FROM crove_kernel.conversation_inbound_pending')).toHaveLength(0);
-      expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = ANY($1::uuid[])', [[o1.orgId, o2.orgId]])).toHaveLength(0);
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation_inbound_pending')).toHaveLength(0);
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = ANY($1::uuid[])', [[o1.orgId, o2.orgId]])).toHaveLength(0);
     } finally {
-      await rows("UPDATE crove_kernel.channel_connection SET chat_hook_next = NULL, chat_state = 'on' WHERE org_id = $1 AND id = $2", [
+      await rows("UPDATE ludy_kernel.channel_connection SET chat_hook_next = NULL, chat_state = 'on' WHERE org_id = $1 AND id = $2", [
         o2.orgId,
         o2.connectionId,
       ]);
-      await rows('ALTER TABLE crove_kernel.channel_connection ENABLE TRIGGER channel_connection_chat_hook_unique');
-      await rows('DELETE FROM crove_kernel.conversation_inbound_pending');
+      await rows('ALTER TABLE ludy_kernel.channel_connection ENABLE TRIGGER channel_connection_chat_hook_unique');
+      await rows('DELETE FROM ludy_kernel.conversation_inbound_pending');
     }
 
     // Per-org backlog fairness: 1,000 cap per org using SHA-256 hashed bucket_key while peer org still passes.
-    const h2 = (await rows<{ chat_hook: string }>('SELECT chat_hook FROM crove_kernel.channel_connection WHERE org_id = $1 AND id = $2', [o2.orgId, o2.connectionId]))[0]?.chat_hook as string;
+    const h2 = (await rows<{ chat_hook: string }>('SELECT chat_hook FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [o2.orgId, o2.connectionId]))[0]?.chat_hook as string;
     await rows(
-      "INSERT INTO crove_kernel.conversation_inbound_pending (provider, bucket_key, body) SELECT 'telegram_chat', pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to($1, 'UTF8')), 'hex'), 'x'::bytea FROM generate_series(1, 999)",
+      "INSERT INTO ludy_kernel.conversation_inbound_pending (provider, bucket_key, body) SELECT 'telegram_chat', pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to($1, 'UTF8')), 'hex'), 'x'::bytea FROM generate_series(1, 999)",
       [o1.orgId],
     );
     expect((await post(h1, update('Tin 1000', 4301, 1))).status).toBe(200);
     const over = await post(h1, update('Tin 1001', 4301, 2));
     expect([over.status, await over.text()]).toEqual([503, '{"code":"BACKLOG"}']);
     expect((await post(h2, update('Tin org 2', 4302, 1))).status).toBe(200);
-    const buckets = await rows<{ bucket_key: string }>('SELECT DISTINCT bucket_key FROM crove_kernel.conversation_inbound_pending WHERE bucket_key IS NOT NULL');
+    const buckets = await rows<{ bucket_key: string }>('SELECT DISTINCT bucket_key FROM ludy_kernel.conversation_inbound_pending WHERE bucket_key IS NOT NULL');
     expect(buckets).toHaveLength(2);
     expect(buckets.every((b) => /^[0-9a-f]{64}$/.test(b.bucket_key) && b.bucket_key !== o1.orgId && b.bucket_key !== o2.orgId)).toBe(true);
-    await rows('DELETE FROM crove_kernel.conversation_inbound_pending');
+    await rows('DELETE FROM ludy_kernel.conversation_inbound_pending');
   });
 
   it('redacts chatBusiness from non-admins, isolates unapproved business messages, and enforces chat_business_order CHECK', async () => {
@@ -555,7 +553,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     const adminId = (await upsertIdentity(appDb, { issuer: 'test', subject: randomUUID(), email: `adm-${randomUUID().slice(0, 8)}@tg-inv.test`, name: null })) as string;
     const memberId = (await upsertIdentity(appDb, { issuer: 'test', subject: randomUUID(), email: `mem-${randomUUID().slice(0, 8)}@tg-inv.test`, name: null })) as string;
     const viewerId = (await upsertIdentity(appDb, { issuer: 'test', subject: randomUUID(), email: `viw-${randomUUID().slice(0, 8)}@tg-inv.test`, name: null })) as string;
-    await rows("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [
       org.orgId,
       adminId,
       memberId,
@@ -589,10 +587,10 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       },
     });
     expect((await post(hook, bizMessage)).status).toBe(200);
-    expect(await rows("SELECT 1 FROM crove_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(1);
+    expect(await rows("SELECT 1 FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(1);
     expect((await runConversationIntake({ workerDb, runtime: worker })).stored).toBe(0);
-    expect(await rows("SELECT 1 FROM crove_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(0);
-    expect(await rows('SELECT 1 FROM crove_kernel.conversation WHERE org_id = $1', [org.orgId])).toHaveLength(0);
+    expect(await rows("SELECT 1 FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'telegram_chat'")).toHaveLength(0);
+    expect(await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = $1', [org.orgId])).toHaveLength(0);
 
     // Owner and admin see masked ref/username only; member and viewer receive empty chatBusiness and zero username/id strings.
     let businessRef = '';
@@ -632,21 +630,21 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       api.execute('kernel.channel.telegram_business_allow', { connectionId: org.connectionId, ref: businessRef, allow: true, dismiss: true }, { actor: asUser(org.ownerId), orgId: org.orgId }),
     ).rejects.toMatchObject({ status: 422 });
     const checkRows = await rows<{ convalidated: boolean }>(
-      "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conrelid = 'crove_kernel.channel_connection'::regclass AND conname = 'channel_connection_chat_business_order_check'",
+      "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conrelid = 'ludy_kernel.channel_connection'::regclass AND conname = 'channel_connection_chat_business_order_check'",
     );
     expect(checkRows).toEqual([{ convalidated: true }]);
     await expect(
-      rows("UPDATE crove_kernel.channel_connection SET chat_business_order = '[]'::jsonb WHERE org_id = $1 AND id = $2", [org.orgId, org.connectionId]),
+      rows("UPDATE ludy_kernel.channel_connection SET chat_business_order = '[]'::jsonb WHERE org_id = $1 AND id = $2", [org.orgId, org.connectionId]),
     ).rejects.toMatchObject({ code: '23514' });
     await expect(
-      rows('UPDATE crove_kernel.channel_connection SET chat_business_order = $1::jsonb WHERE org_id = $2 AND id = $3', [
+      rows('UPDATE ludy_kernel.channel_connection SET chat_business_order = $1::jsonb WHERE org_id = $2 AND id = $3', [
         JSON.stringify({ overflow: 'x'.repeat(9000) }),
         org.orgId,
         org.connectionId,
       ]),
     ).rejects.toMatchObject({ code: '23514' });
     await expect(
-      rows('UPDATE crove_kernel.channel_connection SET chat_business_order = $1::jsonb WHERE org_id = $2 AND id = $3', [
+      rows('UPDATE ludy_kernel.channel_connection SET chat_business_order = $1::jsonb WHERE org_id = $2 AND id = $3', [
         JSON.stringify({ overflow: 'ế'.repeat(3000) }),
         org.orgId,
         org.connectionId,

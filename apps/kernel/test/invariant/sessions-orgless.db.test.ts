@@ -36,7 +36,7 @@ interface Account {
 }
 
 suite('own session revoke without an org (issue #184)', () => {
-  const dbName = `crove_test_orgless_revoke_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_orgless_revoke_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -51,7 +51,7 @@ suite('own session revoke without an org (issue #184)', () => {
   const member = account('member');
 
   async function sql(text: string, params: unknown[] = [], url = adminUrl) {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await client.query(text, params);
@@ -94,12 +94,12 @@ suite('own session revoke without an org (issue #184)', () => {
   }
 
   const sessionRow = (userId: string, sessionId: string) =>
-    sql('SELECT status, revoked_by, reason FROM crove_kernel.auth_session WHERE user_id = $1 AND session_id = $2', [userId, sessionId]).then(
+    sql('SELECT status, revoked_by, reason FROM ludy_kernel.auth_session WHERE user_id = $1 AND session_id = $2', [userId, sessionId]).then(
       (r) => r.rows[0] ?? null,
     );
   const revokeAudits = (userId: string) =>
     sql(
-      `SELECT org_id, actor_id, outcome, target_id FROM crove_kernel.audit_event
+      `SELECT org_id, actor_id, outcome, target_id FROM ludy_kernel.audit_event
        WHERE command = 'kernel.session.revoke' AND target_id = $1 ORDER BY occurred_at`,
       [userId],
     ).then((r) => r.rows);
@@ -114,12 +114,12 @@ suite('own session revoke without an org (issue #184)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl,
@@ -144,7 +144,7 @@ suite('own session revoke without an org (issue #184)', () => {
     orgId = String(created.body?.orgId);
     member.userId = await signIn(member);
     // The member joins the owner's org (the invite flow has its own tests; R3 here would need a live Auth check).
-    await sql(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member.userId]);
+    await sql(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member.userId]);
   });
 
   afterAll(async () => {
@@ -255,38 +255,38 @@ suite('own session revoke without an org (issue #184)', () => {
     expect((await rpc('sessions/revoke', ownToken, { userId: member.userId, sessionId: own.session })).status).toBe(200);
     expect(await rpc('inbox/list', ownToken, {}, orgSlug)).toMatchObject({ status: 401, body: { code: 'UNAUTHENTICATED' } });
 
-    const fn = 'crove_kernel.session_revoked_orgs(uuid,uuid)';
+    const fn = 'ludy_kernel.session_revoked_orgs(uuid,uuid)';
     const grants = await sql(
       `SELECT r AS role, has_function_privilege(r, $1, 'EXECUTE') AS can FROM unnest($2::text[]) r ORDER BY r`,
-      [fn, ['crove_app', 'crove_auth_reader', 'crove_definer_tenant', 'crove_tenant', 'crove_worker']],
+      [fn, ['ludy_app', 'ludy_auth_reader', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker']],
     );
     expect(grants.rows).toEqual([
-      { role: 'crove_app', can: true },
-      { role: 'crove_auth_reader', can: false },
-      { role: 'crove_definer_tenant', can: false },
-      { role: 'crove_tenant', can: false },
-      { role: 'crove_worker', can: false },
+      { role: 'ludy_app', can: true },
+      { role: 'ludy_auth_reader', can: false },
+      { role: 'ludy_definer_tenant', can: false },
+      { role: 'ludy_tenant', can: false },
+      { role: 'ludy_worker', can: false },
     ]);
   });
 
   it('keeps the org-less definer to the API role, to a live session of the user, outside any org, and away from users with an org', async () => {
-    const fn = 'crove_kernel.session_revoke_orgless(uuid,uuid,uuid,text)';
+    const fn = 'ludy_kernel.session_revoke_orgless(uuid,uuid,uuid,text)';
     const grants = await sql(
       `SELECT r AS role, has_function_privilege(r, $1, 'EXECUTE') AS can FROM unnest($2::text[]) r ORDER BY r`,
-      [fn, ['crove_app', 'crove_auth_reader', 'crove_definer_tenant', 'crove_tenant', 'crove_worker']],
+      [fn, ['ludy_app', 'ludy_auth_reader', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker']],
     );
     expect(grants.rows).toEqual([
-      { role: 'crove_app', can: true },
-      { role: 'crove_auth_reader', can: false },
-      { role: 'crove_definer_tenant', can: false },
-      { role: 'crove_tenant', can: false },
-      { role: 'crove_worker', can: false },
+      { role: 'ludy_app', can: true },
+      { role: 'ludy_auth_reader', can: false },
+      { role: 'ludy_definer_tenant', can: false },
+      { role: 'ludy_tenant', can: false },
+      { role: 'ludy_worker', can: false },
     ]);
 
     const user = account('definer');
     user.userId = await signIn(user);
     const call = (userId: string, current: string, target: string | null) =>
-      sql('SELECT * FROM crove_kernel.session_revoke_orgless($1::uuid, $2::uuid, $3::uuid, NULL)', [userId, current, target], appUrl);
+      sql('SELECT * FROM ludy_kernel.session_revoke_orgless($1::uuid, $2::uuid, $3::uuid, NULL)', [userId, current, target], appUrl);
     // Not bound to a live session of that user: an unknown caller session, or another user's session.
     await expect(call(user.userId, randomUUID(), null)).rejects.toMatchObject({ code: '28000', message: 'SESSION_INVALID' });
     await expect(call(user.userId, owner.session, null)).rejects.toMatchObject({ code: '28000', message: 'SESSION_INVALID' });
@@ -295,20 +295,20 @@ suite('own session revoke without an org (issue #184)', () => {
     // A user disabled in Crove, even with a live session and no org.
     const disabled = account('disabled');
     disabled.userId = await signIn(disabled);
-    await sql('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled.userId]);
+    await sql('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled.userId]);
     await expect(call(disabled.userId, disabled.session, null)).rejects.toMatchObject({ code: '42501', message: 'USER_DISABLED' });
     expect(await sessionRow(disabled.userId, disabled.session)).toEqual({ status: 'active', revoked_by: null, reason: null });
     expect(await sessionRow(user.userId, user.session)).toEqual({ status: 'active', revoked_by: null, reason: null });
     expect(await sessionRow(owner.userId, owner.session)).toMatchObject({ status: 'active' });
 
     // Never inside an org context.
-    const client = createDbClient({ connectionString: appUrl }, dbIds);
+    const client = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(owner.userId, orgId)]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(owner.userId, orgId)]);
       await expect(
-        client.query('SELECT * FROM crove_kernel.session_revoke_orgless($1::uuid, $2::uuid, NULL, NULL)', [owner.userId, owner.session]),
+        client.query('SELECT * FROM ludy_kernel.session_revoke_orgless($1::uuid, $2::uuid, NULL, NULL)', [owner.userId, owner.session]),
       ).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
     } finally {
       await client.query('ROLLBACK');
@@ -320,7 +320,7 @@ suite('own session revoke without an org (issue #184)', () => {
     // Only org: the owner revoked this session there, so the org-less definer revokes it.
     const solo = account('solo');
     solo.userId = await signIn(solo);
-    await sql(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, solo.userId]);
+    await sql(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, solo.userId]);
     const token = await tokenFor(solo);
     expect((await rpc('inbox/list', token, {}, orgSlug)).status).toBe(200);
     expect((await rpc('sessions/revoke', await tokenFor(owner), { userId: solo.userId, sessionId: solo.session }, orgSlug)).status).toBe(200);
@@ -331,7 +331,7 @@ suite('own session revoke without an org (issue #184)', () => {
     const other = { ...solo, session: randomUUID() };
     expect((await rpc('inbox/list', await tokenFor(other), {}, orgSlug)).status).toBe(200);
     await expect(
-      sql('SELECT * FROM crove_kernel.session_revoke_orgless($1::uuid, $2::uuid, $2::uuid, NULL)', [solo.userId, other.session], appUrl),
+      sql('SELECT * FROM ludy_kernel.session_revoke_orgless($1::uuid, $2::uuid, $2::uuid, NULL)', [solo.userId, other.session], appUrl),
     ).rejects.toMatchObject({ code: '42501', message: 'ORG_REQUIRED' });
     const revoked = await rpc('sessions/revoke', token, { userId: solo.userId, sessionId: solo.session, reason: 'sign-out' });
     expect(revoked).toMatchObject({ status: 200, body: { revoked: [solo.session] } });
@@ -341,7 +341,7 @@ suite('own session revoke without an org (issue #184)', () => {
     // Two orgs: the oldest refuses this session, so the revoke runs in the next one and is audited there.
     const pair = account('pair');
     pair.userId = await signIn(pair);
-    await sql(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, pair.userId]);
+    await sql(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, pair.userId]);
     const second = await rpc('org/create', await tokenFor(pair), { name: 'Pair Own Org', idempotencyKey: randomUUID() });
     expect(second.status).toBe(200);
     const pairToken = await tokenFor(pair);
@@ -349,7 +349,7 @@ suite('own session revoke without an org (issue #184)', () => {
     expect((await rpc('sessions/revoke', await tokenFor(owner), { userId: pair.userId, sessionId: pair.session }, orgSlug)).status).toBe(200);
     // Org B still runs the audited command, so the org-less definer refuses this user.
     await expect(
-      sql('SELECT * FROM crove_kernel.session_revoke_orgless($1::uuid, $2::uuid, $2::uuid, NULL)', [pair.userId, pair.session], appUrl),
+      sql('SELECT * FROM ludy_kernel.session_revoke_orgless($1::uuid, $2::uuid, $2::uuid, NULL)', [pair.userId, pair.session], appUrl),
     ).rejects.toMatchObject({ code: '42501', message: 'ORG_REQUIRED' });
     expect(await sessionRow(pair.userId, pair.session)).toEqual({ status: 'active', revoked_by: null, reason: null });
     const result = await rpc('sessions/revoke', pairToken, { userId: pair.userId, sessionId: pair.session });
@@ -364,7 +364,7 @@ suite('own session revoke without an org (issue #184)', () => {
   it('refuses a session revoked in its only org and globally too, with no org header', async () => {
     const gone = account('gone');
     gone.userId = await signIn(gone);
-    await sql(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, gone.userId]);
+    await sql(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, gone.userId]);
     const token = await tokenFor(gone);
     expect((await rpc('inbox/list', token, {}, orgSlug)).status).toBe(200);
     expect((await rpc('sessions/revoke', await tokenFor(owner), { userId: gone.userId, sessionId: gone.session }, orgSlug)).status).toBe(200);
@@ -379,7 +379,7 @@ suite('own session revoke without an org (issue #184)', () => {
     user.userId = await signIn(user);
     expect((await rpc('sessions/revoke', await tokenFor(user), { userId: user.userId, sessionId: user.session, reason: 'lost phone' })).status).toBe(200);
     for (const change of [`revoked_by = '${owner.userId}'`, `reason = 'rewritten'`]) {
-      await expect(sql(`UPDATE crove_kernel.auth_session SET ${change} WHERE user_id = $1 AND session_id = $2`, [user.userId, user.session])).rejects.toThrow(
+      await expect(sql(`UPDATE ludy_kernel.auth_session SET ${change} WHERE user_id = $1 AND session_id = $2`, [user.userId, user.session])).rejects.toThrow(
         /stays revoked/,
       );
     }
@@ -390,7 +390,7 @@ suite('own session revoke without an org (issue #184)', () => {
     expect((await rpc('sessions/revoke', await tokenFor(owner), { userId: member.userId, sessionId: laptop.session, reason: 'owner' }, orgSlug)).status).toBe(200);
     for (const change of [`revoked_by = '${member.userId}'`, `reason = 'rewritten'`]) {
       await expect(
-        sql(`UPDATE crove_kernel.auth_session_org SET ${change} WHERE org_id = $1 AND user_id = $2 AND session_id = $3`, [orgId, member.userId, laptop.session]),
+        sql(`UPDATE ludy_kernel.auth_session_org SET ${change} WHERE org_id = $1 AND user_id = $2 AND session_id = $3`, [orgId, member.userId, laptop.session]),
       ).rejects.toThrow(/stays revoked/);
     }
   });

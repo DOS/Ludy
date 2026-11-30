@@ -1,6 +1,6 @@
 // Invariant suite (Decision 7; issue #680, MVP exit criterion 2, Phase 1 exit criterion 1): one write path, on a real
 // PostgreSQL 17. write-path.test.ts checks the sources; this checks the database and the runtime:
-// - the login roles (crove_app, crove_worker, crove_prober, crove_reporter) can write, directly or through a role they
+// - the login roles (ludy_app, ludy_worker, ludy_prober, ludy_reporter) can write, directly or through a role they
 //   can act as, only tables with org_id under row-level security, where a write needs the context the command path
 //   enters, plus pg-boss's own tables for the worker. Every other relation they reach only through definer functions;
 // - Runtime.query() runs its handler READ ONLY: a query that writes is refused, while the same write in a command
@@ -23,16 +23,16 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
 // The roles Crove's processes log in as.
-const LOGIN_ROLES = ['crove_app', 'crove_worker', 'crove_prober', 'crove_reporter'];
+const LOGIN_ROLES = ['ludy_app', 'ludy_worker', 'ludy_prober', 'ludy_reporter'];
 // Relations a login role may write outside row-level security, each with its reason. Adding one is a security change.
 const OUTSIDE_RLS: Array<{ role: string; schema: string; reason: string }> = [
-  { role: 'crove_worker', schema: 'crove_jobs', reason: "pg-boss's queue tables: the job queue, holding no tenant data" },
+  { role: 'ludy_worker', schema: 'ludy_jobs', reason: "pg-boss's queue tables: the job queue, holding no tenant data" },
 ];
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('one write path on PostgreSQL (#680)', () => {
-  const dbName = `crove_test_write_path_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_write_path_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool | undefined;
@@ -56,11 +56,11 @@ suite('one write path on PostgreSQL (#680)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 2 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, writingCommand], queries: [...kernelQueries({ inboundDomain: null }), writingQuery] });
     owner = await upsertIdentity(db, { issuer: 'write-path.test', subject: randomUUID(), email: `owner-${randomUUID()}@write-path.test`, name: null });
@@ -77,7 +77,7 @@ suite('one write path on PostgreSQL (#680)', () => {
   });
 
   it('lets login roles write only tables under row-level security, and pg-boss for the worker', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       const { rows: roles } = await admin.query<{ rolname: string }>(`SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])`, [LOGIN_ROLES]);
@@ -106,7 +106,7 @@ suite('one write path on PostgreSQL (#680)', () => {
         [LOGIN_ROLES],
       );
       // The tenant tables are writable (the command path), so the query sees what it is meant to.
-      expect(rows.some((r) => r.role === 'crove_app' && r.schema === 'crove_kernel' && r.relation === 'party')).toBe(true);
+      expect(rows.some((r) => r.role === 'ludy_app' && r.schema === 'ludy_kernel' && r.relation === 'party')).toBe(true);
       const offenders = rows
         .filter((r) => !(r.org_id && r.rls && r.policies > 0))
         .filter((r) => !OUTSIDE_RLS.some((o) => o.role === r.role && o.schema === r.schema))
@@ -124,10 +124,10 @@ suite('one write path on PostgreSQL (#680)', () => {
   it('runs a query READ ONLY: a query that writes is refused, the same write in a command commits', async () => {
     const actor = { type: 'user' as const, userId: owner, aal: 'aal1' as const };
     const count = async () => {
-      const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+      const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
       await admin.connect();
       try {
-        return (await admin.query<{ n: number }>(`SELECT pg_catalog.count(*)::int AS n FROM crove_kernel.party WHERE org_id = $1`, [orgId])).rows[0]?.n;
+        return (await admin.query<{ n: number }>(`SELECT pg_catalog.count(*)::int AS n FROM ludy_kernel.party WHERE org_id = $1`, [orgId])).rows[0]?.n;
       } finally {
         await admin.end();
       }

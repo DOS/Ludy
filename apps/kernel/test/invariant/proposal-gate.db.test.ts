@@ -60,7 +60,7 @@ type Refusal = { code: string | undefined; status: number | undefined; message: 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
-  const dbName = `crove_test_gate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_gate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -81,7 +81,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
   });
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -144,16 +144,16 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
   }
 
   const proposalRow = (id: string) =>
-    withAdmin(async (a) => (await a.query<{ status: string; revision: number }>('SELECT status, revision FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0]);
+    withAdmin(async (a) => (await a.query<{ status: string; revision: number }>('SELECT status, revision FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0]);
   const documents = (id: string) =>
-    withAdmin(async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.purchase_document WHERE proposal_id = $1', [id])).rows[0]?.n);
+    withAdmin(async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.purchase_document WHERE proposal_id = $1', [id])).rows[0]?.n);
   const roleOf = (orgId: string, userId: string) =>
-    withAdmin(async (a) => (await a.query<{ role: string }>('SELECT role FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role);
+    withAdmin(async (a) => (await a.query<{ role: string }>('SELECT role FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role);
 
   async function approvalAudit(proposalId: string) {
     return withAdmin(async (admin) => {
       const { rows } = await admin.query<{ actor_id: string; outcome: string; detail: Record<string, unknown> }>(
-        `SELECT actor_id, outcome, detail FROM crove_kernel.audit_event
+        `SELECT actor_id, outcome, detail FROM ludy_kernel.audit_event
          WHERE command = 'kernel.proposal.approve' AND target_id = $1 ORDER BY occurred_at, id`,
         [proposalId],
       );
@@ -194,7 +194,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
@@ -206,10 +206,10 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
       });
-    pool = createDbPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     workerRuntime = register(createDb(workerPool));
   });
 
@@ -281,7 +281,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     const refused = { code: 'FORBIDDEN', status: 403, details: { rule: 'proposal_state' } };
     const runEditor = (proposalId: string, reviser = 'finance.purchase.revise') =>
       gated.execute<{ changed: boolean }>(EDIT, { proposalId, reviser }, { actor: asUser(admin), orgId });
-    const setCommand = (command: string) => withAdmin((a) => a.query('UPDATE crove_kernel.proposal SET command = $2 WHERE id = $1', [id, command]));
+    const setCommand = (command: string) => withAdmin((a) => a.query('UPDATE ludy_kernel.proposal SET command = $2 WHERE id = $1', [id, command]));
 
     // Control: the editor runs the reviser on a pending proposal of the command it revises.
     await expect(runEditor(id)).resolves.toMatchObject({ changed: true });
@@ -302,7 +302,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
 
     await withAdmin(async (a) => {
       const { rows } = await a.query<{ command: string; outcome: string; detail: { code?: string; rule?: string } }>(
-        `SELECT command, outcome, detail FROM crove_kernel.audit_event
+        `SELECT command, outcome, detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command IN ('kernel.test_rogue_revise', $2) AND outcome <> 'ok' ORDER BY occurred_at, id`,
         [orgId, EDIT],
       );
@@ -369,7 +369,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     const rejected = await proposeIn(b.orgId, b.owner);
     await runtime.execute('kernel.proposal.reject', { id: rejected }, { actor: asUser(bAdmin), orgId: b.orgId });
     const failed = await proposeIn(b.orgId, b.owner);
-    await withAdmin((c) => c.query("UPDATE crove_kernel.proposal SET status = 'failed' WHERE id = $1", [failed]));
+    await withAdmin((c) => c.query("UPDATE ludy_kernel.proposal SET status = 'failed' WHERE id = $1", [failed]));
     const before = await Promise.all([pending, executed, rejected, failed].map(proposalRow));
 
     // A command with a bug in org A that runs a proposal's command, with valid input, for whatever proposal id it is given.
@@ -421,7 +421,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     // Org B's proposals are untouched, org B's audit has nothing from org A's owner, and org A's list never shows them.
     expect(await Promise.all([pending, executed, rejected, failed].map(proposalRow))).toEqual(before);
     await withAdmin(async (c) => {
-      const { rows } = await c.query('SELECT 1 FROM crove_kernel.audit_event WHERE org_id = $1 AND actor_id = $2', [b.orgId, a.owner]);
+      const { rows } = await c.query('SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND actor_id = $2', [b.orgId, a.owner]);
       expect(rows).toHaveLength(0);
     });
     const list = await runtime.query<Array<{ id: string }>>('kernel.inbox.list', {}, { actor: asUser(a.owner), orgId: a.orgId });
@@ -435,7 +435,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
     const admin = people[0] as string;
     const id = await proposeIn(orgId, owner);
     const other = await proposeIn(orgId, owner);
-    await withAdmin((c) => c.query("UPDATE crove_kernel.proposal SET status = 'expired', decided_at = now() WHERE id = $1", [id]));
+    await withAdmin((c) => c.query("UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE id = $1", [id]));
     const expired = { code: 'PROPOSAL_EXPIRED', status: 409 };
 
     // The Inbox offers nothing, as the commands decide.
@@ -535,7 +535,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
       const demote = () => runtime.execute('kernel.member.change_role', { userId: owner, role: 'admin' }, { actor: asMfa(coOwner), orgId });
       const approve = () => approveAs(orgId, owner, id, 2);
       const settle = <T>(p: Promise<T>) => p.then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error }));
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
       // A failure below must not leave the owner rows locked (the racers would hang) or crash the run when the
       // database is dropped under the holder.
       holder.on('error', () => {});
@@ -544,7 +544,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
       let secondRun: ReturnType<typeof settle<unknown>>;
       try {
         await holder.query('BEGIN');
-        await holder.query("SELECT 1 FROM crove_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' ORDER BY user_id FOR UPDATE", [orgId]);
+        await holder.query("SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' ORDER BY user_id FOR UPDATE", [orgId]);
         firstRun = settle<unknown>(first === 'demotion' ? demote() : approve());
         await waitForLockWaiters(1);
         secondRun = settle<unknown>(first === 'demotion' ? approve() : demote());
@@ -583,7 +583,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
       expect(await proposalRow(id)).toMatchObject({ status: 'executed' });
       await withAdmin(async (c) => {
         const { rows } = await c.query<{ detail: Record<string, unknown> }>(
-          "SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok' AND detail->>'target_user' = $2",
+          "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok' AND detail->>'target_user' = $2",
           [orgId, owner],
         );
         expect(rows.map((r) => r.detail)).toContainEqual(expect.objectContaining({ role: 'admin', previous_role: 'owner', changed: true }));

@@ -34,18 +34,18 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const ARCHIVE_FUNCTIONS = [
-  'crove_kernel.archive_row_hashes(timestamptz,timestamptz)',
-  'crove_kernel.archive_next_window(int)',
-  'crove_kernel.archive_head()',
-  'crove_kernel.archive_batches()',
-  'crove_kernel.archive_record(bigint,timestamptz,timestamptz,int,text,text,text)',
-  'crove_kernel.archive_verified(boolean,int,bigint,jsonb)',
+  'ludy_kernel.archive_row_hashes(timestamptz,timestamptz)',
+  'ludy_kernel.archive_next_window(int)',
+  'ludy_kernel.archive_head()',
+  'ludy_kernel.archive_batches()',
+  'ludy_kernel.archive_record(bigint,timestamptz,timestamptz,int,text,text,text)',
+  'ludy_kernel.archive_verified(boolean,int,bigint,jsonb)',
 ];
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () => {
-  const dbName = `crove_test_worm_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_worm_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -59,7 +59,7 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
   const users: string[] = [];
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -77,13 +77,13 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
 
   async function post(userId: string, orgId: string, amount: string): Promise<string> {
     return db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgId}::uuid, ${contextToken(userId, orgId)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(userId, orgId)}::text)`.execute(trx);
       const lines = [
         { line_no: 1, account_code: '6422', debit: amount, credit: '0' },
         { line_no: 2, account_code: '331', debit: '0', credit: amount },
       ];
       const { rows } = await sql<{ id: string }>`
-        SELECT crove_finance.post_journal_entry('2026-10-01', 'worm test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb) AS id`.execute(trx);
+        SELECT ludy_finance.post_journal_entry('2026-10-01', 'worm test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb) AS id`.execute(trx);
       return rows[0]?.id ?? '';
     });
   }
@@ -93,8 +93,8 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
   async function age(): Promise<void> {
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - interval '1 hour' WHERE occurred_at > now() - interval '50 minutes'`);
-      await c.query(`UPDATE crove_finance.journal_entry SET created_at = created_at - interval '1 hour' WHERE created_at > now() - interval '50 minutes'`);
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '1 hour' WHERE occurred_at > now() - interval '50 minutes'`);
+      await c.query(`UPDATE ludy_finance.journal_entry SET created_at = created_at - interval '1 hour' WHERE created_at > now() - interval '50 minutes'`);
     });
   }
 
@@ -108,10 +108,10 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     worker = createDb(workerPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     for (const name of ['a', 'b']) {
@@ -145,22 +145,22 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
     const grants = await admin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string; allowed: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS allowed
-         FROM unnest($1::text[]) f CROSS JOIN unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r`,
+         FROM unnest($1::text[]) f CROSS JOIN unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r`,
         [ARCHIVE_FUNCTIONS],
       );
       return rows.filter((r) => r.allowed).map((r) => `${r.role} ${r.fn}`);
     });
-    expect(grants.sort()).toEqual(ARCHIVE_FUNCTIONS.map((f) => `crove_worker ${f}`).sort());
+    expect(grants.sort()).toEqual(ARCHIVE_FUNCTIONS.map((f) => `ludy_worker ${f}`).sort());
     const tables = await admin(async (c) => {
       const { rows } = await c.query<{ grantee: string }>(
         `SELECT grantee FROM information_schema.role_table_grants
-         WHERE table_schema = 'crove_kernel' AND table_name IN ('archive_batch', 'archive_verification')`,
+         WHERE table_schema = 'ludy_kernel' AND table_name IN ('archive_batch', 'archive_verification')`,
       );
       return rows.map((r) => r.grantee).filter((g) => g !== 'postgres' && g !== 'crove_owner' && g !== 'ludy_owner');
     });
     expect(tables).toEqual([]);
     // The app login cannot run them even by name.
-    await expect(sql`SELECT * FROM crove_kernel.archive_head()`.execute(db)).rejects.toThrow(/permission denied/);
+    await expect(sql`SELECT * FROM ludy_kernel.archive_head()`.execute(db)).rejects.toThrow(/permission denied/);
   });
 
   it('anchors every audit event and journal entry of every org in chained, read-only batches', async () => {
@@ -170,9 +170,9 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
     expect(await writeArchive(worker, store, { lagSeconds: 600 })).toBe(0);
 
     const counts = await admin(async (c) => ({
-      audit: Number((await c.query(`SELECT count(*) AS n FROM crove_kernel.audit_event`)).rows[0].n),
-      journal: Number((await c.query(`SELECT count(*) AS n FROM crove_finance.journal_entry`)).rows[0].n),
-      orgsInJournal: Number((await c.query(`SELECT count(DISTINCT org_id) AS n FROM crove_finance.journal_entry`)).rows[0].n),
+      audit: Number((await c.query(`SELECT count(*) AS n FROM ludy_kernel.audit_event`)).rows[0].n),
+      journal: Number((await c.query(`SELECT count(*) AS n FROM ludy_finance.journal_entry`)).rows[0].n),
+      orgsInJournal: Number((await c.query(`SELECT count(DISTINCT org_id) AS n FROM ludy_finance.journal_entry`)).rows[0].n),
     }));
     expect(counts.journal).toBe(4);
     expect(counts.orgsInJournal).toBe(2);
@@ -200,43 +200,43 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
     // version anchors for them (the legal entity rows of version 3, #1489).
     const result = await runArchiveVerification(worker, store);
     expect(result).toMatchObject({ ok: true, batches: written, rows: refs.length, problems: [] });
-    const recorded = await admin(async (c) => (await c.query(`SELECT ok, batches, rows_checked FROM crove_kernel.archive_verification ORDER BY verified_at DESC LIMIT 1`)).rows[0]);
+    const recorded = await admin(async (c) => (await c.query(`SELECT ok, batches, rows_checked FROM ludy_kernel.archive_verification ORDER BY verified_at DESC LIMIT 1`)).rows[0]);
     expect(recorded).toEqual({ ok: true, batches: written, rows_checked: String(refs.length) });
   });
 
   it('keeps the recorded batches append-only, in order', async () => {
     await admin(async (c) => {
-      await expect(c.query(`UPDATE crove_kernel.archive_batch SET row_count = row_count + 1`)).rejects.toThrow();
-      await expect(c.query(`DELETE FROM crove_kernel.archive_batch`)).rejects.toThrow();
+      await expect(c.query(`UPDATE ludy_kernel.archive_batch SET row_count = row_count + 1`)).rejects.toThrow();
+      await expect(c.query(`DELETE FROM ludy_kernel.archive_batch`)).rejects.toThrow();
     });
-    const head = (await sql<{ seq: string; window_to: Date }>`SELECT * FROM crove_kernel.archive_head()`.execute(worker)).rows[0];
+    const head = (await sql<{ seq: string; window_to: Date }>`SELECT * FROM ludy_kernel.archive_head()`.execute(worker)).rows[0];
     const hash = 'a'.repeat(64);
     // A sequence that skips one, or a window that does not start at the head's end, is refused.
     await expect(
-      sql`SELECT crove_kernel.archive_record(${Number(head?.seq) + 2}::bigint, ${head?.window_to}::timestamptz, now(), 0, ${hash}, ${hash}, 'x')`.execute(worker),
+      sql`SELECT ludy_kernel.archive_record(${Number(head?.seq) + 2}::bigint, ${head?.window_to}::timestamptz, now(), 0, ${hash}, ${hash}, 'x')`.execute(worker),
     ).rejects.toThrow(/ARCHIVE_OUT_OF_ORDER/);
     await expect(
-      sql`SELECT crove_kernel.archive_record(${Number(head?.seq) + 1}::bigint, 'epoch'::timestamptz, now(), 0, ${hash}, ${hash}, 'x')`.execute(worker),
+      sql`SELECT ludy_kernel.archive_record(${Number(head?.seq) + 1}::bigint, 'epoch'::timestamptz, now(), 0, ${hash}, ${hash}, 'x')`.execute(worker),
     ).rejects.toThrow(/ARCHIVE_OUT_OF_ORDER/);
   });
 
   it('fails the verifier when the database owner disables the trigger and edits a line, deletes an event or backdates one', async () => {
-    const entry = await admin(async (c) => (await c.query<{ org_id: string; id: string }>(`SELECT org_id, id FROM crove_finance.journal_entry ORDER BY created_at LIMIT 1`)).rows[0]);
-    const deleted = await admin(async (c) => (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.audit_event ORDER BY occurred_at LIMIT 1`)).rows[0]?.id);
+    const entry = await admin(async (c) => (await c.query<{ org_id: string; id: string }>(`SELECT org_id, id FROM ludy_finance.journal_entry ORDER BY created_at LIMIT 1`)).rows[0]);
+    const deleted = await admin(async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.audit_event ORDER BY occurred_at LIMIT 1`)).rows[0]?.id);
     const backdated = randomUUID();
     await admin(async (c) => {
       // The owner turns the append-only trigger off and moves 1 dong between the two sides: the entry still balances.
-      await c.query(`ALTER TABLE crove_finance.journal_line DISABLE TRIGGER USER`);
-      await c.query(`UPDATE crove_finance.journal_line SET debit = debit + 1 WHERE org_id = $1 AND entry_id = $2 AND line_no = 1`, [entry?.org_id, entry?.id]);
-      await c.query(`UPDATE crove_finance.journal_line SET credit = credit + 1 WHERE org_id = $1 AND entry_id = $2 AND line_no = 2`, [entry?.org_id, entry?.id]);
-      await c.query(`ALTER TABLE crove_finance.journal_line ENABLE TRIGGER USER`);
+      await c.query(`ALTER TABLE ludy_finance.journal_line DISABLE TRIGGER USER`);
+      await c.query(`UPDATE ludy_finance.journal_line SET debit = debit + 1 WHERE org_id = $1 AND entry_id = $2 AND line_no = 1`, [entry?.org_id, entry?.id]);
+      await c.query(`UPDATE ludy_finance.journal_line SET credit = credit + 1 WHERE org_id = $1 AND entry_id = $2 AND line_no = 2`, [entry?.org_id, entry?.id]);
+      await c.query(`ALTER TABLE ludy_finance.journal_line ENABLE TRIGGER USER`);
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`DELETE FROM crove_kernel.audit_event WHERE id = $1`, [deleted]);
+      await c.query(`DELETE FROM ludy_kernel.audit_event WHERE id = $1`, [deleted]);
       // A row slipped into a window already archived.
       await c.query(
-        `INSERT INTO crove_kernel.audit_event (org_id, id, occurred_at, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, detail)
+        `INSERT INTO ludy_kernel.audit_event (org_id, id, occurred_at, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, detail)
          SELECT org_id, $1, occurred_at, actor_type, actor_id, command, gen_random_uuid(), outcome, target_type, target_id, input_sha256, detail
-         FROM crove_kernel.audit_event ORDER BY occurred_at LIMIT 1`,
+         FROM ludy_kernel.audit_event ORDER BY occurred_at LIMIT 1`,
         [backdated],
       );
     });
@@ -256,7 +256,7 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
     expect((failure as Error).message).toMatch(/^ARCHIVE_MISMATCH: \d+ problem\(s\) over \d+ batch\(es\): .*row_changed/);
     expect((failure as Error).message).not.toContain(entry?.id as string);
     // The recorded result names references and codes only.
-    const recorded = await admin(async (c) => (await c.query(`SELECT problems FROM crove_kernel.archive_verification ORDER BY verified_at DESC LIMIT 1`)).rows[0]?.problems);
+    const recorded = await admin(async (c) => (await c.query(`SELECT problems FROM ludy_kernel.archive_verification ORDER BY verified_at DESC LIMIT 1`)).rows[0]?.problems);
     expect(recorded).toEqual(result.problems);
   });
 
@@ -281,7 +281,7 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
     // After the archived windows, before the lag: due now.
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`UPDATE crove_finance.journal_entry SET created_at = now() - interval '20 minutes' WHERE created_at > now() - interval '5 minutes'`);
+      await c.query(`UPDATE ludy_finance.journal_entry SET created_at = now() - interval '20 minutes' WHERE created_at > now() - interval '5 minutes'`);
     });
     const refusing: ArchiveStore = {
       put: async () => {
@@ -291,20 +291,20 @@ suite('WORM fact stream: archive and tamper detection on PostgreSQL (#891)', () 
       list: async (prefix) => store.list(prefix),
       describe: () => 'refusing',
     };
-    const before = await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM crove_kernel.archive_batch`)).rows[0].n));
+    const before = await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM ludy_kernel.archive_batch`)).rows[0].n));
     await expect(writeArchive(worker, refusing, { lagSeconds: 600 })).rejects.toThrow('store unreachable');
-    expect(await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM crove_kernel.archive_batch`)).rows[0].n))).toBe(before);
+    expect(await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM ludy_kernel.archive_batch`)).rows[0].n))).toBe(before);
   });
 
   it('lets two runs at once write each batch once, the loser going on from the new head', async () => {
     await post(users[1] as string, orgs[1] as string, '7');
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
-      await c.query(`UPDATE crove_finance.journal_entry SET created_at = now() - interval '15 minutes' WHERE created_at > now() - interval '5 minutes'`);
+      await c.query(`UPDATE ludy_finance.journal_entry SET created_at = now() - interval '15 minutes' WHERE created_at > now() - interval '5 minutes'`);
     });
-    const before = await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM crove_kernel.archive_batch`)).rows[0].n));
+    const before = await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM ludy_kernel.archive_batch`)).rows[0].n));
     const [a, b] = await Promise.all([writeArchive(worker, store, { lagSeconds: 600 }), writeArchive(worker, store, { lagSeconds: 600 })]);
-    const after = await admin(async (c) => (await c.query<{ seq: string; object_key: string }>(`SELECT seq, object_key FROM crove_kernel.archive_batch WHERE seq > $1 ORDER BY seq`, [before])).rows);
+    const after = await admin(async (c) => (await c.query<{ seq: string; object_key: string }>(`SELECT seq, object_key FROM ludy_kernel.archive_batch WHERE seq > $1 ORDER BY seq`, [before])).rows);
     expect(after.length).toBeGreaterThan(0);
     expect(a + b).toBe(after.length);
     for (const row of after) expect(await store.get(row.object_key)).not.toBeNull();

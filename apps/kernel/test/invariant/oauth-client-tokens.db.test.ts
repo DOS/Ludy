@@ -48,7 +48,7 @@ interface Account {
 type Shape = 'browser' | 'oauth' | 'client-id-only' | 'amr-only';
 
 suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272, every session check mode)', () => {
-  const dbName = `crove_test_oauth_client_tokens_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_oauth_client_tokens_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const clientId = randomUUID();
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -58,7 +58,7 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
   const accounts = new Map<Mode, Account>();
 
   async function sql(text: string, params: unknown[] = []) {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await client.query(text, params);
@@ -149,8 +149,8 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
   }
 
   const sessionRows = (sessionId: string) =>
-    sql('SELECT status FROM crove_kernel.auth_session WHERE session_id = $1', [sessionId]).then((r) => r.rows as Array<{ status: string }>);
-  const orgsNamed = (name: string) => sql('SELECT 1 FROM crove_kernel.tenant WHERE name = $1', [name]).then((r) => r.rowCount);
+    sql('SELECT status FROM ludy_kernel.auth_session WHERE session_id = $1', [sessionId]).then((r) => r.rows as Array<{ status: string }>);
+  const orgsNamed = (name: string) => sql('SELECT 1 FROM ludy_kernel.tenant WHERE name = $1', [name]).then((r) => r.rowCount);
 
   beforeAll(async () => {
     const base = new URL(ADMIN as string);
@@ -162,11 +162,11 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     // Supabase Auth starts and runs its migrations as supabase_auth_admin, the owner of the auth schema. Only the db
     // mode reads these tables; jwt and off never do.
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       await client.query('SET ROLE supabase_auth_admin');
@@ -192,9 +192,9 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
     }
     await applyAuthGrants({ adminUrl, timeoutMs: 5000, pollMs: 100 });
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     const common = { DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' };
     const configs: Record<Mode, ReturnType<typeof loadConfig>> = {
@@ -260,7 +260,7 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
         const fresh = { subject, email: `fresh-${mode}-${subject.slice(0, 8)}@oauth.test`, session: randomUUID(), oauthSession: randomUUID() };
         if (mode === 'db') await authRows(fresh);
         expect(await rpc(mode, 'me/get', await tokenFor(fresh, 'oauth'))).toMatchObject({ status: 401, body: { code: 'OAUTH_CLIENT_TOKEN_REFUSED' } });
-        const users = await sql('SELECT 1 FROM crove_kernel.user_account WHERE subject = $1', [subject]);
+        const users = await sql('SELECT 1 FROM ludy_kernel.user_account WHERE subject = $1', [subject]);
         expect(users.rowCount).toBe(0);
         expect(await sessionRows(fresh.oauthSession)).toEqual([]);
       });

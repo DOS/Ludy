@@ -23,10 +23,10 @@ const suite = ADMIN ? describe : describe.skip;
 
 suite('offboarding and retention invariants (#38)', () => {
   const stamp = `${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-  const dbName = `crove_test_offboard_inv_${stamp}`;
-  // A non-superuser staff role that can act as the table owner and also holds ADMIN on crove_app without inheriting
-  // it, as a CREATEROLE migration runner that created crove_app does on PostgreSQL 16+.
-  const staffRole = `crove_test_staff_${stamp}`;
+  const dbName = `ludy_test_offboard_inv_${stamp}`;
+  // A non-superuser staff role that can act as the table owner and also holds ADMIN on ludy_app without inheriting
+  // it, as a CREATEROLE migration runner that created ludy_app does on PostgreSQL 16+.
+  const staffRole = `ludy_test_staff_${stamp}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -49,7 +49,7 @@ suite('offboarding and retention invariants (#38)', () => {
   }
 
   async function connect<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -73,14 +73,14 @@ suite('offboarding and retention invariants (#38)', () => {
   }
 
   const status = (orgId: string) =>
-    admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM crove_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.status);
+    admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.status);
 
   // One statement as the API login role, inside the owner's context, committed.
   async function asApp(userId: string, orgId: string, statement: string) {
     await connect(appUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
         await c.query(statement, [orgId]);
         await c.query('COMMIT');
       } catch (error) {
@@ -97,12 +97,12 @@ suite('offboarding and retention invariants (#38)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    const owner = await admin(async (c) => (await c.query<{ owner: string }>(`SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'crove_kernel.tenant'::regclass`)).rows[0]?.owner);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const owner = await admin(async (c) => (await c.query<{ owner: string }>(`SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'ludy_kernel.tenant'::regclass`)).rows[0]?.owner);
     await admin(async (c) => {
       await c.query(`CREATE ROLE ${staffRole} LOGIN NOSUPERUSER PASSWORD 'test-staff-pw'`);
       await c.query(`GRANT ${owner} TO ${staffRole}`);
-      await c.query(`GRANT crove_app TO ${staffRole} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
+      await c.query(`GRANT ludy_app TO ${staffRole} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
     });
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -110,10 +110,10 @@ suite('offboarding and retention invariants (#38)', () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
     staffUrl = loginUrl(staffRole, 'test-staff-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     workerDb = createDb(workerPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
@@ -145,35 +145,35 @@ suite('offboarding and retention invariants (#38)', () => {
     expect(await status(org.orgId)).toBe('offboarding');
     // The admin is refused by the database itself and no longer sees the org; the owner keeps both.
     await expect(
-      db.transaction().execute((trx) => sql`SELECT crove_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(member.id, org.orgId)}::text)`.execute(trx)),
+      db.transaction().execute((trx) => sql`SELECT ludy_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(member.id, org.orgId)}::text)`.execute(trx)),
     ).rejects.toThrow(/NOT_A_MEMBER/);
     expect((await myOrgs(db, member.id)).map((o) => o.orgId)).not.toContain(org.orgId);
     expect((await myOrgs(db, owner.id)).find((o) => o.orgId === org.orgId)).toMatchObject({ role: 'owner' });
     await expect(runtime.query('kernel.org.get', {}, { actor: asUser(owner.id), orgId: org.orgId })).resolves.toMatchObject({ orgId: org.orgId });
     // Inbound mail no longer resolves to the org.
-    const token = await admin(async (c) => (await c.query<{ t: string }>('SELECT inbound_token AS t FROM crove_kernel.tenant WHERE org_id = $1', [org.orgId])).rows[0]?.t);
-    const resolved = await workerDb.transaction().execute(async (trx) => (await sql<{ org: string | null }>`SELECT crove_kernel.org_by_inbound_token(${token}) AS org`.execute(trx)).rows[0]?.org);
+    const token = await admin(async (c) => (await c.query<{ t: string }>('SELECT inbound_token AS t FROM ludy_kernel.tenant WHERE org_id = $1', [org.orgId])).rows[0]?.t);
+    const resolved = await workerDb.transaction().execute(async (trx) => (await sql<{ org: string | null }>`SELECT ludy_kernel.org_by_inbound_token(${token}) AS org`.execute(trx)).rows[0]?.org);
     expect(resolved).toBeNull();
   });
 
   it('lets the login roles make no status change but the audited move to offboarding; staff may close', async () => {
     const { org, owner } = await orgWithMember('Công ty Trạng thái');
-    await expect(asApp(owner.id, org.orgId, `UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`)).rejects.toThrow(
+    await expect(asApp(owner.id, org.orgId, `UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`)).rejects.toThrow(
       /ORG_OFFBOARD_UNAUDITED/,
     );
-    await expect(asApp(owner.id, org.orgId, `UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = $1`)).rejects.toThrow(
+    await expect(asApp(owner.id, org.orgId, `UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`)).rejects.toThrow(
       /TENANT_STATUS_TRANSITION/,
     );
     expect(await status(org.orgId)).toBe('active');
 
     await runtime.execute('kernel.org.offboard', { confirmSlug: org.slug }, { actor: asMfa(owner.id), orgId: org.orgId });
-    await expect(asApp(owner.id, org.orgId, `UPDATE crove_kernel.tenant SET status = 'active' WHERE org_id = $1`)).rejects.toThrow(
+    await expect(asApp(owner.id, org.orgId, `UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1`)).rejects.toThrow(
       /TENANT_STATUS_TRANSITION/,
     );
     expect(await status(org.orgId)).toBe('offboarding');
 
     // Staff that is not a superuser, but acts as the table owner, closes the org.
-    await connect(staffUrl, (c) => c.query(`UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [org.orgId]));
+    await connect(staffUrl, (c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [org.orgId]));
     expect(await status(org.orgId)).toBe('closed');
     // A closed org is refused to everyone: the owner and the worker's system context.
     await expect(runtime.query('kernel.org.get', {}, { actor: asUser(owner.id), orgId: org.orgId })).rejects.toMatchObject({ status: 403 });
@@ -185,17 +185,17 @@ suite('offboarding and retention invariants (#38)', () => {
   it('keeps the retention purge to the worker and away from audit, outbox and ledger tables', async () => {
     const { rows } = await admin((c) =>
       c.query<{ role: string }>(
-        `SELECT r AS role FROM unnest(ARRAY['crove_app', 'crove_tenant', 'crove_definer_tenant', 'crove_worker']) r
-         WHERE has_function_privilege(r, 'crove_kernel.retention_purge(integer)', 'EXECUTE')`,
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_worker']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.retention_purge(integer)', 'EXECUTE')`,
       ),
     );
-    expect(rows.map((r) => r.role)).toEqual(['crove_worker']);
-    await expect(sql`SELECT * FROM crove_kernel.retention_purge(1)`.execute(db)).rejects.toThrow(/permission denied/);
+    expect(rows.map((r) => r.role)).toEqual(['ludy_worker']);
+    await expect(sql`SELECT * FROM ludy_kernel.retention_purge(1)`.execute(db)).rejects.toThrow(/permission denied/);
     // The session_user check holds on its own: a more privileged definer granted to the API is refused.
     await admin(async (c) => {
       await c.query(`CREATE FUNCTION public.retention_probe() RETURNS SETOF record LANGUAGE sql SECURITY DEFINER
-        SET search_path = pg_catalog, pg_temp AS $$ SELECT * FROM crove_kernel.retention_purge(1) $$`);
-      await c.query('GRANT EXECUTE ON FUNCTION public.retention_probe() TO crove_app');
+        SET search_path = pg_catalog, pg_temp AS $$ SELECT * FROM ludy_kernel.retention_purge(1) $$`);
+      await c.query('GRANT EXECUTE ON FUNCTION public.retention_probe() TO ludy_app');
     });
     try {
       await expect(sql`SELECT * FROM public.retention_probe() AS t(store text, deleted int, more boolean)`.execute(db)).rejects.toThrow(
@@ -206,6 +206,6 @@ suite('offboarding and retention invariants (#38)', () => {
     }
     const body = await admin(async (c) => (await c.query<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE proname = 'retention_purge'`)).rows[0]?.src ?? '');
     expect(body).toMatch(/idempotency_key/);
-    expect(body).not.toMatch(/audit_event|outbox_event|crove_finance|auth_session|inbound_address|context_key|tenant_member|crove_kernel\.file\b/);
+    expect(body).not.toMatch(/audit_event|outbox_event|ludy_finance|auth_session|inbound_address|context_key|tenant_member|ludy_kernel\.file\b/);
   });
 });
