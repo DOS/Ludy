@@ -4680,7 +4680,7 @@ export function createRpcHandler(
             offline: provider.hosts.length === 0,
             push: pushOffered(id),
             connectFields: [...provider.connectFields],
-            // Ludy's own partner app (#5491): the form asks for no key, the card says the orders are read every 15 minutes.
+            // Ludy's own partner app (#5491): the form asks for no key; the card says the marketplace's notifications reach Ludy when `push` is true (an app-level route verifies them), else that the orders are read every 15 minutes.
             ...(provider.partnerApp ? { partnerApp: true } : {}),
             platforms: (Object.keys(provider.capabilities.platforms) as Array<(typeof MARKETPLACE_PLATFORM_KEYS)[number]>).sort(),
           }));

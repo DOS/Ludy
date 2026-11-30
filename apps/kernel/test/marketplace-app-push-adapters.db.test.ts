@@ -101,7 +101,6 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
   let workerPool: pg.Pool;
   let workerDb: Db;
   let app: ReturnType<typeof createHttpApp>;
-  let appBroken: ReturnType<typeof createHttpApp>;
   let vault: CredentialVault;
   let worker: Runtime;
   let api: Runtime;
@@ -119,7 +118,7 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
   };
   const orgless = { count: 0 };
   const failing = { on: false };
-  // Everything a log line or answer could carry: the console output of the whole run and every answer's text.
+  // Everything a log line or answer could carry: the console output while the last test runs (its spies) and every answer's text.
   const logged: string[] = [];
   const answers: string[] = [];
 
@@ -263,7 +262,6 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
     vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
     const deps = { config, runtime: counted, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false, channels: { broker: vault, sandbox: false } };
     app = createHttpApp({ ...deps, marketplacePush: { adapters: ADAPTERS, apps: APPS } });
-    appBroken = createHttpApp({ ...deps, marketplacePush: { adapters: ADAPTERS, apps: APPS } });
     const me = await rpc('me/get', await tokenFor(owner), undefined);
     expect(me.status).toBe(200);
     owner.userId = String(me.body?.userId);
@@ -317,6 +315,10 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
       // Not another seller's connection, and the own-app connection of the same seller keeps its key hook untouched.
       expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [layout[adapter].other])).toHaveLength(0);
       expect(await rows('SELECT kind FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [layout[adapter].own])).toEqual([{ kind: 'key' }]);
+      // A retry of the same push (and its hex-case variant) while it waits is acknowledged and stored once.
+      expect((await postApp(app, adapter, body, sign[adapter](body))).status).toBe(200);
+      expect((await postApp(app, adapter, body, sign[adapter](body).toUpperCase())).status).toBe(200);
+      expect(await stored()).toHaveLength(1);
       // The relay resolves the partner secret with the deployment's app, verifies the push again, and queues ONE poll (ids only, nothing of the push in the job).
       expect(await relay()).toEqual({ claimed: 1, tally: { ok: 1, refused: 0, dropped: 0 } });
       expect(sent).toHaveLength(1);
@@ -325,10 +327,6 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
       expect(sent[0]?.name).toBe(QUEUES.marketplacePoll);
       expect(JSON.stringify(sent)).not.toContain(CANARY);
       expect(await stored()).toEqual([]);
-      // A retry of the same push is acknowledged and stored once.
-      expect((await postApp(app, adapter, body, sign[adapter](body))).status).toBe(200);
-      expect((await postApp(app, adapter, body, sign[adapter](body).toUpperCase())).status).toBe(200);
-      expect(await stored()).toHaveLength(1);
       await clearNotices();
     });
 
@@ -391,7 +389,7 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
     failing.on = true;
     for (const adapter of ADAPTERS) {
       const body = pushBody(6, SELLER[adapter]);
-      const response = await postApp(appBroken, adapter, body, sign[adapter](body));
+      const response = await postApp(app, adapter, body, sign[adapter](body));
       expect(response.status).toBe(500);
       expect(JSON.parse(response.text)).toEqual({ code: 'INTERNAL' });
     }
