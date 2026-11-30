@@ -517,7 +517,16 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
       desktopTokens.push(await desktopSignIn('capmember', [], capApp));
     }
 
-    const memberId = accounts.get('capmember')?.subject;
+    const memberId = await admin(
+      async (c) =>
+        (
+          await c.query<{ user_id: string }>(
+            `SELECT user_id FROM ludy_kernel.extension_token WHERE org_id = $1 AND id = $2`,
+            [orgId, desktopTokens[0]!.tokenId],
+          )
+        ).rows[0]?.user_id,
+    );
+    expect(memberId).toBeDefined();
     const liveCounts = () =>
       admin(async (c) =>
         (
