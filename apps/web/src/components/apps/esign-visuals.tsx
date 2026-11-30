@@ -185,6 +185,28 @@ export function IntakeAndTemplatesVisual({ copy }: Props) {
       <div className="border-t border-line px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 font-semibold text-fg">
+            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+            {f.mergeVarsTitle}
+          </span>
+          <Chip tone="ok" wrap>
+            {f.mergeVarsBadge}
+          </Chip>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {f.mergeVarsKeys.map((varKey) => (
+            <code key={varKey} className="rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg">
+              {varKey}
+            </code>
+          ))}
+          <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-2 py-0.5 font-mono text-[11px] text-accent-ink">
+            {f.mergeVarsCode}
+          </code>
+        </div>
+        <p className="mt-1.5 text-muted">{f.mergeVarsNote}</p>
+      </div>
+      <div className="border-t border-line px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 font-semibold text-fg">
             <Layers className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
             {f.packetTitle}
           </span>

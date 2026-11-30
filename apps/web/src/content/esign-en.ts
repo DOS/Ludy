@@ -7,26 +7,26 @@ import { N } from './roster';
 export const esignEn: EsignCopy = {
   appName: 'Ludy eSign',
   meta: {
-    title: 'Ludy eSign: sign PDFs from PDF or .docx uploads via Zalo, QR, 1-5 doc packets and API',
+    title: 'Ludy eSign: sign PDFs and CRM-merged .docx bundles via Zalo, QR, 1-5 doc templates and API',
     description:
-      'Ludy eSign converts .docx to A4 PDFs for signing, inspects 1-5 PDF packets in an isolated sandbox, sends no-referrer Zalo OA or QR links, handles remote post-sign VietQR deposits proposed for Ludy Finance review, seals with SHA-256, checks an SME playbook and exposes webhooks, MCP and REST API.',
+      'Ludy eSign converts .docx to A4 PDFs, fills template variables 1-by-1 from Ludy CRM or sales orders, reuses 1-5 file template bundles, sends Zalo OA or QR links, handles remote VietQR deposits, seals with SHA-256, checks an SME playbook and exposes webhooks, MCP and REST API.',
   },
-  ogTitle: 'Sign PDFs converted from .docx or uploaded PDFs via Zalo or QR scan, through to VietQR deposits and renewals.',
+  ogTitle: 'Sign PDFs and CRM-filled .docx template bundles via Zalo or QR scan, through to VietQR deposits and renewals.',
   crumbLabel: 'Breadcrumb',
   hero: {
-    title: 'Sign PDFs from PDF or .docx uploads via Zalo or QR scan, sealed with SHA-256.',
-    lead: `Upload PDFs or Word (.docx), bundle 1-5 PDF packets, reuse templates or hand off from Engage, Meetings, Projects and HR, with 10 optional suggestions from ${N.gm} inside your AI budget. Send via Zalo OA or QR scan-to-sign, attach post-sign VietQR deposits, check an SME playbook and verify offline.`,
+    title: 'Sign PDFs and CRM-filled Word (.docx) bundles via Zalo or QR scan, sealed with SHA-256.',
+    lead: `Upload PDFs or Word (.docx), save reusable 1-5 file template bundles with {{var_key}} placeholders auto-filled 1-by-1 from Ludy CRM and sales orders or hand off from Engage, Meetings, Projects and HR, with 11 optional suggestions from ${N.gm} inside your AI budget. Send via Zalo OA or QR scan-to-sign, attach post-sign VietQR deposits and verify offline.`,
     primary: 'Start free trial',
     secondary: 'Self-host for free',
     note: 'Start free on Ludy Cloud with zero setup, or self-host open source under AGPL-3.0.',
   },
   how: {
-    title: 'Four steps from template to sealed packet, deposit and renewal tracking',
+    title: 'Four steps from CRM-filled template bundle to sealed packet, deposit and tracking',
     lead: 'Works out of the box on Ludy Cloud or self-hosted via Docker Compose, with no paid keys or external provider accounts.',
     steps: [
       {
-        name: 'Prepare & inspect',
-        body: 'Upload PDFs or Word (.docx up to 10 MB, converted offline to A4 PDFs with Be Vietnam Pro and signing tags preserved, rejecting unaccepted Track Changes), bundle 1-5 PDFs (25 MB, 200 pages), draft from 5 VN starters or hand off from Engage, Meetings, Projects and HR.',
+        name: 'Prepare & prefill templates',
+        body: `Upload PDFs or Word (.docx up to 10 MB, converted offline to A4 PDFs with Be Vietnam Pro and signing tags preserved, rejecting unaccepted Track Changes), save reusable 1-5 file template bundles (25 MB, 200 pages), prefill {{var_key}} values 1-by-1 from Ludy CRM/sales orders or ${N.gm} suggestions, draft from 5 VN starters or hand off from Engage, Meetings, Projects and HR.`,
         outcome: 'Packet passed',
         tone: 'neutral',
       },
@@ -52,19 +52,19 @@ export const esignEn: EsignCopy = {
   },
   groups: {
     title: 'What Ludy eSign does today',
-    lead: 'Built for everyday service agreements, quote annexes, delivery acceptance minutes and freelancer contracts: PDF or .docx intake, 1-5 PDF packets, Zalo OA and QR handoffs, post-sign VietQR deposits, SME playbook review, SHA-256 sealing and automation.',
+    lead: 'Built for everyday service agreements, quote annexes, delivery acceptance minutes and freelancer contracts: PDF or CRM-filled .docx intake, reusable 1-5 doc template bundles, Zalo OA and QR handoffs, post-sign VietQR deposits, SME playbook review, SHA-256 sealing and automation.',
     items: [
       {
         id: 'templates-and-drafting',
-        title: 'Word (.docx) conversion, 1-5 PDF packets, templates, tags and revision diff',
-        lead: 'Start from an uploaded PDF, a native Word (.docx) file, a multi-document packet with annexes, 5 built-in Vietnamese SME starters or reusable templates inside an isolated zero-egress sandbox.',
+        title: 'CRM-filled .docx variables, 1-5 file template bundles, tags and revision diff',
+        lead: 'Start from an uploaded PDF, a Word (.docx) template with {{var_key}} placeholders auto-filled from Ludy CRM/sales orders, a reusable 1-5 file template bundle with annexes or 5 Vietnamese SME starters inside an isolated zero-egress sandbox.',
         points: [
           'Zero-egress pure-JS sandbox converts native Word (.docx up to 10 MB) into A4 PDFs preserving {{signature, r1}} signing-field placeholders with embedded Be Vietnam Pro fonts for preview and signing (zero LibreOffice, zero external binaries; the signed output is always PDF, so review the converted PDF preview before sending if the source had images, headers or complex layout), rejects unaccepted Track Changes, hidden text, legacy .doc files and encrypted or scripted PDFs, and keeps eSign storage isolated from Finance invoice OCR',
-          'Multi-document signing packets (1-5 PDFs within 25 MiB and 200 pages total): add, remove and reorder documents in draft, place fields per file and collect one unified electronic consent; 2-5 PDF packets seal into one bookmarked PDF with a unified per-document SHA-256 audit certificate, while deterministic rules flag annexes missing signatures and optional AI consistency review (sign.packet_consistency) proposes mismatched totals, dates or party names with page quotes for human checking',
+          `Word (.docx) merge variables & 1-by-1 Ludy CRM auto-fill: detects up to 40 {{var_key}} placeholders even across split Word XML runs, pre-fills each agreement 1-by-1 from Ludy CRM contacts, organizations or sales orders (with 100% manual input when CRM/AI are off) plus optional ${N.gm} prefill (sign.template_prefill), neutralizes {{ / }} against tag injection, blocks public direct links on variable templates and requires draft PDF review before sending (never bulk CSV mail-merge spam)`,
+          'Reusable multi-document template bundles & signing packets (1-5 PDF or .docx files within 25 MiB and 200 pages total): group recurring packets (such as Main Contract + Pricing Annex + NDA) into one template, add, remove and reorder documents, place per-document fields once and instantiate atomically into a multi-document envelope with one unified consent; 2-5 PDF packets seal into one bookmarked PDF with a unified per-document SHA-256 audit certificate, deterministic missing-signature checks and optional AI cross-doc consistency review (sign.packet_consistency)',
           'Offline Vietnamese and bilingual starter contract drafter (Mutual NDA, Service Agreement, Acceptance Minutes, Liquidation Minutes, Freelancer Contract) generating A4 PDFs with {{signature, r1}} and {{date, r1}} signing-field placeholders, plus optional AI clause drafts as proposals',
-          'Reusable template library supporting Signer, Approver and CC roles, with deterministic PDF text tag parsing ({{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}}) inside the sandbox with zero AI needed',
-          'Pure-JS browser PDF viewer (zero .wasm assets) with 9 field types (Signature, Initials, Company/Title Stamp, Date, Name/Title, Checkbox, Dropdown, Radio up to 50 options, Supporting Attachment), saved personal signatures/org stamps and 1-click initial all pages',
-          'Deterministic PDF revision comparison between draft v1 and counterparty v2 page by page and clause by clause offline, plus an optional metered commercial risk delta summary from your AI coworker',
+          'Reusable template library supporting Signer, Approver and CC roles, with deterministic PDF text tag parsing ({{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}}) inside the sandbox with zero AI needed (permanent direct links stay supported for single-document templates with zero merge variables)',
+          'Pure-JS browser PDF viewer (zero .wasm assets) with 9 field types (Signature, Initials, Company/Title Stamp, Date, Name/Title, Checkbox, Dropdown, Radio up to 50 options, Supporting Attachment), saved personal signatures/org stamps, 1-click initial all pages and deterministic v1/v2 revision diff with optional AI risk delta summary',
         ],
       },
       {
@@ -144,19 +144,19 @@ export const esignEn: EsignCopy = {
   },
   coworker: {
     title: `What ${N.gm} does in Ludy eSign`,
-    lead: `${N.gm} is the AI general manager and coworker coordinating across Ludy apps. In Ludy eSign, ${N.gm} ships 10 metered features inside the Ludy AI budget meter only when requested; .docx conversion, 1-5 PDF packets, QR handoffs, Zalo OA drafts, VietQR deposits, playbook checks, KYC checks, Vault search and webhooks all work identically with AI off.`,
+    lead: `${N.gm} is the AI general manager and coworker coordinating across Ludy apps. In Ludy eSign, ${N.gm} ships 11 metered features inside the Ludy AI budget meter only when requested; .docx conversion, CRM/sales-order template mapping, reusable 1-5 file template bundles, QR handoffs, Zalo OA drafts, VietQR deposits, playbook checks, KYC checks, Vault search and webhooks all work identically with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Reads extracted PDF text to propose signature, initial, date and text coordinates per recipient',
+      'Reads extracted PDF text to propose signature, initial, date and text coordinates per recipient, and proposes .docx merge variable values (sign.template_prefill) from Ludy CRM contacts, sales orders and operator notes',
       'Summarizes key terms, flags risk clauses, compares commercial risk deltas between revisions v1 and v2 and drafts custom starter contract clauses as proposals',
       'On 2-5 PDF packets (sign.packet_consistency), proposes flags for mismatched totals, effective dates or party names with document, page and verbatim quotes (paired with deterministic checks for annexes missing signature fields)',
       'Evaluates contracts against your SME playbook with page-verified quotes and copyable redlines, and summarizes completed project tasks for acceptance minutes',
       'Extracts candidate post-signature obligations, deposit suggestions and renewal dates, compares signer KYC attachments against party details and answers Contract Vault questions with page citations inside your permissions',
-      'Obeys monthly AI budgets, per-feature kill switches and the Stop AI switch in Ludy AI, falling back to deterministic rules and manual workflows whenever AI is off',
+      'Obeys monthly AI budgets, per-feature kill switches and the Stop AI switch in Ludy AI, falling back to deterministic CRM field mapping, rule checks and manual workflows whenever AI is off',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
-      'Never promotes proposed fields, packet consistency findings, playbook verdicts, renewal terms or KYC matches without a human confirmation click',
+      'Never promotes proposed fields, auto-merges or sends variable .docx templates, or saves packet consistency findings, playbook verdicts, renewal terms or KYC matches without a human review and confirmation click',
       'Never sends Zalo OA messages (Zalo OA drafts use deterministic Vietnamese templates for human review and send) and never modifies VietQR payee snapshots or auto-posts bank statement matches',
       'Never mints signing tokens, emails invitations, alters sealed PDFs, declines on a signer’s behalf or runs LLM calls on public signing pages (/-/sign, /-/sign/d, /-/sign/p)',
       'Never leaks HR labor contracts or private meeting minutes outside reader permissions, and never replaces legal counsel or statutory public CA signatures',
@@ -168,7 +168,7 @@ export const esignEn: EsignCopy = {
     items: [
       {
         title: 'Solo founders and SMEs in Vietnam',
-        body: 'Upload Word (.docx) files or generate 5 common agreements, bundle annexes into 1-5 PDF packets, check the Article 301 8% penalty rule, stamp company seals, send via Zalo OA or QR scan and collect post-sign VietQR deposits with zero escrow fees.',
+        body: 'Save reusable 1-5 file Word (.docx) and PDF bundles, pre-fill buyer names, Tax IDs and order totals 1-by-1 from CRM, check the Article 301 8% penalty rule, stamp company seals, send via Zalo OA or QR scan and collect post-sign VietQR deposits with zero escrow fees.',
       },
       {
         title: 'Sales, project, meeting, finance and HR teams on Ludy',
@@ -193,7 +193,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do all shipped eSign features keep working when AI is turned off?',
-        a: `Yes. Native .docx to A4 PDF conversion (up to 10 MB), 1-5 PDF packet assembly, signing and deterministic checks for annexes missing signature fields (with senders reviewing cross-document content manually when AI is off), QR scan-to-sign, Zalo OA Engage drafts (when connected), remote post-sign VietQR deposits and CK-... matching proposed for Ludy Finance accountant approval, 9 field types, 5 starter A4 contracts, v1/v2 revision diff, SME playbook keyword checks, deterministic MST/CCCD extraction, Vault keyword search, webhooks, REST API, mobile signing and offline verification all run without AI. All 10 ${N.gm} features are strictly optional.`,
+        a: `Yes. Native .docx to A4 PDF conversion (up to 10 MB), {{var_key}} merge variable pre-fill from Ludy CRM contacts or sales orders and manual inputs, reusable 1-5 file (PDF or .docx) template bundle assembly and deterministic checks for annexes missing signature fields (with senders reviewing cross-document content manually when AI is off), QR scan-to-sign, Zalo OA Engage drafts (when connected), remote post-sign VietQR deposits and CK-... matching proposed for Ludy Finance accountant approval, 9 field types, 5 starter A4 contracts, v1/v2 revision diff, SME playbook keyword checks, deterministic MST/CCCD extraction, Vault keyword search, webhooks, REST API, mobile signing and offline verification all run without AI. All 11 ${N.gm} features are strictly optional.`,
       },
       {
         q: 'How are HR contracts and private meeting minutes protected from unauthorized access?',
@@ -245,16 +245,21 @@ export const esignEn: EsignCopy = {
       sendNote: 'Only a person locks fields, freezes payee details and sends',
     },
     templatesAndDrafting: {
-      title: 'Word (.docx) conversion, 1-5 PDF packets, templates, tags and revision diff',
-      sub: 'Conversion, tags, annex field checks & diff run AI-off · Cross-doc AI review optional',
-      docxTitle: 'Word (.docx <= 10 MB) to A4 PDF with signing tags',
+      title: 'CRM-filled .docx variables, 1-5 file template bundles, tags & revision diff',
+      sub: `Conversion, CRM mapping, bundles, annex checks & diff run AI-off · ${N.gm} prefill & cross-doc review optional`,
+      docxTitle: 'Word (.docx <= 10 MB) to A4 PDF & merge variable scan',
       docxCode: '.docx -> PDF A4',
       docxNote: 'Be Vietnam Pro fonts · Zero LibreOffice · Keeps {{signature, r1}} tags · Rejects Track Changes & hidden text',
-      packetTitle: 'Multi-document signing packet (1-5 PDFs · 1 consent)',
-      packetStats: '2/5 PDFs · 8/200 pages · 3.4/25 MiB',
+      mergeVarsTitle: 'Fill .docx variables from Ludy CRM / sales orders (1-by-1)',
+      mergeVarsBadge: 'Deterministic CRM map AI-off',
+      mergeVarsKeys: ['{{customer_name}}', '{{tax_code}}', '{{total}}'],
+      mergeVarsCode: 'sign.template_prefill',
+      mergeVarsNote: 'Sales order SO-2026-042 -> Công ty CP Bao Bì Phú Thịnh (Tax ID 0312345678, 30,000,000 VND). Sender reviews merged PDF draft before sending.',
+      packetTitle: 'Reusable multi-doc template bundle & packet (1-5 PDFs / .docx · 1 consent)',
+      packetStats: '2/5 files · 8/200 pages · 3.4/25 MiB',
       packetDocs: [
-        { index: '#1', title: 'Main-contract.pdf', meta: 'From .docx · 5 pages · 4 fields' },
-        { index: '#2', title: 'Pricing-annex.pdf', meta: 'PDF · 3 pages · 2 fields' },
+        { index: '#1', title: 'Main-contract.pdf', meta: '.docx template (3 CRM vars) · 5 pages · 4 fields' },
+        { index: '#2', title: 'Pricing-annex.pdf', meta: 'Bundle annex PDF · 3 pages · 2 fields' },
       ],
       packetCheckCode: 'sign.packet_consistency',
       packetCheckBadge: `Proposed (${N.gm} · optional AI call)`,
@@ -424,12 +429,12 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'docx-multi-doc',
-        label: 'Native Word .docx & multi-doc packets',
+        label: 'Word .docx, CRM variables & multi-doc bundles',
         values: [
-          'Pure-JS sandbox (zero LibreOffice) converts .docx to tagged A4 PDF with Be Vietnam Pro fonts, bundling 1-5 PDF packets up to 200 pages with a unified SHA-256 certificate.',
-          'Server-side LibreOffice conversion for .docx uploads alongside multi-document envelopes.',
-          'Native Word .docx intake and multi-document envelope bundling.',
-          'Word .docx to PDF conversion plus batch and multi-document packet signing.',
+          `Pure-JS sandbox (zero LibreOffice) converts .docx to tagged A4 PDF with Be Vietnam Pro fonts, extracts {{var_key}} placeholders for 1-by-1 Ludy CRM/sales-order auto-fill (plus optional ${N.gm} prefill) and reuses 1-5 PDF/.docx template bundles (up to 200 pages) with a unified SHA-256 certificate.`,
+          'Server-side LibreOffice conversion for .docx uploads plus multi-document templates and envelopes (without built-in CRM merge tables).',
+          'Native Word .docx intake, Document Generation merge on higher plans and multi-document envelope bundling.',
+          'Word .docx to PDF conversion, multi-document template packs and batch packet signing.',
         ],
       },
       {
@@ -466,7 +471,7 @@ export const esignEn: EsignCopy = {
         id: 'ai-coworker-parity',
         label: 'Metered AI coworker with AI-off parity',
         values: [
-          `10 metered ${N.gm} features across fields, clauses, 6-rule SME playbook, obligations, Vault Q&A and 2-5 PDF packet checks, keeping 100% manual fallback when AI is off.`,
+          `11 metered ${N.gm} features across fields, template prefill, clauses, 6-rule SME playbook, obligations, Vault Q&A and 2-5 PDF packet checks, keeping 100% deterministic CRM mapping and manual fallback when AI is off.`,
           'Rate-limited document AI query helper and MCP server, without a Vietnam SME playbook.',
           'Paid Iris AI and Agent Studio add-ons on IAM tiers, without a local AI-off parity mode.',
           'Workflow routing and reusable templates without a bundled AI playbook or clause redline review.',
