@@ -164,11 +164,12 @@ const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 const notStaged = () => new DomainError('MARKETPLACE_NOT_STAGED', 409, 'Báo cáo này đã được xử lý hoặc đã được đọc lại; hãy tải lại danh sách');
 
 type OrderKey = { platform: Platform; orderNo: string; lineKey: string };
+type KnownLine = { id: string; stage: Stage; lostParcel: boolean; quantity: string; sku: string | null; shippedAt: string | null; deliveredAt: string | null; orderedAt: string | null; attempt: number };
 const keyOf = (k: OrderKey) => `${k.platform}\u0000${k.orderNo}\u0000${k.lineKey}`;
 
 // The lines of this entity the report names, as the org holds them now, by (platform, order number, line).
 async function knownLines(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string, platform: Platform, orderNos: readonly string[]) {
-  const map = new Map<string, { id: string; stage: Stage; lostParcel: boolean; quantity: string; sku: string | null; shippedAt: string | null; deliveredAt: string | null; orderedAt: string | null; attempt: number }>();
+  const map = new Map<string, KnownLine>();
   for (let i = 0; i < orderNos.length; i += 1000) {
     const rows = await ctx.trx
       .selectFrom('ludy_finance.channel_order_line as l')
@@ -421,6 +422,33 @@ export const marketplaceConfirm = defineCommand({
     let stockMoves = 0;
     // The lock is per report, so another member confirming an overlapping report at the same moment can reach the same new line or the same stock move first: that meets a unique index.
     try {
+      // Lock matched existing lines up front in ascending id order so concurrent overlapping confirms cannot deadlock,
+      // and refresh their live columns so stale pre-lock reads cannot attempt a backwards stage transition.
+      const matchedById = new Map<string, KnownLine>();
+      for (const line of staged.lines) {
+        const was = known.get(keyOf({ platform, orderNo: line.orderNo, lineKey: line.lineKey }));
+        if (was) matchedById.set(was.id, was);
+      }
+      if (matchedById.size > 0) {
+        const idsToLock = [...matchedById.keys()].sort();
+        const locked = await ctx.trx
+          .selectFrom('ludy_finance.channel_order_line')
+          .select(['id', 'stage', 'lost_parcel', 'shipped_at', 'delivered_at', 'attempt'])
+          .where('org_id', '=', ctx.orgId)
+          .where(sql<boolean>`id = ANY(${sql.val(idsToLock)}::uuid[])`)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        for (const r of locked) {
+          const was = matchedById.get(r.id);
+          if (!was) continue;
+          was.stage = r.stage;
+          was.lostParcel = r.lost_parcel;
+          was.shippedAt = r.shipped_at === null ? null : String(r.shipped_at).slice(0, 10);
+          was.deliveredAt = r.delivered_at === null ? null : String(r.delivered_at).slice(0, 10);
+          was.attempt = r.attempt;
+        }
+      }
       for (const line of staged.lines) {
         const key = keyOf({ platform, orderNo: line.orderNo, lineKey: line.lineKey });
         const was = known.get(key);
@@ -445,7 +473,11 @@ export const marketplaceConfirm = defineCommand({
               .where('id', '=', was.id)
               .execute();
             updatedLines += 1;
-            touched.push({ id: was.id, stage: progress.nextStage, quantity: was.quantity, shippedAt: was.shippedAt ?? line.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+            was.stage = progress.nextStage;
+            was.lostParcel = progress.nextLostParcel;
+            if (was.shippedAt === null && line.shippedAt !== null) was.shippedAt = line.shippedAt;
+            if (deliveredAt !== null && was.deliveredAt === null) was.deliveredAt = deliveredAt;
+            touched.push({ id: was.id, stage: progress.nextStage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
           } else {
             // A line that is already completed and has no delivery day yet takes it from a report that says it is completed (the earlier file had no completion column).
             if (was.deliveredAt === null && line.deliveredAt !== null && was.stage === 'completed' && line.stage === 'completed') {
@@ -458,6 +490,7 @@ export const marketplaceConfirm = defineCommand({
                 .where('delivered_at', 'is', null)
                 .execute();
               updatedLines += 1;
+              was.deliveredAt = line.deliveredAt;
               touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
               continue;
             }

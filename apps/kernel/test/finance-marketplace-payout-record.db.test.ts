@@ -1178,4 +1178,105 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     expect(failed[0]?.err).toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: succeeded[0]?.value.proposalId } });
     expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [second.o.orgId])).toHaveLength(1);
   });
+
+  it('checks payout accounts against the books chart in force on the transfer date at prepare and approval (#5443, #5337)', async () => {
+    const confirmMap = (base: MarketplacePostingMap): MarketplacePostingMap => {
+      const c = <T extends { status: string }>(r: T): T => ({ ...r, status: 'confirmed' });
+      return {
+        ...base,
+        status: 'confirmed',
+        receivable: c(base.receivable),
+        revenue: c(base.revenue),
+        salesReturn: c(base.salesReturn),
+        cash: c(base.cash),
+        feePayable: c(base.feePayable),
+        feeAwaitingInvoice: c(base.feeAwaitingInvoice),
+        taxWithheld: c(base.taxWithheld),
+        vatPayable: c(base.vatPayable),
+        pitPayable: c(base.pitPayable),
+        pitOwnerEquity: c(base.pitOwnerEquity),
+        feeExpense: c(base.feeExpense),
+        accruedExpense: c(base.accruedExpense),
+        outputVat: c(base.outputVat),
+        feeInputVat: c(base.feeInputVat),
+        otherReceivable: c(base.otherReceivable),
+        assetAwaitingHandling: c(base.assetAwaitingHandling),
+        costOfGoods: c(base.costOfGoods),
+        otherIncome: c(base.otherIncome),
+        otherExpense: c(base.otherExpense),
+      };
+    };
+    const baseTt133 = confirmMap(MARKETPLACE_POSTING_MAPS.tt133 as MarketplacePostingMap);
+    const baseTt99 = confirmMap(MARKETPLACE_POSTING_MAPS.tt99 as MarketplacePostingMap);
+    const maps: Record<string, MarketplacePostingMap> = { tt133: baseTt133, tt99: baseTt99 };
+    const rtBooks = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+      commands: [
+        ...kernelCommands,
+        ...financeCommands.filter((c) => notMarketplace(c.name)),
+        ...createMarketplaceSettlementCommands({ maps }).commands,
+        ...createMarketplacePayoutCommands({ maps }).commands,
+      ],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+
+    const o = await org('tt133', false);
+    // Schedule TT99 effective 2027-01-01 so 2026-10 stays under TT133 while 2027-01 uses TT99.
+    await withAdmin((c) =>
+      c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`, [o.orgId, o.entity]),
+    );
+
+    // 1) Pre-switch (2026-10, TT133): inactive org sub-account is refused at prepare; active 1121 posts without regime stamp.
+    await rtBooks.execute('finance.account.create', { parentCode: '1121', code: '1121.OLD', name: 'Ngân hàng cũ' }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    await rtBooks.execute('finance.account.update', { code: '1121.OLD', active: false }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    const s2026 = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '200000', commission: '10000', delivered: '2026-10-05' }]);
+    await approve(o, (await askSettlement(o, s2026, o.admin, rtBooks)).proposalId, o.owner, rtBooks);
+    const inactiveBank = await bankLine(o, '2026-10-20', '190000', '1121.OLD');
+    await expect(ask(o, s2026, inactiveBank, o.admin, rtBooks)).rejects.toMatchObject({ code: 'ACCOUNT_INACTIVE', status: 422, details: { codes: ['1121.OLD'] } });
+    const okBank2026 = await bankLine(o, '2026-10-20', '190000', '1121');
+    const p2026 = await ask(o, s2026, okBank2026, o.admin, rtBooks);
+    expect((await payloadOf(o, p2026.proposalId))?.regime).toBeUndefined();
+    await approve(o, p2026.proposalId, o.owner, rtBooks);
+
+    // 2) Post-switch (2027-01, TT99): TT133-only account 1121 is refused immediately at prepare (no pending proposal), while TT99 account 112 prepares and posts.
+    const s2027 = await seed(o, 'shopee', '2027-01-01', '2027-01-15', [{ sales: '200000', commission: '10000', delivered: '2027-01-05' }]);
+    await approve(o, (await askSettlement(o, s2027, o.admin, rtBooks)).proposalId, o.owner, rtBooks);
+    const badBank2027 = await bankLine(o, '2027-01-20', '190000', '1121');
+    await expect(ask(o, s2027, badBank2027, o.admin, rtBooks)).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT', status: 422, details: { codes: ['1121'], regime: 'tt99' } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [o.orgId])).toHaveLength(0);
+    const okBank2027 = await bankLine(o, '2027-01-20', '190000', '112');
+    const p2027 = await ask(o, s2027, okBank2027, o.admin, rtBooks);
+    expect(await payloadOf(o, p2027.proposalId)).toMatchObject({ regime: 'tt99', chartVersion: '2026.1' });
+    const done2027 = await approve(o, p2027.proposalId, o.owner, rtBooks);
+    const party = await partyOf(o, 'shopee');
+    expect((await entryOf(o, done2027.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([
+      ['112', '190000', '0', null],
+      ['331', '10000', '0', party],
+      ['131', '0', '200000', party],
+    ]);
+
+    // 3) TT99-only account (6417, absent from TT133) passes prepare and approval under TT99 when BooksScope is provided.
+    const rtTt99Only = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+      commands: [
+        ...kernelCommands,
+        ...financeCommands.filter((c) => notMarketplace(c.name)),
+        ...createMarketplaceSettlementCommands({ maps }).commands,
+        ...createMarketplacePayoutCommands({
+          maps: { tt133: baseTt133, tt99: { ...baseTt99, otherIncome: { ...baseTt99.otherIncome, code: '6417' } } },
+        }).commands,
+      ],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    const sInc = await seed(o, 'tiktok_shop', '2027-02-01', '2027-02-10', [{ sales: '100000', other: '6000', delivered: '2027-02-05' }]);
+    await approve(o, (await askSettlement(o, sInc, o.admin, rtTt99Only)).proposalId, o.owner, rtTt99Only);
+    const incIds = await lineIdsOf(o, sInc);
+    const incBank = await bankLine(o, '2027-02-15', '106000', '112');
+    const pInc = await askWith(o, sInc, incBank, [{ kind: 'incentive', lineId: incIds[0], amount: '6000' }], o.admin, rtTt99Only);
+    const doneInc = await approve(o, pInc.proposalId, o.owner, rtTt99Only);
+    const ttParty = await partyOf(o, 'tiktok_shop');
+    expect((await entryOf(o, doneInc.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([
+      ['112', '106000', '0', null],
+      ['131', '0', '100000', ttParty],
+      ['6417', '0', '6000', null],
+    ]);
+  });
 });

@@ -1,9 +1,47 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Ludy extension's sign-in request: what the page accepts, where it sends the code, and how long it keeps a request
 // while the member signs in (#2582, ADR-0047 point 10).
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ComponentType } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_CLIENT_ID } from '@ludy/kernel-contract';
-import { PENDING_CONNECT_TTL_MS, connectRedirect, filterScopesForModules, forgetConnect, parseConnectRequest, pendingConnect, rememberConnect } from '../src/lib/extension-connect.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import {
+  PENDING_CONNECT_TTL_MS,
+  connectRedirect,
+  filterScopesForModules,
+  forgetConnect,
+  forgetDesktopSignInOff,
+  isDesktopSignInOffRequest,
+  parseConnectRequest,
+  pendingConnect,
+  pendingDesktopSignInOff,
+  rememberConnect,
+  rememberDesktopSignInOff,
+} from '../src/lib/extension-connect.ts';
+
+const mockConfig = vi.hoisted(() => ({
+  current: {
+    extensionIds: [] as string[],
+    modules: ['kernel', 'meetings'],
+    desktopSignIn: true,
+    meetingsDesktopCapture: false,
+  },
+}));
+
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: { me: { get: { queryOptions: () => ({ queryKey: ['me', 'get'], queryFn: () => Promise.reject(new Error('not fetched')) }) } } },
+  apiFetch: () => Promise.reject(new Error('not fetched')),
+  errorMessage: String,
+  takeOrgLeftNotice: () => null,
+}));
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => mockConfig.current,
+}));
+
+const { ExtensionConnectPage } = await import('../src/routes/extension-connect.tsx');
 
 const EXTENSION = 'abcdefghijklmnopabcdefghijklmnop';
 const ALLOWED = [EXTENSION];
@@ -274,5 +312,76 @@ describe('Ludy Desktop sign-in (ADR-0055 slice 2, #4515)', () => {
     });
     rememberConnect(request, 1_700_000_000_000);
     expect(pendingConnect([], 1_700_000_000_500, { desktopSignIn: false })).toBeNull();
+  });
+
+  it('tracks desktopSignIn=false requests and renders the desktop_sign_in_off notice instead of generic lost (#5588)', () => {
+    const store = new Map<string, string>();
+    const original = globalThis.sessionStorage;
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
+    });
+    try {
+      expect(isDesktopSignInOffRequest(desktop(), { desktopSignIn: false })).toBe(true);
+      expect(isDesktopSignInOffRequest('?client=desktop', { desktopSignIn: false })).toBe(true);
+      expect(isDesktopSignInOffRequest(desktop(), { desktopSignIn: true })).toBe(false);
+      expect(isDesktopSignInOffRequest(desktop())).toBe(false);
+      expect(isDesktopSignInOffRequest(query(), { desktopSignIn: false })).toBe(false);
+      expect(isDesktopSignInOffRequest('?client=mobile', { desktopSignIn: false })).toBe(false);
+
+      const now = 1_700_000_000_000;
+      rememberDesktopSignInOff(now);
+      expect(pendingDesktopSignInOff(now + 1000, { desktopSignIn: false })).toBe(true);
+      expect(pendingDesktopSignInOff(now + PENDING_CONNECT_TTL_MS, { desktopSignIn: false })).toBe(false);
+      rememberDesktopSignInOff(now);
+      expect(pendingDesktopSignInOff(now + 1000, { desktopSignIn: true })).toBe(false);
+      rememberDesktopSignInOff(now);
+      forgetDesktopSignInOff();
+      expect(pendingDesktopSignInOff(now + 1000, { desktopSignIn: false })).toBe(false);
+
+      const Page: ComponentType<{ initialSearch?: string }> = ExtensionConnectPage;
+      const renderConnect = (locale: 'vi' | 'en', initialSearch: string) =>
+        renderToStaticMarkup(
+          createElement(QueryClientProvider, {
+            client: new QueryClient(),
+            children: createElement(IntlProvider, {
+              locale,
+              messages: catalog(locale),
+              children: createElement(Page, { initialSearch }),
+            }),
+          }),
+        );
+
+      mockConfig.current = { extensionIds: ALLOWED, modules: ['kernel', 'meetings'], desktopSignIn: false, meetingsDesktopCapture: false };
+      for (const search of [desktop(), '?client=desktop']) {
+        const htmlVi = renderConnect('vi', search);
+        expect(htmlVi, search).toContain('Kết nối ứng dụng máy tính Ludy');
+        expect(htmlVi, search).toContain('Đăng nhập từ Ludy Desktop hiện đang tắt trên máy chủ này.');
+        expect(htmlVi, search).not.toContain('Yêu cầu kết nối không hợp lệ hoặc đã hết hạn');
+
+        const htmlEn = renderConnect('en', search);
+        expect(htmlEn, search).toContain('Connect the Ludy desktop app');
+        expect(htmlEn, search).toContain('Signing in from Ludy Desktop is currently turned off on this server.');
+        expect(htmlEn, search).not.toContain('This connection request is not valid or has expired');
+      }
+
+      // Persisted state after beforeLoad strips the query string also renders the desktop_sign_in_off notice.
+      rememberDesktopSignInOff(Date.now());
+      const htmlStored = renderConnect('vi', '');
+      expect(htmlStored).toContain('Kết nối ứng dụng máy tính Ludy');
+      expect(htmlStored).toContain('Đăng nhập từ Ludy Desktop hiện đang tắt trên máy chủ này.');
+      forgetDesktopSignInOff();
+
+      // Malformed non-desktop requests still show the generic lost message when desktopSignIn is false.
+      expect(renderConnect('vi', '?client=mobile')).toContain('Yêu cầu kết nối không hợp lệ hoặc đã hết hạn');
+
+      // Malformed desktop requests when desktopSignIn is on still show the generic lost message.
+      mockConfig.current = { extensionIds: ALLOWED, modules: ['kernel', 'meetings'], desktopSignIn: true, meetingsDesktopCapture: false };
+      const htmlMalformedOn = renderConnect('vi', '?client=desktop');
+      expect(htmlMalformedOn).toContain('Yêu cầu kết nối không hợp lệ hoặc đã hết hạn');
+      expect(htmlMalformedOn).not.toContain('Đăng nhập từ Ludy Desktop hiện đang tắt trên máy chủ này.');
+    } finally {
+      Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: original });
+    }
   });
 });

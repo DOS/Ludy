@@ -507,6 +507,7 @@ export function orderLines(rows: StatementGrid, mapping: OrderMapping, maxRows: 
   const skipped: OrderRead['skipped'] = [];
   const unknown = new Set<string>();
   const seen = new Map<string, number>();
+  const usedKeys = new Set<string>();
   const cell = (row: ReadonlyMap<number, StatementCell>, field: OrderField) => (columns[field] === null ? undefined : row.get(columns[field] as number));
   const text = (row: ReadonlyMap<number, StatementCell>, field: OrderField) => cellText(cell(row, field));
   let rowCount = 0;
@@ -577,13 +578,19 @@ export function orderLines(rows: StatementGrid, mapping: OrderMapping, maxRows: 
         ? explicitLineKey
         : shortKey(sku !== '' ? (variation !== '' ? `${sku}|${variation}` : sku) : `${name}|${variation}`);
     const orderKey = `${orderNo}\u0000${baseKey}`;
-    const count = (seen.get(orderKey) ?? 0) + 1;
-    seen.set(orderKey, count);
-    const lineKey = count === 1 ? baseKey : `${baseKey}#${count}`;
+    let count = (seen.get(orderKey) ?? 0) + 1;
+    let lineKey = count === 1 ? baseKey : `${baseKey}#${count}`;
+    // Advance past any key already emitted in this order (for instance a literal "X#2" row) before enforcing MAX_KEY.
+    while (usedKeys.has(`${orderNo}\u0000${lineKey}`) && lineKey.length <= MAX_KEY) {
+      count += 1;
+      lineKey = `${baseKey}#${count}`;
+    }
     if (lineKey.length > MAX_KEY || sku.length > MAX_SKU) {
       skipped.push({ rowNo, reason: 'too_long' });
       continue;
     }
+    seen.set(orderKey, count);
+    usedKeys.add(`${orderNo}\u0000${lineKey}`);
     out.push({
       rowNo,
       orderNo,

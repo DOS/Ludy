@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Electron security fuses for Ludy Desktop (#4586): flips RunAsNode, NODE_OPTIONS, and Node CLI inspect arguments off,
-// and enables OnlyLoadAppFromAsar and embedded ASAR integrity validation during @electron/packager extraction before signing.
+// Electron security fuses for Ludy Desktop (#4586, #5588): flips RunAsNode, NODE_OPTIONS, Node CLI inspect arguments, and
+// GrantFileProtocolExtraPrivileges off, and enables OnlyLoadAppFromAsar and embedded ASAR integrity validation during @electron/packager extraction before signing.
 import { join } from 'node:path';
 import { FuseState, FuseV1Options, FuseVersion, flipFuses, getCurrentFuseWire } from '@electron/fuses';
 
@@ -11,6 +11,7 @@ export const DESKTOP_FUSE_CONFIG = Object.freeze({
   [FuseV1Options.EnableNodeCliInspectArguments]: false,
   [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
   [FuseV1Options.OnlyLoadAppFromAsar]: true,
+  [FuseV1Options.GrantFileProtocolExtraPrivileges]: false,
 });
 
 export const EXPECTED_DESKTOP_FUSES = Object.freeze([
@@ -23,6 +24,7 @@ export const EXPECTED_DESKTOP_FUSES = Object.freeze([
   { name: 'EnableNodeCliInspectArguments', option: FuseV1Options.EnableNodeCliInspectArguments, state: FuseState.DISABLE },
   { name: 'EnableEmbeddedAsarIntegrityValidation', option: FuseV1Options.EnableEmbeddedAsarIntegrityValidation, state: FuseState.ENABLE },
   { name: 'OnlyLoadAppFromAsar', option: FuseV1Options.OnlyLoadAppFromAsar, state: FuseState.ENABLE },
+  { name: 'GrantFileProtocolExtraPrivileges', option: FuseV1Options.GrantFileProtocolExtraPrivileges, state: FuseState.DISABLE },
 ]);
 
 export function resolveExtractedElectronTarget(buildPath, platform) {

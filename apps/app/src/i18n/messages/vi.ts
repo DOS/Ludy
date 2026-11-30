@@ -13329,6 +13329,7 @@ export const vi = {
     // Ứng dụng máy tính Ludy Desktop (ADR-0055, #4515): kết nối bằng cùng cửa sổ này, mã trả về một địa chỉ trên chính máy của bạn.
     desktop: {
       title: 'Kết nối ứng dụng máy tính {brand}',
+      signInOff: 'Đăng nhập từ {brand} Desktop hiện đang tắt trên máy chủ này.',
       intro: 'Ứng dụng {brand} Desktop trên thiết bị “{device}” xin đăng nhập thay bạn vào một tổ chức. Ứng dụng không thấy mật khẩu hay phiên đăng nhập của bạn.',
       defaultDevice: 'Máy tính',
       allow: 'Cho phép ứng dụng máy tính {brand} làm việc với tổ chức {org}',

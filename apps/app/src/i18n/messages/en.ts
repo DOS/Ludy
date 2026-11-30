@@ -13331,6 +13331,7 @@ export const en = {
     // The Ludy Desktop app (ADR-0055, #4515): it connects through this same window, and the code comes back to an address on your own machine.
     desktop: {
       title: 'Connect the {brand} desktop app',
+      signInOff: 'Signing in from {brand} Desktop is currently turned off on this server.',
       intro: 'The {brand} Desktop app on the device “{device}” asks to sign in for you to one organization. It never sees your password or your sign-in session.',
       defaultDevice: 'Computer',
       allow: 'Allow the {brand} desktop app to work with {org}',

@@ -303,7 +303,7 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
     writes: [],
     handler: async (ctx, input) => {
       const built = await buildPayout(ctx, maps, input.settlementId, input.bankLineId, false, input.adjustments ?? []);
-      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account));
+      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account), { legalEntityId: built.legalEntityId, date: built.date });
       await refusePendingSettlementPayout(ctx, built.settlementId);
       const payload = proposalPayload(built);
       return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_PAYOUT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };

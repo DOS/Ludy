@@ -549,4 +549,119 @@ suite('assisted tax portal sync (#325)', () => {
       portal.options.outage = null;
     }
   });
+
+  it('matches importPortalList on head office vs branch legal_entity tax codes during fetchList pre-check (#2568)', async () => {
+    const headTax = '0305556668';
+    const branchTax = `${headTax}-001`;
+    const unlistedBranchTax = `${headTax}-002`;
+    const sellerTax = '0101234564';
+    const created = await rpc('org/create', owner, { name: 'Công ty Đa Chi Nhánh', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const multiOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    expect((await rpc('org/setTaxCode', owner, { taxCode: headTax }, multiOrg.slug)).status).toBe(200);
+
+    const listedEntities = await rpc('legalEntities/list', owner, undefined, multiOrg.slug);
+    expect(listedEntities.status).toBe(200);
+    const defaultEntityId = (listedEntities.body as Array<{ id: string; isDefault: boolean }>).find((e) => e.isDefault)?.id as string;
+    const branchCreated = await rpc('legalEntities/create', owner, { name: 'Chi nhánh 1', kind: 'branch', taxCode: branchTax, parentId: defaultEntityId }, multiOrg.slug);
+    expect(branchCreated.status, JSON.stringify(branchCreated.body)).toBe(200);
+    const branchId = String(branchCreated.body?.id);
+
+    let mode: 'mixed' | 'branch_only' = 'mixed';
+    const real = createTaxPortalClient({ baseUrl: portal.url, gapMs: 0, sleep: async () => {} });
+    const multiClient: ReturnType<typeof createTaxPortalClient> = {
+      ...real,
+      async purchaseInvoices(token, from, to, step) {
+        const answers = await real.purchaseInvoices(token, from, to, step);
+        const p5 = answers.find((a) => a.query === 'purchase_5');
+        const p6 = answers.find((a) => a.query === 'purchase_6');
+        const sample5 = p5?.rows[0] as Record<string, unknown> | undefined;
+        const sample6 = p6?.rows[0] as Record<string, unknown> | undefined;
+        if (!sample5 || !sample6) throw new Error('the fake portal answered no invoice');
+        if (mode === 'branch_only') {
+          return [{ query: 'purchase_5', rows: [{ ...sample5, nbmst: sellerTax, khhdon: 'C26TAB', shdon: 9101, nmmst: branchTax }] }];
+        }
+        return [
+          {
+            query: 'purchase_5',
+            rows: [
+              // Kept: head office purchase and unregistered -002 branch purchase (both have XML).
+              { ...sample5, nbmst: sellerTax, khhdon: 'C26TAB', shdon: 9101, nmmst: headTax },
+              { ...sample5, nbmst: sellerTax, khhdon: 'C26TAB', shdon: 9102, nmmst: unlistedBranchTax },
+              // Dropped: separate branch legal_entity purchase (must not count in rows or withXml).
+              { ...sample5, nbmst: '0100109107', khhdon: 'C26TBB', shdon: 77, nmmst: branchTax },
+              // Dropped as ownSales: head office's own sale.
+              { ...sample5, nbmst: headTax, khhdon: 'C26TAB', shdon: 9901, nmmst: sellerTax },
+              // Dropped as otherBuyers: separate branch legal_entity's sale with null buyer.
+              { ...sample5, nbmst: branchTax, khhdon: 'C26TAB', shdon: 9902, nmmst: null },
+            ],
+          },
+          {
+            query: 'purchase_6',
+            rows: [
+              // Kept: inter-entity sale from branch legal_entity to head office.
+              { ...sample6, nbmst: branchTax, khhdon: 'K26TBB', shdon: 78, nmmst: headTax },
+            ],
+          },
+        ];
+      },
+    };
+    const multiApp = appWith({ client: multiClient });
+
+    // 1. Mixed rows: fetchList pre-check matches importPortalList counts and kept rows identically.
+    const captcha1 = await rpc('portalSync/captcha', owner, { period: PERIOD }, multiOrg.slug, multiApp);
+    const logged1 = await rpc('portalSync/login', owner, { period: PERIOD, challenge: captcha1.body.challenge, captcha: FAKE_CAPTCHA_ANSWER, password: FAKE_PORTAL_PASSWORD, consent: true }, multiOrg.slug, multiApp);
+    expect(logged1.status, JSON.stringify(logged1.body)).toBe(200);
+    const fetched = await rpc('portalSync/fetchList', owner, { period: PERIOD, session: logged1.body.session }, multiOrg.slug, multiApp);
+    expect(fetched.status, JSON.stringify(fetched.body)).toBe(200);
+    expect(fetched.body).toMatchObject({ unchanged: false, rows: 3, skipped: 0, ownSales: 1, otherBuyers: 2, withXml: 2 });
+
+    expect(await importPortalList({ runtime: workerRuntime, store, extract: NO_SANDBOX }, multiOrg.orgId, fetched.body.listId)).toEqual({ rows: 3 });
+    const reconciled = await rpc('portalList/reconcile', owner, { period: PERIOD }, multiOrg.slug, multiApp);
+    expect(reconciled.status, JSON.stringify(reconciled.body)).toBe(200);
+    expect(reconciled.body.lists).toEqual([
+      expect.objectContaining({ id: fetched.body.listId, status: 'done', rowCount: 3, ownSalesCount: 1, otherBuyerCount: 2, skippedCount: 0 }),
+    ]);
+    expect(reconciled.body.items.map((i: { portal?: { number?: string } }) => i.portal?.number).sort()).toEqual(['78', '9101', '9102']);
+
+    const xml = await rpc('portalSync/fetchXml', owner, { period: PERIOD, session: logged1.body.session, listId: fetched.body.listId }, multiOrg.slug, multiApp);
+    expect(xml.status, JSON.stringify(xml.body)).toBe(200);
+    expect(xml.body).toEqual({ downloaded: 2, duplicates: 0, failed: 0, remaining: 0, done: true, waiting: false });
+
+    // 2. Branch-entity-only list: fetchList rejects immediately before storing or filing a list.
+    mode = 'branch_only';
+    const nextPeriod = '2026-10';
+    const countFiles = async () => Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1', [multiOrg.orgId]))).rows[0]?.n);
+    const countLists = async () => Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.portal_invoice_list WHERE org_id = $1', [multiOrg.orgId]))).rows[0]?.n);
+    const filesBefore = await countFiles();
+    const listsBefore = await countLists();
+
+    const captcha2 = await rpc('portalSync/captcha', owner, { period: nextPeriod }, multiOrg.slug, multiApp);
+    const logged2 = await rpc('portalSync/login', owner, { period: nextPeriod, challenge: captcha2.body.challenge, captcha: FAKE_CAPTCHA_ANSWER, password: FAKE_PORTAL_PASSWORD, consent: true }, multiOrg.slug, multiApp);
+    expect(logged2.status, JSON.stringify(logged2.body)).toBe(200);
+    const refused = await rpc('portalSync/fetchList', owner, { period: nextPeriod, session: logged2.body.session }, multiOrg.slug, multiApp);
+    expect(refused.status, JSON.stringify(refused.body)).toBe(422);
+    expect(refused.body.code).toBe('PORTAL_LIST_UNUSABLE');
+    expect(refused.body.message).toContain(`${branchTax}, không phải của công ty này (${headTax})`);
+    expect(await countFiles()).toBe(filesBefore);
+    expect(await countLists()).toBe(listsBefore);
+
+    // 3. A member scoped solely to the branch entity is refused before hitting the portal for a default-entity list.
+    const branchMember: Account = { subject: randomUUID(), email: 'branch-sync@portal-sync.test', session: randomUUID(), userId: '' };
+    const branchMe = await rpc('me/get', branchMember, undefined, null, multiApp);
+    expect(branchMe.status).toBe(200);
+    branchMember.userId = String(branchMe.body?.userId);
+    const branchInvite = await rpc('org/invite', owner, { email: branchMember.email, role: 'member', legalEntityIds: [branchId] }, multiOrg.slug, multiApp);
+    expect(branchInvite.status, JSON.stringify(branchInvite.body)).toBe(200);
+    expect((await rpc('invites/accept', branchMember, { token: String(branchInvite.body?.acceptPath).split('#')[1] }, null, multiApp)).status).toBe(200);
+
+    const captcha3 = await rpc('portalSync/captcha', branchMember, { period: nextPeriod }, multiOrg.slug, multiApp);
+    const logged3 = await rpc('portalSync/login', branchMember, { period: nextPeriod, challenge: captcha3.body.challenge, captcha: FAKE_CAPTCHA_ANSWER, password: FAKE_PORTAL_PASSWORD, consent: true }, multiOrg.slug, multiApp);
+    expect(logged3.status, JSON.stringify(logged3.body)).toBe(200);
+    const reqsBefore = portal.state.requests.length;
+    const forbidden = await rpc('portalSync/fetchList', branchMember, { period: nextPeriod, session: logged3.body.session }, multiOrg.slug, multiApp);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('LEGAL_ENTITY_NOT_ALLOWED');
+    expect(portal.state.requests.length).toBe(reqsBefore);
+  });
 });

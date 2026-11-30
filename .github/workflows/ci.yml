@@ -61,21 +61,12 @@ jobs:
         run: shellcheck tools/deploy/deploy.sh tools/test/deploy-stubs/docker tools/test/deploy-stubs/curl tools/test/deploy-stubs/openssl
 
       # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023) and project references +
-      # split test programs for apps/kernel (#4062), keeping peak tsc RSS below 5 GB on the 16 GB runner. The step limit
-      # makes a stall fail here, by name, instead of using up the job's 25 minutes.
+      # split test programs for apps/kernel (#4062, #5587), measuring and asserting peak tsc Max RSS < 5 GB (5242880 KB)
+      # inline via tools/ci/tsc-rss.mjs on the 16 GB runner. The step limit makes a stall fail here, by name, instead of
+      # using up the job's 25 minutes.
       - name: Typecheck
         timeout-minutes: 12
         run: pnpm typecheck
-
-      - name: Measure apps/kernel typecheck memory
-        timeout-minutes: 5
-        run: |
-          echo "=== apps/kernel tsconfig.dts.json ==="
-          /usr/bin/time -v ./node_modules/.bin/tsc --extendedDiagnostics -p apps/kernel/tsconfig.dts.json
-          for cfg in tsconfig.src.json tsconfig.load.json tsconfig.test.json tsconfig.test-invariant.json tsconfig.test-db.json; do
-            echo "=== apps/kernel $cfg ==="
-            /usr/bin/time -v ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p "apps/kernel/$cfg"
-          done
 
       # The Kysely types generated from the migrated database (issue #48): a migration that changes a table the
       # tenant role reads commits the regenerated file with it.
