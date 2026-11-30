@@ -356,6 +356,10 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/extension/tokens/list'],
       ['POST', '/api/rpc/extension/tokens/revoke'],
       ['POST', '/api/rpc/me/get'],
+      // Full notification reads and mutations stay closed to tokens (#4886): desktop only gets the narrow metadata feed.
+      ['POST', '/api/rpc/notifications/list'],
+      ['POST', '/api/rpc/notifications/read'],
+      ['POST', '/api/rpc/notifications/mute'],
       // Notes and personal to-dos (Notes v2 E4, #3555 / #3560): the extension's `notes` scope will be write-only; every read route stays closed to a token.
       ['POST', '/api/rpc/notes/get'],
       ['POST', '/api/rpc/notes/list'],
