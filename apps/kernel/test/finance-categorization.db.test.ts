@@ -752,6 +752,111 @@ suite('learned account rules with provenance (#1399)', () => {
     });
   });
 
+  it('handles uppercase party UUIDs on create, single-query tie-breaks, and purchase.record -> learnFromApproval when keepId < partyId (#5622)', async () => {
+    const prefix = randomUUID().slice(0, 8);
+    const keepId = `${prefix}-0000-4000-8000-0000000000aa`;
+    const dupId = `${prefix}-0000-4000-8000-0000000000bb`;
+    expect(keepId < dupId).toBe(true);
+    const keepTaxCode = '0102000079';
+    const dupTaxCode = '0102000089';
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+         VALUES ($1, $2, 'Công ty Giữ Lại Hex', $3, 'external'),
+                ($1, $4, 'Công ty Trùng Hex', $5, 'external')`,
+        [org.orgId, keepId, keepTaxCode, dupId, dupTaxCode],
+      ),
+    );
+    await runtime.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: dupId, keepId },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+
+    // Uppercase hex UUIDs on finance.categorization_rule.create succeed (never 404 PARTY_NOT_FOUND) and resolve to lowercase kept id.
+    const createdViaKeptUpper = await rpc('accountRules/create', owner, {
+      keyword: 'van phong pham',
+      accountCode: '6422',
+      vendorPartyId: keepId.toUpperCase(),
+    });
+    expect(createdViaKeptUpper).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+
+    const createdViaDupUpper = await rpc('accountRules/create', owner, {
+      keyword: 'chuyen phat nhanh',
+      accountCode: '156',
+      vendorPartyId: dupId.toUpperCase(),
+    });
+    expect(createdViaDupUpper).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+    const createdViaDupRuleId = String(createdViaDupUpper.body?.id);
+
+    const storedRows = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string }>(
+          `SELECT id, vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [org.orgId, [String(createdViaKeptUpper.body?.id), createdViaDupRuleId]],
+        )
+      ).rows,
+    );
+    expect(storedRows).toHaveLength(2);
+    for (const row of storedRows) expect(row.vendor_party_id).toBe(keepId);
+
+    const dupAudit = await admin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.categorization_rule.create' AND outcome = 'ok' AND detail ->> 'ruleId' = $2`,
+          [org.orgId, createdViaDupRuleId],
+        )
+      ).rows[0]?.detail,
+    );
+    expect(dupAudit).toMatchObject({ ruleId: createdViaDupRuleId, vendorPartyId: keepId });
+
+    // Single-query canonical lookup tie-breaks in favor of the kept party over a pre-merge duplicate rule with a larger id and equal confirmed_at.
+    const defaultEntityId = await admin(async (c) =>
+      (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`, [org.orgId])).rows[0]?.id as string,
+    );
+    const [smallerRuleId, largerRuleId] = [randomUUID(), randomUUID()].sort() as [string, string];
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.categorization_rule (org_id, id, legal_entity_id, direction, vendor_party_id, match_kind, match_text, label, debit_account, confirmed_at)
+         VALUES ($1, $2, $3, 'purchase', $4, 'keyword', 'internet', 'internet kept', '242', '2026-10-05T00:00:00Z'::timestamptz),
+                ($1, $5, $3, 'purchase', $6, 'keyword', 'internet', 'internet dup', '156', '2026-10-05T00:00:00Z'::timestamptz)`,
+        [org.orgId, smallerRuleId, defaultEntityId, keepId, largerRuleId, dupId],
+      ),
+    );
+
+    const keptSuggested = await detail(await propose('9213', { sellerName: 'Công ty Giữ Lại Hex', taxCode: keepTaxCode }));
+    expect(lineOf(keptSuggested.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      debitAccount: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: smallerRuleId },
+    });
+
+    const dupProposalId = await propose('9214', { month: '12/2026', sellerName: 'Công ty Trùng Hex', taxCode: dupTaxCode });
+    const dupSuggested = await detail(dupProposalId);
+    expect(lineOf(dupSuggested.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      debitAccount: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: smallerRuleId },
+    });
+
+    // finance.purchase.record -> learnFromApproval on a merged duplicate with keepId < partyId keeps purchase_document.party_id = dupId and writes rule to keepId.
+    const recorded = await editAndApprove(dupProposalId, { 'Phí quảng cáo': '242' });
+    const docParty = await admin(async (c) =>
+      (await c.query<{ party_id: string }>(`SELECT party_id FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2`, [org.orgId, recorded.documentId])).rows[0]
+        ?.party_id,
+    );
+    expect(docParty).toBe(dupId);
+
+    const learned = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string; debit_account: string }>(
+          `SELECT id, vendor_party_id, debit_account FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows,
+    );
+    expect(learned).toEqual([{ id: expect.any(String), vendor_party_id: keepId, debit_account: '242' }]);
+  });
+
   describe('learned sales account rules (#1452)', () => {
     let salesOrg = { slug: '', orgId: '' };
     let customerPartyId = '';

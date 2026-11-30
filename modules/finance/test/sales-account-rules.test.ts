@@ -10,7 +10,7 @@ import { sha256Hex, type BlobStore, type CommandContext, type QueryContext, type
 import type { LearnedRule, ParsedInvoice } from '@ludy/l10n-vn';
 import { createCategorizationRule, learnFromApproval, rulesForSuggestion } from '../src/categorization.ts';
 import { extractAndPropose, purchaseLookup, type InvoiceLookup } from '../src/extract.ts';
-import { fallbackPartyName } from '../src/record.ts';
+import { fallbackPartyName, upsertParty } from '../src/record.ts';
 
 const FILE_ID = '00000000-0000-4000-8000-000000000001';
 const ORG_ID = '00000000-0000-4000-8000-000000000002';
@@ -19,6 +19,8 @@ const USER_ID = '00000000-0000-4000-8000-000000000004';
 const DOC_ID = '00000000-0000-4000-8000-000000000005';
 const KEPT_PARTY_ID = '00000000-0000-4000-8000-000000000006';
 const DUP_PARTY_ID = '00000000-0000-4000-8000-000000000007';
+const KEPT_HEX_PARTY_ID = '00000000-0000-4000-8000-0000000000aa';
+const DUP_HEX_PARTY_ID = '00000000-0000-4000-8000-0000000000bb';
 const RULE_SALE_ID = '00000000-0000-4000-8000-000000000011';
 const RULE_PURCHASE_ID = '00000000-0000-4000-8000-000000000012';
 const RULE_NONREV_ID = '00000000-0000-4000-8000-000000000013';
@@ -248,25 +250,38 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
     ]);
   });
 
-  it('resolves canonical party group in rulesForSuggestion and skips vendor rules if party is missing', async () => {
+  it('resolves canonical party group in a single query inside rulesForSuggestion with tie-break and skips vendor query when partyId is null', async () => {
     const found = createFakeTrx((compiled) => {
-      if (compiled.sql.includes('coalesce(duplicate_of, id)')) return [{ kept: KEPT_PARTY_ID }];
+      if (compiled.sql.includes('from "ludy_finance"."categorization_rule"') && compiled.sql.includes('IN (SELECT m.id')) {
+        return [
+          { id: RULE_PURCHASE_ID, direction: 'purchase', match_kind: 'keyword', match_text: 'internet', label: 'Internet', debit_account: '242' },
+        ];
+      }
       return [];
     });
-    await rulesForSuggestion({ trx: found.trx, orgId: ORG_ID } as unknown as QueryContext, DUP_PARTY_ID, ENTITY_ID, 'purchase');
-    const vendorRuleQuery = found.queries.find((q) => q.sql.includes('from "ludy_finance"."categorization_rule"') && q.sql.includes('IN (SELECT m.id'));
-    expect(vendorRuleQuery).toBeDefined();
+    const out = await rulesForSuggestion({ trx: found.trx, orgId: ORG_ID } as unknown as QueryContext, DUP_HEX_PARTY_ID.toUpperCase(), ENTITY_ID, 'purchase');
+    expect(out).toEqual([
+      { id: RULE_PURCHASE_ID, direction: 'purchase', vendor: true, kind: 'keyword', text: 'internet', label: 'Internet', account: '242' },
+    ]);
+    // Single SQL query for vendor/group rules + 1 SQL query for org-wide rules; no separate party pre-query.
+    expect(found.queries).toHaveLength(2);
+    expect(found.queries.some((q) => q.sql.includes('from "ludy_kernel"."party"'))).toBe(false);
+    const vendorRuleQuery = found.queries[0];
+    expect(vendorRuleQuery?.sql).toContain('from "ludy_finance"."categorization_rule"');
+    expect(vendorRuleQuery?.sql).toContain('coalesce(p.duplicate_of, p.id) AS kept');
     expect(vendorRuleQuery?.sql).toContain('FROM ludy_kernel.party m');
     expect(vendorRuleQuery?.sql).toContain('m.duplicate_of');
-    expect(vendorRuleQuery?.parameters).toContain(KEPT_PARTY_ID);
-    expect(vendorRuleQuery?.parameters).not.toContain(DUP_PARTY_ID);
+    expect(vendorRuleQuery?.sql).toContain('(r.vendor_party_id = resolved.kept)');
+    expect(vendorRuleQuery?.parameters).toContain(DUP_HEX_PARTY_ID);
+    expect(vendorRuleQuery?.parameters).not.toContain(DUP_HEX_PARTY_ID.toUpperCase());
 
-    const missing = createFakeTrx(() => []);
-    await rulesForSuggestion({ trx: missing.trx, orgId: ORG_ID } as unknown as QueryContext, DUP_PARTY_ID, ENTITY_ID, 'purchase');
-    expect(missing.queries.some((q) => q.sql.includes('IN (SELECT m.id'))).toBe(false);
+    const noParty = createFakeTrx(() => []);
+    await rulesForSuggestion({ trx: noParty.trx, orgId: ORG_ID } as unknown as QueryContext, null, ENTITY_ID, 'purchase');
+    expect(noParty.queries).toHaveLength(1);
+    expect(noParty.queries.some((q) => q.sql.includes('IN (SELECT m.id'))).toBe(false);
   });
 
-  it('locks and canonicalizes duplicate party in learnFromApproval and skips lock when nothing is learned', async () => {
+  it('locks and canonicalizes duplicate party in learnFromApproval, throws 409 on concurrent merge without retry, and skips lock when nothing is learned', async () => {
     const audits: Array<Record<string, unknown>> = [];
     const withLines = createFakeTrx((compiled) => {
       if (compiled.sql.includes('coalesce(duplicate_of, id)')) return [{ id: DUP_PARTY_ID, kept: KEPT_PARTY_ID }];
@@ -288,13 +303,36 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
       lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '242', reason: 'User', accountRule: { source: 'user' } }],
     });
     expect(learned).toEqual([{ ruleId: RULE_CREATED_ID, lineNo: 1, account: '242', created: true }]);
-    const partyLockQuery = withLines.queries.find((q) => q.sql.includes('from "ludy_kernel"."party"') && q.sql.toLowerCase().includes('for share'));
-    expect(partyLockQuery).toBeDefined();
+    const lockQueries = withLines.queries.filter((q) => q.sql.includes('from "ludy_kernel"."party"') && q.sql.toLowerCase().includes('for share'));
+    expect(lockQueries).toHaveLength(1);
+    const partyLockQuery = lockQueries[0];
     expect(partyLockQuery?.sql.toLowerCase()).toContain('order by "id"');
-    expect(partyLockQuery?.parameters).toEqual(expect.arrayContaining([DUP_PARTY_ID, KEPT_PARTY_ID]));
+    expect(partyLockQuery?.parameters).toEqual([ORG_ID, KEPT_PARTY_ID, DUP_PARTY_ID]);
     const insertQuery = withLines.queries.find((q) => q.sql.includes('insert into "ludy_finance"."categorization_rule"'));
     expect(insertQuery?.parameters).toContain(KEPT_PARTY_ID);
     expect(insertQuery?.parameters).not.toContain(DUP_PARTY_ID);
+
+    // Concurrent merge between initial read and FOR SHARE lock fails immediately with 409 PARTY_CHANGING (never retries in reverse lock order).
+    let partyCall = 0;
+    const racing = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('coalesce(duplicate_of, id)')) {
+        partyCall += 1;
+        return partyCall === 1 ? [{ id: DUP_PARTY_ID, kept: DUP_PARTY_ID }] : [{ id: DUP_PARTY_ID, kept: KEPT_PARTY_ID }];
+      }
+      return [];
+    });
+    await expect(
+      learnFromApproval(
+        { ...ctx, trx: racing.trx } as unknown as CommandContext,
+        {
+          direction: 'purchase',
+          partyId: DUP_PARTY_ID,
+          documentId: DOC_ID,
+          lines: [{ lineNo: 1, description: 'Cước dịch vụ internet', amount: '1000000', debitAccount: '242', reason: 'User', accountRule: { source: 'user' } }],
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_CHANGING', status: 409 });
+    expect(racing.queries.filter((q) => q.sql.toLowerCase().includes('for share'))).toHaveLength(1);
 
     const noLines = createFakeTrx(() => []);
     const emptyLearned = await learnFromApproval(
@@ -310,14 +348,14 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
     expect(noLines.queries).toHaveLength(0);
   });
 
-  it('locks and canonicalizes duplicate vendorPartyId in createCategorizationRule and audits kept id', async () => {
-    const runCreate = async (partyFound: boolean) => {
+  it('locks and canonicalizes duplicate and uppercase hex vendorPartyId in createCategorizationRule and audits kept id', async () => {
+    const runCreate = async (partyFound: boolean, inputPartyId: string, returnedRow?: { id: string; kept: string }) => {
       const audits: Array<Record<string, unknown>> = [];
       const { trx, queries } = createFakeTrx((compiled) => {
         const text = compiled.sql;
         if (text.includes('from "ludy_finance"."account"')) return [{ code: '6422', name: 'Chi phi', parent_code: '642' }];
         if (text.includes('from "ludy_kernel"."legal_entity"')) return [{ id: ENTITY_ID, is_default: true }];
-        if (text.includes('from "ludy_kernel"."party"')) return partyFound ? [{ id: DUP_PARTY_ID, kept: KEPT_PARTY_ID }] : [];
+        if (text.includes('from "ludy_kernel"."party"')) return partyFound ? [returnedRow ?? { id: DUP_PARTY_ID, kept: KEPT_PARTY_ID }] : [];
         if (text.includes('insert into "ludy_finance"."categorization_rule"')) return [{ id: RULE_CREATED_ID }];
         return [];
       });
@@ -332,23 +370,90 @@ describe('categorization canonical party & empty-name fallback (#5349, #1452)', 
         keyword: 'dich vu internet',
         accountCode: '6422',
         direction: 'purchase',
-        vendorPartyId: DUP_PARTY_ID,
+        vendorPartyId: inputPartyId,
       });
       const out = await createCategorizationRule.handler(ctx, parsed);
       return { out, queries, audits };
     };
 
-    const ok = await runCreate(true);
+    const ok = await runCreate(true, DUP_PARTY_ID);
     expect(ok.out).toEqual({ id: RULE_CREATED_ID });
     const partyQuery = ok.queries.find((q) => q.sql.includes('from "ludy_kernel"."party"') && q.sql.toLowerCase().includes('for share'));
     expect(partyQuery).toBeDefined();
     expect(partyQuery?.sql.toLowerCase()).toContain('order by "id"');
-    expect(partyQuery?.parameters).toEqual(expect.arrayContaining([DUP_PARTY_ID, KEPT_PARTY_ID]));
+    expect(partyQuery?.parameters).toEqual([ORG_ID, KEPT_PARTY_ID, DUP_PARTY_ID]);
     const insertQuery = ok.queries.find((q) => q.sql.includes('insert into "ludy_finance"."categorization_rule"'));
     expect(insertQuery?.parameters).toContain(KEPT_PARTY_ID);
     expect(insertQuery?.parameters).not.toContain(DUP_PARTY_ID);
     expect(ok.audits).toEqual([expect.objectContaining({ ruleId: RULE_CREATED_ID, vendorPartyId: KEPT_PARTY_ID })]);
 
-    await expect(runCreate(false)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    // Uppercase hex UUID for both kept and duplicate party resolves cleanly without returning 404 PARTY_NOT_FOUND.
+    const upperDup = await runCreate(true, DUP_HEX_PARTY_ID.toUpperCase(), { id: DUP_HEX_PARTY_ID, kept: KEPT_HEX_PARTY_ID });
+    expect(upperDup.out).toEqual({ id: RULE_CREATED_ID });
+    const upperDupInsert = upperDup.queries.find((q) => q.sql.includes('insert into "ludy_finance"."categorization_rule"'));
+    expect(upperDupInsert?.parameters).toContain(KEPT_HEX_PARTY_ID);
+    expect(upperDupInsert?.parameters).not.toContain(DUP_HEX_PARTY_ID.toUpperCase());
+    expect(upperDup.audits).toEqual([expect.objectContaining({ ruleId: RULE_CREATED_ID, vendorPartyId: KEPT_HEX_PARTY_ID })]);
+
+    const upperKept = await runCreate(true, KEPT_HEX_PARTY_ID.toUpperCase(), { id: KEPT_HEX_PARTY_ID, kept: KEPT_HEX_PARTY_ID });
+    expect(upperKept.out).toEqual({ id: RULE_CREATED_ID });
+    const upperKeptLock = upperKept.queries.find((q) => q.sql.includes('from "ludy_kernel"."party"') && q.sql.toLowerCase().includes('for share'));
+    expect(upperKeptLock?.parameters).toEqual([ORG_ID, KEPT_HEX_PARTY_ID]);
+    expect(upperKept.audits).toEqual([expect.objectContaining({ ruleId: RULE_CREATED_ID, vendorPartyId: KEPT_HEX_PARTY_ID })]);
+
+    await expect(runCreate(false, DUP_PARTY_ID)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+  });
+
+  it('locks [keepId, existing.id] in ascending id order FOR SHARE inside upsertParty while returning duplicate id', async () => {
+    const taxCode = '0102000099';
+    const { trx, queries } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('from "ludy_kernel"."party"')) {
+        return [{ id: DUP_HEX_PARTY_ID, duplicate_of: KEPT_HEX_PARTY_ID, tax_code: taxCode }];
+      }
+      return [];
+    });
+    const ctx = {
+      trx,
+      orgId: ORG_ID,
+      actor: { type: 'user', userId: USER_ID, aal: 'aal2', sessionId: 's' },
+      now: new Date('2026-10-13T00:00:00Z'),
+      audit: () => undefined,
+      activity: async () => undefined,
+      run: async () => ({ partyId: null }),
+    } as unknown as CommandContext;
+
+    const returnedId = await upsertParty(ctx, { name: 'Dup Seller', taxCode, address: null, email: null, phone: null }, 'purchase');
+    expect(returnedId).toBe(DUP_HEX_PARTY_ID);
+
+    const partyQueries = queries.filter((q) => q.sql.includes('from "ludy_kernel"."party"'));
+    expect(partyQueries).toHaveLength(2);
+    expect(partyQueries[0]?.sql.toLowerCase()).not.toContain('for share');
+    expect(partyQueries[1]?.sql.toLowerCase()).toContain('order by "id"');
+    expect(partyQueries[1]?.sql.toLowerCase()).toContain('for share');
+    expect(partyQueries[1]?.parameters).toEqual([ORG_ID, KEPT_HEX_PARTY_ID, DUP_HEX_PARTY_ID]);
+
+    // Concurrent duplicate_of change between unlocked read and FOR SHARE lock fails with 409 PARTY_CHANGING.
+    let call = 0;
+    const racing = createFakeTrx(() => {
+      call += 1;
+      return call === 1
+        ? [{ id: DUP_HEX_PARTY_ID, duplicate_of: null, tax_code: taxCode }]
+        : [{ id: DUP_HEX_PARTY_ID, duplicate_of: KEPT_HEX_PARTY_ID, tax_code: taxCode }];
+    });
+    await expect(
+      upsertParty({ ...ctx, trx: racing.trx } as unknown as CommandContext, { name: 'Dup Seller', taxCode, address: null, email: null, phone: null }, 'purchase'),
+    ).rejects.toMatchObject({ code: 'PARTY_CHANGING', status: 409 });
+
+    // Tax-codeless path uses findPartyByName (which filters duplicate_of IS NULL) and needs no second lock query.
+    const byName = createFakeTrx(() => [{ id: KEPT_HEX_PARTY_ID }]);
+    const namePartyId = await upsertParty(
+      { ...ctx, trx: byName.trx } as unknown as CommandContext,
+      { name: 'Khong MST', taxCode: null, address: null, email: null, phone: null },
+      'purchase',
+    );
+    expect(namePartyId).toBe(KEPT_HEX_PARTY_ID);
+    expect(byName.queries).toHaveLength(1);
+    expect(byName.queries[0]?.sql.toLowerCase()).toContain('"duplicate_of" is null');
+    expect(byName.queries[0]?.sql.toLowerCase()).toContain('for share');
   });
 });

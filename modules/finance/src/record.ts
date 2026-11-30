@@ -71,6 +71,31 @@ export function fallbackPartyName(direction: DocumentDirection): string {
   return direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên';
 }
 
+// Locks an existing party (and its kept party when merged, in ascending id order matching kernel.party.mark_duplicate)
+// FOR SHARE before any lock is taken on the duplicate alone, so later canonicalPartyId locks never invert lock order.
+async function lockExistingParty(
+  ctx: CommandContext,
+  existing: { id: string; duplicate_of: string | null },
+  expectedTaxCode: string,
+): Promise<string> {
+  const id = existing.id.toLowerCase();
+  const guessKept = existing.duplicate_of ? existing.duplicate_of.toLowerCase() : null;
+  const ids = guessKept && guessKept !== id ? [id, guessKept].sort() : [id];
+  const locked = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'duplicate_of', 'tax_code'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', ids)
+    .orderBy('id')
+    .forShare()
+    .execute();
+  const row = locked.find((r) => r.id.toLowerCase() === id);
+  if (!row || (row.duplicate_of?.toLowerCase() ?? null) !== guessKept || row.tax_code !== expectedTaxCode) {
+    throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+  }
+  return id;
+}
+
 // The party of the invoice in Ludy's books: the supplier of a purchase, the customer of a sale. Matched by tax code,
 // or by name when the invoice gives none. Opening balances per party (#689) find or create theirs the same way.
 export async function upsertParty(ctx: CommandContext, ref: PurchaseProposal['seller'], direction: DocumentDirection): Promise<string> {
@@ -78,21 +103,34 @@ export async function upsertParty(ctx: CommandContext, ref: PurchaseProposal['se
   const name = ref.name.trim() || fallbackPartyName(direction);
   // The party found is locked for share until this transaction ends: a journal line of an opening balance names it without a foreign key, so without the lock
   // a change of its kind (#2438, kernel.party.update checks that nothing points at the party) could commit between that check and the line.
-  const existing = taxCode
-    ? await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('tax_code', '=', taxCode)
-        .forShare()
-        .executeTakeFirst()
-    : await findPartyByName(ctx, name, { lock: true });
-  if (existing) return existing.id;
-  // A member limited to some legal entities may not see a company the org already knows under this tax code (#1280):
-  // the kernel links that party to the member's entities and it is used (a person's party needs an owner to link it).
-  if (taxCode && ctx.actor.type === 'user') {
-    const linked = await ctx.run<{ partyId: string | null }>('kernel.party.link_for_tax_code', { taxCode });
-    if (linked.partyId) return linked.partyId;
+  // For tax-code lookups, read unlocked first and then lock [id, duplicate_of] in id order so a merged duplicate locks its kept party before itself.
+  if (taxCode) {
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'duplicate_of'])
+      .where('org_id', '=', ctx.orgId)
+      .where('tax_code', '=', taxCode)
+      .executeTakeFirst();
+    if (existing) return lockExistingParty(ctx, existing, taxCode);
+    // A member limited to some legal entities may not see a company the org already knows under this tax code (#1280):
+    // the kernel links that party to the member's entities and it is used (a person's party needs an owner to link it).
+    if (ctx.actor.type === 'user') {
+      const linked = await ctx.run<{ partyId: string | null }>('kernel.party.link_for_tax_code', { taxCode });
+      if (linked.partyId) {
+        const linkedRow = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'duplicate_of'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', linked.partyId.toLowerCase())
+          .executeTakeFirst();
+        if (linkedRow) return lockExistingParty(ctx, linkedRow, taxCode);
+        return linked.partyId.toLowerCase();
+      }
+    }
+  } else {
+    // findPartyByName already filters `duplicate_of IS NULL` and locks that single party FOR SHARE.
+    const existing = await findPartyByName(ctx, name, { lock: true });
+    if (existing) return existing.id.toLowerCase();
   }
   // The id is given here and the row inserted without RETURNING: the link a member limited to some entities gets for its
   // new party (party_link_new) is not visible to the same statement's RETURNING check.
