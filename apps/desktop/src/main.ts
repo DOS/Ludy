@@ -537,66 +537,64 @@ async function main(): Promise<void> {
   const ensureQuickAddWindow = (): Promise<void> => {
     if (openingQuickAdd) return openingQuickAdd;
     const run = (async () => {
-      try {
-        if (quickAddWindow && !quickAddWindow.isDestroyed()) {
-          quickAddWindow.show();
-          quickAddWindow.focus();
-          quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
-          return;
-        }
-        const win = new BrowserWindow({
-          width: 460,
-          height: 430,
-          resizable: true,
-          minimizable: false,
-          maximizable: false,
-          autoHideMenuBar: true,
-          title: 'Lưu nhanh - Ludy Desktop',
-          webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
-        });
-        quickAddWindow = win;
-        win.on('closed', () => {
-          if (quickAddWindow === win) quickAddWindow = null;
-        });
-        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/quick-add.html`);
-      } finally {
-        if (openingQuickAdd === run) openingQuickAdd = null;
+      if (quickAddWindow && !quickAddWindow.isDestroyed()) {
+        quickAddWindow.show();
+        quickAddWindow.focus();
+        quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+        return;
       }
+      const win = new BrowserWindow({
+        width: 460,
+        height: 430,
+        resizable: true,
+        minimizable: false,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Lưu nhanh - Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      quickAddWindow = win;
+      win.on('closed', () => {
+        if (quickAddWindow === win) quickAddWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/quick-add.html`);
     })();
     openingQuickAdd = run;
+    void run.finally(() => {
+      if (openingQuickAdd === run) openingQuickAdd = null;
+    });
     return run;
   };
 
   const ensureSettingsWindow = (): Promise<void> => {
     if (openingSettings) return openingSettings;
     const run = (async () => {
-      try {
-        if (settingsWindow && !settingsWindow.isDestroyed()) {
-          settingsWindow.show();
-          settingsWindow.focus();
-          settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
-          return;
-        }
-        const win = new BrowserWindow({
-          width: 480,
-          height: 490,
-          resizable: true,
-          minimizable: false,
-          maximizable: false,
-          autoHideMenuBar: true,
-          title: 'Cài đặt - Ludy Desktop',
-          webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
-        });
-        settingsWindow = win;
-        win.on('closed', () => {
-          if (settingsWindow === win) settingsWindow = null;
-        });
-        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/settings.html`);
-      } finally {
-        if (openingSettings === run) openingSettings = null;
+      if (settingsWindow && !settingsWindow.isDestroyed()) {
+        settingsWindow.show();
+        settingsWindow.focus();
+        settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+        return;
       }
+      const win = new BrowserWindow({
+        width: 480,
+        height: 490,
+        resizable: true,
+        minimizable: false,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Cài đặt - Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      settingsWindow = win;
+      win.on('closed', () => {
+        if (settingsWindow === win) settingsWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/settings.html`);
     })();
     openingSettings = run;
+    void run.finally(() => {
+      if (openingSettings === run) openingSettings = null;
+    });
     return run;
   };
 

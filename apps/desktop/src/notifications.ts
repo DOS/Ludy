@@ -221,12 +221,13 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
           return;
         }
         log(`notification poll failed: ${error instanceof Error ? error.message : String(error)}`);
-      } finally {
-        if (inFlight === run) inFlight = null;
       }
     })();
 
     inFlight = run;
+    void run.finally(() => {
+      if (inFlight === run) inFlight = null;
+    });
     return run;
   };
 

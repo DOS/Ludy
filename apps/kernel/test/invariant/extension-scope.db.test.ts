@@ -73,7 +73,13 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   const tokens = { member: randomUUID(), memberTwo: randomUUID(), other: randomUUID(), memberB: randomUUID() };
 
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
-  const ext = (userId: string, tokenId: string, scopes: readonly string[] = ['meetings']): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes } });
+  const ext = (userId: string, tokenId: string, scopes: readonly string[] = ['meetings'], client: 'extension' | 'desktop' = 'extension'): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal1',
+    mfaAt: null,
+    extension: { tokenId, scopes, client },
+  });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -85,12 +91,19 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     }
   }
 
-  async function insertToken(orgId: string, userId: string, id: string, extra = '', scopes: readonly string[] = ['meetings']) {
+  async function insertToken(
+    orgId: string,
+    userId: string,
+    id: string,
+    extra = '',
+    scopes: readonly string[] = ['meetings'],
+    client: 'extension' | 'desktop' = 'extension',
+  ) {
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
-         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], now() ${extra}, now() ${extra} + interval '30 days', $3)`,
-        [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), [...scopes]],
+        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], $6, now() ${extra}, now() ${extra} + interval '30 days', $3)`,
+        [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), [...scopes], client],
       ),
     );
   }
@@ -461,8 +474,8 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
   it('lets a notifications-scoped token read content-free unread feed metadata only while keeping full notification reads and push endpoints closed (#4886)', async () => {
     const notifyToken = randomUUID();
-    await insertToken(orgA, users.member, notifyToken, '', ['notifications']);
-    const actor = ext(users.member, notifyToken, ['notifications']);
+    await insertToken(orgA, users.member, notifyToken, '', ['notifications'], 'desktop');
+    const actor = ext(users.member, notifyToken, ['notifications'], 'desktop');
     const options = { actor, orgId: orgA };
 
     const channelId = randomUUID();
