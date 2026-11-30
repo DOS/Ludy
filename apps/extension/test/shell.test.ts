@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { EXTENSION_SCOPE_IDS } from '@ludy/kernel-contract';
 import { FEATURES, visibleFeatures } from '../src/features.ts';
 import { AGENDA_SCOPE } from '../src/agenda.ts';
-import { activeAccount, createCaptureDraftStore, emptyState, readState, withAccount, withoutAccount } from '../src/state.ts';
+import { activeAccount, createCaptureDraftStore, emptyState, readState, scopeAddressMatches, withAccount, withoutAccount } from '../src/state.ts';
 import { FALLBACK_EXTENSION_SCOPES, connectUrl, newPkce, parseConnectResult, resolveSignInScopes } from '../src/auth.ts';
 import { capturePage, type PageCaptureFeature } from '../src/page-capture.ts';
 
@@ -86,6 +86,19 @@ describe('stored state', () => {
     expect(mismatchedSplit.enabled).toEqual({ notes: true });
     expect(mismatchedSplit.appAddress).toBe('https://app.ludy.vn');
     expect(mismatchedSplit.apiAddress).toBe('https://api.ludy.vn');
+  });
+
+  it('matches legacy Cloud scope addresses on upgraded Ludy Cloud state while rejecting non-Cloud and foreign origins', () => {
+    const cloud = { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn' };
+    expect(scopeAddressMatches('https://api.ludy.vn', cloud)).toBe(true);
+    expect(scopeAddressMatches('https://app.ludy.vn', cloud)).toBe(true);
+    expect(scopeAddressMatches('https://evil.example', cloud)).toBe(false);
+
+    const custom = { appAddress: 'https://app.company.example', apiAddress: 'https://api.company.example' };
+    expect(scopeAddressMatches('https://api.company.example', custom)).toBe(true);
+    expect(scopeAddressMatches('https://app.company.example', custom)).toBe(false);
+    expect(scopeAddressMatches('https://app.ludy.vn', custom)).toBe(false);
+    expect(scopeAddressMatches('https://api.ludy.vn', custom)).toBe(false);
   });
 });
 
