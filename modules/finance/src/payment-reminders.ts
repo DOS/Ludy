@@ -435,15 +435,43 @@ export const paymentReminderSend = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentReminderSent> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    // Lock the asked party FOR SHARE so a concurrent merge or split waits instead of changing duplicate_of after the lock key is chosen.
-    const askedParty = await ctx.trx
+    const askedId = input.partyId.toLowerCase();
+    const peek = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select(sql<string>`coalesce(duplicate_of, id)`.as('kept'))
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.partyId)
-      .forShare()
+      .where('id', '=', askedId)
       .executeTakeFirst();
-    const lockPartyId = askedParty?.kept ?? input.partyId;
+    let keptGuess = peek?.kept ?? askedId;
+    let lockPartyId: string | undefined;
+    // Lock [askedId, keptGuess] FOR SHARE in ascending id order (matching kernel.party.mark_duplicate and
+    // kernel.party.unmark_duplicate), rolling back to a savepoint if duplicate_of moved between peek and lock so
+    // any held row locks drop before retrying in strict id order.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await sql`SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      const ids = keptGuess === askedId ? [askedId] : [askedId, keptGuess];
+      const locked = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'duplicate_of'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', ids)
+        .orderBy('id')
+        .forShare()
+        .execute();
+      const askedRow = locked.find((r) => r.id === askedId);
+      const resolved = askedRow ? (askedRow.duplicate_of ?? askedRow.id) : askedId;
+      if (!askedRow || resolved === keptGuess) {
+        await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+        lockPartyId = resolved;
+        break;
+      }
+      await sql`ROLLBACK TO SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      keptGuess = resolved;
+    }
+    if (lockPartyId === undefined) {
+      throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+    }
     // One reminder per customer per entity at a time: a double click waits here and then meets the first one's mail.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
     const [customer] = await loadCustomers(ctx, entity, await databaseToday(ctx.trx), lockPartyId);
@@ -490,7 +518,8 @@ export const paymentReminderSend = defineCommand({
     }
     let payTo: PaymentReminderMail['payTo'] = null;
     if (input.payToId) {
-      const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === input.payToId);
+      const payToId = input.payToId.toLowerCase();
+      const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === payToId);
       if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
       payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
     }

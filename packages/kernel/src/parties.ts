@@ -270,6 +270,7 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
 // the reports show. One level: the kept party is never a duplicate itself, and a party others point at cannot become
 // one (the table's party_duplicate_guard trigger holds the same rule).
 const MANAGERS = ['owner', 'admin'] as const;
+const PARTY_CHANGING_MESSAGE = 'Đối tác này đang được gộp hoặc tách; hãy thử lại';
 
 export const markDuplicate = defineCommand({
   name: 'kernel.party.mark_duplicate',
@@ -277,7 +278,9 @@ export const markDuplicate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  handler: async (ctx, { partyId, keepId }) => {
+  handler: async (ctx, { partyId: rawPartyId, keepId: rawKeepId }) => {
+    const partyId = rawPartyId.toLowerCase();
+    const keepId = rawKeepId.toLowerCase();
     if (partyId === keepId) throw new DomainError('SAME_PARTY', 422, 'Hãy chọn hai đối tác khác nhau');
     // Both rows locked, in id order, so two marks of the same pair wait for each other instead of deadlocking.
     const rows = await ctx.trx
@@ -336,29 +339,49 @@ export const unmarkDuplicate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  handler: async (ctx, { partyId }) => {
-    const party = await ctx.trx
+  handler: async (ctx, { partyId: rawPartyId }) => {
+    const partyId = rawPartyId.toLowerCase();
+    const peek = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('duplicate_of')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (!peek) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+    if (peek.duplicate_of === null) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('duplicate_of')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', partyId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+      if (party.duplicate_of !== null) throw new DomainError('PARTY_CHANGING', 409, PARTY_CHANGING_MESSAGE);
+      return { partyId };
+    }
+    const keepGuess = peek.duplicate_of;
+    // Both rows locked in ascending id order (matching markDuplicate) so concurrent merges, splits, and FOR SHARE readers never invert lock order.
+    const rows = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select(['id', 'name', 'duplicate_of', 'version'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', partyId)
+      .where('id', 'in', [partyId, keepGuess])
+      .orderBy('id')
       .forUpdate()
-      .executeTakeFirst();
+      .execute();
+    const party = rows.find((r) => r.id === partyId);
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
-    if (party.duplicate_of === null) return { partyId };
-    const keep = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select('name')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', party.duplicate_of)
-      .executeTakeFirstOrThrow();
+    if (party.duplicate_of !== keepGuess) throw new DomainError('PARTY_CHANGING', 409, PARTY_CHANGING_MESSAGE);
+    const keep = rows.find((r) => r.id === keepGuess);
+    if (!keep) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
     await ctx.trx
       .updateTable('ludy_kernel.party')
       .set({ duplicate_of: null, version: party.version + 1, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', partyId)
       .execute();
-    ctx.audit({ partyId, keepId: party.duplicate_of, name: auditValue(PARTY, 'name', party.name), keepName: auditValue(PARTY, 'name', keep.name) });
+    ctx.audit({ partyId, keepId: keepGuess, name: auditValue(PARTY, 'name', party.name), keepName: auditValue(PARTY, 'name', keep.name) });
     await ctx.activity('kernel.party', partyId, 'party.unmarked_duplicate', 'Tách khỏi đối tác đã gộp vào');
     return { partyId };
   },
