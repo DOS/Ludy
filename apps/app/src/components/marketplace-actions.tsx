@@ -5,7 +5,7 @@
 // three are disabled under one line that says so, instead of letting a request fail. Nothing is shown when nothing waits.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MarketplaceFeeAccrual, MarketplaceFeeAccrualReversal, MarketplaceInvoiceToClear, MarketplacePayoutAdjustment, MarketplacePayoutToMatch, MarketplaceReturnToConfirm, MarketplaceSettlementToPost } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -29,6 +29,7 @@ function AskButton({
   pending,
   inputKey,
   onSubmitted,
+  onPendingChange,
 }: {
   label: string;
   disabled: boolean;
@@ -37,6 +38,7 @@ function AskButton({
   pending: string | null;
   inputKey?: string;
   onSubmitted?: () => void;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const t = useTranslations('marketplaceActions');
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -45,6 +47,12 @@ function AskButton({
     mutationFn: (key: string) => ask(key),
     onSuccess: () => onSubmitted?.(),
   });
+  useEffect(() => {
+    onPendingChange?.(request.isPending);
+    return () => {
+      if (request.isPending) onPendingChange?.(false);
+    };
+  }, [onPendingChange, request.isPending]);
   if (attempt.inputKey !== inputKey && !request.data) {
     setAttempt({ inputKey, idempotencyKey: crypto.randomUUID() });
   }
@@ -72,7 +80,7 @@ function AskButton({
   }
   return (
     <div className="flex flex-col items-end gap-1">
-      <Button size="sm" disabled={disabled || request.isPending} onClick={() => request.mutate(attempt.idempotencyKey)} data-testid={testId}>
+      <Button size="sm" className="max-md:min-h-11" disabled={disabled || request.isPending} onClick={() => request.mutate(attempt.idempotencyKey)} data-testid={testId}>
         {label}
       </Button>
       {showError && (
@@ -186,7 +194,9 @@ export function PayoutRow({
   const t = useTranslations('marketplaceActions');
   const f = useFormat();
   const [chosen, setChosen] = useState(() => initialBankLineId ?? '');
+  const [sending, setSending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const locked = sending || submitted;
   // The kind and, for a compensation, the cost of the goods the person states, by line and source (a line can carry both an `other` amount and a withheld tax).
   const [kinds, setKinds] = useState<Record<string, string>>(() => initialKinds ?? {});
   const [costs, setCosts] = useState<Record<string, string>>(() => initialCosts ?? {});
@@ -207,7 +217,7 @@ export function PayoutRow({
           ) : (
             <NativeSelect
               value={bankLineId}
-              disabled={submitted}
+              disabled={locked}
               onChange={(e) => setChosen(e.target.value)}
               aria-label={t('pickLine')}
               className="max-md:min-h-11"
@@ -229,6 +239,7 @@ export function PayoutRow({
             testId="marketplace-record"
             pending={p.proposalId}
             inputKey={inputKey}
+            onPendingChange={setSending}
             onSubmitted={() => setSubmitted(true)}
             ask={(idempotencyKey) =>
               client.inbox.request({
@@ -263,7 +274,7 @@ export function PayoutRow({
                     <span className="min-w-40 tabular-nums">{t(a.source === 'other' ? 'adjustOther' : 'adjustWithheld', { amount: f.money(a.amount) })}</span>
                     <NativeSelect
                       value={kind}
-                      disabled={submitted}
+                      disabled={locked}
                       onChange={(e) => setKinds({ ...kinds, [key]: e.target.value })}
                       aria-label={t('adjustKindLabel', { amount: f.money(a.amount) })}
                       className="max-md:min-h-11"
@@ -280,7 +291,7 @@ export function PayoutRow({
                       <>
                         <Input
                           inputMode="numeric"
-                          disabled={submitted}
+                          disabled={locked}
                           value={rawCost}
                           onChange={(e) => setCosts({ ...costs, [key]: e.target.value })}
                           aria-label={t('adjustCostLabel', { amount: f.money(a.amount) })}

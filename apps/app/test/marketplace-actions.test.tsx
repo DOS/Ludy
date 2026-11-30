@@ -184,6 +184,9 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(html).toContain('Post');
     expect(html).toContain('Record the money');
     expect(html).toContain('Clear the fees');
+    for (const id of ['marketplace-post', 'marketplace-record', 'marketplace-clear']) {
+      expect(html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0]).toContain('max-md:min-h-11');
+    }
     // Nothing was asked of the server by reading the screen: the buttons only ask when pressed.
     expect(cache.calls).toEqual([]);
   });
@@ -398,6 +401,9 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(open).toContain('2026-11-01');
     expect(open).toContain('data-testid="marketplace-accrue"');
     expect(open).toContain('data-testid="marketplace-reverse-accrual"');
+    for (const id of ['marketplace-accrue', 'marketplace-reverse-accrual']) {
+      expect(open.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0]).toContain('max-md:min-h-11');
+    }
     // While the account map is not confirmed the two buttons are disabled, like the others.
     const locked = render({ ...EMPTY, postingConfirmed: false, accruals: [accrual], accrualReversals: [reversal] }, 'en');
     expect(locked).toMatch(/<button[^>]*disabled[^>]*data-testid="marketplace-accrue"|<button[^>]*data-testid="marketplace-accrue"[^>]*disabled/);
