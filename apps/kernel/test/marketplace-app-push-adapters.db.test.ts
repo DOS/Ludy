@@ -69,6 +69,7 @@ const SH = { partnerId: '1000012', partnerKey: 'deployment-only-shopee-partner-k
 const SH_OWN = { partnerId: '2000024', partnerKey: 'sellers-own-shopee-partner-key' };
 const ENV = {
   MARKETPLACE_PROVIDERS: 'tiktok_shop,shopee',
+  MARKETPLACE_APP_PUSH: 'lazada,tiktok_shop,shopee',
   MARKETPLACE_TIKTOK_APP_KEY: TT.appKey,
   MARKETPLACE_TIKTOK_APP_SECRET: TT.appSecret,
   MARKETPLACE_TIKTOK_SERVICE_ID: TT.serviceId,
@@ -295,7 +296,7 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
     expect(APPS.shopee?.publicId).toBe(SH.partnerId);
     expect(Object.keys(marketplacePartnerAppsOf({ ...ENV, MARKETPLACE_PROVIDERS: 'shopee' }))).toEqual(['shopee']);
     // An app with a part missing (Shopee without its key) is no app.
-    const noShopeeKey = { MARKETPLACE_PROVIDERS: 'tiktok_shop,shopee', MARKETPLACE_TIKTOK_APP_KEY: TT.appKey, MARKETPLACE_TIKTOK_APP_SECRET: TT.appSecret, MARKETPLACE_TIKTOK_SERVICE_ID: TT.serviceId, MARKETPLACE_SHOPEE_PARTNER_ID: SH.partnerId };
+    const noShopeeKey = { MARKETPLACE_PROVIDERS: 'tiktok_shop,shopee', MARKETPLACE_APP_PUSH: 'lazada,tiktok_shop,shopee', MARKETPLACE_TIKTOK_APP_KEY: TT.appKey, MARKETPLACE_TIKTOK_APP_SECRET: TT.appSecret, MARKETPLACE_TIKTOK_SERVICE_ID: TT.serviceId, MARKETPLACE_SHOPEE_PARTNER_ID: SH.partnerId };
     expect(Object.keys(marketplacePartnerAppsOf(noShopeeKey))).toEqual(['tiktok_shop']);
     expect(marketplacePartnerAppsOf({ MARKETPLACE_PROVIDERS: 'tiktok_shop,shopee' })).toEqual({});
   });

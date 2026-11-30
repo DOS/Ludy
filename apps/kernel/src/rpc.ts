@@ -451,6 +451,8 @@ export interface RpcChannels {
   einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
   // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the offline sandbox when MARKETPLACE_PROVIDERS names it.
   marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+  // The adapters whose app-level push is on (#5491, MARKETPLACE_APP_PUSH): listed there AND on a complete partner app. A partner connection of any other adapter is read every 15 minutes (no push card).
+  marketplaceAppPush?: readonly string[];
   // Whether this deployment holds the integrator's ClientID for MISA AMIS (#3854): only that, never the value.
   misaAmis?: boolean;
   // Whether it holds the ClientID for MISA ASP too (#4111, S2 of #4103): each product is on only with its own.
@@ -934,6 +936,7 @@ export function createRpcHandler(
   // On an adapter that runs on Ludy's own partner app (#5491) this is true too: a PARTNER connection gets pushes at the app's one callback address (no address to paste), an own-app connection its own key address.
   const pushOffered = (adapter: string): boolean =>
     (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
+    (marketplaceProviderOf(adapter)?.partnerApp === undefined || (channels?.marketplaceAppPush ?? []).includes(adapter)) &&
     marketplaceHookBaseUsable(channels?.apiUrl) &&
     channels?.broker !== undefined &&
     channels.broker.id !== 'none';
