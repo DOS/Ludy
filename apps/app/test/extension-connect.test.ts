@@ -2,7 +2,7 @@
 // The Ludy extension's sign-in request: what the page accepts, where it sends the code, and how long it keeps a request
 // while the member signs in (#2582, ADR-0047 point 10).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement } from 'react';
+import { createElement, type ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,14 +31,13 @@ const mockConfig = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../src/lib/api.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/lib/api.ts')>()),
+vi.mock('../src/lib/api.ts', () => ({
   orpc: { me: { get: { queryOptions: () => ({ queryKey: ['me', 'get'], queryFn: () => Promise.reject(new Error('not fetched')) }) } } },
   apiFetch: () => Promise.reject(new Error('not fetched')),
   errorMessage: String,
+  takeOrgLeftNotice: () => null,
 }));
-vi.mock('../src/lib/auth.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/lib/auth.ts')>()),
+vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => mockConfig.current,
 }));
 
@@ -328,17 +327,17 @@ describe('Ludy Desktop sign-in (ADR-0055 slice 2, #4515)', () => {
       forgetDesktopSignInOff();
       expect(pendingDesktopSignInOff(now + 1000, { desktopSignIn: false })).toBe(false);
 
+      const Page: ComponentType<{ initialSearch?: string }> = ExtensionConnectPage;
       const renderConnect = (locale: 'vi' | 'en', initialSearch: string) =>
         renderToStaticMarkup(
-          createElement(
-            QueryClientProvider,
-            { client: new QueryClient() },
-            createElement(
-              IntlProvider,
-              { locale, messages: catalog(locale) },
-              createElement(ExtensionConnectPage, { initialSearch }),
-            ),
-          ),
+          createElement(QueryClientProvider, {
+            client: new QueryClient(),
+            children: createElement(IntlProvider, {
+              locale,
+              messages: catalog(locale),
+              children: createElement(Page, { initialSearch }),
+            }),
+          }),
         );
 
       mockConfig.current = { extensionIds: ALLOWED, modules: ['kernel', 'meetings'], desktopSignIn: false, meetingsDesktopCapture: false };
