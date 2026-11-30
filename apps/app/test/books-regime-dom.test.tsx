@@ -182,6 +182,13 @@ function activeElement(): unknown {
   return (globalThis.document as unknown as { activeElement: unknown }).activeElement;
 }
 
+function expectFocus(expected: FakeDomNode, label: string): void {
+  const actual = activeElement() as FakeDomNode | null;
+  if (actual !== expected) {
+    throw new Error(`${label}: expected ${expected.tagName}(${expected.textContent}), got ${actual ? `${actual.tagName}(${actual.textContent})` : 'null'}`);
+  }
+}
+
 function setInputValue(node: FakeDomNode, nextValue: string): void {
   if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
@@ -486,12 +493,13 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     // Closing the open take-back panel after the opener button unmounted does not throw and falls back cleanly without focusing a detached node.
     await act(async () => {
       clickNode(closeBtn);
+      await flushAsync();
     });
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
     expect(enContainer.querySelector('[role="alert"]')).toBeNull();
     expect(findButton(enContainer, en.booksRegime.cancel)).toBeNull();
     expect(enContainer.querySelectorAll('[role="group"]')).toHaveLength(1);
-    expect(activeElement()).toBe(docBody);
+    expectFocus(docBody, 'close after opener unmount falls back to body');
     expect((activeElement() as FakeDomNode).isConnected).toBe(true);
     expect(enContainer.querySelector('[data-testid="books-blocker-PENDING_PROPOSALS"]')).not.toBeNull();
     expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
@@ -519,30 +527,33 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'choose step-up mounted');
 
     const codeInput = container.querySelector('form')!.querySelector('input')!;
-    expect(activeElement()).toBe(codeInput);
+    expectFocus(codeInput, 'choose step-up input auto-focused');
     const stepUpCancelBtn = findButton(container, en.twoFactor.stepUp.cancel)!;
+    expect(stepUpCancelBtn !== null).toBe(true);
     stepUpCancelBtn.focus();
-    expect(activeElement()).toBe(stepUpCancelBtn);
+    expectFocus(stepUpCancelBtn, 'choose step-up cancel button focused');
 
     await act(async () => {
       clickNode(stepUpCancelBtn);
+      await flushAsync();
     });
+    await waitUntil(() => container.querySelector('form') === null, 'choose step-up dismissed after cancel');
 
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
-    expect(container.querySelector('form')).toBeNull();
     expect(container.textContent).not.toContain(en.twoFactor.stepUp.title);
     expect(codeInput.isConnected).toBe(false);
     expect(chooseBtn.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
-    expect(activeElement()).toBe(docBody);
+    expectFocus(docBody, 'choose step-up cancel falls back focus to body');
     expect((activeElement() as FakeDomNode).isConnected).toBe(true);
 
     const closeBtn = findButton(container, en.booksRegime.cancel)!;
     await act(async () => {
       clickNode(closeBtn);
+      await flushAsync();
     });
     expect(chooseBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(activeElement()).toBe(chooseBtn);
+    expectFocus(chooseBtn, 'choose Close returns focus to opener');
   });
 
   it('cancels StepUpPrompt inside take-back and returns focus to opener on Close', async () => {
@@ -571,26 +582,32 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'take-back step-up mounted');
 
     const codeInput = container.querySelector('form')!.querySelector('input')!;
-    expect(activeElement()).toBe(codeInput);
+    expectFocus(codeInput, 'take-back step-up input auto-focused');
     const stepUpCancelBtn = findButton(container, en.twoFactor.stepUp.cancel)!;
+    expect(stepUpCancelBtn !== null).toBe(true);
     stepUpCancelBtn.focus();
+    expectFocus(stepUpCancelBtn, 'take-back step-up cancel button focused');
 
     await act(async () => {
       clickNode(stepUpCancelBtn);
+      await flushAsync();
     });
+    await waitUntil(() => container.querySelector('form') === null, 'take-back step-up dismissed after cancel');
 
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
-    expect(container.querySelector('form')).toBeNull();
+    expect(container.textContent).not.toContain(en.twoFactor.stepUp.title);
+    expect(codeInput.isConnected).toBe(false);
     expect(takeBackBtn.getAttribute('aria-expanded')).toBe('true');
-    expect(activeElement()).toBe(docBody);
+    expectFocus(docBody, 'take-back step-up cancel falls back focus to body');
     expect((activeElement() as FakeDomNode).isConnected).toBe(true);
 
     const closeBtn = findButton(container, en.booksRegime.cancel)!;
     await act(async () => {
       clickNode(closeBtn);
+      await flushAsync();
     });
     expect(takeBackBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(activeElement()).toBe(takeBackBtn);
+    expectFocus(takeBackBtn, 'take-back Close returns focus to opener');
   });
 
   it('refocuses the MFA input, clears its value, and links the field error on invalid MFA before retrying', async () => {
@@ -621,7 +638,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       setInputValue(codeInput, '000000');
     });
     submitBtn.focus();
-    expect(activeElement()).toBe(submitBtn);
+    expectFocus(submitBtn, 'submit button focused before submitting invalid MFA');
 
     await act(async () => {
       submitForm(mfaForm);
@@ -637,7 +654,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(codeInput.getAttribute('aria-invalid')).toBe('true');
     expect(codeInput.getAttribute('aria-describedby')).toBe(mfaAlert.getAttribute('id'));
     expect(mfaAlert.textContent).toContain('Invalid TOTP code');
-    expect(activeElement()).toBe(codeInput);
+    expectFocus(codeInput, 'MFA input refocused after invalid code');
 
     // Entering a valid code afterward succeeds and retries with the same idempotencyKey.
     testState.verifyError = null;
