@@ -412,6 +412,7 @@ describe('receipt capture uploader and idempotent drain controller', () => {
     expect(refreshed[0]?.extractionStatus).toBe('proposed');
     expect(refreshed[0]?.proposalId).toBe('prop-99');
     expect(refreshed[0]?.proposalStatus).toBe('pending');
+    expect(refreshed[0]?.lastErrorMessage).toBeNull();
   });
 
   it('drains a concurrently enqueued receipt via follow-up pass without losing updates', async () => {

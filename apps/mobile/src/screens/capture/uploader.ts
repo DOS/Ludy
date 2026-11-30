@@ -1048,7 +1048,7 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
               const nextStatus = info.status as CaptureExtractionStatus;
               const nextProposalId = info.proposalId ?? null;
               const nextProposalStatus = info.proposalStatus ?? null;
-              const nextError = info.error ?? item.lastErrorMessage;
+              const nextError = info.error ?? null;
               if (
                 item.extractionStatus === nextStatus &&
                 item.proposalId === nextProposalId &&
