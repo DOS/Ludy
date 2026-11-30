@@ -1,4 +1,4 @@
-import type { Kysely, QueryCreator, QueryExecutorProvider, Transaction } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 import type { Database } from './schema.ts';
 
 // The handle every query helper takes: the pool's Kysely or the Transaction of a command. It names both classes on purpose. A
@@ -6,15 +6,17 @@ import type { Database } from './schema.ts';
 // table-subletting methods ($omitTables, $pickTables, $extendTables, withTables) make it pair every table name with every
 // other: with N tables that is N * N unions, which passes the compiler's 100000 limit at 317 tables (TS2590, #5026).
 // Under composite `.d.ts` imports, TypeScript 7 canonicalizes unions by internal type ID and can evaluate the pool side
-// before Transaction<Database>; keeping KyselyDb to QueryCreator, QueryExecutorProvider, and the non-table-rewriting
-// members ensures both Transaction<Database> and Kysely<Database> remain assignable without crossing the union limit.
-export type KyselyDb = QueryCreator<Database> &
-  QueryExecutorProvider &
-  AsyncDisposable &
-  Pick<
-    Kysely<Database>,
-    'transaction' | 'startTransaction' | 'connection' | 'destroy' | 'isTransaction' | 'schema' | 'dynamic' | 'introspection' | 'case' | 'fn'
-  >;
+// before Transaction<Database>; omitting the methods that rebuild a new handle preserves every query method while keeping
+// both Transaction<Database> and Kysely<Database> assignable without crossing the union limit.
+type HandleRebuilders =
+  | '$omitTables'
+  | '$pickTables'
+  | '$extendTables'
+  | 'withTables'
+  | 'withSchema'
+  | `with${'Plugin' | 'outPlugins'}`;
+
+export type KyselyDb = Omit<Kysely<Database>, HandleRebuilders>;
 export type Db = Transaction<Database> | KyselyDb;
 
 // Cell-ready connection resolution (plan Decision 14, §3.6). A cell is one database holding the tenant data of
