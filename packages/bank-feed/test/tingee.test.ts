@@ -2,7 +2,7 @@
 // The Tingee adapter (ADR-0039, #2045 S1) against a fake Tingee: signing, the two read calls, windows and paging, the cursor, money and dates, bad pages, refusals, and the
 // source scan that keeps the adapter to the two read endpoints.
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BANK_FEED_PROVIDERS, TINGEE_HOSTS, minifyJson, TINGEE_UAT_HOST, TingeeError, allowlistedFetch, bankFeedHostedProviders, parseTingeeSecret, signTingeeRequest, tingeeBankFeed, vietnamStamp, type BankFeedTransaction } from '../src/index.ts';
 import { FakeTingee, type FakeAccount, type FakeTransaction } from './tingee-fake.ts';
 
@@ -469,6 +469,28 @@ describe('a signed webhook notice', () => {
     expect(adapter.verifyHook?.(credential(), { ...notice(), body: enc(body.replace('100000', '900000')) })).toBe('signature');
     expect(adapter.verifyHook?.(credential(), { ...notice(), timestamp: '20261120100001123' })).toBe('signature');
     for (const signature of ['', 'zz', 'a'.repeat(127), 'g'.repeat(128), `${notice().signature}00`]) expect(adapter.verifyHook?.(credential(), { ...notice(), signature })).toBe('signature');
+  });
+
+  it('returns signature directly on malformed signature format with corrupted UTF-8 or invalid JSON without decoding or parsing JSON', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const secret = credential();
+      const invalidUtf8 = Uint8Array.from([0x7b, 0xff, 0xfe, 0x7d]);
+      const invalidJson = enc('{not-json');
+      for (const signature of ['', 'not-hex', 'a'.repeat(127), 'g'.repeat(128), `${notice().signature}00`]) {
+        for (const payload of [invalidUtf8, invalidJson]) {
+          parseSpy.mockClear();
+          expect(adapter.verifyHook?.(secret, { timestamp: stamp, signature, body: payload })).toBe('signature');
+          expect(parseSpy).toHaveBeenCalledTimes(1);
+          expect(parseSpy).toHaveBeenCalledWith(secret);
+        }
+      }
+      // Valid 128-hex wrong signature still handles invalid UTF-8 / invalid JSON safely and fails closed as signature.
+      expect(adapter.verifyHook?.(secret, { timestamp: stamp, signature: 'f'.repeat(128), body: invalidUtf8 })).toBe('signature');
+      expect(adapter.verifyHook?.(secret, { timestamp: stamp, signature: 'f'.repeat(128), body: invalidJson })).toBe('signature');
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it("checks that the body names the connection's own client and that it is a JSON object with one", () => {
