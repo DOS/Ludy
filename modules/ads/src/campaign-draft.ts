@@ -103,7 +103,7 @@ export function rows(
   ctx: Db,
   where: { id?: string; adAccountId?: string; notDiscarded?: boolean; postIds?: readonly string[] },
   lock = false,
-): SelectQueryBuilder<Database, 'ludy_ads.ad_campaign_draft as d' | 'ludy_ads.ad_account as a', DraftRow> {
+): SelectQueryBuilder<Database & { d: Database['ludy_ads.ad_campaign_draft']; a: Database['ludy_ads.ad_account'] }, 'd' | 'a', DraftRow> {
   let q = draftSelect(ctx.trx).where('d.org_id', '=', ctx.orgId);
   if (where.id) q = q.where('d.id', '=', where.id);
   if (where.postIds) q = q.where('d.source_post_id', 'in', [...where.postIds]);

@@ -42,7 +42,7 @@ export async function membersOutside(ctx: Pick<QueryContext, 'trx'>, input: Pick
 // The ids of the posts the filter keeps, unordered and unpaged. A member limited to some channels (#1081) gets the
 // posts with a variant there, and every filter on a variant looks at those variants only. The caller refuses a
 // connectionId outside the scope before (it lists nothing).
-export function postFilterQuery(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>, scope: ChannelScope, input: PostFilter): SelectQueryBuilder<Database, 'ludy_social.post as p', { id: string }> {
+export function postFilterQuery(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>, scope: ChannelScope, input: PostFilter): SelectQueryBuilder<Database & { p: Database['ludy_social.post'] }, 'p', { id: string }> {
   const mine = connectionInScope(scope, 'v.channel_connection_id');
   let q = ctx.trx
     .selectFrom('ludy_social.post as p')

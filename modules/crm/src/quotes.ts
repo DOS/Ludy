@@ -9,7 +9,7 @@
 // @ludy/l10n-vn (the one an e-invoice draft uses), never taken from the caller. The audit rows and the timeline hold ids and counts, never a customer
 // value, a price or a line text.
 import { createHash, randomBytes } from 'node:crypto';
-import { sql, type SelectQueryBuilder } from 'kysely';
+import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import {
   QUOTE_DEFAULT_VAT,
@@ -277,7 +277,14 @@ export interface SummaryRow {
   buyer_email: string | null;
 }
 
-function base(ctx: Reader): SelectQueryBuilder<Database, 'ludy_crm.quote as q' | 'ludy_crm.deal as d' | 'ludy_kernel.party as p' | 'ludy_crm.quote as r', SummaryRow> {
+export type QuoteBaseDb = Database & {
+  q: Database['ludy_crm.quote'];
+  d: Database['ludy_crm.deal'];
+  p: Database['ludy_kernel.party'];
+  r: Nullable<Database['ludy_crm.quote']>;
+};
+
+function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r', SummaryRow> {
   return ctx.trx
     .selectFrom('ludy_crm.quote as q')
     .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'q.org_id').onRef('d.id', '=', 'q.deal_id'))

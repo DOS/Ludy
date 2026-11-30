@@ -112,7 +112,7 @@ export function asEntries(rows: BalanceRow[], date: string, legalEntityId: strin
 
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
 // party and reversal. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
-export function balances(ctx: QueryContext, legalEntityId: string, from: string | null, to: string, withoutClosing: boolean): SelectQueryBuilder<Database, 'ludy_finance.journal_line as l' | 'ludy_finance.journal_entry as j', BalanceRow> {
+export function balances(ctx: QueryContext, legalEntityId: string, from: string | null, to: string, withoutClosing: boolean): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry'] }, 'l' | 'j', BalanceRow> {
   let query = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
