@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, createOrg, kernelCommands, kernelQueries, upsertIdentity, writeBackEventId, writeBackHash, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
-import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, calendarBinding, isVietnamHoliday, weekdayOf, zonedDate, zonedInstant } from '@ludy/kernel-contract';
+import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, CALDAV_WRITE_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, calendarBinding, isVietnamHoliday, weekdayOf, zonedDate, zonedInstant } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -502,6 +502,50 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     expect(await plan(o, writer.connectionId)).toMatchObject([{ eventId: e, kind: 'delete' }]);
     // A grant that lost the write permission while the switch stayed on is not written through, and leaves the job's list.
     await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_connection SET scopes = $3 WHERE org_id = $1 AND id = $2', [o.orgId, writer.connectionId, ['openid', MICROSOFT_CALENDAR_READ_SCOPE]]));
+    expect(await plan(o, writer.connectionId)).toEqual([]);
+    expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([]);
+  });
+
+  // A CalDAV connection (C6d, #2126): the sealed secret holds the calendar address, the user name and the app password; only the label `caldav.write` lets a booking be written through it.
+  const connectCaldav = async (o: Org, user: string, scopes: string[]) => {
+    const account = `${randomUUID().slice(0, 8)}@cal.example.test`;
+    const secret = JSON.stringify({ url: 'https://cal.example.test/dav/calendars/lan/personal/', username: 'lan', password: 'app-password-not-real' });
+    const sealed = vault.seal(secret, calendarBinding(o.orgId, 'caldav', account));
+    return o.exec<{ connectionId: string }>(user, 'kernel.calendar.connect', {
+      provider: 'caldav',
+      externalAccount: account,
+      displayName: `Lan (${account})`,
+      scopes,
+      expiresAt: new Date(Date.now() + 300 * DAY).toISOString(),
+      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+    });
+  };
+
+  it('lets a CalDAV connection write back only with the caldav.write label, seals its password under its own binding, and plans and lists it like the others (C6d, #2126)', async () => {
+    const o = await org();
+    const day = nextWorkday();
+    const readOnly = await connectCaldav(o, o.member, ['caldav']);
+    const writer = await connectCaldav(o, o.member, ['caldav', CALDAV_WRITE_SCOPE]);
+    await expect(o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: readOnly.connectionId, enabled: true })).rejects.toMatchObject({ code: 'CALENDAR_SCOPE_MISSING' });
+    expect(await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: writer.connectionId, enabled: true })).toEqual({ connectionId: writer.connectionId, writeBack: true });
+    const list = await o.query<{ id: string; provider: string; writeBack: boolean; canWriteBack: boolean; canReadEvents: boolean }[]>(o.member, 'kernel.calendar.connections', {});
+    expect(Object.fromEntries(list.map((c) => [c.id, [c.provider, c.writeBack, c.canWriteBack, c.canReadEvents]]))).toEqual({ [readOnly.connectionId]: ['caldav', false, false, false], [writer.connectionId]: ['caldav', true, true, false] });
+    // The worker opens the password under the CalDAV binding only; the binding of another provider cannot open it.
+    const sealed = await o.sysQuery<SealedCalendarCredential>('kernel.calendar.credential', { connectionId: writer.connectionId });
+    expect(sealed.provider).toBe('caldav');
+    expect(() => vault.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, calendarBinding(o.orgId, 'google', sealed.externalAccount))).toThrow();
+    expect(JSON.parse(vault.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, calendarBinding(o.orgId, 'caldav', sealed.externalAccount)))).toMatchObject({ username: 'lan' });
+    // The booking job lists it, and the plan writes the booking (no Meet), then deletes it on a cancel.
+    expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([writer.connectionId]);
+    const e = await bookingEvent(o, o.member, day, 540, 570);
+    const [first] = await plan(o, writer.connectionId);
+    expect(first).toMatchObject({ eventId: e, kind: 'upsert', summary: 'Tư vấn: Lan', externalId: writeBackEventId(o.orgId, e, writer.connectionId) });
+    expect(first?.conference).toBeFalsy();
+    await record(o, writer.connectionId, first as WriteBackAction, 'written');
+    await admin((cl) => cl.query("UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2", [o.orgId, e]));
+    expect(await plan(o, writer.connectionId)).toMatchObject([{ eventId: e, kind: 'delete' }]);
+    // Google's events scope on a CalDAV connection opens nothing.
+    await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_connection SET scopes = $3 WHERE org_id = $1 AND id = $2', [o.orgId, writer.connectionId, ['caldav', GOOGLE_CALENDAR_EVENTS_SCOPE]]));
     expect(await plan(o, writer.connectionId)).toEqual([]);
     expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([]);
   });

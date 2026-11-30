@@ -9,6 +9,12 @@ export function oauthProviderOf(provider: string): CalendarOAuthProvider | null 
   return provider === 'google' ? 'google_calendar' : provider === 'microsoft' ? 'microsoft_calendar' : null;
 }
 
+// Whether a connection's write-back switch is shown to the member: they edit, the connection works, and for Google and Microsoft it is shown even without the grant (the screen then offers to connect
+// again and ask for it). CalDAV has no grant to ask for (its label is set by the connect), so a CalDAV connection without it shows nothing: there is nothing to reconnect and no switch that could succeed.
+export function offersWriteBack(connection: { provider: string; status: string; canWriteBack: boolean }, canEdit: boolean): boolean {
+  return canEdit && connection.status === 'active' && (connection.provider !== 'caldav' || connection.canWriteBack);
+}
+
 // The error a Microsoft tenant sends back to the redirect address when its administrator has not allowed the app: consent_required, or an AADSTS65001 (not consented) or AADSTS90094 (the grant
 // requires admin permission) or AADSTS90095 (admin approval is required, a tenant with an admin-consent workflow) in the description. A member's own "no" (access_denied with AADSTS65004) is not this.
 export function needsAdminConsent(provider: string, params: URLSearchParams): boolean {
