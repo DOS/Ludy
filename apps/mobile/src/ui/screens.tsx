@@ -338,7 +338,7 @@ export function HomeScreen(props: {
     const captureA11y =
       capturePendingCount > 0
         ? t('tabs.capturePendingA11y', { count: String(capturePendingCount) })
-        : t('tabs.capture');
+        : t('capture.title');
 
     const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
 
@@ -381,7 +381,7 @@ export function HomeScreen(props: {
               backgroundColor: activeTab === 'approvals' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 8,
+              paddingHorizontal: 6,
             }}
           >
             <Text
@@ -412,7 +412,7 @@ export function HomeScreen(props: {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              paddingHorizontal: 8,
+              paddingHorizontal: 6,
             }}
           >
             <Text

@@ -40,6 +40,8 @@ export interface CaptureServerConfig {
 }
 
 const CONFIG_TTL_MS = 60_000;
+const MAX_DRAIN_PASSES = 3;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const configCache = new Map<string, { value: CaptureServerConfig; fetchedAt: number }>();
 
 export function clearCaptureConfigCache(): void {
@@ -135,7 +137,11 @@ function parseRetryAfterSeconds(response: Response): number | null {
   return Math.ceil(parsed);
 }
 
-function isSafePresignedUrl(raw: unknown): raw is string {
+/**
+ * Validates a presigned upload target URL. Requires https: for all https: servers; allows http: loopback only when
+ * the configured Ludy server origin itself is a local http: development server.
+ */
+export function isSafePresignedUrl(raw: unknown, serverOrigin: string): raw is string {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return false;
   let parsed: URL;
   try {
@@ -143,8 +149,8 @@ function isSafePresignedUrl(raw: unknown): raw is string {
   } catch {
     return false;
   }
-  const local = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) return false;
+  const allowLocalHttp = serverOrigin.startsWith('http://') && LOOPBACK_HOSTS.has(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && allowLocalHttp)) return false;
   if (parsed.username !== '' || parsed.password !== '' || parsed.hash !== '') return false;
   return true;
 }
@@ -320,7 +326,7 @@ async function uploadStaged(params: {
   const fieldsRaw = grantObj?.['fields'];
   if (
     !uploadId ||
-    !isSafePresignedUrl(grantUrl) ||
+    !isSafePresignedUrl(grantUrl, params.origin) ||
     !fieldsRaw ||
     typeof fieldsRaw !== 'object' ||
     Array.isArray(fieldsRaw)
@@ -352,8 +358,8 @@ async function uploadStaged(params: {
   if (!bucketRes.ok) {
     return {
       ok: false,
-      kind: bucketRes.status >= 500 || bucketRes.status === 429 ? 'transient' : 'transient',
-      code: `STORAGE_HTTP_${bucketRes.status}`,
+      kind: bucketRes.status === 413 ? 'permanent' : 'transient',
+      code: bucketRes.status === 413 ? 'TOO_LARGE' : `STORAGE_HTTP_${bucketRes.status}`,
       message: null,
       retryAfterSeconds: parseRetryAfterSeconds(bucketRes),
     };
@@ -407,7 +413,12 @@ export async function uploadReceiptToServer(
     return { ok: false, kind: 'permanent', code: 'INVALID_SERVER', message: null, retryAfterSeconds: null };
   }
 
-  const token = await deps.getAccessToken();
+  let token: string | null;
+  try {
+    token = await deps.getAccessToken();
+  } catch {
+    return { ok: false, kind: 'transient', code: 'NO_TOKEN', message: null, retryAfterSeconds: null };
+  }
   if (!token) {
     return { ok: false, kind: 'transient', code: 'NO_TOKEN', message: null, retryAfterSeconds: null };
   }
@@ -512,6 +523,7 @@ const SETTLED_EXTRACTION_STATUSES = new Set<CaptureExtractionStatus>([
 export function createCaptureQueueController(deps: CaptureControllerDeps): CaptureQueueController {
   const listeners = new Set<() => void>();
   const activeDrains = new Map<string, Promise<DrainResult>>();
+  const pendingRedrain = new Map<string, { force: boolean }>();
 
   function emit(): void {
     for (const listener of listeners) listener();
@@ -527,154 +539,212 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
     return true;
   }
 
-  async function persist(scope: CaptureScope, items: QueuedReceiptItem[], expectedEpoch: number): Promise<boolean> {
-    const saved = await deps.store.save(scope, items, {
+  function writeOpts(scope: CaptureScope, expectedEpoch: number) {
+    return {
       expectedEpoch,
       isSessionStillActive: () => isActive(scope, expectedEpoch),
-    });
-    if (saved) emit();
-    return saved;
+    };
   }
 
   async function drainInternal(
     scope: CaptureScope,
-    options?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
+    initialOptions?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
   ): Promise<DrainResult> {
+    const key = scopeKey(scope);
     const startEpoch = deps.store.epoch();
-    let items = await deps.store.load(scope);
+    const initialItems = await deps.store.load(scope);
 
     if (!isActive(scope, startEpoch)) {
       return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
     }
 
-    if (options?.isOffline || options?.isReadOnly) {
-      const remainingQueued = items.filter((i) => i.status === 'queued').length;
-      return { items, uploadedCount: 0, failedCount: 0, remainingQueued, stoppedReason: 'offline' };
+    if (initialOptions?.isOffline || initialOptions?.isReadOnly) {
+      const remainingQueued = initialItems.filter((i) => i.status === 'queued').length;
+      return { items: initialItems, uploadedCount: 0, failedCount: 0, remainingQueued, stoppedReason: 'offline' };
     }
 
     let uploadedCount = 0;
     let failedCount = 0;
     let stoppedReason: DrainResult['stoppedReason'] = 'completed';
+    const attemptedIds = new Set<string>();
+    let forcePass = initialOptions?.force === true;
 
-    const candidateIds = items
-      .filter((item) => {
-        if (item.status !== 'queued') return false;
-        if (options?.force) return true;
-        return item.nextRetryAt === null || item.nextRetryAt <= deps.now();
-      })
-      .map((item) => item.id);
-
-    for (const itemId of candidateIds) {
+    for (let pass = 0; pass < MAX_DRAIN_PASSES; pass += 1) {
+      pendingRedrain.delete(key);
+      const snapshot = await deps.store.load(scope);
       if (!isActive(scope, startEpoch)) {
         stoppedReason = 'stale-session';
         break;
       }
 
-      // Reload latest items in case another mutation (e.g. user removed item or enqueued another) occurred.
-      items = await deps.store.load(scope);
-      const current = items.find((i) => i.id === itemId);
-      if (!current || current.status !== 'queued') continue;
+      const candidateIds = snapshot
+        .filter((item) => {
+          if (item.status !== 'queued' || attemptedIds.has(item.id)) return false;
+          if (forcePass) return true;
+          return item.nextRetryAt === null || item.nextRetryAt <= deps.now();
+        })
+        .map((item) => item.id);
 
-      const uploadingItem: QueuedReceiptItem = {
-        ...current,
-        status: 'uploading',
-        updatedAt: deps.now(),
-      };
-      items = items.map((i) => (i.id === itemId ? uploadingItem : i));
-      const markedUploading = await persist(scope, items, startEpoch);
-      if (!markedUploading) {
-        stoppedReason = 'stale-session';
-        break;
+      for (const itemId of candidateIds) {
+        if (!isActive(scope, startEpoch)) {
+          stoppedReason = 'stale-session';
+          break;
+        }
+        attemptedIds.add(itemId);
+
+        // Atomically transition 'queued' -> 'uploading' inside the store lock.
+        const markRes = await deps.store.update<QueuedReceiptItem | null>(
+          scope,
+          (current) => {
+            const target = current.find((i) => i.id === itemId);
+            if (!target || target.status !== 'queued') {
+              return { items: current, write: false, result: null };
+            }
+            const nextItem: QueuedReceiptItem = { ...target, status: 'uploading', updatedAt: deps.now() };
+            return {
+              items: current.map((i) => (i.id === itemId ? nextItem : i)),
+              write: true,
+              result: nextItem,
+            };
+          },
+          writeOpts(scope, startEpoch),
+        );
+        if (!markRes.result) continue;
+        if (!markRes.saved) {
+          stoppedReason = 'stale-session';
+          break;
+        }
+        emit();
+
+        const uploadingItem = markRes.result;
+        const memBytes = deps.store.getMemoryBytes(scope, itemId);
+        let outcome: ReceiptUploadOutcome;
+        try {
+          outcome = await uploadReceiptToServer(deps, {
+            scope,
+            item: uploadingItem,
+            memoryBytes: memBytes,
+          });
+        } catch {
+          outcome = {
+            ok: false,
+            kind: 'transient',
+            code: 'UNEXPECTED_ERROR',
+            message: null,
+            retryAfterSeconds: null,
+          };
+        }
+
+        if (!isActive(scope, startEpoch)) {
+          stoppedReason = 'stale-session';
+          break;
+        }
+
+        const nowMs = deps.now();
+        const applyRes = await deps.store.update<'uploaded' | 'auth' | 'mfa' | 'permanent' | 'transient' | 'missing'>(
+          scope,
+          (current) => {
+            const latest = current.find((i) => i.id === itemId);
+            if (!latest) return { items: current, write: false, result: 'missing' };
+
+            if (outcome.ok) {
+              const doneItem: QueuedReceiptItem = {
+                ...latest,
+                status: 'uploaded',
+                nextRetryAt: null,
+                retryable: false,
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                serverFileId: outcome.fileId,
+                serverDuplicate: outcome.duplicate,
+                extractionStatus: outcome.duplicate ? 'duplicate' : 'processing',
+                updatedAt: nowMs,
+              };
+              return {
+                items: current.map((i) => (i.id === itemId ? doneItem : i)),
+                write: true,
+                result: 'uploaded',
+              };
+            }
+
+            if (outcome.kind === 'auth' || outcome.kind === 'mfa') {
+              const pausedItem: QueuedReceiptItem = {
+                ...latest,
+                status: 'queued',
+                nextRetryAt: null,
+                lastErrorCode: outcome.code,
+                lastErrorMessage: outcome.message,
+                updatedAt: nowMs,
+              };
+              return {
+                items: current.map((i) => (i.id === itemId ? pausedItem : i)),
+                write: true,
+                result: outcome.kind,
+              };
+            }
+
+            if (outcome.kind === 'permanent') {
+              const permFailedItem: QueuedReceiptItem = {
+                ...latest,
+                status: 'failed',
+                attempts: latest.attempts + 1,
+                nextRetryAt: null,
+                retryable: false,
+                lastErrorCode: outcome.code,
+                lastErrorMessage: outcome.message,
+                updatedAt: nowMs,
+              };
+              return {
+                items: current.map((i) => (i.id === itemId ? permFailedItem : i)),
+                write: true,
+                result: 'permanent',
+              };
+            }
+
+            const nextAttempts = latest.attempts + 1;
+            const exhausted = nextAttempts >= MAX_AUTO_RETRY_ATTEMPTS;
+            const retryItem: QueuedReceiptItem = {
+              ...latest,
+              status: exhausted ? 'failed' : 'queued',
+              attempts: nextAttempts,
+              nextRetryAt: exhausted ? null : nowMs + computeRetryBackoffMs(nextAttempts, outcome.retryAfterSeconds),
+              retryable: true,
+              lastErrorCode: outcome.code,
+              lastErrorMessage: outcome.message,
+              updatedAt: nowMs,
+            };
+            return {
+              items: current.map((i) => (i.id === itemId ? retryItem : i)),
+              write: true,
+              result: 'transient',
+            };
+          },
+          writeOpts(scope, startEpoch),
+        );
+
+        if (applyRes.saved) emit();
+
+        if (applyRes.result === 'uploaded') {
+          uploadedCount += 1;
+          deps.store.deleteMemoryBytes(scope, itemId);
+        } else if (applyRes.result === 'auth' || applyRes.result === 'mfa') {
+          stoppedReason = applyRes.result;
+          break;
+        } else if (applyRes.result === 'permanent') {
+          failedCount += 1;
+        } else if (applyRes.result === 'transient') {
+          const updatedItem = applyRes.items.find((i) => i.id === itemId);
+          if (updatedItem?.status === 'failed') failedCount += 1;
+        }
       }
 
-      const memBytes = deps.store.getMemoryBytes(scope, itemId);
-      const outcome = await uploadReceiptToServer(deps, {
-        scope,
-        item: uploadingItem,
-        memoryBytes: memBytes,
-      });
-
-      if (!isActive(scope, startEpoch)) {
-        stoppedReason = 'stale-session';
-        break;
-      }
-
-      // Reload again so concurrent enqueues are preserved when writing the outcome of this item.
-      items = await deps.store.load(scope);
-      const latest = items.find((i) => i.id === itemId);
-      if (!latest) continue;
-
-      const nowMs = deps.now();
-      if (outcome.ok) {
-        uploadedCount += 1;
-        deps.store.deleteMemoryBytes(scope, itemId);
-        const doneItem: QueuedReceiptItem = {
-          ...latest,
-          status: 'uploaded',
-          nextRetryAt: null,
-          retryable: false,
-          lastErrorCode: null,
-          lastErrorMessage: null,
-          serverFileId: outcome.fileId,
-          serverDuplicate: outcome.duplicate,
-          extractionStatus: outcome.duplicate ? 'duplicate' : 'processing',
-          updatedAt: nowMs,
-        };
-        items = items.map((i) => (i.id === itemId ? doneItem : i));
-        await persist(scope, items, startEpoch);
-        continue;
-      }
-
-      if (outcome.kind === 'auth' || outcome.kind === 'mfa') {
-        const pausedItem: QueuedReceiptItem = {
-          ...latest,
-          status: 'queued',
-          nextRetryAt: null,
-          lastErrorCode: outcome.code,
-          lastErrorMessage: outcome.message,
-          updatedAt: nowMs,
-        };
-        items = items.map((i) => (i.id === itemId ? pausedItem : i));
-        await persist(scope, items, startEpoch);
-        stoppedReason = outcome.kind;
-        break;
-      }
-
-      if (outcome.kind === 'permanent') {
-        failedCount += 1;
-        const permFailedItem: QueuedReceiptItem = {
-          ...latest,
-          status: 'failed',
-          attempts: latest.attempts + 1,
-          nextRetryAt: null,
-          retryable: false,
-          lastErrorCode: outcome.code,
-          lastErrorMessage: outcome.message,
-          updatedAt: nowMs,
-        };
-        items = items.map((i) => (i.id === itemId ? permFailedItem : i));
-        await persist(scope, items, startEpoch);
-        continue;
-      }
-
-      // Transient network / 5xx / 429 / 503 failure: bounded exponential backoff preserving the EXACT same idempotencyKey.
-      const nextAttempts = latest.attempts + 1;
-      const exhausted = nextAttempts >= MAX_AUTO_RETRY_ATTEMPTS;
-      if (exhausted) failedCount += 1;
-      const retryItem: QueuedReceiptItem = {
-        ...latest,
-        status: exhausted ? 'failed' : 'queued',
-        attempts: nextAttempts,
-        nextRetryAt: exhausted ? null : nowMs + computeRetryBackoffMs(nextAttempts, outcome.retryAfterSeconds),
-        retryable: true,
-        lastErrorCode: outcome.code,
-        lastErrorMessage: outcome.message,
-        updatedAt: nowMs,
-      };
-      items = items.map((i) => (i.id === itemId ? retryItem : i));
-      await persist(scope, items, startEpoch);
+      if (stoppedReason !== 'completed') break;
+      const queuedFollowUp = pendingRedrain.get(key);
+      if (!queuedFollowUp) break;
+      forcePass = forcePass || queuedFollowUp.force;
     }
 
+    pendingRedrain.delete(key);
     const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
     const remainingQueued = finalItems.filter((i) => i.status === 'queued').length;
     return {
@@ -692,7 +762,13 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
   ): Promise<DrainResult> {
     const key = scopeKey(scope);
     const existing = activeDrains.get(key);
-    if (existing) return existing;
+    if (existing) {
+      if (!options?.isOffline && !options?.isReadOnly) {
+        const prev = pendingRedrain.get(key);
+        pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
+      }
+      return existing;
+    }
     const run = drainInternal(scope, options).finally(() => {
       if (activeDrains.get(key) === run) {
         activeDrains.delete(key);
@@ -726,143 +802,195 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
       if (!validated.ok) return validated;
 
       const startEpoch = deps.store.epoch();
-      const existing = await deps.store.load(scope);
       const { idempotencyKey, contentSha256 } = await deriveCaptureIdempotencyKey(
         deps.crypto,
         scope.orgId,
         validated.value.bytes,
       );
-
-      // Deduplicate against an already queued, uploading, or uploaded item with the exact same idempotencyKey in this scope.
-      const duplicate = existing.find((item) => item.idempotencyKey === idempotencyKey && item.status !== 'failed');
-      if (duplicate) {
-        return { ok: true, item: duplicate, items: existing, deduplicated: true };
-      }
-
-      let baseList = [...existing];
-      if (baseList.length >= MAX_QUEUED_ITEMS) {
-        // Evict oldest already-uploaded item to make room for a new capture; refuse only if all slots are unsent.
-        const uploadedIdx = [...baseList]
-          .reverse()
-          .findIndex((item) => item.status === 'uploaded');
-        if (uploadedIdx < 0) {
-          return { ok: false, reason: 'queue_full' };
-        }
-        const removeIdx = baseList.length - 1 - uploadedIdx;
-        baseList = baseList.filter((_, i) => i !== removeIdx);
-      }
-
-      const nowMs = deps.now();
       const itemId = createIdempotencyKey(deps.crypto);
-      const item: QueuedReceiptItem = {
-        id: itemId,
-        idempotencyKey,
-        contentSha256,
-        filename: validated.value.filename,
-        mimeType: validated.value.mimeType,
-        sizeBytes: validated.value.sizeBytes,
-        uri: validated.value.uri,
-        note: validated.value.note,
-        amountHint: validated.value.amountHint,
-        legalEntityId: input.legalEntityId ?? null,
-        status: 'queued',
-        attempts: 0,
-        nextRetryAt: null,
-        retryable: true,
-        lastErrorCode: null,
-        lastErrorMessage: null,
-        serverFileId: null,
-        serverDuplicate: false,
-        extractionStatus: null,
-        proposalId: null,
-        proposalStatus: null,
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      };
+      const nowMs = deps.now();
 
-      if (validated.value.bytes) {
-        deps.store.putMemoryBytes(scope, item.id, validated.value.bytes);
+      type EnqueueDecision =
+        | { kind: 'deduplicated'; item: QueuedReceiptItem }
+        | { kind: 'queue_full' }
+        | { kind: 'added'; item: QueuedReceiptItem };
+
+      const updateRes = await deps.store.update<EnqueueDecision>(
+        scope,
+        (existing) => {
+          const duplicate = existing.find((item) => item.idempotencyKey === idempotencyKey && item.status !== 'failed');
+          if (duplicate) {
+            return { items: existing, write: false, result: { kind: 'deduplicated', item: duplicate } };
+          }
+
+          let baseList = [...existing];
+          if (baseList.length >= MAX_QUEUED_ITEMS) {
+            const uploadedIdx = [...baseList]
+              .reverse()
+              .findIndex((item) => item.status === 'uploaded');
+            if (uploadedIdx < 0) {
+              return { items: existing, write: false, result: { kind: 'queue_full' } };
+            }
+            const removeIdx = baseList.length - 1 - uploadedIdx;
+            baseList = baseList.filter((_, i) => i !== removeIdx);
+          }
+
+          const item: QueuedReceiptItem = {
+            id: itemId,
+            idempotencyKey,
+            contentSha256,
+            filename: validated.value.filename,
+            mimeType: validated.value.mimeType,
+            sizeBytes: validated.value.sizeBytes,
+            uri: validated.value.uri,
+            note: validated.value.note,
+            amountHint: validated.value.amountHint,
+            legalEntityId: input.legalEntityId ?? null,
+            status: 'queued',
+            attempts: 0,
+            nextRetryAt: null,
+            retryable: true,
+            lastErrorCode: null,
+            lastErrorMessage: null,
+            serverFileId: null,
+            serverDuplicate: false,
+            extractionStatus: null,
+            proposalId: null,
+            proposalStatus: null,
+            createdAt: nowMs,
+            updatedAt: nowMs,
+          };
+
+          if (validated.value.bytes) {
+            deps.store.putMemoryBytes(scope, item.id, validated.value.bytes);
+          }
+
+          return {
+            items: [item, ...baseList],
+            write: true,
+            result: { kind: 'added', item },
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+
+      if (updateRes.result.kind === 'deduplicated') {
+        return { ok: true, item: updateRes.result.item, items: updateRes.items, deduplicated: true };
       }
-
-      const nextList = [item, ...baseList];
-      const saved = await persist(scope, nextList, startEpoch);
-      if (!saved) {
-        deps.store.deleteMemoryBytes(scope, item.id);
+      if (updateRes.result.kind === 'queue_full') {
+        return { ok: false, reason: 'queue_full' };
+      }
+      if (!updateRes.saved) {
+        deps.store.deleteMemoryBytes(scope, updateRes.result.item.id);
         return { ok: false, reason: 'invalid_scope' };
       }
+      emit();
 
+      const addedItem = updateRes.result.item;
       const shouldDrain = options?.autoDrain !== false && !options?.isOffline && !options?.isReadOnly;
       if (shouldDrain) {
         const drained = await drain(scope, { force: true, isOffline: options?.isOffline, isReadOnly: options?.isReadOnly });
-        const latestItem = drained.items.find((i) => i.id === item.id) ?? item;
+        const latestItem = drained.items.find((i) => i.id === addedItem.id) ?? addedItem;
         return { ok: true, item: latestItem, items: drained.items, deduplicated: false };
       }
 
-      return { ok: true, item, items: nextList, deduplicated: false };
+      return { ok: true, item: addedItem, items: updateRes.items, deduplicated: false };
     },
 
     drain,
 
     async retryItem(scope, itemId, options) {
       const startEpoch = deps.store.epoch();
-      const current = await deps.store.load(scope);
-      const target = current.find((i) => i.id === itemId);
-      if (!target || target.status === 'uploaded' || target.status === 'uploading') {
-        return current;
-      }
-      // Preserve the EXACT same idempotencyKey when manually retrying.
-      const updated = current.map((i) =>
-        i.id === itemId
-          ? {
-              ...i,
-              status: 'queued' as const,
-              attempts: 0,
-              nextRetryAt: null,
-              retryable: true,
-              lastErrorCode: null,
-              lastErrorMessage: null,
-              updatedAt: deps.now(),
-            }
-          : i,
+      const updateRes = await deps.store.update<boolean>(
+        scope,
+        (current) => {
+          const target = current.find((i) => i.id === itemId);
+          if (!target || target.status === 'uploaded' || target.status === 'uploading') {
+            return { items: current, write: false, result: false };
+          }
+          // Preserve the EXACT same idempotencyKey when manually retrying.
+          const updated = current.map((i) =>
+            i.id === itemId
+              ? {
+                  ...i,
+                  status: 'queued' as const,
+                  attempts: 0,
+                  nextRetryAt: null,
+                  retryable: true,
+                  lastErrorCode: null,
+                  lastErrorMessage: null,
+                  updatedAt: deps.now(),
+                }
+              : i,
+          );
+          return { items: updated, write: true, result: true };
+        },
+        writeOpts(scope, startEpoch),
       );
-      await persist(scope, updated, startEpoch);
-      if (!options?.isOffline && !options?.isReadOnly) {
+      if (updateRes.saved) emit();
+      if (updateRes.result && !options?.isOffline && !options?.isReadOnly) {
         const drained = await drain(scope, { force: true, isOffline: options?.isOffline, isReadOnly: options?.isReadOnly });
         return drained.items;
       }
-      return updated;
+      return updateRes.items;
     },
 
     async removeItem(scope, itemId) {
       const startEpoch = deps.store.epoch();
-      const current = await deps.store.load(scope);
-      const target = current.find((i) => i.id === itemId);
-      if (!target || target.status === 'uploading') return current;
-      deps.store.deleteMemoryBytes(scope, itemId);
-      const updated = current.filter((i) => i.id !== itemId);
-      await persist(scope, updated, startEpoch);
-      return updated;
+      const updateRes = await deps.store.update<boolean>(
+        scope,
+        (current) => {
+          const target = current.find((i) => i.id === itemId);
+          if (!target || target.status === 'uploading') {
+            return { items: current, write: false, result: false };
+          }
+          return {
+            items: current.filter((i) => i.id !== itemId),
+            write: true,
+            result: true,
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (updateRes.saved) {
+        deps.store.deleteMemoryBytes(scope, itemId);
+        emit();
+      }
+      return updateRes.items;
     },
 
     async clearCompleted(scope) {
       const startEpoch = deps.store.epoch();
-      const current = await deps.store.load(scope);
-      const updated = current.filter((i) => i.status !== 'uploaded');
-      await persist(scope, updated, startEpoch);
-      return updated;
+      const updateRes = await deps.store.update<boolean>(
+        scope,
+        (current) => {
+          const updated = current.filter((i) => i.status !== 'uploaded');
+          if (updated.length === current.length) {
+            return { items: current, write: false, result: false };
+          }
+          return { items: updated, write: true, result: true };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (updateRes.saved) emit();
+      return updateRes.items;
     },
 
     async refreshExtractionStatuses(scope, client) {
       const startEpoch = deps.store.epoch();
       const current = await deps.store.load(scope);
-      const fileIds = current
-        .filter(
-          (item) =>
-            item.status === 'uploaded' &&
-            item.serverFileId !== null &&
-            (item.extractionStatus === null || !SETTLED_EXTRACTION_STATUSES.has(item.extractionStatus)),
-        )
-        .map((item) => item.serverFileId as string);
+      const fileIds = Array.from(
+        new Set(
+          current
+            .filter(
+              (item) =>
+                item.status === 'uploaded' &&
+                item.serverFileId !== null &&
+                (item.extractionStatus === null || !SETTLED_EXTRACTION_STATUSES.has(item.extractionStatus)),
+            )
+            .map((item) => item.serverFileId as string),
+        ),
+      );
 
       if (fileIds.length === 0) return current;
 
@@ -870,38 +998,43 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
         const batch = await client.files.batch({ ids: fileIds });
         if (!isActive(scope, startEpoch)) return [];
         const byFileId = new Map(batch.map((entry) => [entry.id, entry]));
-        const latest = await deps.store.load(scope);
-        let changed = false;
-        const updated = latest.map((item) => {
-          if (!item.serverFileId) return item;
-          const info = byFileId.get(item.serverFileId);
-          if (!info) return item;
-          const nextStatus = info.status as CaptureExtractionStatus;
-          const nextProposalId = info.proposalId ?? null;
-          const nextProposalStatus = info.proposalStatus ?? null;
-          const nextError = info.error ?? item.lastErrorMessage;
-          if (
-            item.extractionStatus === nextStatus &&
-            item.proposalId === nextProposalId &&
-            item.proposalStatus === nextProposalStatus &&
-            item.lastErrorMessage === nextError
-          ) {
-            return item;
-          }
-          changed = true;
-          return {
-            ...item,
-            extractionStatus: nextStatus,
-            proposalId: nextProposalId,
-            proposalStatus: nextProposalStatus,
-            lastErrorMessage: nextError,
-            updatedAt: deps.now(),
-          };
-        });
-        if (changed) {
-          await persist(scope, updated, startEpoch);
-        }
-        return updated;
+
+        const updateRes = await deps.store.update<boolean>(
+          scope,
+          (latest) => {
+            let changed = false;
+            const updated = latest.map((item) => {
+              if (!item.serverFileId) return item;
+              const info = byFileId.get(item.serverFileId);
+              if (!info) return item;
+              const nextStatus = info.status as CaptureExtractionStatus;
+              const nextProposalId = info.proposalId ?? null;
+              const nextProposalStatus = info.proposalStatus ?? null;
+              const nextError = info.error ?? item.lastErrorMessage;
+              if (
+                item.extractionStatus === nextStatus &&
+                item.proposalId === nextProposalId &&
+                item.proposalStatus === nextProposalStatus &&
+                item.lastErrorMessage === nextError
+              ) {
+                return item;
+              }
+              changed = true;
+              return {
+                ...item,
+                extractionStatus: nextStatus,
+                proposalId: nextProposalId,
+                proposalStatus: nextProposalStatus,
+                lastErrorMessage: nextError,
+                updatedAt: deps.now(),
+              };
+            });
+            return { items: updated, write: changed, result: changed };
+          },
+          writeOpts(scope, startEpoch),
+        );
+        if (updateRes.saved) emit();
+        return updateRes.items;
       } catch (error) {
         if (isUnauthenticated(error) || isOrgAccessRevoked(error)) {
           deps.onKernelError?.(error);

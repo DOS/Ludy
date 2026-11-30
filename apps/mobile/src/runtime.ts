@@ -64,7 +64,11 @@ export const captureController: CaptureQueueController = createCaptureQueueContr
   },
   isScopeActive: (scope) => {
     const cur = session.state();
-    return cur.status === 'active' && cur.serverUrl === scope.serverUrl && cur.orgSlug === scope.orgSlug;
+    if (cur.status !== 'active' || cur.serverUrl !== scope.serverUrl || cur.orgSlug !== scope.orgSlug) {
+      return false;
+    }
+    const bound = session.boundUserId();
+    return bound === null || bound === scope.userId;
   },
 });
 

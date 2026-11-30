@@ -86,15 +86,43 @@ describe('capture persistent queue store', () => {
       expect(encoder.encode(value).length).toBeLessThanOrEqual(1650);
     }
 
+    // Live same-instance load preserves 'uploading' while a drain is actively running.
+    const liveLoaded = await store1.load(SCOPE_A);
+    expect(liveLoaded[0]?.status).toBe('uploading');
+
     // Cold restart with a brand new store instance over the same KeyValue backend.
     const store2 = createCaptureQueueStore(kv);
     const reloaded = await store2.load(SCOPE_A);
     expect(reloaded).toHaveLength(13);
-    // Interrupted 'uploading' item is automatically recovered to 'queued'.
+    // Interrupted 'uploading' item is automatically recovered to 'queued' on cold start.
     expect(reloaded[0]?.id).toBe('item-1');
     expect(reloaded[0]?.status).toBe('queued');
     expect(reloaded[0]?.idempotencyKey).toBe('idem-1');
     expect(reloaded[1]?.note).toContain('tiếng Việt');
+  });
+
+  it('keeps manifest and verified org entries within Keychain byte limits across MAX_SCOPES', async () => {
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+
+    for (let i = 0; i < 12; i += 1) {
+      const scope: CaptureScope = {
+        serverUrl: `https://company-${i}-very-long-hostname.example.test`,
+        orgId: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+        orgSlug: `cong-ty-thu-nghiem-so-${i}`,
+        userId: `user-identifier-${String(i).padStart(8, '0')}`,
+      };
+      await store.rememberVerifiedOrgId(scope);
+      await store.save(scope, [makeItem(i + 1)]);
+    }
+
+    const encoder = new TextEncoder();
+    for (const value of kv.data.values()) {
+      expect(encoder.encode(value).length).toBeLessThanOrEqual(1650);
+    }
+
+    await store.clear();
+    expect(kv.data.size).toBe(0);
   });
 
   it('enforces strict (serverUrl, orgId, userId) tenancy isolation across orgs, users, and servers', async () => {

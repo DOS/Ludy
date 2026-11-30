@@ -35,6 +35,8 @@ export interface ReceiptBlobPort {
 }
 
 const ALLOWED_LOCAL_URI_RE = /^(?:file|content|ph|assets-library):\/\//i;
+const SAFE_FILE_URI_RE = /^file:\/\/(?:localhost)?\//i;
+const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?=[\\/]|$)/;
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAX_LOCAL_URI_LENGTH = 2048;
@@ -44,7 +46,10 @@ export function isSafeLocalReceiptUri(uri: string | null | undefined): uri is st
   const trimmed = uri.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_LOCAL_URI_LENGTH) return false;
   if (CONTROL_CHAR_RE.test(trimmed)) return false;
-  return ALLOWED_LOCAL_URI_RE.test(trimmed);
+  if (!ALLOWED_LOCAL_URI_RE.test(trimmed)) return false;
+  if (/^file:\/\//i.test(trimmed) && !SAFE_FILE_URI_RE.test(trimmed)) return false;
+  if (PATH_TRAVERSAL_RE.test(trimmed) || /%2e%2e/i.test(trimmed)) return false;
+  return true;
 }
 
 const unavailableMediaPort: ReceiptMediaPort = {

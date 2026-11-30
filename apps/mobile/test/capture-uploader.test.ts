@@ -10,6 +10,7 @@ import {
 import {
   clearCaptureConfigCache,
   createCaptureQueueController,
+  isSafePresignedUrl,
 } from '../src/screens/capture/uploader.ts';
 import { DIRECT_RECEIPT_UPLOAD_MAX_BYTES } from '../src/screens/capture/validation.ts';
 import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
@@ -411,5 +412,94 @@ describe('receipt capture uploader and idempotent drain controller', () => {
     expect(refreshed[0]?.extractionStatus).toBe('proposed');
     expect(refreshed[0]?.proposalId).toBe('prop-99');
     expect(refreshed[0]?.proposalStatus).toBe('pending');
+  });
+
+  it('drains a concurrently enqueued receipt via follow-up pass without losing updates', async () => {
+    clearCaptureConfigCache();
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+
+    let releaseFirstUpload!: () => void;
+    const firstUploadStarted = new Promise<void>((resolve) => {
+      releaseFirstUpload = resolve;
+    });
+    let allowFirstUploadToFinish!: () => void;
+    const firstUploadGate = new Promise<void>((resolve) => {
+      allowFirstUploadToFinish = resolve;
+    });
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x09]);
+    let uploadCallCount = 0;
+
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${SERVER}/api/config`) {
+        return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+      }
+      if (url === `${SERVER}/api/files`) {
+        uploadCallCount += 1;
+        if (uploadCallCount === 1) {
+          releaseFirstUpload();
+          await firstUploadGate;
+          return jsonResponse(200, { files: [{ fileId: 'file-first', duplicate: false }] });
+        }
+        return jsonResponse(200, { files: [{ fileId: 'file-second', duplicate: false }] });
+      }
+      throw new Error(`unexpected url ${url}`);
+    }) as typeof fetch;
+
+    const controller = createCaptureQueueController({
+      store,
+      crypto: nodeCrypto,
+      blobPort: fakeBlobPort(),
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_600_000_000,
+    });
+
+    const p1 = controller.enqueue(SCOPE, {
+      asset: {
+        uri: 'file:///tmp/first.jpg',
+        bytes: JPEG_BYTES,
+        filename: 'first.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: JPEG_BYTES.byteLength,
+      },
+    });
+    await firstUploadStarted;
+
+    // While first upload is actively in flight, verify status is 'uploading' and enqueue a second receipt.
+    const midFlight = await controller.load(SCOPE);
+    expect(midFlight[0]?.status).toBe('uploading');
+
+    const p2 = controller.enqueue(SCOPE, {
+      asset: {
+        uri: 'file:///tmp/second.png',
+        bytes: pngBytes,
+        filename: 'second.png',
+        mimeType: 'image/png',
+        sizeBytes: pngBytes.byteLength,
+      },
+    });
+
+    allowFirstUploadToFinish();
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(res1.ok).toBe(true);
+    expect(res2.ok).toBe(true);
+
+    const finalItems = await controller.load(SCOPE);
+    expect(finalItems).toHaveLength(2);
+    expect(finalItems.every((i) => i.status === 'uploaded')).toBe(true);
+    expect(new Set(finalItems.map((i) => i.serverFileId))).toEqual(new Set(['file-first', 'file-second']));
+  });
+
+  it('restricts presigned upload targets to https unless the server origin itself is local http', () => {
+    expect(isSafePresignedUrl('https://bucket.example.test/upload', 'https://api.example.test')).toBe(true);
+    expect(isSafePresignedUrl('http://127.0.0.1:9000/upload', 'https://api.example.test')).toBe(false);
+    expect(isSafePresignedUrl('http://localhost:9000/upload', 'https://api.example.test')).toBe(false);
+    expect(isSafePresignedUrl('http://[::1]:9000/upload', 'https://api.example.test')).toBe(false);
+    expect(isSafePresignedUrl('http://127.0.0.1:9000/upload', 'http://127.0.0.1:3000')).toBe(true);
+    expect(isSafePresignedUrl('http://[::1]:9000/upload', 'http://localhost:3000')).toBe(true);
+    expect(isSafePresignedUrl('https://user:pass@bucket.example.test/upload', 'https://api.example.test')).toBe(false);
   });
 });

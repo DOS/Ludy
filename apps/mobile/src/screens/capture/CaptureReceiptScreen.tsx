@@ -49,6 +49,7 @@ import {
 import { formatFileSize } from './validation.ts';
 
 const EXTRACTION_POLL_MS = 12_000;
+const MAX_EXTRACTION_POLLS = 20;
 
 export interface CaptureReceiptScreenProps {
   serverUrl: string;
@@ -165,7 +166,10 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
     let cancelled = false;
     if (liveOrgId && userId) {
       setResolvedOrgId(liveOrgId);
-      void captureQueueStore.rememberVerifiedOrgId({ serverUrl, orgId: liveOrgId, orgSlug, userId });
+      void captureQueueStore.rememberVerifiedOrgId(
+        { serverUrl, orgId: liveOrgId, orgSlug, userId },
+        { expectedEpoch: captureQueueStore.epoch() },
+      );
       return () => {
         cancelled = true;
       };
@@ -302,24 +306,27 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
     return () => clearTimeout(timer);
   }, [items, scope, isReadOnly, isViewer, isAppActive, runDrain]);
 
-  // Poll read-only files.batch while uploaded receipts are still being read by Finance coworker Ly.
+  // Poll read-only files.batch (bounded to MAX_EXTRACTION_POLLS ticks) while uploaded receipts are actively processing.
+  // Files in 'waiting' (org daily quota reached) are excluded from auto-polling; pull-to-refresh always checks them on demand.
   const hasReadingFiles = useMemo(
     () =>
       items.some(
         (item) =>
           item.status === 'uploaded' &&
           item.serverFileId !== null &&
-          (item.extractionStatus === null ||
-            item.extractionStatus === 'processing' ||
-            item.extractionStatus === 'waiting'),
+          (item.extractionStatus === null || item.extractionStatus === 'processing'),
       ),
     [items],
   );
+  const extractionPollCountRef = useRef(0);
 
   useEffect(() => {
     if (!scope || isReadOnly || !isActiveTab || !isAppActive || !hasReadingFiles) return;
+    extractionPollCountRef.current = 0;
     let cancelled = false;
     const poll = async () => {
+      if (extractionPollCountRef.current >= MAX_EXTRACTION_POLLS) return;
+      extractionPollCountRef.current += 1;
       const updated = await ctrl.refreshExtractionStatuses(scope, client);
       if (!cancelled) {
         setItems(updated);
@@ -329,6 +336,10 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
       }
     };
     const timer = setInterval(() => {
+      if (extractionPollCountRef.current >= MAX_EXTRACTION_POLLS) {
+        clearInterval(timer);
+        return;
+      }
       void poll();
     }, EXTRACTION_POLL_MS);
     return () => {
@@ -626,13 +637,23 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
                 {canRetry && scope && !isViewer ? (
                   <SecondaryButton
                     label={t('capture.action.retry')}
+                    accessibilityLabel={`${t('capture.action.retry')} ${item.filename}`}
                     disabled={draining || isReadOnly}
-                    onPress={() => void ctrl.retryItem(scope, item.id, { isReadOnly }).then(setItems)}
+                    onPress={() =>
+                      void ctrl.retryItem(scope, item.id, { isReadOnly }).then((nextItems) => {
+                        setItems(nextItems);
+                        const updated = nextItems.find((i) => i.id === item.id);
+                        if (updated?.status === 'uploaded') {
+                          void qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
+                        }
+                      })
+                    }
                   />
                 ) : null}
                 {item.status !== 'uploading' && scope ? (
                   <LinkButton
                     label={t('capture.action.remove')}
+                    accessibilityLabel={`${t('capture.action.remove')} ${item.filename}`}
                     onPress={() => void ctrl.removeItem(scope, item.id).then(setItems)}
                   />
                 ) : null}

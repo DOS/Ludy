@@ -5,10 +5,8 @@
 
 import type { CryptoPort } from '../../auth/pkce.ts';
 import type { KeyValue } from '../../auth/vault.ts';
-import { createIdempotencyKey } from '../approvals/format.ts';
-import {
-  isSafeLocalReceiptUri,
-} from '../../platform/media.ts';
+import { createIdempotencyKey, isPositiveMoney } from '../approvals/format.ts';
+import { isSafeLocalReceiptUri } from '../../platform/media.ts';
 import {
   ACCEPTED_RECEIPT_MIME_TYPES,
   MAX_CAPTURE_NOTE_LENGTH,
@@ -18,6 +16,7 @@ import {
 } from './validation.ts';
 
 const MANIFEST_KEY = 'ludy.capture.queue.manifest.v1';
+const VERIFIED_ORGS_KEY = 'ludy.capture.queue.orgs.v1';
 const CLEANUP_KEY = 'ludy.capture.queue.cleanup.v1';
 const SLOT_META_PREFIX = 'ludy.capture.queue.slot.meta.v1.';
 const SLOT_STAGE_PREFIX = 'ludy.capture.queue.slot.stage.v1.';
@@ -27,7 +26,7 @@ const QUEUE_VERSION = 1;
 const MAX_CHUNKS_PER_SLOT = 32;
 const MAX_CHUNK_BYTES = 1600;
 export const MAX_QUEUED_ITEMS = 25;
-const MAX_SCOPES = 8;
+export const MAX_SCOPES = 8;
 
 export const MAX_AUTO_RETRY_ATTEMPTS = 5;
 export const BASE_RETRY_BACKOFF_MS = 5_000;
@@ -90,16 +89,28 @@ export interface QueueWriteOptions {
   isSessionStillActive?: () => boolean;
 }
 
+export interface QueueUpdateResult<R = void> {
+  saved: boolean;
+  items: QueuedReceiptItem[];
+  result: R;
+}
+
 export interface CaptureQueueStore {
   epoch(): number;
   /** Records a verified (serverUrl, orgSlug, userId) -> orgId mapping for offline read-only scope resolution. */
   rememberVerifiedOrgId(scope: CaptureScope, options?: QueueWriteOptions): Promise<void>;
   /** Resolves a previously verified orgId for (serverUrl, orgSlug, userId) when offline before me.get() runs. */
   resolveVerifiedOrgId(serverUrl: string, orgSlug: string, userId: string | null): Promise<string | null>;
-  /** Loads queued items strictly matching (serverUrl, orgId, userId). Recovers interrupted 'uploading' items back to 'queued'. */
+  /** Loads queued items strictly matching (serverUrl, orgId, userId). Recovers interrupted 'uploading' items on cold start only. */
   load(scope: CaptureScope): Promise<QueuedReceiptItem[]>;
   /** Atomically persists the full item list for (serverUrl, orgId, userId). */
   save(scope: CaptureScope, items: readonly QueuedReceiptItem[], options?: QueueWriteOptions): Promise<boolean>;
+  /** Atomically runs load -> transform -> save inside the store lock to prevent concurrent lost updates. */
+  update<R = void>(
+    scope: CaptureScope,
+    updater: (current: QueuedReceiptItem[]) => { items: QueuedReceiptItem[]; write: boolean; result: R },
+    options?: QueueWriteOptions,
+  ): Promise<QueueUpdateResult<R>>;
   /** Stores raw receipt bytes in memory only (never in Keychain) for the active process lifetime. */
   putMemoryBytes(scope: CaptureScope, itemId: string, bytes: Uint8Array): void;
   /** Reads raw receipt bytes from memory for the exact (serverUrl, orgId, userId) scope. */
@@ -108,7 +119,7 @@ export interface CaptureQueueStore {
   deleteMemoryBytes(scope: CaptureScope, itemId: string): void;
   /** Wipes one specific tenant scope (e.g. when org access is revoked). */
   clearScope(scope: { serverUrl: string; orgId: string; userId: string }): Promise<void>;
-  /** Wipes ALL scopes, chunks, manifest, and in-memory byte buffers cleanly on sign-out. */
+  /** Wipes ALL scopes, chunks, manifest, verified org mappings, and in-memory byte buffers cleanly on sign-out. */
   clear(): Promise<void>;
 }
 
@@ -116,6 +127,10 @@ const encoder = new TextEncoder();
 const ACCEPTED_MIME_SET = new Set<string>(ACCEPTED_RECEIPT_MIME_TYPES);
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function utf8ByteLength(text: string): number {
+  return encoder.encode(text).length;
+}
 
 function hexFromBytes(bytes: Uint8Array): string {
   let out = '';
@@ -239,7 +254,11 @@ interface QueueManifest {
   v: number;
   nextSlotId: number;
   slots: ManifestSlotEntry[];
-  verifiedOrgs: VerifiedOrgMapping[];
+}
+
+interface VerifiedOrgsStore {
+  v: number;
+  items: VerifiedOrgMapping[];
 }
 
 interface SlotMeta {
@@ -274,10 +293,10 @@ function isPositiveInt(value: unknown): value is number {
 function isManifest(raw: unknown): raw is QueueManifest {
   if (!raw || typeof raw !== 'object') return false;
   const obj = raw as Record<string, unknown>;
-  if (obj.v !== QUEUE_VERSION || !isPositiveInt(obj.nextSlotId) || !Array.isArray(obj.slots) || !Array.isArray(obj.verifiedOrgs)) {
+  if (obj.v !== QUEUE_VERSION || !isPositiveInt(obj.nextSlotId) || !Array.isArray(obj.slots)) {
     return false;
   }
-  const slotsOk = obj.slots.every((entry) => {
+  return obj.slots.every((entry) => {
     if (!entry || typeof entry !== 'object') return false;
     const s = entry as Record<string, unknown>;
     return (
@@ -293,7 +312,13 @@ function isManifest(raw: unknown): raw is QueueManifest {
       Number.isFinite(s.updatedAt)
     );
   });
-  const orgsOk = obj.verifiedOrgs.every((entry) => {
+}
+
+function isVerifiedOrgsStore(raw: unknown): raw is VerifiedOrgsStore {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  if (obj.v !== QUEUE_VERSION || !Array.isArray(obj.items)) return false;
+  return obj.items.every((entry) => {
     if (!entry || typeof entry !== 'object') return false;
     const o = entry as Record<string, unknown>;
     return (
@@ -307,7 +332,6 @@ function isManifest(raw: unknown): raw is QueueManifest {
       o.orgId.length > 0
     );
   });
-  return slotsOk && orgsOk;
 }
 
 function isSlotMeta(raw: unknown): raw is SlotMeta {
@@ -409,6 +433,8 @@ function parseQueuedItem(raw: unknown): QueuedReceiptItem | null {
     typeof item.proposalId === 'string' && item.proposalId.length > 0 ? item.proposalId.slice(0, 128) : null;
   const proposalStatus =
     typeof item.proposalStatus === 'string' && item.proposalStatus.length > 0 ? item.proposalStatus.slice(0, 40) : null;
+  const rawAmountHint = truncateText(item.amountHint as string | null | undefined, 32);
+  const amountHint = rawAmountHint && isPositiveMoney(rawAmountHint) ? rawAmountHint : null;
 
   return {
     id: item.id.slice(0, 128),
@@ -419,7 +445,7 @@ function parseQueuedItem(raw: unknown): QueuedReceiptItem | null {
     sizeBytes: Math.trunc(item.sizeBytes),
     uri,
     note: truncateText(item.note as string | null | undefined, MAX_CAPTURE_NOTE_LENGTH),
-    amountHint: truncateText(item.amountHint as string | null | undefined, 32),
+    amountHint,
     legalEntityId,
     status: item.status,
     attempts: item.attempts,
@@ -468,6 +494,14 @@ function fitSlotChunks(items: readonly QueuedReceiptItem[]): { chunks: string[];
   };
 }
 
+function fitVerifiedOrgs(items: readonly VerifiedOrgMapping[]): VerifiedOrgMapping[] {
+  const trimmed = [...items].slice(-(MAX_SCOPES * 2));
+  while (trimmed.length > 0 && utf8ByteLength(JSON.stringify({ v: QUEUE_VERSION, items: trimmed })) > MAX_CHUNK_BYTES) {
+    trimmed.shift();
+  }
+  return trimmed;
+}
+
 function hasValidScope(scope: { serverUrl: string; orgId: string; userId: string }): boolean {
   return scope.serverUrl.trim().length > 0 && scope.orgId.trim().length > 0 && scope.userId.trim().length > 0;
 }
@@ -477,6 +511,8 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
   let lock = Promise.resolve();
   const highestGenBySlot = new Map<number, number>();
   const memoryBytes = new Map<string, Uint8Array>();
+  // Tracks scopes already cold-start recovered in this process so live 'uploading' items stay visible while draining.
+  const recoveredScopes = new Set<string>();
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = lock.then(fn, fn);
@@ -495,13 +531,33 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
 
   async function readManifest(): Promise<QueueManifest> {
     const raw = await store.get(MANIFEST_KEY);
-    if (!raw) return { v: QUEUE_VERSION, nextSlotId: 1, slots: [], verifiedOrgs: [] };
+    if (!raw) return { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
     try {
       const parsed: unknown = JSON.parse(raw);
-      return isManifest(parsed) ? parsed : { v: QUEUE_VERSION, nextSlotId: 1, slots: [], verifiedOrgs: [] };
+      return isManifest(parsed) ? parsed : { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
     } catch {
-      return { v: QUEUE_VERSION, nextSlotId: 1, slots: [], verifiedOrgs: [] };
+      return { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
     }
+  }
+
+  async function readVerifiedOrgs(): Promise<VerifiedOrgMapping[]> {
+    const raw = await store.get(VERIFIED_ORGS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isVerifiedOrgsStore(parsed) ? parsed.items : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function writeVerifiedOrgs(items: readonly VerifiedOrgMapping[]): Promise<void> {
+    const fitted = fitVerifiedOrgs(items);
+    if (fitted.length === 0) {
+      await store.remove(VERIFIED_ORGS_KEY);
+      return;
+    }
+    await store.set(VERIFIED_ORGS_KEY, JSON.stringify({ v: QUEUE_VERSION, items: fitted }));
   }
 
   async function readSlotMeta(slotId: number): Promise<SlotMeta | null> {
@@ -560,7 +616,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     }
   }
 
-  async function wipeSlot(slotId: number, pendingCleanup: CleanupEntry[]): Promise<void> {
+  async function wipeSlot(slotId: number, pendingCleanup: CleanupEntry[]): Promise<CleanupEntry[]> {
     const meta = await readSlotMeta(slotId);
     const stage = await readSlotStage(slotId);
     const toClean = [...pendingCleanup];
@@ -586,6 +642,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     } else {
       await store.remove(CLEANUP_KEY);
     }
+    return leftover;
   }
 
   function clearMemoryForScope(scope: { serverUrl: string; orgId: string; userId: string }): void {
@@ -597,38 +654,184 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
 
   async function loadUnlocked(scope: CaptureScope): Promise<QueuedReceiptItem[]> {
     if (!hasValidScope(scope)) return [];
+    const tupleKey = scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId);
+    const isColdLoad = !recoveredScopes.has(tupleKey);
     const manifest = await readManifest();
     const slot = manifest.slots.find(
       (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
     );
-    if (!slot) return [];
+    if (!slot) {
+      recoveredScopes.add(tupleKey);
+      return [];
+    }
     const meta = await readSlotMeta(slot.slotId);
     if (!meta || meta.serverUrl !== scope.serverUrl || meta.orgId !== scope.orgId || meta.userId !== scope.userId) {
+      recoveredScopes.add(tupleKey);
       return [];
     }
     const parts: string[] = [];
     for (let i = 0; i < meta.chunks; i += 1) {
       const part = await store.get(slotChunkKey(slot.slotId, meta.gen, i));
-      if (part === null) return [];
+      if (part === null) {
+        recoveredScopes.add(tupleKey);
+        return [];
+      }
       parts.push(part);
     }
     try {
       const parsed: unknown = JSON.parse(parts.join(''));
       if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as { items?: unknown }).items)) {
+        recoveredScopes.add(tupleKey);
         return [];
       }
       const items = ((parsed as { items: unknown[] }).items)
         .map(parseQueuedItem)
         .filter((item): item is QueuedReceiptItem => item !== null);
-      // Recover any item that was mid-upload when the process died back to 'queued' so retries resume cleanly.
+      recoveredScopes.add(tupleKey);
+      if (!isColdLoad) return items;
+      // On cold start only, recover any item that was mid-upload when the process died back to 'queued'.
       return items.map((item) =>
         item.status === 'uploading'
           ? { ...item, status: 'queued' as const, nextRetryAt: null }
           : item,
       );
     } catch {
+      recoveredScopes.add(tupleKey);
       return [];
     }
+  }
+
+  async function saveUnlocked(
+    scope: CaptureScope,
+    items: readonly QueuedReceiptItem[],
+    options?: QueueWriteOptions,
+  ): Promise<boolean> {
+    if (!hasValidScope(scope) || isWriteStale(options)) return false;
+
+    const manifest = await readManifest();
+    let pendingCleanup = await readCleanup();
+    const existingSlot = manifest.slots.find(
+      (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
+    );
+
+    const nowMs = Date.now();
+    let nextSlots = [...manifest.slots];
+    let nextSlotId = manifest.nextSlotId;
+    let activeSlot: ManifestSlotEntry;
+
+    if (!existingSlot) {
+      if (nextSlots.length >= MAX_SCOPES) {
+        nextSlots.sort((a, b) => a.updatedAt - b.updatedAt);
+        const evicted = nextSlots.shift();
+        if (evicted) {
+          clearMemoryForScope(evicted);
+          recoveredScopes.delete(scopeTupleKey(evicted.serverUrl, evicted.orgId, evicted.userId));
+          pendingCleanup = await wipeSlot(evicted.slotId, pendingCleanup);
+        }
+      }
+      activeSlot = {
+        slotId: nextSlotId,
+        serverUrl: scope.serverUrl,
+        orgId: scope.orgId,
+        orgSlug: scope.orgSlug,
+        userId: scope.userId,
+        updatedAt: nowMs,
+      };
+      nextSlotId += 1;
+      nextSlots.push(activeSlot);
+    } else {
+      const updatedSlot: ManifestSlotEntry = { ...existingSlot, orgSlug: scope.orgSlug, updatedAt: nowMs };
+      activeSlot = updatedSlot;
+      nextSlots = nextSlots.map((s) => (s.slotId === updatedSlot.slotId ? updatedSlot : s));
+    }
+
+    // Keep MANIFEST_KEY strictly within Keychain's 1600-byte UTF-8 budget by evicting oldest other slots if needed.
+    while (
+      nextSlots.length > 1 &&
+      utf8ByteLength(JSON.stringify({ v: QUEUE_VERSION, nextSlotId, slots: nextSlots })) > MAX_CHUNK_BYTES
+    ) {
+      const otherSlots = nextSlots
+        .filter((s) => s.slotId !== activeSlot.slotId)
+        .sort((a, b) => a.updatedAt - b.updatedAt);
+      const evicted = otherSlots[0];
+      if (!evicted) break;
+      clearMemoryForScope(evicted);
+      recoveredScopes.delete(scopeTupleKey(evicted.serverUrl, evicted.orgId, evicted.userId));
+      pendingCleanup = await wipeSlot(evicted.slotId, pendingCleanup);
+      nextSlots = nextSlots.filter((s) => s.slotId !== evicted.slotId);
+    }
+
+    const slotId = activeSlot.slotId;
+    const previous = await readSlotMeta(slotId);
+    const staged = await readSlotStage(slotId);
+    const maxCleanupGen = pendingCleanup
+      .filter((e) => e.slotId === slotId)
+      .reduce((acc, e) => Math.max(acc, e.gen), 0);
+    const nextGen =
+      (Math.max(highestGenBySlot.get(slotId) ?? 0, previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
+    highestGenBySlot.set(slotId, nextGen);
+
+    const sanitized = sanitizeItems(items);
+    const { chunks } = fitSlotChunks(sanitized);
+
+    if (staged && staged.gen !== previous?.gen) {
+      await removeChunks(slotId, staged.gen, staged.chunks);
+    }
+
+    if (isWriteStale(options)) {
+      await store.remove(slotStageKey(slotId));
+      return false;
+    }
+
+    const nextStage: SlotStage = { v: QUEUE_VERSION, slotId, gen: nextGen, chunks: chunks.length };
+    await store.set(slotStageKey(slotId), JSON.stringify(nextStage));
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      await store.set(slotChunkKey(slotId, nextGen, i), chunks[i] ?? '');
+    }
+
+    // Re-check staleness right before flipping META and MANIFEST so an interleaved sign-out discards this write safely.
+    if (isWriteStale(options)) {
+      await removeChunks(slotId, nextGen, chunks.length);
+      await store.remove(slotStageKey(slotId));
+      return false;
+    }
+
+    const toClean = [...pendingCleanup];
+    if (previous && previous.gen !== nextGen && !toClean.some((e) => e.slotId === slotId && e.gen === previous.gen)) {
+      toClean.push({ slotId, gen: previous.gen, chunks: previous.chunks });
+    }
+    if (toClean.length > 0) {
+      await store.set(CLEANUP_KEY, JSON.stringify(toClean));
+    }
+
+    const meta: SlotMeta = {
+      v: QUEUE_VERSION,
+      slotId,
+      gen: nextGen,
+      serverUrl: scope.serverUrl,
+      orgId: scope.orgId,
+      orgSlug: scope.orgSlug,
+      userId: scope.userId,
+      chunks: chunks.length,
+      updatedAt: nowMs,
+    };
+    await store.set(slotMetaKey(slotId), JSON.stringify(meta));
+    await store.set(MANIFEST_KEY, JSON.stringify({ v: QUEUE_VERSION, nextSlotId, slots: nextSlots }));
+    if (scope.orgSlug) {
+      const existingOrgs = await readVerifiedOrgs();
+      const nextOrgs = [
+        ...existingOrgs.filter(
+          (o) => !(o.serverUrl === scope.serverUrl && o.orgSlug === scope.orgSlug && o.userId === scope.userId),
+        ),
+        { serverUrl: scope.serverUrl, orgSlug: scope.orgSlug, userId: scope.userId, orgId: scope.orgId },
+      ];
+      await writeVerifiedOrgs(nextOrgs);
+    }
+    await store.remove(slotStageKey(slotId));
+    await flushCleanup(toClean, { slotId, gen: nextGen });
+    recoveredScopes.add(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
+    return true;
   }
 
   return {
@@ -640,12 +843,11 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
       if (!hasValidScope(scope) || !scope.orgSlug.trim() || isWriteStale(options)) return Promise.resolve();
       return serialize(async () => {
         if (isWriteStale(options)) return;
-        const manifest = await readManifest();
-        const filtered = manifest.verifiedOrgs.filter(
-          (o) => !(o.serverUrl === scope.serverUrl && o.orgSlug === scope.orgSlug && o.userId === scope.userId),
-        );
+        const existing = await readVerifiedOrgs();
         const nextVerified: VerifiedOrgMapping[] = [
-          ...filtered.slice(-(MAX_SCOPES * 2 - 1)),
+          ...existing.filter(
+            (o) => !(o.serverUrl === scope.serverUrl && o.orgSlug === scope.orgSlug && o.userId === scope.userId),
+          ),
           {
             serverUrl: scope.serverUrl,
             orgSlug: scope.orgSlug,
@@ -654,15 +856,15 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
           },
         ];
         if (isWriteStale(options)) return;
-        await store.set(MANIFEST_KEY, JSON.stringify({ ...manifest, verifiedOrgs: nextVerified }));
+        await writeVerifiedOrgs(nextVerified);
       });
     },
 
     resolveVerifiedOrgId(serverUrl, orgSlug, userId) {
       if (!serverUrl || !orgSlug || !userId) return Promise.resolve(null);
       return serialize(async () => {
-        const manifest = await readManifest();
-        const found = manifest.verifiedOrgs.find(
+        const verified = await readVerifiedOrgs();
+        const found = verified.find(
           (o) => o.serverUrl === serverUrl && o.orgSlug === orgSlug && o.userId === userId,
         );
         return found ? found.orgId : null;
@@ -676,117 +878,25 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
 
     save(scope, items, options) {
       if (!hasValidScope(scope) || isWriteStale(options)) return Promise.resolve(false);
+      return serialize(() => saveUnlocked(scope, items, options));
+    },
+
+    update<R = void>(
+      scope: CaptureScope,
+      updater: (current: QueuedReceiptItem[]) => { items: QueuedReceiptItem[]; write: boolean; result: R },
+      options?: QueueWriteOptions,
+    ): Promise<QueueUpdateResult<R>> {
       return serialize(async () => {
-        if (isWriteStale(options)) return false;
-
-        const manifest = await readManifest();
-        const pendingCleanup = await readCleanup();
-        let slot = manifest.slots.find(
-          (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
-        );
-
-        const nowMs = Date.now();
-        let nextSlots = [...manifest.slots];
-        let nextSlotId = manifest.nextSlotId;
-
-        if (!slot) {
-          // Evict oldest slot if at MAX_SCOPES to keep Keychain usage strictly bounded.
-          if (nextSlots.length >= MAX_SCOPES) {
-            nextSlots.sort((a, b) => a.updatedAt - b.updatedAt);
-            const evicted = nextSlots.shift();
-            if (evicted) {
-              clearMemoryForScope(evicted);
-              await wipeSlot(evicted.slotId, pendingCleanup);
-            }
-          }
-          slot = {
-            slotId: nextSlotId,
-            serverUrl: scope.serverUrl,
-            orgId: scope.orgId,
-            orgSlug: scope.orgSlug,
-            userId: scope.userId,
-            updatedAt: nowMs,
-          };
-          nextSlotId += 1;
-          nextSlots.push(slot);
-        } else {
-          slot = { ...slot, orgSlug: scope.orgSlug, updatedAt: nowMs };
-          nextSlots = nextSlots.map((s) => (s.slotId === slot?.slotId ? slot : s));
+        const current = await loadUnlocked(scope);
+        const decision = updater(current);
+        if (!decision.write) {
+          return { saved: false, items: decision.items, result: decision.result };
         }
-
-        const slotId = slot.slotId;
-        const previous = await readSlotMeta(slotId);
-        const staged = await readSlotStage(slotId);
-        const maxCleanupGen = pendingCleanup
-          .filter((e) => e.slotId === slotId)
-          .reduce((acc, e) => Math.max(acc, e.gen), 0);
-        const nextGen =
-          (Math.max(highestGenBySlot.get(slotId) ?? 0, previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
-        highestGenBySlot.set(slotId, nextGen);
-
-        const sanitized = sanitizeItems(items);
-        const { chunks } = fitSlotChunks(sanitized);
-
-        if (staged && staged.gen !== previous?.gen) {
-          await removeChunks(slotId, staged.gen, staged.chunks);
+        if (!hasValidScope(scope) || isWriteStale(options)) {
+          return { saved: false, items: current, result: decision.result };
         }
-
-        if (isWriteStale(options)) {
-          await store.remove(slotStageKey(slotId));
-          return false;
-        }
-
-        const nextStage: SlotStage = { v: QUEUE_VERSION, slotId, gen: nextGen, chunks: chunks.length };
-        await store.set(slotStageKey(slotId), JSON.stringify(nextStage));
-
-        for (let i = 0; i < chunks.length; i += 1) {
-          await store.set(slotChunkKey(slotId, nextGen, i), chunks[i] ?? '');
-        }
-
-        // Re-check staleness right before flipping META and MANIFEST so an interleaved sign-out discards this write safely.
-        if (isWriteStale(options)) {
-          await removeChunks(slotId, nextGen, chunks.length);
-          await store.remove(slotStageKey(slotId));
-          return false;
-        }
-
-        const toClean = [...pendingCleanup];
-        if (previous && previous.gen !== nextGen && !toClean.some((e) => e.slotId === slotId && e.gen === previous.gen)) {
-          toClean.push({ slotId, gen: previous.gen, chunks: previous.chunks });
-        }
-        if (toClean.length > 0) {
-          await store.set(CLEANUP_KEY, JSON.stringify(toClean));
-        }
-
-        const meta: SlotMeta = {
-          v: QUEUE_VERSION,
-          slotId,
-          gen: nextGen,
-          serverUrl: scope.serverUrl,
-          orgId: scope.orgId,
-          orgSlug: scope.orgSlug,
-          userId: scope.userId,
-          chunks: chunks.length,
-          updatedAt: nowMs,
-        };
-        await store.set(slotMetaKey(slotId), JSON.stringify(meta));
-
-        const nextVerifiedOrgs = scope.orgSlug
-          ? [
-              ...manifest.verifiedOrgs.filter(
-                (o) => !(o.serverUrl === scope.serverUrl && o.orgSlug === scope.orgSlug && o.userId === scope.userId),
-              ),
-              { serverUrl: scope.serverUrl, orgSlug: scope.orgSlug, userId: scope.userId, orgId: scope.orgId },
-            ].slice(-(MAX_SCOPES * 2))
-          : manifest.verifiedOrgs;
-
-        await store.set(
-          MANIFEST_KEY,
-          JSON.stringify({ v: QUEUE_VERSION, nextSlotId, slots: nextSlots, verifiedOrgs: nextVerifiedOrgs }),
-        );
-        await store.remove(slotStageKey(slotId));
-        await flushCleanup(toClean, { slotId, gen: nextGen });
-        return true;
+        const saved = await saveUnlocked(scope, decision.items, options);
+        return { saved, items: saved ? sanitizeItems(decision.items) : current, result: decision.result };
       });
     },
 
@@ -808,6 +918,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
     clearScope(scope) {
       clearEpoch += 1;
       clearMemoryForScope(scope);
+      recoveredScopes.delete(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
       return serialize(async () => {
         const manifest = await readManifest();
         const pendingCleanup = await readCleanup();
@@ -818,17 +929,16 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
           await wipeSlot(target.slotId, pendingCleanup);
         }
         const remainingSlots = manifest.slots.filter((s) => s.slotId !== target?.slotId);
-        const remainingVerified = manifest.verifiedOrgs.filter(
-          (o) => !(o.serverUrl === scope.serverUrl && o.orgId === scope.orgId && o.userId === scope.userId),
-        );
-        if (remainingSlots.length === 0 && remainingVerified.length === 0) {
+        if (remainingSlots.length === 0) {
           await store.remove(MANIFEST_KEY);
         } else {
-          await store.set(
-            MANIFEST_KEY,
-            JSON.stringify({ ...manifest, slots: remainingSlots, verifiedOrgs: remainingVerified }),
-          );
+          await store.set(MANIFEST_KEY, JSON.stringify({ ...manifest, slots: remainingSlots }));
         }
+        const existingOrgs = await readVerifiedOrgs();
+        const remainingVerified = existingOrgs.filter(
+          (o) => !(o.serverUrl === scope.serverUrl && o.orgId === scope.orgId && o.userId === scope.userId),
+        );
+        await writeVerifiedOrgs(remainingVerified);
       });
     },
 
@@ -836,12 +946,15 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
       // Increment synchronously before queuing so any in-flight save from an older epoch aborts cleanly.
       clearEpoch += 1;
       memoryBytes.clear();
+      recoveredScopes.clear();
       return serialize(async () => {
         const manifest = await readManifest();
         const pendingCleanup = await readCleanup();
 
         const toClean: CleanupEntry[] = [...pendingCleanup];
         const slotIds = new Set<number>(manifest.slots.map((s) => s.slotId));
+        // Also inspect manifest.nextSlotId in case a crash left staged chunks for a newly allocated slot.
+        slotIds.add(manifest.nextSlotId);
         for (const e of pendingCleanup) slotIds.add(e.slotId);
 
         for (const slotId of slotIds) {
@@ -860,6 +973,7 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
         }
 
         await store.remove(MANIFEST_KEY);
+        await store.remove(VERIFIED_ORGS_KEY);
         for (const slotId of slotIds) {
           await store.remove(slotMetaKey(slotId));
         }
