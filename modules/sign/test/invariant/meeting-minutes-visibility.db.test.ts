@@ -185,12 +185,19 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
       'ludy_sign.envelope_minutes_revision()',
     ]);
     const expectedCallers = ['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker'] as const;
-    const checkedCanonicalRoles = [
+    // Pass both canonical ludy_* and legacy crove_* roles explicitly: auditRoleFunctionExecute's checkedPairs
+    // expands crove_* -> ludy_* one-way, so listing all 10 keeps all 180 EXECUTE checks (including legacy crove_* denial).
+    const checkedRoles = [
       'ludy_app',
       'ludy_worker',
       'ludy_tenant',
       'ludy_definer_tenant',
       'ludy_auth_reader',
+      'crove_app',
+      'crove_worker',
+      'crove_tenant',
+      'crove_definer_tenant',
+      'crove_auth_reader',
     ] as const;
 
     expect(rows).toHaveLength(18);
@@ -206,7 +213,7 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
         adminPool!,
         ids,
         fn,
-        checkedCanonicalRoles,
+        checkedRoles,
         allowedLegacyRoles,
       );
       const presentChecked = new Set(roleRows.map((r) => r.rolname));

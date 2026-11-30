@@ -528,7 +528,7 @@ suite('tenant schema conformance (G3)', () => {
     ].sort());
   });
 
-  it('enforces tenant conventions on ludy_* schemas today (#3969)', async () => {
+  it('enforces tenant conventions on ludy_* and defensive crove_* schemas today (#3969)', async () => {
     const finance = ids.schema('finance');
     const found = await withFixture(`
       CREATE SCHEMA ludy_conformance_probe;
@@ -537,10 +537,25 @@ suite('tenant schema conformance (G3)', () => {
         id uuid PRIMARY KEY,
         entry_id uuid,
         CONSTRAINT to_fin FOREIGN KEY (org_id, entry_id) REFERENCES ${finance}.journal_entry (org_id, id)
+      );
+      CREATE SCHEMA crove_conformance_probe;
+      CREATE TABLE crove_conformance_probe.bad (
+        org_id uuid NOT NULL,
+        id uuid PRIMARY KEY,
+        entry_id uuid,
+        CONSTRAINT to_fin FOREIGN KEY (org_id, entry_id) REFERENCES ${finance}.journal_entry (org_id, id)
       );`);
-    expect(found.filter((v) => v.key.startsWith('ludy_conformance_probe.')).map((v) => `${v.rule} ${v.key}: ${v.detail}`).sort()).toEqual([
+    expect(
+      found
+        .filter((v) => v.key.startsWith('ludy_conformance_probe.') || v.key.startsWith('crove_conformance_probe.'))
+        .map((v) => `${v.rule} ${v.key}: ${v.detail}`)
+        .sort(),
+    ).toEqual([
+      `cross-module crove_conformance_probe.bad.to_fin: ${finance}.journal_entry`,
       `cross-module ludy_conformance_probe.bad.to_fin: ${finance}.journal_entry`,
+      'fk-index crove_conformance_probe.bad.to_fin: org_id,entry_id',
       'fk-index ludy_conformance_probe.bad.to_fin: org_id,entry_id',
+      'pk crove_conformance_probe.bad: id',
       'pk ludy_conformance_probe.bad: id',
     ]);
   });
