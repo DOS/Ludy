@@ -144,7 +144,7 @@ export interface StatementSheet {
 }
 
 const TOTAL_ROW = /\b(?:tong|cong|total|so du|balance|ket chuyen)\b/;
-// Anchored phrases for description and unmapped cells so transaction memos such as "Thanh toán công ty ABC" or
+// Anchored phrases for date, description, and unmapped cells so transaction memos such as "Thanh toán công ty ABC" or
 // "Tổng tiền hàng hóa đơn 01" are never mistaken for totals rows.
 const SUMMARY_LABELS: readonly RegExp[] = [
   /^tong cong\b/,
@@ -198,8 +198,15 @@ function statementCellAmount(cell: StatementCell | undefined): { present: boolea
   return { present: true, amount: value.toFixed() };
 }
 
+const hasSummaryLabel = (key: string): boolean => key !== '' && SUMMARY_LABELS.some((re) => re.test(key));
+
+function isSummaryDate(date: string): boolean {
+  const dateKey = headerKey(date);
+  return dateKey !== '' && (TOTAL_ROW.test(dateKey) || hasSummaryLabel(dateKey));
+}
+
 function isSummaryRow(row: ReadonlyMap<number, StatementCell>, columns: StatementMapping['columns'], date: string): boolean {
-  if (TOTAL_ROW.test(headerKey(date))) return true;
+  if (isSummaryDate(date)) return true;
   const skipCols = new Set<number>();
   for (const field of ['date', 'moneyIn', 'moneyOut', 'amount', 'balance', 'reference', 'counterpartyAccount'] as const) {
     const col = columns[field];
@@ -207,8 +214,7 @@ function isSummaryRow(row: ReadonlyMap<number, StatementCell>, columns: Statemen
   }
   for (const [col, cell] of row) {
     if (skipCols.has(col)) continue;
-    const key = headerKey(cellText(cell));
-    if (key !== '' && SUMMARY_LABELS.some((re) => re.test(key))) return true;
+    if (hasSummaryLabel(headerKey(cellText(cell)))) return true;
   }
   return false;
 }
@@ -257,7 +263,7 @@ export function readStatementSheet(
       continue;
     }
     // A totals or balance row can carry a year in its label ("Tổng cộng 2026"): it is no line of the statement.
-    if (TOTAL_ROW.test(headerKey(date))) continue;
+    if (isSummaryDate(date)) continue;
     if (out.length === maxRows) return null;
     out.push({
       rowNo: n,
