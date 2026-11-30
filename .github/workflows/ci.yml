@@ -69,39 +69,106 @@ jobs:
       - name: TEMPORARY typecheck memory diagnostics
         timeout-minutes: 12
         run: |
-          measure() {
-            local label="$1"; shift
-            echo "=== $label ==="
-            /usr/bin/time -v "$@" 2>&1 || true
+          node --input-type=module - << 'SCRIPT'
+          import { execFileSync, spawnSync } from 'node:child_process';
+          import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+          import { globSync } from 'node:fs';
+
+          const pkgs = [
+            'packages/l10n-vn', 'packages/db', 'packages/kernel-contract', 'packages/extract-contract',
+            'packages/media-contract', 'packages/mail', 'packages/bank-feed', 'packages/channel',
+            'packages/einvoice', 'packages/github', 'packages/misa-amis', 'packages/sign',
+            'packages/ad-platform', 'packages/kernel-runtime', 'packages/kernel',
+            'apps/extract', 'packages/agent',
+            'modules/ads', 'modules/crm', 'modules/hr', 'modules/meetings', 'modules/notes',
+            'modules/projects', 'modules/sign', 'modules/social', 'modules/finance',
+          ];
+
+          const wsMap = {};
+          for (const p of [...pkgs, 'apps/kernel']) {
+            const d = JSON.parse(readFileSync(`${p}/package.json`, 'utf8'));
+            wsMap[d.name] = { dir: p, pkg: d };
           }
-          for pkg in packages/db packages/kernel-contract packages/kernel-runtime packages/kernel packages/agent packages/channel modules/finance modules/sign modules/social modules/hr modules/meetings; do
-            measure "$pkg" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p "$pkg/tsconfig.json"
-          done
-          cat > apps/kernel/tsconfig.diag-src.json << 'EOF'
-          { "extends": "./tsconfig.json", "include": ["src"] }
-          EOF
-          cat > apps/kernel/tsconfig.diag-src-nodom.json << 'EOF'
-          { "extends": "../../tsconfig.lib.json", "include": ["src"] }
-          EOF
-          cat > apps/kernel/tsconfig.diag-src-norpc.json << 'EOF'
-          { "extends": "./tsconfig.json", "include": ["src"], "exclude": ["src/rpc.ts", "src/http.ts", "src/kernel.ts", "src/main.ts"] }
-          EOF
-          cat > apps/kernel/tsconfig.diag-rpc.json << 'EOF'
-          { "extends": "./tsconfig.json", "files": ["src/rpc.ts"] }
-          EOF
-          cat > apps/kernel/tsconfig.diag-db1.json << 'EOF'
-          { "extends": "./tsconfig.json", "include": ["test/a*.db.test.ts","test/b*.db.test.ts","test/c*.db.test.ts","test/d*.db.test.ts","test/e*.db.test.ts","test/f*.db.test.ts","test/g*.db.test.ts","test/h*.db.test.ts","test/i*.db.test.ts","test/j*.db.test.ts","test/k*.db.test.ts","test/l*.db.test.ts"] }
-          EOF
-          cat > apps/kernel/tsconfig.diag-db2.json << 'EOF'
-          { "extends": "./tsconfig.json", "include": ["test/**/*.db.test.ts"], "exclude": ["test/invariant","test/a*.db.test.ts","test/b*.db.test.ts","test/c*.db.test.ts","test/d*.db.test.ts","test/e*.db.test.ts","test/f*.db.test.ts","test/g*.db.test.ts","test/h*.db.test.ts","test/i*.db.test.ts","test/j*.db.test.ts","test/k*.db.test.ts","test/l*.db.test.ts"] }
-          EOF
-          measure "apps/kernel rpc.ts alone" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-rpc.json
-          measure "apps/kernel src (no rpc/http/kernel/main)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-src-norpc.json
-          measure "apps/kernel src (no DOM lib)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-src-nodom.json
-          measure "apps/kernel src (GOGC=50)" env GOGC=50 ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-src.json
-          measure "apps/kernel test-db-1 (a-l)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-db1.json
-          measure "apps/kernel test-db-2 (m-z)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.diag-db2.json
-          rm -f apps/kernel/tsconfig.diag-*.json
+
+          writeFileSync('tsconfig.diag-dts.json', JSON.stringify({
+            extends: './tsconfig.lib.json',
+            compilerOptions: { composite: true, noEmit: false, declaration: true, emitDeclarationOnly: true },
+          }, null, 2));
+
+          const created = ['tsconfig.diag-dts.json'];
+          const refsOf = (dir) => {
+            const d = wsMap[Object.keys(wsMap).find((k) => wsMap[k].dir === dir)].pkg;
+            const out = [];
+            for (const sec of ['dependencies', 'devDependencies']) {
+              for (const [k, v] of Object.entries(d[sec] ?? {})) {
+                if (v === 'workspace:*' && wsMap[k] && pkgs.includes(wsMap[k].dir)) {
+                  out.push({ path: `../../${wsMap[k].dir}/tsconfig.diag-dts.json` });
+                }
+              }
+            }
+            return out;
+          };
+
+          for (const p of pkgs) {
+            const cfg = {
+              extends: '../../tsconfig.diag-dts.json',
+              compilerOptions: {
+                rootDir: 'src',
+                outDir: `../../.tsbuild-diag/${p}`,
+                tsBuildInfoFile: `../../.tsbuild-diag/${p}.tsbuildinfo`,
+              },
+              include: ['src'],
+              references: refsOf(p),
+            };
+            writeFileSync(`${p}/tsconfig.diag-dts.json`, JSON.stringify(cfg, null, 2));
+            created.push(`${p}/tsconfig.diag-dts.json`);
+          }
+
+          const allRefs = pkgs.map((p) => ({ path: `../../${p}/tsconfig.diag-dts.json` }));
+          const kernelDts = {
+            extends: '../../tsconfig.diag-dts.json',
+            compilerOptions: {
+              lib: ['ES2024', 'DOM'],
+              rootDir: 'src',
+              outDir: '../../.tsbuild-diag/apps/kernel',
+              tsBuildInfoFile: '../../.tsbuild-diag/apps/kernel.tsbuildinfo',
+            },
+            include: ['src'],
+            references: allRefs,
+          };
+          writeFileSync('apps/kernel/tsconfig.diag-dts.json', JSON.stringify(kernelDts, null, 2));
+          created.push('apps/kernel/tsconfig.diag-dts.json');
+
+          const tests = [
+            ['diag-src', { extends: './tsconfig.json', include: ['src'], references: allRefs }],
+            ['diag-load', { extends: './tsconfig.json', include: ['load'], references: [{ path: './tsconfig.diag-dts.json' }, ...allRefs] }],
+            ['diag-test-unit', { extends: './tsconfig.json', include: ['test'], exclude: ['test/**/*.db.test.ts', 'test/invariant'], references: [{ path: './tsconfig.diag-dts.json' }, ...allRefs] }],
+            ['diag-test-invariant', { extends: './tsconfig.json', include: ['test/invariant'], references: [{ path: './tsconfig.diag-dts.json' }, ...allRefs] }],
+            ['diag-test-db', { extends: './tsconfig.json', include: ['test/**/*.db.test.ts'], exclude: ['test/invariant'], references: [{ path: './tsconfig.diag-dts.json' }, ...allRefs] }],
+          ];
+          for (const [name, cfg] of tests) {
+            writeFileSync(`apps/kernel/tsconfig.${name}.json`, JSON.stringify(cfg, null, 2));
+            created.push(`apps/kernel/tsconfig.${name}.json`);
+          }
+
+          const runMeasured = (label, args) => {
+            console.log(`=== ${label} ===`);
+            const r = spawnSync('/usr/bin/time', ['-v', './node_modules/.bin/tsc', ...args], { encoding: 'utf8' });
+            console.log(r.stdout);
+            if (r.stderr) console.log(r.stderr);
+            console.log(`exit=${r.status}`);
+          };
+
+          for (const p of [...pkgs, 'apps/kernel']) {
+            runMeasured(`emit dts: ${p}`, ['--extendedDiagnostics', '-p', `${p}/tsconfig.diag-dts.json`]);
+          }
+          for (const [name] of tests) {
+            runMeasured(`check with refs: ${name}`, ['--noEmit', '--extendedDiagnostics', '-p', `apps/kernel/tsconfig.${name}.json`]);
+          }
+
+          for (const f of created) rmSync(f, { force: true });
+          rmSync('.tsbuild-diag', { recursive: true, force: true });
+          SCRIPT
 
       - name: Typecheck
         if: false
