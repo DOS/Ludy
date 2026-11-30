@@ -405,6 +405,86 @@ suite('the original XML after the PDF on PostgreSQL (#2269)', () => {
       inFlight: true,
       proposalVersion: null,
     });
+
+    // Completing that post-decision PDF re-read with a failure surfaces the failure with proposalVersion: null.
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, pdfAfterReject.version);
+    const afterPdfFailAfterReject = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(afterPdfFailAfterReject.extraction).toEqual({
+      version: pdfAfterReject.version,
+      status: 'failed',
+      error: expect.any(String),
+      inFlight: false,
+      proposalVersion: null,
+    });
+
+    // A newer post-decision XML re-read supersedes the earlier post-decision PDF failure.
+    const xmlAfterPdfFail = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: xml.fileId }, { actor: asUser(users.owner), orgId });
+    const duringXmlAfterPdfFail = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(duringXmlAfterPdfFail.extraction).toEqual({
+      version: xmlAfterPdfFail.version,
+      status: 'pending',
+      error: null,
+      inFlight: true,
+      proposalVersion: 1,
+    });
+    await extractAndPropose({ runtime: worker, store, extractor: null, extract: badXmlExtract, today: () => '2026-10-13' }, orgId, xml.fileId, xmlAfterPdfFail.version);
+    const afterXmlAfterPdfFail = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(afterXmlAfterPdfFail.extraction).toEqual({
+      version: xmlAfterPdfFail.version,
+      status: 'failed',
+      error: 'XML không đọc được',
+      inFlight: false,
+      proposalVersion: 1,
+    });
+  });
+
+  it('keeps a pre-upgrade PDF failure hidden behind the XML run after the upgraded proposal is rejected, while surfacing a post-decision stale PDF re-read (#2326)', async () => {
+    const pdf = await readPdf('5016');
+    const pdfRe = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const failExtractor = { fromText: async () => null, fromImage: async () => null };
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, pdfRe.version);
+    const xml = await readXml('5016');
+    expect(xml.proposalId).toBe(pdf.proposalId);
+    await rt.execute('kernel.proposal.reject', { id: pdf.proposalId, reason: 'x' }, { actor: asUser(users.approver), orgId });
+
+    const afterReject = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(afterReject.extraction).toEqual({
+      version: 1,
+      status: 'done',
+      error: null,
+      inFlight: false,
+      proposalVersion: 1,
+    });
+
+    // If a post-decision PDF re-read later goes stale, it also surfaces with proposalVersion: null.
+    const pdfStale = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    await admin(async (c) => {
+      await c.query(`SET session_replication_role = replica`);
+      await c.query(`UPDATE ludy_kernel.extraction SET created_at = now() - interval '2 hours' WHERE org_id = $1 AND file_id = $2`, [orgId, xml.fileId]);
+      await c.query(`UPDATE ludy_kernel.proposal SET decided_at = now() - interval '90 minutes' WHERE org_id = $1 AND id = $2`, [orgId, pdf.proposalId]);
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = now() - interval '1 hour' WHERE org_id = $1 AND file_id = $2 AND version = $3`,
+        [orgId, pdf.fileId, pdfStale.version],
+      );
+    });
+    const afterStale = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(afterStale.extraction).toEqual({
+      version: pdfStale.version,
+      status: 'pending',
+      error: expect.stringMatching(/quá lâu/),
+      inFlight: false,
+      proposalVersion: null,
+    });
   });
 
   it('includes both PDF and XML file histories in kernel.proposal.timeline and enforces org_id + le_scope (#2326)', async () => {
