@@ -3695,7 +3695,7 @@ export const contract = {
       // MARKETPLACE_PROVIDER_NOT_READY (503), CHANNEL_NOT_ACTIVE (409).
       pollNow: oc.input(z.object({ id: zId })).output(z.object({ queued: z.boolean() })),
       // The seller's authorization of a connection on the platform's own page (#4238, Lazada). Start: the address of that page, with a one-time state bound to this connection and this member (10 minutes).
-      // MARKETPLACE_AUTHORIZE_UNSUPPORTED (422), MARKETPLACE_APP_KEY_MISSING (409), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
+      // MARKETPLACE_AUTHORIZE_UNSUPPORTED (422), MARKETPLACE_PARTNER_APP_CHANGED (409, a partner connection whose Ludy app changed: disconnect and connect again), MARKETPLACE_APP_KEY_MISSING (409), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
       authorizeStart: oc.input(z.object({ id: zId })).output(zMarketplaceAuthorizeStarted),
       // Finish: the page the platform returns the seller to calls this with the state and the one-time code. The code is sealed here and traded by the worker; the answer is only the connection. MARKETPLACE_AUTHORIZE_INVALID (400)
       // for a state that is wrong, used, ended, another member's or another org's.
