@@ -802,4 +802,51 @@ suite('customer payment reminders (#2488)', () => {
     const weeklyAfter = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {}, scoped)).filter((i) => i.title.key === 'financeRemindersDue');
     expect(weeklyAfter).toEqual([]);
   });
+
+  it('groups customer collection settings across multiple duplicate groups and resolves duplicate parties safely on send (#5429)', async () => {
+    const o = await org();
+    const keptA = await customer(o, 'Công ty Nhóm Một Giữ', 'group1@multi.test');
+    const dupA = await customer(o, 'Công ty Nhóm Một Trùng', 'dup1@multi.test');
+    const keptB = await customer(o, 'Công ty Nhóm Hai Giữ', 'group2@multi.test');
+    const dupB = await customer(o, 'Công ty Nhóm Hai Trùng', 'dup2@multi.test');
+    const soloC = await customer(o, 'Công ty Nhóm Ba Đơn', 'solo3@multi.test');
+
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false });
+    await execute(o, 'finance.customer_collection.set', { partyId: dupA, termsDays: 10, pausedUntil: null });
+    await execute(o, 'finance.customer_collection.set', { partyId: keptB, termsDays: 15, pausedUntil: null });
+    const pauseB = addDays(TODAY, 10);
+    await execute(o, 'finance.customer_collection.set', { partyId: dupB, termsDays: 60, pausedUntil: pauseB });
+
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupA, keptA]);
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupB, keptB]);
+    });
+
+    await sale(o, dupA, 'M-A1', addDays(TODAY, -16), '500000');
+    await sale(o, dupB, 'M-B1', addDays(TODAY, -25), '700000');
+    await sale(o, soloC, 'M-C1', addDays(TODAY, -34), '900000');
+
+    const res = await list(o);
+    expect(res.customers.map((c) => [c.partyId, c.daysOverdue, c.total])).toEqual([
+      [keptA, 6, '500000'],
+      [soloC, 4, '900000'],
+    ]);
+    expect(res.paused).toEqual([
+      expect.objectContaining({ partyId: keptB, pausedUntil: pauseB, ownTermsDays: 15, total: '700000' }),
+    ]);
+
+    const dA = await draft(o, dupA);
+    expect(dA).toMatchObject({ partyId: keptA, termsDays: 10, ownTermsDays: 10, total: '500000' });
+    const dC = await draft(o, soloC);
+    expect(dC).toMatchObject({ partyId: soloC, termsDays: 30, ownTermsDays: null, total: '900000' });
+
+    const sentA = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', { ...sendInput(dA), partyId: dupA });
+    expect(sentA).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, keptA)).toHaveLength(1);
+    expect(await mails(o, dupA)).toHaveLength(0);
+
+    const sentC = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(dC));
+    expect(sentC).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, soloC)).toHaveLength(1);
+  });
 });

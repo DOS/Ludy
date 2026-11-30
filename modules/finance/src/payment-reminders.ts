@@ -184,9 +184,15 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ANY(${sql.val(ids)}::uuid[])`)
     .orderBy('c.party_id')
     .execute();
+  const byGroup = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const group = byGroup.get(row.group_id);
+    if (group) group.push(row);
+    else byGroup.set(row.group_id, [row]);
+  }
   const own = new Map<string, { terms_days: number | null; paused_until: string | null }>();
-  for (const groupId of new Set(rows.map((r) => r.group_id))) {
-    const merged = mergeGroupRows(rows.filter((r) => r.group_id === groupId), groupId);
+  for (const [groupId, groupRows] of byGroup) {
+    const merged = mergeGroupRows(groupRows, groupId);
     if (merged) own.set(groupId, merged);
   }
 
@@ -429,11 +435,13 @@ export const paymentReminderSend = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentReminderSent> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    // Lock the asked party FOR SHARE so a concurrent merge or split waits instead of changing duplicate_of after the lock key is chosen.
     const askedParty = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select(sql<string>`coalesce(duplicate_of, id)`.as('kept'))
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.partyId)
+      .forShare()
       .executeTakeFirst();
     const lockPartyId = askedParty?.kept ?? input.partyId;
     // One reminder per customer per entity at a time: a double click waits here and then meets the first one's mail.

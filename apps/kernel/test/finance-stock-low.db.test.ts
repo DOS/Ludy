@@ -397,7 +397,7 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
         inContext(who, async (c) => (await c.query(sqlText, params)).rowCount);
 
       for (const who of [a.owner, a.admin]) {
-        expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 10 WHERE org_id = $1', [a.orgId]), who).toBe(1);
+        expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 10, set_by = $2 WHERE org_id = $1', [a.orgId, who]), who).toBe(1);
       }
       for (const who of [a.member, a.viewer]) {
         expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 10 WHERE org_id = $1', [a.orgId]), who).toBe(0);

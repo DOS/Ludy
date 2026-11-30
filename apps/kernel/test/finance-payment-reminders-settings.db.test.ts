@@ -199,15 +199,16 @@ suite('payment reminder settings (#2488)', () => {
   // column grants of the migration are what answers.
   it('holds the row policies and the grants in SQL: a member and a viewer write nothing of the org\'s, a viewer nothing of a customer\'s, nobody deletes, no key changes', async () => {
     const o = await org();
+    const fresh = await org();
     const p = await customer(o, 'Công ty Chính Sách');
     const other = await customer(o, 'Công ty Chính Sách Hai');
     await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false });
     await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 20, pausedUntil: null });
-    async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>, orgId = o.orgId): Promise<T> {
       const c = await pool.connect();
       try {
         await c.query('BEGIN');
-        await enterUser(c, who, o.orgId);
+        await enterUser(c, who, orgId);
         return await fn(c);
       } finally {
         await c.query('ROLLBACK').catch(() => undefined);
@@ -215,14 +216,32 @@ suite('payment reminder settings (#2488)', () => {
       }
     }
     // A refused statement aborts its transaction: each one has a context of its own.
-    const refused = (who: string, sqlText: string, params: unknown[], message: string) => inContext(who, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining(message) }));
-    const changed = (who: string, sqlText: string, params: unknown[]) => inContext(who, async (c) => (await c.query(sqlText, params)).rowCount);
+    const refused = (who: string, sqlText: string, params: unknown[], message: string, orgId = o.orgId) =>
+      inContext(who, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining(message) }), orgId);
+    const changed = (who: string, sqlText: string, params: unknown[], orgId = o.orgId) =>
+      inContext(who, async (c) => (await c.query(sqlText, params)).rowCount, orgId);
 
-    // The org's settings: an owner and an admin update the one row, a member and a viewer change none and insert none.
-    for (const who of [o.owner, o.admin]) expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 31 WHERE org_id = $1', [o.orgId]), who).toBe(1);
+    // The org's settings: an owner and an admin insert and update (with set_by bound to themselves or NULL), cannot spoof another user's set_by, and a member and a viewer change none and insert none.
+    for (const who of [o.owner, o.admin]) {
+      expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, who]), who).toBe(1);
+      expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 32, set_by = NULL WHERE org_id = $1', [o.orgId]), who).toBe(1);
+    }
+    await refused(o.admin, 'UPDATE ludy_finance.collection_setting SET terms_days = 31 WHERE org_id = $1', [o.orgId], 'row-level security');
+    await refused(o.owner, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.admin], 'row-level security');
+    await refused(o.admin, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.owner], 'row-level security');
+    await refused(o.owner, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.member], 'row-level security');
+    for (const who of [fresh.owner, fresh.admin]) {
+      expect(await changed(who, 'INSERT INTO ludy_finance.collection_setting (org_id) VALUES ($1)', [fresh.orgId], fresh.orgId), who).toBe(1);
+      expect(await changed(who, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, who], fresh.orgId), who).toBe(1);
+    }
+    await refused(fresh.owner, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, fresh.admin], 'row-level security', fresh.orgId);
+    await refused(fresh.admin, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, fresh.owner], 'row-level security', fresh.orgId);
+    await refused(fresh.owner, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, fresh.member], 'row-level security', fresh.orgId);
     for (const who of [o.member, o.viewer]) {
       expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 9 WHERE org_id = $1', [o.orgId]), who).toBe(0);
+      expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 9, set_by = $2 WHERE org_id = $1', [o.orgId, who]), who).toBe(0);
       await refused(who, 'INSERT INTO ludy_finance.collection_setting (org_id) VALUES ($1)', [o.orgId], 'row-level security');
+      await refused(who, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [o.orgId, who], 'row-level security');
     }
     // A customer's: a member and an owner insert and update (with set_by bound to themselves or NULL), cannot spoof another user's set_by, and a viewer does neither.
     expect(await changed(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 21, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, o.member])).toBe(1);
@@ -250,7 +269,7 @@ suite('payment reminder settings (#2488)', () => {
     await expect(inContext(b.owner, async (c) => c.query('SELECT 1 FROM ludy_finance.collection_setting'))).rejects.toMatchObject({ message: 'NOT_A_MEMBER' });
   });
 
-  it('refuses a legal-entity-scoped member from changing customer collection settings in commands and SQL, while keeping reads open (#2496)', async () => {
+  it('refuses a legal-entity-scoped member from changing collection or customer collection settings in commands and SQL, while keeping reads open (#2496)', async () => {
     const o = await org();
     const scoped = await identity('scoped');
     await admin(async (c) => {
@@ -260,18 +279,28 @@ suite('payment reminder settings (#2488)', () => {
     });
     const p = await customer(o, 'Công ty Phạm Vi Pháp Nhân');
     const other = await customer(o, 'Công ty Phạm Vi Hai');
+    await execute(o, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: false });
     await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 42, pausedUntil: null });
 
+    expect(await query<Setting>(o, 'finance.collection_setting.get', {}, scoped)).toEqual({ termsDays: 45, weeklyItem: false });
     expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: p }, scoped)).toMatchObject({ partyId: p, termsDays: 42 });
     const listed = await query<CustomerCollectionList>(o, 'finance.customer_collection.list', {}, scoped);
     expect(listed.customers.some((c) => c.partyId === p)).toBe(true);
 
+    await expect(execute(o, 'finance.collection_setting.set', { termsDays: 15, weeklyItem: false }, scoped)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await expect(execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 15, pausedUntil: null }, scoped)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       await enterUser(client, scoped, o.orgId);
+      const updatedSetting = await client.query('UPDATE ludy_finance.collection_setting SET terms_days = 15, set_by = $2 WHERE org_id = $1', [o.orgId, scoped]);
+      expect(updatedSetting.rowCount).toBe(0);
+      await client.query('SAVEPOINT before_scoped_setting_insert');
+      await expect(
+        client.query('INSERT INTO ludy_finance.collection_setting (org_id, terms_days, set_by) VALUES ($1, 15, $2)', [o.orgId, scoped]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('row-level security') });
+      await client.query('ROLLBACK TO SAVEPOINT before_scoped_setting_insert');
       const updated = await client.query('UPDATE ludy_finance.customer_collection SET terms_days = 15, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, scoped]);
       expect(updated.rowCount).toBe(0);
       await expect(
