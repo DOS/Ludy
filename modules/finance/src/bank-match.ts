@@ -45,7 +45,7 @@ import { learnedParties } from './bank-rules.ts';
 import { matchLine, type MatchCandidate } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
-import { payoutVouchersOfLines } from './marketplace-payout-line.ts';
+import { payoutVouchersOfLines, unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { payrollPaymentMention } from './domain/bank-payroll.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -54,7 +54,7 @@ import { latestRevision, reversedSource } from './source-entry.ts';
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // Commands whose pending proposals hold a bank line from being open or matched again.
-const BANK_LINE_PENDING_COMMANDS: readonly string[] = [
+export const BANK_LINE_PENDING_COMMANDS: readonly string[] = [
   VOUCHER_COMMAND,
   PAYROLL_PAYMENT_COMMAND,
   MARKETPLACE_PAYOUT_COMMAND,
@@ -374,9 +374,9 @@ export const bankSuggestions = defineQuery({
   },
 });
 
-// The open lines of each bank account (no voucher, no pending voucher proposal): how many, how many flagged as
-// ambiguous at import, and the oldest one's date. The Inbox lists them as statement lines to resolve (stage 2b). The
-// lines of one legal entity (#1280).
+// The open lines of each bank account (no unreversed cash or payout voucher, no pending voucher proposal): how many,
+// how many flagged as ambiguous at import, and the oldest one's date. The Inbox lists them as statement lines to
+// resolve (stage 2b). The lines of one legal entity (#1280).
 export const bankOpenLines = defineQuery({
   name: 'finance.bank.open_lines',
   input: z.object({ legalEntityId: zId.optional() }),
@@ -409,6 +409,7 @@ export const bankOpenLines = defineQuery({
           ),
         ),
       )
+      .where((eb) => eb.not(unreversedPayoutForLine('l')))
       .where(({ not, exists, selectFrom }) =>
         not(
           exists(

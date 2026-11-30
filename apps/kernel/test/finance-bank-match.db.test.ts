@@ -451,4 +451,70 @@ suite('bank statement lines to bank vouchers (#326)', () => {
       accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
     });
   });
+
+  it('excludes a bank line settled by a posted marketplace payout voucher from openLines and restores it when reversed', async () => {
+    const imported = await rpc('bank/import', await tokenFor(member), {
+      bankAccount: '1121',
+      filename: 'sao-ke-10-payout.xlsx',
+      rows: [row('05/10/2026', '500.000', '', 'FT105', 'Shopee thanh toan')],
+      idempotencyKey: randomUUID(),
+    });
+    expect(imported.status).toBe(200);
+    const [payoutLine] = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string; legal_entity_id: string }>(
+            'SELECT id, legal_entity_id FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = $2',
+            [org.orgId, 'FT105'],
+          )
+        ).rows,
+    );
+    expect(payoutLine?.id).toBeTruthy();
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 3, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+
+    const posted = await admin(async (c) => {
+      await c.query('BEGIN');
+      const v = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payout_settlement_id, payout_bank_line_id, legal_entity_id)
+           VALUES ($1, '2026-10-05', 'Sàn trả tiền', $2, $3, $4, $5) RETURNING id`,
+          [org.orgId, randomUUID(), randomUUID(), payoutLine?.id, payoutLine?.legal_entity_id],
+        )
+      ).rows[0]?.id as string;
+      const e = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-10-05', 'Sàn trả tiền', 'finance.journal_voucher', $2, $3) RETURNING id`,
+          [org.orgId, v, payoutLine?.legal_entity_id],
+        )
+      ).rows[0]?.id as string;
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
+         VALUES ($1, $2, 1, '1121', 500000, 0, NULL), ($1, $2, 2, '131', 0, 500000, $3)`,
+        [org.orgId, e, customer],
+      );
+      await c.query('COMMIT');
+      return { voucherId: v, entryId: e };
+    });
+
+    expect((await states()).FT105).toMatchObject({ status: 'matched', voucherId: posted.voucherId });
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+
+    const asked = await rpc('inbox/request', await tokenFor(member), {
+      command: 'finance.journal.reverse',
+      input: { entryId: posted.entryId, entryDate: '2026-10-06', reason: 'Đảo khoản sàn trả' },
+      idempotencyKey: randomUUID(),
+    });
+    expect(asked.status).toBe(200);
+    expect((await approve(adminUser, String(asked.body.proposalId))).status).toBe(200);
+
+    expect((await states()).FT105).toEqual({ status: 'open' });
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 3, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+  });
 });

@@ -8,12 +8,14 @@ import { sql } from 'kysely';
 import { zFinanceMonthCloseInput, type FinanceMonthCloseInput, type MonthClose, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND, PAYROLL_PAYMENT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND, VOUCHER_COMMAND } from '@ludy/kernel-contract';
+import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
+import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
 import { buildMonthClose, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { settlementMonthsFor } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
@@ -81,8 +83,8 @@ async function unmatchedInvoices(ctx: QueryContext, entity: string, month: strin
   return { count, period: (purchases ?? sales)?.period ?? month };
 }
 
-// Bank statement lines dated in the month that no posted, unreversed bank voucher settles, no platform payout voucher names and no pending voucher proposal holds: the lines the bank
-// screen shows as still to do (the rule of finance.bank.open_lines and bankLineStates, here for one month and with the payout vouchers counted).
+// Bank statement lines dated in the month that no posted, unreversed bank voucher settles, no posted, unreversed platform payout voucher names and no pending voucher proposal holds: the lines the bank
+// screen shows as still to do (the rule of finance.bank.open_lines and bankLineStates, here for one month).
 async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
   const row = await ctx.trx
     .selectFrom('ludy_finance.bank_line as l')
@@ -107,16 +109,17 @@ async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBoun
         ),
       ),
     )
-    .where(({ not, exists, selectFrom }) => not(exists(selectFrom('ludy_finance.journal_voucher as j').select('j.id').whereRef('j.org_id', '=', 'l.org_id').whereRef('j.payout_bank_line_id', '=', 'l.id'))))
+    .where((eb) => eb.not(unreversedPayoutForLine('l')))
     .where(({ not, exists, selectFrom }) =>
       not(
         exists(
           selectFrom('ludy_kernel.proposal as p')
             .select('p.id')
             .whereRef('p.org_id', '=', 'l.org_id')
-            .where('p.command', 'in', [VOUCHER_COMMAND, PAYROLL_PAYMENT_COMMAND, MARKETPLACE_PAYOUT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND])
+            .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
             .where('p.status', '=', 'pending')
-            .where(sql`p.payload->>'bankLineId'`, '=', sql`l.id::text`),
+            // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
+            .where(sql`pg_catalog.lower(p.payload->>'bankLineId')`, '=', sql`pg_catalog.lower(l.id::text)`),
         ),
       ),
     )
