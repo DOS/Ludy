@@ -239,7 +239,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       return Buffer.from((rows[0] as { k_ipad: Buffer }).k_ipad.map((b) => b ^ 0x36));
     });
     expect(key.length).toBe(64);
-    const message = ['ludy.ctx.v1', String(sealed.pid), sealed.us, sealed.ctx].join('\x1f');
+    const message = ['crove.ctx.v1', String(sealed.pid), sealed.us, sealed.ctx].join('\x1f');
     expect(sealed.seal).toMatch(/^[0-9a-f]{64}$/);
     expect(sealed.seal).toBe(createHmac('sha256', key).update(message, 'utf8').digest('hex'));
 
@@ -935,7 +935,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
         return Buffer.from((rows[0] as { k_ipad: Buffer }).k_ipad.map((b) => b ^ 0x36));
       });
     const hmac = (key: Buffer, pid: number, us: string, ctx: string) =>
-      createHmac('sha256', key).update(['ludy.ctx.v1', String(pid), us, ctx].join('\x1f'), 'utf8').digest('hex');
+      createHmac('sha256', key).update(['crove.ctx.v1', String(pid), us, ctx].join('\x1f'), 'utf8').digest('hex');
 
     // No Crove login role can rotate.
     for (const url of [appUrl, workerUrl]) {
