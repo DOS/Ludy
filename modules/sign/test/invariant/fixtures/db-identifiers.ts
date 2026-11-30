@@ -207,10 +207,6 @@ export async function auditRoleFunctionExecute(
   return { rows: res.rows, activeChecked };
 }
 
-export function wrapClient<T extends object>(client: T, _ids?: DbIdentifiers): T {
-  return client;
-}
-
 export function wrapPool(pool: Pool, _ids?: DbIdentifiers): Pool {
   return pool;
 }
