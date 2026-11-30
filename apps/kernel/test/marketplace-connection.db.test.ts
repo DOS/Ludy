@@ -109,6 +109,7 @@ suite('marketplace connections (#2519)', () => {
   const lazadaPartnerAppOf: PartnerApp = { publicField: 'appKey', publicId: lazadaDeployment.key, fill: { appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret } };
   const lazadaTokenFake = fakeLazadaToken({ appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret, refreshToken: 'lz-refresh-0', refreshExpiresAtMs: Date.now() + 150 * 86_400_000, codes: ['LZ-CODE-1'] });
   let lazadaPartnerApp: ReturnType<typeof createHttpApp>;
+  let shopeeUnlistedApp: ReturnType<typeof createHttpApp>;
   let lazadaPartnerProvider: MarketplaceProvider;
   let shopeeApp: ReturnType<typeof createHttpApp>;
   let shopeeProvider: MarketplaceProvider;
@@ -219,7 +220,8 @@ suite('marketplace connections (#2519)', () => {
     const config = loadConfig({ DATABASE_URL: login('ludy_app', 'test-app-pw'), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
     vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
     const deps = { config, runtime, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false };
-    const channels = (marketplaceProviders: Record<string, MarketplaceProvider>) => ({ broker: vault, sandbox: false, marketplaceProviders });
+    // `marketplaceAppPush` (MARKETPLACE_APP_PUSH, #5491): every partner-app provider here is one whose app-level push is on, unless a test says otherwise.
+    const channels = (marketplaceProviders: Record<string, MarketplaceProvider>) => ({ broker: vault, sandbox: false, marketplaceProviders, marketplaceAppPush: Object.entries(marketplaceProviders).filter(([, provider]) => provider.partnerApp !== undefined).map(([id]) => id) });
     const offline = createSandboxMarketplaceProvider();
     app = createHttpApp({ ...deps, channels: channels({ sandbox: offline }) });
     offApp = createHttpApp({ ...deps, channels: channels({}) });
@@ -240,6 +242,8 @@ suite('marketplace connections (#2519)', () => {
       authorizeUrl: marketplaceProvidersOf(shopeeDeploymentEnv).shopee!.authorizeUrl!,
     };
     shopeePartnerApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: shopeePartnerProvider }), publicUrl: 'https://ludy.example.test', apiUrl: 'https://api.example.test' } });
+    // The same partner app with its adapter NOT listed in MARKETPLACE_APP_PUSH: the connection works, but no push is offered for it.
+    shopeeUnlistedApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: shopeePartnerProvider }), marketplaceAppPush: [], publicUrl: 'https://ludy.example.test', apiUrl: 'https://api.example.test' } });
     shopeeRotatedApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: marketplaceProvidersOf({ ...shopeeDeploymentEnv, MARKETPLACE_SHOPEE_PARTNER_ID: '1000100' }).shopee! }), publicUrl: 'https://ludy.example.test' } });
     shopeeDroppedApp = createHttpApp({ ...deps, channels: { ...channels({ shopee: marketplaceProvidersOf({ MARKETPLACE_PROVIDERS: 'shopee' }).shopee! }), publicUrl: 'https://ludy.example.test' } });
     const lzOrders = fakeLazada({ appKey: lazadaDeployment.key, appSecret: lazadaDeployment.secret, accessToken: 'access-token-1', orders: [] });
@@ -1000,7 +1004,9 @@ suite('marketplace connections (#2519)', () => {
   it('connects Shopee on Ludy\'s own partner app (#5491, slice 3): no key or shop typed, the newer unsigned consent address, the shop from the return sealed with the code, the worker trades with the deployment\'s key and seals NO partner key; a return with no shop fails closed and spends nothing', async () => {
     const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Shopee partner', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
     const providers = await call('providers', owner, undefined, shopeePartnerApp);
-    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'shopee', connectFields: [], partnerApp: true, push: false })]);
+    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'shopee', connectFields: [], partnerApp: true, push: true })]);
+    // Not listed in MARKETPLACE_APP_PUSH: the same partner app offers no push (the card keeps the 15-minute line).
+    expect((await call('providers', owner, undefined, shopeeUnlistedApp)).body.adapters).toEqual([expect.objectContaining({ id: 'shopee', connectFields: [], partnerApp: true, push: false })]);
     expect(providers.text).not.toContain(shopeeDeployment.partnerKey);
     const input = connectInput({ adapter: 'shopee', platform: 'shopee', legalEntityId: entity, fields: {} });
     expect((await call('connections/connect', member, input, shopeePartnerApp)).status).toBe(403);
@@ -1096,6 +1102,7 @@ suite('marketplace connections (#2519)', () => {
     for (const word of [shopeeDeployment.partnerKey, 'SHPP-CODE-1', 'SHPP-CODE-2', state, stateOne, changedState, String(sealed.accessToken), String(sealed.refreshToken), 'SHPP2_access']) expect(dump).not.toContain(word);
     // No push address for a partner-app connection.
     expect(await call('connections/pushHookSet', owner, { id }, shopeePartnerApp)).toMatchObject({ status: 422, body: { code: 'MARKETPLACE_PUSH_UNSUPPORTED' } });
+    expect(await call('connections/pushHookSet', owner, { id }, shopeeUnlistedApp)).toMatchObject({ status: 422, body: { code: 'MARKETPLACE_PUSH_UNSUPPORTED' } });
     expect((await call('connections/disconnect', owner, { id }, shopeePartnerApp)).body).toEqual({ removed: true });
   });
 

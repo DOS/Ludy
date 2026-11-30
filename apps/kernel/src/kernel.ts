@@ -611,15 +611,32 @@ export function lazadaPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_LAZAD
   return key && secret ? { publicField: 'appKey', publicId: key, fill: { appKey: key, appSecret: secret } } : null;
 }
 
-// The adapters this deployment runs on Ludy's OWN partner app, with the app (#5491): only an adapter that is offered (named in MARKETPLACE_PROVIDERS) AND has its app's pair set. The API verifies the pushes of the app's
-// one callback address with it (slice 4) and the worker resolves a partner connection's push with it; neither ever returns, logs or stores it.
+// The adapters whose app-level push is on (MARKETPLACE_APP_PUSH): a list of adapter ids; unset is `lazada` only, empty is none. A listed id this build does not know is left out.
+const appPushAdaptersOf = (config: Partial<Pick<Config, 'MARKETPLACE_APP_PUSH'>>): ReadonlySet<string> =>
+  new Set(
+    (config.MARKETPLACE_APP_PUSH ?? 'lazada')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+
+// The adapters this deployment takes app-level pushes for on Ludy's OWN partner app, with the app (#5491): an adapter that is offered (named in MARKETPLACE_PROVIDERS), has its app's pair set AND is listed in
+// MARKETPLACE_APP_PUSH (unset: `lazada` only). The API verifies the pushes of the app's one callback address with it (slices 4 and 5), the worker resolves a partner connection's push with it and the providers
+// list offers the push card only for these; neither ever returns, logs or stores the app's secret. A listed adapter with no app set, or an app set for an adapter not listed, is off.
 export function marketplacePartnerAppsOf(
-  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET'>>,
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> &
+    Partial<Pick<Config, 'MARKETPLACE_APP_PUSH' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>,
 ): Readonly<Record<string, PartnerApp>> {
   const out: Record<string, PartnerApp> = {};
   const named = new Set(config.MARKETPLACE_PROVIDERS.split(',').map((id) => id.trim()));
+  const listed = appPushAdaptersOf(config);
   const lazada = lazadaPartnerApp(config);
-  if (lazada && named.has('lazada')) out.lazada = lazada;
+  if (lazada && named.has('lazada') && listed.has('lazada')) out.lazada = lazada;
+  // TikTok Shop and Shopee (#5491, slice 5): the same gating, and each only when it is listed in MARKETPLACE_APP_PUSH.
+  const tiktok = tiktokPartnerApp(config);
+  if (tiktok && named.has('tiktok_shop') && listed.has('tiktok_shop')) out.tiktok_shop = tiktok;
+  const shopee = shopeePartnerApp(config);
+  if (shopee && named.has('shopee') && listed.has('shopee')) out.shopee = shopee;
   return out;
 }
 
@@ -1120,7 +1137,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // to open the connection's secret: without it the route is not registered and no raw push can be stored.
           ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter), apps: marketplacePartnerAppsOf(config) } } : {}),
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
-          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}) },
+          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}) },
           ...(stream ? { stream } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.

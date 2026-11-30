@@ -15,26 +15,41 @@ import { briefDay } from '../lib/today-brief.ts';
 import { weeklyAutoShown, weeklyCacheKey } from '../lib/today-weekly.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
-type Tile = { key: 'dealsWon' | 'dealsOpen' | 'cash' | 'receivables' | 'payables' | 'tasksLate'; value: string; kind: 'money' | 'number'; hint?: string };
+type Tile = {
+  key: 'dealsWon' | 'dealsOpen' | 'cash' | 'cashIn' | 'cashOut' | 'receivables' | 'payables' | 'tasksDone' | 'tasksLate' | 'postsPublished';
+  value: string;
+  kind: 'money' | 'number';
+  hint?: string;
+};
 
 // A decimal string that reads zero ("0", "0.00", "-0").
 const zeroMoney = (amount: string) => /^-?0+(\.0+)?$/.test(amount);
 
 // The figures the card shows as numbers, in order; a group the member cannot open adds none, and so does a group that reads zero throughout
-// (no deal, an empty ledger, no late task): an org that does not use that app sees no zeros of it (#3591).
+// (no deal, an empty ledger, no late or done task, no published post): an org that does not use that app sees no zeros of it (#3591).
 export function weeklyTiles(figures: WeeklyFigures): Tile[] {
   const tiles: Tile[] = [];
-  const { deals, money, tasks } = figures;
+  const { deals, money, tasks, posts } = figures;
   if (deals && (deals.won.count > 0 || (deals.open ?? 0) > 0)) {
     tiles.push({ key: 'dealsWon', value: String(deals.won.count), kind: 'number', hint: deals.won.amount });
     if (deals.open !== null) tiles.push({ key: 'dealsOpen', value: String(deals.open), kind: 'number' });
   }
-  if (money && ![money.cash, money.receivables, money.payables].every((b) => zeroMoney(b.amount) && zeroMoney(b.previous))) {
+  const hasBalances = money && ![money.cash, money.receivables, money.payables].every((b) => zeroMoney(b.amount) && zeroMoney(b.previous));
+  const hasFlows = money?.flows && (!zeroMoney(money.flows.in) || !zeroMoney(money.flows.out));
+  if (money && (hasBalances || hasFlows)) {
     tiles.push({ key: 'cash', value: money.cash.amount, kind: 'money' });
+    if (money.flows) {
+      tiles.push({ key: 'cashIn', value: money.flows.in, kind: 'money' });
+      tiles.push({ key: 'cashOut', value: money.flows.out, kind: 'money' });
+    }
     tiles.push({ key: 'receivables', value: money.receivables.amount, kind: 'money' });
     tiles.push({ key: 'payables', value: money.payables.amount, kind: 'money' });
   }
-  if (tasks && tasks.late > 0) tiles.push({ key: 'tasksLate', value: String(tasks.late), kind: 'number' });
+  if (tasks) {
+    if (tasks.done !== null && tasks.done > 0) tiles.push({ key: 'tasksDone', value: String(tasks.done), kind: 'number' });
+    if (tasks.late !== null && tasks.late > 0) tiles.push({ key: 'tasksLate', value: String(tasks.late), kind: 'number' });
+  }
+  if (posts && posts.published > 0) tiles.push({ key: 'postsPublished', value: String(posts.published), kind: 'number' });
   return tiles;
 }
 
