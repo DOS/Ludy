@@ -6,6 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { BankSupplierMatch } from '@ludy/kernel-contract';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -148,10 +149,10 @@ suite('the settlement of a supplier payment by its bank line (#3113 S3c)', () =>
   const exportFile = (o: Org, ids: string[]) => execute(o, 'finance.supplier_payment.bank_file.export', { paymentIds: ids, rows: ids.length, currency: 'VND' });
   // Vietnam's day, the way the guard judges the file's day.
   const today = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
-  const bankLine = async (o: Org, amount: string, date = today(), counterparty: string | null = null): Promise<string> => {
+  const bankLine = async (o: Org, amount: string, date = today(), counterparty: string | null = null, description = 'Chuyen khoan NCC'): Promise<string> => {
     const [line] = await rows<{ id: string }>(
-      `INSERT INTO ludy_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount, bank_ref, counterparty_account) VALUES ($1, '1121', $2, 1, $3, 'Chuyen khoan NCC', $4, $5, $6) RETURNING id`,
-      [o.orgId, randomUUID(), date, amount, `FT${randomUUID().slice(0, 8)}`, counterparty],
+      `INSERT INTO ludy_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount, bank_ref, counterparty_account) VALUES ($1, '1121', $2, 1, $3, $4, $5, $6, $7) RETURNING id`,
+      [o.orgId, randomUUID(), date, description, amount, `FT${randomUUID().slice(0, 8)}`, counterparty],
     );
     return line?.id as string;
   };
@@ -453,5 +454,56 @@ suite('the settlement of a supplier payment by its bank line (#3113 S3c)', () =>
       [o.orgId, branch?.id, randomUUID(), day, `FT${randomUUID().slice(0, 8)}`],
     );
     expect(await matchOf(branchLine?.id as string)).toMatchObject({ candidates: [], ambiguous: false, matchCount: 0 });
+  });
+
+  it('truncates candidates to 20 and keeps ambiguous true with matchCount 21 when >20 exported payments match an unkeyed bank line (#3788)', async () => {
+    const o = await org(true);
+    await addAccount(o, NUMBER);
+
+    const paymentIds: string[] = [];
+    const invoiceByPayment = new Map<string, string>();
+    for (let i = 0; i < 21; i += 1) {
+      const docId = await invoice(o, '250000');
+      const payment = await pay(o, docId);
+      paymentIds.push(payment.id);
+      const [docRow] = await rows<{ invoice_number: string }>('SELECT invoice_number FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2', [o.orgId, docId]);
+      invoiceByPayment.set(payment.id, docRow?.invoice_number as string);
+    }
+    await unguarded((c) => c.query('UPDATE ludy_finance.supplier_payment SET payable_after = NULL, hold_reason = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])', [o.orgId, paymentIds]));
+    await exportFile(o, paymentIds);
+
+    const day = await fileDay(o, paymentIds[0] as string);
+    const matchOf = (id: string) =>
+      rt.query<BankSupplierMatch>('finance.bank.supplier_match', { bankLineId: id }, { actor: user(o.owner), orgId: o.orgId });
+
+    const unkeyedLine = await bankLine(o, '-250000', day, null);
+    const result = await matchOf(unkeyedLine);
+    expect(result.bankLineId).toBe(unkeyedLine);
+    expect(result.date).toBe(day);
+    expect(result.ambiguous).toBe(true);
+    expect(result.matchCount).toBe(21);
+    expect(result.candidates).toHaveLength(20);
+    const returnedIds = new Set(result.candidates.map((c) => c.paymentId));
+    expect(returnedIds.size).toBe(20);
+    for (const candidate of result.candidates) {
+      expect(paymentIds).toContain(candidate.paymentId);
+      expect(candidate.amount).toBe('250000');
+      expect(candidate.reason).toBe('amount');
+    }
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('012345678901');
+    expect(result.candidates.every((c) => !('last4' in c) && !('accountNumber' in c) && !c.partyName.includes('8901'))).toBe(true);
+
+    // Referencing the omitted payment's invoice number promotes it to candidate 0 while keeping the 20-candidate cap and matchCount 21.
+    const omittedId = paymentIds.find((id) => !returnedIds.has(id));
+    expect(omittedId).toBeTruthy();
+    const omittedInvoice = invoiceByPayment.get(omittedId as string) as string;
+    const notedLine = await bankLine(o, '-250000', day, null, `Chuyen khoan ${omittedInvoice}`);
+    const noted = await matchOf(notedLine);
+    expect(noted.ambiguous).toBe(true);
+    expect(noted.matchCount).toBe(21);
+    expect(noted.candidates).toHaveLength(20);
+    expect(noted.candidates[0]?.paymentId).toBe(omittedId);
+    expect(noted.candidates[0]?.reason).toBe('amount_note');
   });
 });
