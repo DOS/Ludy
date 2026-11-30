@@ -22,7 +22,7 @@ afterEach(() => {
 
 function writeSyntheticElectronBinary(dir: string): string {
   const target = join(dir, 'electron.exe');
-  // Initial wire: RunAsNode=ENABLE, EnableNodeCliInspectArguments=ENABLE, integrity=DISABLE, OnlyLoadAppFromAsar=DISABLE.
+  // Initial wire: RunAsNode=ENABLE, EnableNodeOptionsEnvironmentVariable=ENABLE, EnableNodeCliInspectArguments=ENABLE, integrity=DISABLE, OnlyLoadAppFromAsar=DISABLE.
   const initialWire = Buffer.from([
     FuseState.ENABLE,
     FuseState.DISABLE,
@@ -47,13 +47,14 @@ describe('desktop Electron fuses', () => {
     expect(() => resolveExtractedElectronTarget('/tmp/ext-linux', 'linux')).toThrow(/Unsupported platform/);
   });
 
-  it('flips RunAsNode and Node inspect off and ASAR integrity + OnlyLoadAppFromAsar on, then verifies cleanly', async () => {
+  it('flips RunAsNode, NODE_OPTIONS, and Node inspect off and ASAR integrity + OnlyLoadAppFromAsar on, then verifies cleanly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ludy-fuses-'));
     tempDirs.push(dir);
     const exe = writeSyntheticElectronBinary(dir);
 
     const before = await getCurrentFuseWire(exe);
     expect(before[FuseV1Options.RunAsNode]).toBe(FuseState.ENABLE);
+    expect(before[FuseV1Options.EnableNodeOptionsEnvironmentVariable]).toBe(FuseState.ENABLE);
     expect(before[FuseV1Options.EnableNodeCliInspectArguments]).toBe(FuseState.ENABLE);
     expect(before[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(FuseState.DISABLE);
     expect(before[FuseV1Options.OnlyLoadAppFromAsar]).toBe(FuseState.DISABLE);
@@ -63,6 +64,7 @@ describe('desktop Electron fuses', () => {
 
     const verified = await verifyDesktopFuses(exe);
     expect(verified[FuseV1Options.RunAsNode]).toBe(FuseState.DISABLE);
+    expect(verified[FuseV1Options.EnableNodeOptionsEnvironmentVariable]).toBe(FuseState.DISABLE);
     expect(verified[FuseV1Options.EnableNodeCliInspectArguments]).toBe(FuseState.DISABLE);
     expect(verified[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(FuseState.ENABLE);
     expect(verified[FuseV1Options.OnlyLoadAppFromAsar]).toBe(FuseState.ENABLE);
@@ -72,6 +74,7 @@ describe('desktop Electron fuses', () => {
     const validWire = {
       version: FuseVersion.V1,
       [FuseV1Options.RunAsNode]: FuseState.DISABLE,
+      [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: FuseState.DISABLE,
       [FuseV1Options.EnableNodeCliInspectArguments]: FuseState.DISABLE,
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: FuseState.ENABLE,
       [FuseV1Options.OnlyLoadAppFromAsar]: FuseState.ENABLE,
@@ -80,6 +83,7 @@ describe('desktop Electron fuses', () => {
 
     for (const [key, wrong] of [
       [FuseV1Options.RunAsNode, FuseState.ENABLE],
+      [FuseV1Options.EnableNodeOptionsEnvironmentVariable, FuseState.ENABLE],
       [FuseV1Options.EnableNodeCliInspectArguments, FuseState.ENABLE],
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation, FuseState.DISABLE],
       [FuseV1Options.OnlyLoadAppFromAsar, FuseState.DISABLE],

@@ -164,13 +164,14 @@ export async function fetchPublicConfig(fetchImpl: FetchLike, ludyUrl: string): 
 }
 
 export async function revokeDesktopToken(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<void> {
-  await fetchImpl(`${ludyUrl}/api/extension/revoke`, {
+  const response = await fetchImpl(`${ludyUrl}/api/extension/revoke`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: '{}',
     redirect: 'error',
     signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
   });
+  await response?.body?.cancel().catch(() => undefined);
 }
 
 export type DesktopMeResult = { status: 'valid'; me: DesktopMe } | { status: 'revoked' } | { status: 'unreachable' };

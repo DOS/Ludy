@@ -5,6 +5,7 @@ import type { FuseConfig, FuseState, FuseV1Options, FuseVersion } from '@electro
 export const DESKTOP_FUSE_CONFIG: {
   readonly version: FuseVersion.V1;
   readonly [FuseV1Options.RunAsNode]: false;
+  readonly [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false;
   readonly [FuseV1Options.EnableNodeCliInspectArguments]: false;
   readonly [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true;
   readonly [FuseV1Options.OnlyLoadAppFromAsar]: true;
