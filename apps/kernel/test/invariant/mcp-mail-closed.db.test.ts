@@ -113,6 +113,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
   const users: Record<string, string> = {};
   // The ids of the seeded rows by table and org key.
   const seeded: Record<string, string[]> = {};
+  const orgChartAgents: Record<string, string> = {};
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -144,8 +145,12 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     member: users[who],
   });
   const person = (org: string, who: string): Sealed => ({ v: 1, org, actor: 'user', user: users[who], role: roleOf(who), le_scope: ['*'], flags: [] });
-  // An org-chart agent: an agent actor with a run and no sealed kind.
-  const orgChartAgent = (org: string): Sealed => ({ v: 1, org, actor: 'agent', user: null, role: 'member', agent: randomUUID(), run: randomUUID(), position: null, module: 'kernel', max_risk: 'R0', tainted: false, le_scope: ['*'], flags: [] });
+  // An org-chart agent: an agent actor backed by a real active org_chart agent row, with a run and no sealed kind (#2302 step 1).
+  const orgChartAgent = (org: string): Sealed => {
+    const agent = orgChartAgents[org];
+    if (!agent) throw new Error(`missing org_chart agent for ${org}`);
+    return { v: 1, org, actor: 'agent', user: null, role: 'member', agent, run: randomUUID(), position: null, module: 'kernel', max_risk: 'R0', tainted: false, le_scope: ['*'], flags: [] };
+  };
 
   async function asSealed<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -194,6 +199,18 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     }
     const keep = (table: string, org: 'a' | 'b', id: string) => (seeded[`${table}:${org}`] ??= []).push(id);
     for (const [key, org, owner] of [['a', orgA, users.owner], ['b', orgB, users.foreign]] as const) {
+      const agentId = randomUUID();
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(
+          `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, created_by, kind, status)
+           VALUES ($1, $2, 'finance.chief_accountant', 'Ly', $3, 'org_chart', 'active')`,
+          [org, agentId, owner],
+        );
+        await c.query('COMMIT');
+      });
+      orgChartAgents[org] = agentId;
       // Two mail rows of an org: one any command wrote, and the reply row of a conversation thread (the one #3941 let a grant read through its thread).
       const mail = randomUUID();
       await sqlAdmin(

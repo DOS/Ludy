@@ -9182,6 +9182,7 @@ export const en = {
     reauthorizeSoon: 'The authorization given to the marketplace ends on {when}. An owner or admin should press Authorize again before then so Ludy keeps pulling orders.',
     reauthorizeEnded: 'The authorization given to the marketplace ended on {when}, so Ludy cannot pull new orders. An owner or admin should press Authorize again.',
     reauthorizeReconnect: 'The authorization given to the marketplace has ended or is about to end ({when}) and this connection cannot be authorized again right away. Re-enter your App Key and Secret, then authorize again: the connection, its orders and its poll position are kept, so there is no need to disconnect.',
+    reauthorizePartnerChanged: "The authorization given to the marketplace has ended or is about to end ({when}), and Ludy's app for this marketplace has changed, so this connection cannot be authorized again. Disconnect it and connect again.",
     discardWaiting: 'Also discard the orders of this connection still waiting for confirmation ({count}): nothing is posted, the originals are deleted on the retention that already applies',
     authorizeStates: {
       pending: 'Authorization received from the marketplace; it is being completed. Reload in a few seconds; after 15 minutes without a result it shows as failed and you press Authorize again.',
@@ -19430,6 +19431,7 @@ export const en = {
       MARKETPLACE_TEST_RECENT: 'This connection was just tested; wait a minute and test again.',
       MARKETPLACE_AUTHORIZE_INVALID: 'The authorization link is not valid, has expired or was already used; press Authorize again.',
       MARKETPLACE_AUTHORIZE_UNSUPPORTED: 'This connection does not need to be authorized on the marketplace.',
+      MARKETPLACE_PARTNER_APP_CHANGED: "Ludy's app for this marketplace has changed, so this connection cannot be authorized. Disconnect it and connect again.",
       MARKETPLACE_APP_KEY_MISSING: 'This connection has no App Key saved; disconnect it and connect again.',
       MARKETPLACE_TOO_MANY_STAGED: 'There are too many reports waiting to discard at once; confirm or discard some in the inbox, then disconnect again.',
       MARKETPLACE_NOT_STAGED: 'This report was already handled or was read again; reload the list.',
