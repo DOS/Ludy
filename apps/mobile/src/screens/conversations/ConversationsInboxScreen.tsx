@@ -54,6 +54,7 @@ interface ConversationsInboxScreenProps {
   canSwitchOrg: boolean;
   onSwitchOrg: () => void;
   isActiveTab?: boolean;
+  isReadOnly?: boolean;
   initialConversationId?: string | null;
   onInitialConversationConsumed?: () => void;
 }
@@ -75,6 +76,7 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
     userId,
     locale,
     isActiveTab = true,
+    isReadOnly = false,
     initialConversationId,
     onInitialConversationConsumed,
   } = props;
@@ -154,6 +156,7 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
   const aiEnabledQuery = useQuery<boolean>({
     queryKey: ['server-config-ai', serverUrl],
     queryFn: () => fetchDeploymentAiEnabled(serverUrl, { forceRefresh: true }),
+    enabled: !isReadOnly,
     staleTime: 60_000,
     retry: false,
   });
@@ -161,13 +164,14 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
   const orgQuery = useQuery<OrgDetail>({
     queryKey: ['conversations', 'org', serverUrl, orgSlug],
     queryFn: () => client.org.get(),
-    enabled: cacheLoaded && refusalError === null,
+    enabled: !isReadOnly && cacheLoaded && refusalError === null,
     staleTime: 60_000,
   });
 
   const salesCoworkerQuery = useQuery<string>({
     queryKey: ['conversations', 'sales-coworker', serverUrl, orgSlug],
     queryFn: () => resolveSalesCoworkerName(client, orgQuery.data),
+    enabled: !isReadOnly,
     staleTime: 5 * 60_000,
   });
 
@@ -187,7 +191,7 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
       }
       return counts;
     },
-    enabled: cacheLoaded && refusalError === null,
+    enabled: !isReadOnly && cacheLoaded && refusalError === null,
     retry: false,
     staleTime: 30_000,
   });
@@ -260,7 +264,7 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
 
       return listed;
     },
-    enabled: cacheLoaded && refusalError === null,
+    enabled: !isReadOnly && cacheLoaded && refusalError === null,
     retry: false,
   });
 
@@ -354,23 +358,23 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
   refreshFirstPageRef.current = refreshFirstPage;
 
   useEffect(() => {
-    if (!cacheLoaded || !isActiveTab || !isAppActive || selectedConversationId || refusalError !== null) {
+    if (isReadOnly || !cacheLoaded || !isActiveTab || !isAppActive || selectedConversationId || refusalError !== null) {
       return;
     }
     const timer = setInterval(() => {
       void refreshFirstPageRef.current();
     }, INBOX_POLL_MS);
     return () => clearInterval(timer);
-  }, [cacheLoaded, isActiveTab, isAppActive, selectedConversationId, refusalError]);
+  }, [isReadOnly, cacheLoaded, isActiveTab, isAppActive, selectedConversationId, refusalError]);
 
   const wasActiveTabRef = useRef(isActiveTab);
   useEffect(() => {
     const wasActive = wasActiveTabRef.current;
     wasActiveTabRef.current = isActiveTab;
-    if (!wasActive && isActiveTab && cacheLoaded && !selectedConversationId && refusalError === null) {
+    if (!isReadOnly && !wasActive && isActiveTab && cacheLoaded && !selectedConversationId && refusalError === null) {
       void refreshFirstPageRef.current();
     }
-  }, [isActiveTab, cacheLoaded, selectedConversationId, refusalError]);
+  }, [isReadOnly, isActiveTab, cacheLoaded, selectedConversationId, refusalError]);
 
   const countsSignature = countsQuery.data
     ? `${countsQuery.data.new}|${countsQuery.data.pending}|${countsQuery.data.resolved}|${countsQuery.data.unread}`
@@ -428,10 +432,10 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
   const accessRefusalObj = refusalError ?? liveAccessRefusalError;
   const nonNetworkErrorObj = accessRefusalObj ?? listTransientError;
   const isAccessDenied = accessRefusalObj !== null;
-  const isNonNetworkError = nonNetworkErrorObj !== null;
+  const isNonNetworkError = !isReadOnly && nonNetworkErrorObj !== null;
   const isListNetworkOffline =
-    !isNonNetworkError && Boolean(listQuery.isError && isLikelyNetworkError(listQuery.error));
-  const isCountsUnavailable = countsQuery.isError;
+    isReadOnly || (!isNonNetworkError && Boolean(listQuery.isError && isLikelyNetworkError(listQuery.error)));
+  const isCountsUnavailable = isReadOnly || countsQuery.isError;
 
   const liveCounts = isAccessDenied || isCountsUnavailable ? undefined : countsQuery.data;
   const liveItems = useMemo(() => {
@@ -474,6 +478,7 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
       <ConversationThreadScreen
         aiEnabled={aiEnabledQuery.data === true}
         conversationId={selectedConversationId}
+        isReadOnly={isReadOnly}
         isVisible={isActiveTab}
         locale={locale}
         members={members}
@@ -511,6 +516,17 @@ export function ConversationsInboxScreen(props: ConversationsInboxScreenProps) {
   const listData: ConversationSummary[] = canShowListContent ? (activeItems ?? []) : [];
 
   function handlePullRefresh() {
+    if (isReadOnly) {
+      void session.reconnect().then((res) => {
+        if (!res.ok) {
+          if (res.reason === 'offline') setBannerMessage(t('lock.reconnectOffline'));
+          return;
+        }
+        setBannerMessage(null);
+        void qc.invalidateQueries();
+      });
+      return;
+    }
     if (refusalError !== null) {
       setRefusalError(null);
       void qc.invalidateQueries({ queryKey: ['conversations', 'list', serverUrl, orgSlug] });

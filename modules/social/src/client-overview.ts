@@ -14,7 +14,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import type { OverviewContribution } from '@ludy/kernel';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { ATTENTION_CHANNEL_STATUSES } from './attention-inbox.ts';
+import { ATTENTION_CHANNEL_STATUSES, socialChannelProvider } from './attention-inbox.ts';
 import { channelScope, connectionInScope, postInScope, type ChannelScope } from './channel-access.ts';
 import { approvalsInRound } from './domain/approval.ts';
 import { AGENDA_STATUSES } from './domain/state.ts';
@@ -68,6 +68,8 @@ export function socialFiguresQuery(options: { now?: () => Date } = {}) {
             .select(sql<string>`count(*)`.as('n'))
             .where('org_id', '=', ctx.orgId)
             .where('status', 'in', [...ATTENTION_CHANNEL_STATUSES])
+            // The same channels the inbox lists: bank feeds, ads, e-invoice, accounting and GitHub connections are other modules' (#2565).
+            .where(socialChannelProvider)
             .executeTakeFirstOrThrow()
         : { n: '0' };
       const last = await ctx.trx

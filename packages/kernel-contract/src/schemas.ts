@@ -809,6 +809,20 @@ export type EngageProposalView = z.infer<typeof zEngageProposalView>;
 export const zInboxFile = z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() });
 export type InboxFile = z.infer<typeof zInboxFile>;
 
+// Safe bank preview for a supplier payment proposal (kind finance.supplier_payment, #3113 S2, #5121):
+// only the bank name, last 4 digits, account added date, and invoice reference, never the full account number or holder.
+export const zInboxSupplierPaymentPreview = z.object({
+  purchaseDocumentId: zId,
+  partyId: zId,
+  partyName: z.string().nullable(),
+  bankName: z.string().min(1).max(100),
+  last4: z.string().regex(/^[0-9]{4}$/),
+  accountAddedOn: zLocalDate,
+  amount: zMoney,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+export type InboxSupplierPaymentPreview = z.infer<typeof zInboxSupplierPaymentPreview>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -818,6 +832,8 @@ export const zInboxDetail = zInboxItem.extend({
   voucher: zCashVoucherProposal.nullable(),
   // A general journal voucher (kind finance.journal_voucher, #888).
   journalVoucher: zInboxJournalVoucherProposal.nullable(),
+  // A supplier payment approval (kind finance.supplier_payment, #3113 S2, #5121); null for any other kind.
+  supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),

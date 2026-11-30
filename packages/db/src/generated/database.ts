@@ -1656,6 +1656,7 @@ export interface FinanceMarketplaceConnectionTable {
   seller_ref: string | null;
   last_income_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_income_poll_state: string | null;
+  partner_app: Generated<boolean>;
 }
 
 /** ludy_finance.marketplace_party */

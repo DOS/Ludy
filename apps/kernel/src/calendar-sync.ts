@@ -23,6 +23,11 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 // One free/busy request spans at most this many days.
 const CHUNK_DAYS = 100;
+// One connection may hold the sweep (one at a time for the whole deployment) for this long in its busy read, and for this long in a write-back batch; one call may take at most BUSY_CALL_MS of it. A
+// slow provider (a member's own CalDAV server, say) costs its owner a failed sync that is tried again at the next sweep, never everyone else's minutes.
+const BUSY_READ_BUDGET_MS = 60_000;
+const BUSY_CALL_MS = 30_000;
+const WRITE_BACK_BUDGET_MS = 60_000;
 // More merged busy intervals than the kernel command takes in one answer: the sync notes it and keeps the old blocks.
 const MAX_BUSY = 20_000;
 
@@ -226,6 +231,7 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
       options,
       connectionId: job.connectionId,
       adapter,
+      now,
       secret: () => secret,
       onRefused: async (reason) => {
         if (renewed) return expire(reason);
@@ -258,8 +264,12 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
   const readStartedAt = now().toISOString();
   const readAll = async (): Promise<{ busy: Array<{ start: number; end: number }> } | { refused: string } | { failed: string }> => {
     const busy: Array<{ start: number; end: number }> = [];
+    const budgetEnd = now().getTime() + BUSY_READ_BUDGET_MS;
     for (let start = from.getTime(); start < to.getTime(); start += CHUNK_DAYS * DAY_MS) {
-      const answer = await adapter.busy(secret, new Date(start), new Date(Math.min(to.getTime(), start + CHUNK_DAYS * DAY_MS)));
+      // The time left of the budget is the longest this call may take: the adapter enforces it (a call past it is a failure to try again).
+      const left = budgetEnd - now().getTime();
+      if (left <= 0) return { failed: 'sync_budget' };
+      const answer = await adapter.busy(secret, new Date(start), new Date(Math.min(to.getTime(), start + CHUNK_DAYS * DAY_MS)), Math.min(left, BUSY_CALL_MS));
       if ('refused' in answer || 'failed' in answer) return answer;
       for (const b of answer.busy) busy.push({ start: Date.parse(b.start), end: Date.parse(b.end) });
     }
@@ -317,6 +327,7 @@ interface WriteBackBatch {
   options: { actor: SystemActor; orgId: string };
   connectionId: string;
   adapter: CalendarAdapter;
+  now: () => Date;
   // The access token as it is now (a renewal replaces it).
   secret: () => string;
   // A call the provider refused for its token: the new token to repeat the call with, or the outcome to stop with.
@@ -340,6 +351,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       b.options,
     );
   let first = true;
+  const startedAt = b.now().getTime();
   // Answers of "the permission is missing" in a row.
   let forbiddenRun = 0;
   // An outage-like failure of the previous event, not recorded until the next one answers.
@@ -347,6 +359,8 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
   for (const a of plan.actions) {
     // The plan is a few moments old after the first call: a member who switched write-back off, or disconnected, in the
     // meantime has no more of their bookings sent.
+    // A batch that has held the connection (and the sweep) for its budget leaves the rest for the next sweep.
+    if (!first && b.now().getTime() - startedAt > WRITE_BACK_BUDGET_MS) return null;
     if (!first) {
       const current = await b.runtime.query<{ status: string; writeBack: boolean } | null>('kernel.calendar.connection_state', { connectionId: b.connectionId }, b.options);
       if (!current || current.status !== 'active' || !current.writeBack) return null;
@@ -433,7 +447,7 @@ export async function runCalendarWriteBack(deps: CalendarSyncDeps, job: Calendar
       const again = await deps.runtime.query<{ status: string; updatedAt: string } | null>('kernel.calendar.connection_state', { connectionId }, options);
       if (!again || again.status !== 'active' || again.updatedAt !== state.updatedAt) continue;
       const secret = deps.broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, calendarBinding(job.orgId, sealed.provider as CalendarProvider, sealed.externalAccount));
-      const held = await withConnectionLock(deps, connectionId, () => writeBackBatch({ runtime: deps.runtime, options, connectionId, adapter, secret: () => secret, onRefused: async (reason) => ({ outcome: 'skipped', reason }) }));
+      const held = await withConnectionLock(deps, connectionId, () => writeBackBatch({ runtime: deps.runtime, options, connectionId, adapter, now, secret: () => secret, onRefused: async (reason) => ({ outcome: 'skipped', reason }) }));
       if (held.ran) ran += 1;
       else busy += 1;
     } catch (error) {
