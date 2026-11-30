@@ -36,6 +36,8 @@ const PUBLIC: Record<string, string> = {
     "a bank feed provider's signed notice at the address of one connection (Tingee S3 of #2045, #4203, ADR-0039): the hook key in the path is looked up by its SHA-256 before anything is stored, the per-address limit and the 16 KB cap run first, and the worker verifies the provider's signature with the connection's sealed secret",
   '/api/marketplace/:adapter/webhook/:hookKey':
     "a marketplace's signed push (TikTok Shop, Shopee, Lazada; #4346, S2 of #4315) at the address of one connection: the adapter must be one the deployment runs, the per-address limit and the 16 KB cap run first, the hook key in the path is looked up by its SHA-256 before anything is stored (the org and the connection come from our own row, never the body), every answer is an empty 2xx or a 404 with a fixed code, and the worker verifies the platform's signature with the connection's sealed secret",
+  '/api/marketplace/:adapter/webhook':
+    "a marketplace's signed push to Ludy's OWN partner app (#5491, slice 4), the app's one callback address with no hook key: the adapter must be one the deployment runs on its own app, the per-address limit, the per-provider budget and the 16 KB cap run first, then the signature is checked with the DEPLOYMENT's app secret before any database work (a forged, stale or unreadable push is an empty 2xx that stores nothing and counts against nobody), and only a verified push goes to the definer that maps its seller to the active partner connections of that seller; every answer is an empty 2xx or a bare 404",
   '/api/webhooks/misa-amis':
     "MISA AMIS's callback with the result of a save (#3903, S4 of #3854): the body is capped and the client address limited before it is read, the HMAC of its signed `data` (the ClientID as the key, constant time) is checked before anything else is read, a refusal is a fixed code with nothing stored or logged, the organisation is found only from our own stored push row by org_refid (never from the unsigned envelope), the company code must equal the located connection's, a refid found in two organisations is refused, and a verified message is always answered 200 and only moves a row forward through finance.misa_amis.push_record",
   '/api/ads/meta/data-deletion':
@@ -154,7 +156,8 @@ function app(authenticate: HttpDeps['authenticate']) {
     bankFeedWebhooks: { bank_sandbox: { id: 'bank_sandbox', hosts: [], verifyWebhook: () => [] } } as unknown as NonNullable<HttpDeps['bankFeedWebhooks']>,
     bankFeedHooks: { bank_tingee: { id: 'bank_tingee', hosts: [], hookTimestampFresh: () => true, verifyHook: () => 'ok' } } as unknown as NonNullable<HttpDeps['bankFeedHooks']>,
     // A marketplace that takes signed pushes, so its route is registered and listed (#4346).
-    marketplacePush: { adapters: ['shopee'] },
+    // And Ludy's own partner app for it (#5491), so the app-level route without a hook key is registered and listed too.
+    marketplacePush: { adapters: ['shopee'], apps: { shopee: { publicField: 'partnerId', publicId: '1000012', fill: { partnerId: '1000012', partnerKey: 'route-coverage-partner-key' } } } },
     // Projects GitHub App webhook secret (#5158, ADR-0060), so POST /api/projects/github/webhook and /:hookKey are registered and listed.
     broker: { id: 'route-coverage-key' } as unknown as NonNullable<HttpDeps['broker']>,
     githubWebhook: { appWebhookSecret: 'g'.repeat(32) },

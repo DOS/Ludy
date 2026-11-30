@@ -1033,6 +1033,19 @@ suite('marketplace connections (#2519)', () => {
       expect(changed?.partnerAppChanged).toBe(true);
       expect(changed?.partnerApp).toBeUndefined();
     }
+    // Authorize of a changed connection is refused up front (#5565): 409 and its code, no authorize state made, no address built (it would have been built from the OLD public id).
+    const stateOf = async () => (await rows<{ authorize_state: string | null; authorize_state_hash: string | null; authorize_by: string | null }>('SELECT authorize_state, authorize_state_hash, authorize_by FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id]))[0];
+    const untouched = await stateOf();
+    for (const app of [shopeeRotatedApp, shopeeDroppedApp, shopeeApp]) {
+      const refused = await call('connections/authorizeStart', owner, { id }, app);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'MARKETPLACE_PARTNER_APP_CHANGED' });
+      expect(refused.body.authorizeUrl).toBeUndefined();
+      expect(refused.text).not.toContain('open.shopee.com');
+    }
+    expect(await stateOf()).toEqual(untouched);
+    // A member still cannot start it (the role check comes first, so a member learns nothing about the app).
+    expect((await call('connections/authorizeStart', member, { id }, shopeeRotatedApp)).status).toBe(403);
     const start = async (): Promise<string> => {
       const started = await call('connections/authorizeStart', owner, { id }, shopeePartnerApp);
       expect(started.status).toBe(200);
@@ -1105,6 +1118,8 @@ suite('marketplace connections (#2519)', () => {
       const same = ((await call('connections/list', owner, undefined, app)).body as Array<{ id: string; partnerApp?: boolean; partnerAppChanged?: boolean }>).find((c) => c.id === id);
       expect(same?.partnerApp).toBeUndefined();
       expect(same?.partnerAppChanged).toBeUndefined();
+      // ... and Authorize still starts for it (its legacy flow is its own: #5565 refuses only a changed PARTNER connection).
+      expect((await call('connections/authorizeStart', owner, { id }, app)).status).toBe(200);
     }
     // A stale row (written by an old instance, or before the marker): the column says "own app" but the public id IS the deployment's partner id. The flow follows the id, as the consent address does, so the card draws no
     // key retype step (the server starts the unsigned address); the column changes words only, and an own-app row is never "changed".
@@ -1160,9 +1175,9 @@ suite('marketplace connections (#2519)', () => {
 
   it('connects Lazada on Ludy\'s own partner app (#5491): no key typed, a mark and the public id sealed, the seller authorizes, the worker trades with the deployment\'s secret and seals NO app secret, no push address', async () => {
     const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Lazada', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
-    // The providers answer: no key to type, the partner app flag, and no push address offered (one app has one callback address; these connections are read on the schedule).
+    // The providers answer: no key to type, the partner app flag, and push offered (the app's one callback address takes its pushes, #5491 slice 4; no address to paste, the pushHookSet below is refused for a partner connection).
     const providers = await call('providers', owner, undefined, lazadaPartnerApp);
-    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'lazada', connectFields: [], partnerApp: true, push: false })]);
+    expect(providers.body.adapters).toEqual([expect.objectContaining({ id: 'lazada', connectFields: [], partnerApp: true, push: true })]);
     expect(providers.text).not.toContain(lazadaDeployment.secret);
     const input = connectInput({ adapter: 'lazada', platform: 'lazada', legalEntityId: entity, fields: {} });
     // A member cannot connect; typing a key of their own is refused (the form has none on this deployment); the owner connects with nothing to type.
