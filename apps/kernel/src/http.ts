@@ -3669,7 +3669,14 @@ export function createHttpApp(deps: HttpDeps) {
       const returnedScopes = desktopCaptureOff
         ? done.exchange.scopes.filter((s) => s !== 'meetings' && s !== 'agenda')
         : done.exchange.scopes;
-      return c.json({ token: done.token, tokenId: done.exchange.tokenId, orgId: done.exchange.orgId, scopes: returnedScopes, expiresAt: done.exchange.expiresAt });
+      return c.json({
+        token: done.token,
+        tokenId: done.exchange.tokenId,
+        orgId: done.exchange.orgId,
+        ...(extensionId === DESKTOP_CLIENT_ID ? { userId: done.exchange.userId } : {}),
+        scopes: returnedScopes,
+        expiresAt: done.exchange.expiresAt,
+      });
     } catch (error) {
       return problem(c, error);
     }

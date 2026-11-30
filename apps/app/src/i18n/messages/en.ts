@@ -21587,6 +21587,7 @@ export const en = {
         unregister: 'Unregister a mobile device from native push notifications',
       },
       notification: {
+        desktop_feed: 'List metadata-only notifications for Ludy Desktop',
         dispatch: 'Send notifications',
         list: 'List notifications',
         mute: 'Turn a kind of notification on or off',

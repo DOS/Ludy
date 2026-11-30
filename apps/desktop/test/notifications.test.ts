@@ -141,7 +141,6 @@ describe('createNotificationPoller', () => {
     });
 
     poller.refreshConfig();
-    await Promise.resolve();
     await poller.pollNow();
     expect(shown).toHaveLength(0);
 
@@ -150,7 +149,7 @@ describe('createNotificationPoller', () => {
     expect(shown).toHaveLength(1);
     expect(shown[0]?.body).toBe('Bạn có đề xuất mới đang chờ duyệt');
     shown[0]!.onClick();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(opened).toEqual([`${LUDY}/o/acme/inbox/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]);
 
     // Suspend stops polling until resume.

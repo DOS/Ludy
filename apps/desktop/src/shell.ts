@@ -232,7 +232,7 @@ export function createShell(deps: ShellDeps): Shell {
       const done = await exchangeCode(deps.fetch, ludyUrl, result.code, pkce.verifier);
       token = done.token;
       orgId = done.orgId;
-      userId = null;
+      userId = done.userId ?? null;
       sessionScopes = [...done.scopes];
       notesFeatureOn = done.scopes.includes('notes');
       const saved = await store.save({
@@ -240,6 +240,7 @@ export function createShell(deps: ShellDeps): Shell {
         token: done.token,
         tokenId: done.tokenId,
         orgId: done.orgId,
+        ...(done.userId ? { userId: done.userId } : {}),
         orgSlug: result.org,
         scopes: done.scopes,
         expiresAt: done.expiresAt,
@@ -254,7 +255,6 @@ export function createShell(deps: ShellDeps): Shell {
         reconnectNeeded: publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && !hasMeetingsScope,
       };
       setAuth({ kind: 'signed-in', orgSlug: result.org, online: true, persisted: saved === 'persisted' });
-      void refreshSession(done.token);
     } catch (error) {
       const failure = error instanceof ExchangeError ? error.failure : 'unexpected';
       log(`sign-in failed: ${failure}`);

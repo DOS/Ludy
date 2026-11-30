@@ -4,12 +4,6 @@
 import type { FileIO } from './token-store.ts';
 
 export const DEFAULT_QUICK_ADD_ACCELERATOR = 'CommandOrControl+Shift+L';
-export const QUICK_ADD_ACCELERATOR_PRESETS = [
-  'CommandOrControl+Shift+L',
-  'CommandOrControl+Shift+K',
-  'Alt+Shift+L',
-  'Alt+Shift+N',
-] as const;
 
 export interface DesktopPrefs {
   notificationsEnabled: boolean;

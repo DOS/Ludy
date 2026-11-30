@@ -21587,6 +21587,7 @@ export const vi = {
         unregister: 'Hủy đăng ký thiết bị nhận thông báo đẩy di động',
       },
       notification: {
+        desktop_feed: 'Xem danh sách thông báo rút gọn cho ứng dụng máy tính',
         dispatch: 'Gửi thông báo',
         list: 'Xem thông báo',
         mute: 'Bật hoặc tắt một loại thông báo',
