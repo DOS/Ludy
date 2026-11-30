@@ -202,7 +202,7 @@ suite('payment reminder settings (#2488)', () => {
     const fresh = await org();
     const p = await customer(o, 'Công ty Chính Sách');
     const other = await customer(o, 'Công ty Chính Sách Hai');
-    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false });
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false }, o.owner);
     await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 20, pausedUntil: null });
     async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>, orgId = o.orgId): Promise<T> {
       const c = await pool.connect();
@@ -226,6 +226,7 @@ suite('payment reminder settings (#2488)', () => {
       expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, who]), who).toBe(1);
       expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 32, set_by = NULL WHERE org_id = $1', [o.orgId]), who).toBe(1);
     }
+    // set_by remains o.owner from setup above (every changed() call rolls back), so o.admin's UPDATE without set_by fails RLS WITH CHECK.
     await refused(o.admin, 'UPDATE ludy_finance.collection_setting SET terms_days = 31 WHERE org_id = $1', [o.orgId], 'row-level security');
     await refused(o.owner, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.admin], 'row-level security');
     await refused(o.admin, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.owner], 'row-level security');

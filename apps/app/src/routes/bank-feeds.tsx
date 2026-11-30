@@ -678,7 +678,7 @@ function ConnectionItem({
       </div>
       {connection.status !== 'revoked' && confirmingDisconnect && (
         <div
-          className="mt-2 space-y-2 rounded-md border p-3"
+          className="mt-2 space-y-2 rounded-md border p-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           role="alertdialog"
           tabIndex={-1}
           aria-label={t('disconnectOf', { name: connection.displayName })}

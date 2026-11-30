@@ -18,6 +18,7 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { bankLineStates } from './bank-match.ts';
+import { booksFromRows, entityBooksRows, type BooksRow } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { balanceOf, resolveInvoiceClearingState, standingInvoiceEntry } from './marketplace-fee-clearing-record.ts';
 import { payoutOfBankLine } from './marketplace-payout-line.ts';
@@ -220,22 +221,14 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const invoices: MarketplaceWorklist['invoices'] = [];
       const awaitingCodes = [...new Set(Object.values(maps).map((m) => m.feeAwaitingInvoice.code))];
       if (awaitingCodes.length === 0) awaitingCodes.push(MARKETPLACE_POSTING_MAPS.tt133?.feeAwaitingInvoice.code ?? '1388');
-      const booksCache = new Map<string, Promise<Array<{ effectiveFrom: string; regime: string }>>>();
+      const booksCache = new Map<string, Promise<BooksRow[]>>();
       const readRegime = async (entityId: string, date: string) => {
         let p = booksCache.get(entityId);
         if (!p) {
-          p = ctx.trx
-            .selectFrom('ludy_finance.legal_entity_books')
-            .select(['effective_from', 'regime'])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', entityId)
-            .orderBy('effective_from', 'desc')
-            .execute()
-            .then((rows) => rows.map((r) => ({ effectiveFrom: String(r.effective_from).slice(0, 10), regime: r.regime })));
+          p = entityBooksRows(ctx, entityId);
           booksCache.set(entityId, p);
         }
-        const rows = await p;
-        return rows.find((r) => r.effectiveFrom <= date)?.regime ?? 'tt133';
+        return booksFromRows(await p, date).regime;
       };
       for (const link of options.feeClearing === true ? await links.orderBy('m.platform').execute() : []) {
         const balances = new Map<string, Promise<{ balance: string; lastDate: string | null }>>();
