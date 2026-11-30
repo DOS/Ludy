@@ -83,7 +83,7 @@ function makePngBase64(width = 160, height = 60): string {
 const VALID_PNG_BASE64 = makePngBase64();
 
 suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)', () => {
-  const dbName = `crove_test_sign_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -205,7 +205,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
       { actor: asUser(opts.actorUserId), orgId: opts.orgId },
     );
     const fieldRows = await adminPool!.query<{ id: string; signer_id: string }>(
-      'SELECT id, signer_id FROM crove_sign.field WHERE org_id = $1 AND envelope_id = $2 ORDER BY id',
+      'SELECT id, signer_id FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2 ORDER BY id',
       [opts.orgId, created.envelopeId],
     );
     const fieldIdsBySigner = new Map<string, string[]>();
@@ -242,11 +242,11 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     const ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'inv-app-pw', crove_worker: 'inv-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' }, ids);
 
     adminPool = wrapPool(createPool({ connectionString: adminUrl, max: 2 }), ids);
-    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_app', 'inv-app-pw', ids), max: 6 }), ids);
-    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_worker', 'inv-worker-pw', ids), max: 3 }), ids);
+    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_app', 'inv-app-pw', ids), max: 6 }), ids);
+    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_worker', 'inv-worker-pw', ids), max: 3 }), ids);
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const appDb = createDb(appPool);
@@ -303,45 +303,45 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const appClient = await appPool!.connect();
     try {
       await appClient.query('BEGIN');
-      await expectInsufficientPrivilege(appClient, 'SELECT crove_kernel.enter_system_context($1::uuid)', [orgA]);
-      await expectInsufficientPrivilege(appClient, 'SELECT crove_sign.mask_email($1::text)', ['signer@sign-inv.test']);
+      await expectInsufficientPrivilege(appClient, 'SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+      await expectInsufficientPrivilege(appClient, 'SELECT ludy_sign.mask_email($1::text)', ['signer@sign-inv.test']);
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+      const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
         userId: userA,
         orgId: orgA,
         sessionId: null,
         aal: 'aal1',
         mfaAt: null,
       });
-      await appClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, token]);
-      await expectInsufficientPrivilege(appClient, 'SELECT id FROM crove_sign.signing_token');
-      await expectInsufficientPrivilege(appClient, 'SELECT id FROM crove_sign.signing_otp');
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, token]);
+      await expectInsufficientPrivilege(appClient, 'SELECT id FROM ludy_sign.signing_token');
+      await expectInsufficientPrivilege(appClient, 'SELECT id FROM ludy_sign.signing_otp');
       await expectInsufficientPrivilege(
         appClient,
-        'SELECT crove_sign.public_otp_verified_at_for_token($1::uuid, $1::uuid, $1::uuid)',
+        'SELECT ludy_sign.public_otp_verified_at_for_token($1::uuid, $1::uuid, $1::uuid)',
         [randomUUID()],
       );
-      await expectInsufficientPrivilege(appClient, 'SELECT crove_sign.mask_email($1::text)', ['signer@sign-inv.test']);
+      await expectInsufficientPrivilege(appClient, 'SELECT ludy_sign.mask_email($1::text)', ['signer@sign-inv.test']);
       await expectInsufficientPrivilege(
         appClient,
-        "SELECT crove_sign.public_otp_issue($1::uuid, now() + interval '10 minutes', now())",
-        [randomUUID()],
-      );
-      await expectInsufficientPrivilege(
-        appClient,
-        "SELECT crove_sign.public_mail_token_issue($1::uuid, $1::uuid, $1::uuid, now() + interval '1 day', now())",
+        "SELECT ludy_sign.public_otp_issue($1::uuid, now() + interval '10 minutes', now())",
         [randomUUID()],
       );
       await expectInsufficientPrivilege(
         appClient,
-        "SELECT crove_sign.public_append_event($1::uuid, $1::uuid, $1::uuid, 'signer_viewed', 'signer', 'x', $2::text, '{}'::jsonb, NULL, NULL, now())",
+        "SELECT ludy_sign.public_mail_token_issue($1::uuid, $1::uuid, $1::uuid, now() + interval '1 day', now())",
+        [randomUUID()],
+      );
+      await expectInsufficientPrivilege(
+        appClient,
+        "SELECT ludy_sign.public_append_event($1::uuid, $1::uuid, $1::uuid, 'signer_viewed', 'signer', 'x', $2::text, '{}'::jsonb, NULL, NULL, now())",
         [orgA, 'a'.repeat(64)],
       );
       await expectInsufficientPrivilege(
         appClient,
-        'SELECT crove_sign.public_keyed_ip_hash($1::uuid, $2::text)',
+        'SELECT ludy_sign.public_keyed_ip_hash($1::uuid, $2::text)',
         [orgA, 'a'.repeat(64)],
       );
       await appClient.query('ROLLBACK');
@@ -352,23 +352,23 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const workerClient = await workerPool!.connect();
     try {
       await workerClient.query('BEGIN');
-      await workerClient.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA]);
-      await expectInsufficientPrivilege(workerClient, 'SELECT id FROM crove_sign.signing_token');
-      await expectInsufficientPrivilege(workerClient, 'SELECT id FROM crove_sign.signing_otp');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+      await expectInsufficientPrivilege(workerClient, 'SELECT id FROM ludy_sign.signing_token');
+      await expectInsufficientPrivilege(workerClient, 'SELECT id FROM ludy_sign.signing_otp');
       await expectInsufficientPrivilege(
         workerClient,
-        'SELECT crove_sign.public_otp_verified_at_for_token($1::uuid, $1::uuid, $1::uuid)',
+        'SELECT ludy_sign.public_otp_verified_at_for_token($1::uuid, $1::uuid, $1::uuid)',
         [randomUUID()],
       );
-      await expectInsufficientPrivilege(workerClient, 'SELECT crove_sign.mask_email($1::text)', ['signer@sign-inv.test']);
+      await expectInsufficientPrivilege(workerClient, 'SELECT ludy_sign.mask_email($1::text)', ['signer@sign-inv.test']);
       await expectInsufficientPrivilege(
         workerClient,
-        "SELECT crove_sign.public_append_event($1::uuid, $1::uuid, $1::uuid, 'signer_viewed', 'signer', 'x', $2::text, '{}'::jsonb, NULL, NULL, now())",
+        "SELECT ludy_sign.public_append_event($1::uuid, $1::uuid, $1::uuid, 'signer_viewed', 'signer', 'x', $2::text, '{}'::jsonb, NULL, NULL, now())",
         [orgA, 'a'.repeat(64)],
       );
       await expectInsufficientPrivilege(
         workerClient,
-        'SELECT crove_sign.public_keyed_ip_hash($1::uuid, $2::text)',
+        'SELECT ludy_sign.public_keyed_ip_hash($1::uuid, $2::text)',
         [orgA, 'a'.repeat(64)],
       );
       await workerClient.query('ROLLBACK');
@@ -410,40 +410,40 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const rawToken2Waiting = generateRawSigningToken();
     const hash2Waiting = hashSigningToken(rawToken2Waiting);
     await adminPool!.query(
-      `INSERT INTO crove_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+      `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
        VALUES ($1, $2, $3, $4, now() + interval '7 days', $5)`,
       [orgA, envA.envelopeId, signer2Id, hash2Waiting, userA],
     );
 
-    const waitingResolve = await appPool!.query<{ v: unknown }>('SELECT crove_sign.public_token_resolve($1, false) AS v', [hash2Waiting]);
+    const waitingResolve = await appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_token_resolve($1, false) AS v', [hash2Waiting]);
     expect(waitingResolve.rows[0]?.v).toBeNull();
-    const waitingPdf = await appPool!.query<{ v: unknown }>('SELECT crove_sign.public_pdf_source($1) AS v', [hash2Waiting]);
+    const waitingPdf = await appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_pdf_source($1) AS v', [hash2Waiting]);
     expect(waitingPdf.rows[0]?.v).toBeNull();
-    const waitingView = await appPool!.query<{ v: unknown }>('SELECT crove_sign.public_record_view($1, $2, $3) AS v', [
+    const waitingView = await appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_record_view($1, $2, $3) AS v', [
       hash2Waiting,
       ipHash,
       'InvTest/1.0',
     ]);
     expect(waitingView.rows[0]?.v).toBeNull();
-    const waitingOtpReq = await appPool!.query<{ v: unknown }>('SELECT crove_sign.public_request_otp($1, $2) AS v', [
+    const waitingOtpReq = await appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_request_otp($1, $2) AS v', [
       hash2Waiting,
       DEFAULT_MESSAGE_ID_DOMAIN,
     ]);
     expect(waitingOtpReq.rows[0]?.v).toBeNull();
     const waitingSubmit = await appPool!.query<{ v: { status: string } }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash2Waiting, JSON.stringify([{ fieldId: field2Id, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(waitingSubmit.rows[0]?.v).toEqual({ status: 'not_found' });
     const waitingDecline = await appPool!.query<{ v: { status: string } }>(
-      "SELECT crove_sign.public_decline($1, 'too early', $2, 'InvTest/1.0') AS v",
+      "SELECT ludy_sign.public_decline($1, 'too early', $2, 'InvTest/1.0') AS v",
       [hash2Waiting, ipHash],
     );
     expect(waitingDecline.rows[0]?.v).toEqual({ status: 'not_found' });
 
     // Signer 1 views before OTP: gets masked otp_required state and PDF source hides blob keys.
     const viewBeforeOtp = await appPool!.query<{ v: Record<string, unknown> }>(
-      'SELECT crove_sign.public_record_view($1, $2, $3) AS v',
+      'SELECT ludy_sign.public_record_view($1, $2, $3) AS v',
       [hash1, ipHash, 'InvTest/1.0'],
     );
     expect(viewBeforeOtp.rows[0]?.v).toMatchObject({ state: 'otp_required', orgName: 'Cong ty Sign A' });
@@ -451,33 +451,33 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     expect(viewBeforeOtp.rows[0]?.v.fields).toBeUndefined();
 
     const pdfBeforeOtp = await appPool!.query<{ v: Record<string, unknown> }>(
-      'SELECT crove_sign.public_pdf_source($1) AS v',
+      'SELECT ludy_sign.public_pdf_source($1) AS v',
       [hash1],
     );
     expect(pdfBeforeOtp.rows[0]?.v).toEqual({ orgId: orgA, otpRequired: true });
 
     // Submit and decline both blocked with 403 SIGN_OTP_REQUIRED until OTP verified.
     const submitBeforeOtp = await appPool!.query<{ v: Record<string, unknown> }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash1, JSON.stringify([{ fieldId: field1Id, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(submitBeforeOtp.rows[0]?.v).toMatchObject({ status: 'error', code: 'SIGN_OTP_REQUIRED', httpStatus: 403 });
 
     const declineBeforeOtp = await appPool!.query<{ v: Record<string, unknown> }>(
-      "SELECT crove_sign.public_decline($1, 'before otp', $2, 'InvTest/1.0') AS v",
+      "SELECT ludy_sign.public_decline($1, 'before otp', $2, 'InvTest/1.0') AS v",
       [hash1, ipHash],
     );
     expect(declineBeforeOtp.rows[0]?.v).toMatchObject({ status: 'error', code: 'SIGN_OTP_REQUIRED', httpStatus: 403 });
 
     // OTP request #1 -> worker sets hash in memory & DB stores only otp_sha256.
     const otpReq1 = await appPool!.query<{ v: Record<string, unknown> }>(
-      'SELECT crove_sign.public_request_otp($1, $2) AS v',
+      'SELECT ludy_sign.public_request_otp($1, $2) AS v',
       [hash1, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(otpReq1.rows[0]?.v).toMatchObject({ status: 'ok', sent: true, expiresInMinutes: 10 });
 
     const otpRow1 = await adminPool!.query<{ id: string; otp_sha256: string | null }>(
-      'SELECT id, otp_sha256 FROM crove_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
+      'SELECT id, otp_sha256 FROM ludy_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
       [orgA, signer1Id],
     );
     expect(otpRow1.rows[0]?.otp_sha256).toBeNull();
@@ -493,7 +493,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     for (let attempt = 1; attempt <= 5; attempt++) {
       const wrongCode = otpMailData1.code === '000000' ? '999999' : '000000';
       const vRes = await appPool!.query<{ v: { ok: boolean; locked: boolean; attemptsRemaining: number } }>(
-        'SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v',
+        'SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v',
         [hash1, wrongCode, ipHash, 'InvTest/1.0'],
       );
       expect(vRes.rows[0]?.v).toEqual({
@@ -503,30 +503,30 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
       });
     }
     const afterLockWithReal = await appPool!.query<{ v: { ok: boolean; locked: boolean; attemptsRemaining: number } }>(
-      'SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v',
+      'SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v',
       [hash1, otpMailData1.code, ipHash, 'InvTest/1.0'],
     );
     expect(afterLockWithReal.rows[0]?.v).toEqual({ ok: false, locked: true, attemptsRemaining: 0 });
 
     // Request OTP #2 & #3 -> 4th in 1h hits 429 SIGN_OTP_RATE_LIMITED.
-    const otpReq2 = await appPool!.query<{ v: Record<string, unknown> }>('SELECT crove_sign.public_request_otp($1, $2) AS v', [
+    const otpReq2 = await appPool!.query<{ v: Record<string, unknown> }>('SELECT ludy_sign.public_request_otp($1, $2) AS v', [
       hash1,
       DEFAULT_MESSAGE_ID_DOMAIN,
     ]);
     expect(otpReq2.rows[0]?.v.status).toBe('ok');
-    const otpReq3 = await appPool!.query<{ v: Record<string, unknown> }>('SELECT crove_sign.public_request_otp($1, $2) AS v', [
+    const otpReq3 = await appPool!.query<{ v: Record<string, unknown> }>('SELECT ludy_sign.public_request_otp($1, $2) AS v', [
       hash1,
       DEFAULT_MESSAGE_ID_DOMAIN,
     ]);
     expect(otpReq3.rows[0]?.v.status).toBe('ok');
-    const otpReq4 = await appPool!.query<{ v: Record<string, unknown> }>('SELECT crove_sign.public_request_otp($1, $2) AS v', [
+    const otpReq4 = await appPool!.query<{ v: Record<string, unknown> }>('SELECT ludy_sign.public_request_otp($1, $2) AS v', [
       hash1,
       DEFAULT_MESSAGE_ID_DOMAIN,
     ]);
     expect(otpReq4.rows[0]?.v).toMatchObject({ status: 'error', code: 'SIGN_OTP_RATE_LIMITED', httpStatus: 429 });
 
     const otpRow3 = await adminPool!.query<{ id: string }>(
-      'SELECT id FROM crove_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
+      'SELECT id FROM ludy_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
       [orgA, signer1Id],
     );
     const otpMailData3 = await workerRuntime.execute<{ code: string }>(
@@ -536,20 +536,20 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     );
 
     const verifiedOtp = await appPool!.query<{ v: { ok: boolean; locked: boolean } }>(
-      'SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v',
+      'SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v',
       [hash1, otpMailData3.code, ipHash, 'InvTest/1.0'],
     );
     expect(verifiedOtp.rows[0]?.v).toMatchObject({ ok: true, locked: false });
 
     // Now PDF source exposes blob coordinates and view reveals only Signer 1's fields.
-    const pdfAfterOtp = await appPool!.query<{ v: Record<string, unknown> }>('SELECT crove_sign.public_pdf_source($1) AS v', [
+    const pdfAfterOtp = await appPool!.query<{ v: Record<string, unknown> }>('SELECT ludy_sign.public_pdf_source($1) AS v', [
       hash1,
     ]);
     expect(pdfAfterOtp.rows[0]?.v).toMatchObject({ orgId: orgA, otpRequired: false });
     expect(typeof pdfAfterOtp.rows[0]?.v.storageKey).toBe('string');
 
     const viewAfterOtp = await appPool!.query<{ v: { state: string; fields: Array<{ id: string }> } }>(
-      'SELECT crove_sign.public_record_view($1, $2, $3) AS v',
+      'SELECT ludy_sign.public_record_view($1, $2, $3) AS v',
       [hash1, ipHash, 'InvTest/1.0'],
     );
     expect(viewAfterOtp.rows[0]?.v.state).toBe('ready');
@@ -557,19 +557,19 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     // Submitting a field from another signer in same org or another tenant fails 422 SIGN_INVALID_FIELD without consuming token.
     const crossSigner = await appPool!.query<{ v: Record<string, unknown> }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash1, JSON.stringify([{ fieldId: field2Id, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(crossSigner.rows[0]?.v).toMatchObject({ status: 'error', code: 'SIGN_INVALID_FIELD', httpStatus: 422 });
 
     const crossTenant = await appPool!.query<{ v: Record<string, unknown> }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash1, JSON.stringify([{ fieldId: fieldBId, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(crossTenant.rows[0]?.v).toMatchObject({ status: 'error', code: 'SIGN_INVALID_FIELD', httpStatus: 422 });
 
     const dupMixedCase = await appPool!.query<{ v: Record<string, unknown> }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [
         hash1,
         JSON.stringify([
@@ -586,11 +586,11 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const submitPayload = JSON.stringify([{ fieldId: field1Id, signaturePngBase64: VALID_PNG_BASE64 }]);
     const [race1, race2] = await Promise.all([
       appPool!.query<{ v: { status: string; completed?: boolean; envelopeStatus?: string } }>(
-        "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+        "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
         [hash1, submitPayload, ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
       ),
       appPool!.query<{ v: { status: string; completed?: boolean; envelopeStatus?: string } }>(
-        "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+        "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
         [hash1, submitPayload, ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
       ),
     ]);
@@ -599,31 +599,31 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     // Sequential turn advanced: Signer 2 is now 'pending' and queued a 'sign.invite' mail row.
     const signer2Row = await adminPool!.query<{ status: string }>(
-      'SELECT status FROM crove_sign.signer WHERE org_id = $1 AND id = $2',
+      'SELECT status FROM ludy_sign.signer WHERE org_id = $1 AND id = $2',
       [orgA, signer2Id],
     );
     expect(signer2Row.rows[0]?.status).toBe('pending');
     const invite2Mail = await adminPool!.query<{ template_key: string; payload: Record<string, unknown> }>(
-      "SELECT template_key, payload FROM crove_kernel.mail_message WHERE org_id = $1 AND source_id = $2 AND template_key = 'sign.invite'",
+      "SELECT template_key, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2 AND template_key = 'sign.invite'",
       [orgA, signer2Id],
     );
     expect(invite2Mail.rows).toHaveLength(1);
 
     // Now Signer 2's pre-minted token resolves cleanly and completes the envelope + queues pdf_seal.
     const readyView2 = await appPool!.query<{ v: { state: string } }>(
-      'SELECT crove_sign.public_record_view($1, $2, $3) AS v',
+      'SELECT ludy_sign.public_record_view($1, $2, $3) AS v',
       [hash2Waiting, ipHash, 'InvTest/1.0'],
     );
     expect(readyView2.rows[0]?.v.state).toBe('ready');
 
     const submit2 = await appPool!.query<{ v: { status: string; envelopeStatus: string; completed: boolean } }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash2Waiting, JSON.stringify([{ fieldId: field2Id, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(submit2.rows[0]?.v).toMatchObject({ status: 'ok', envelopeStatus: 'completed', completed: true });
 
     const outboxSeal = await adminPool!.query<{ type: string; payload: { envelopeId: string } }>(
-      "SELECT type, payload FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.envelope.seal_queued'",
+      "SELECT type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.envelope.seal_queued'",
       [orgA],
     );
     expect(outboxSeal.rows.some((r) => r.payload.envelopeId === envA.envelopeId)).toBe(true);
@@ -632,7 +632,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const eventRows = await adminPool!.query<SigningEventChainRow>(
       `SELECT id, org_id, envelope_id, signer_id, seq, event_type, actor_type, actor_id, actor_label,
               ip_hash, user_agent, document_sha256, prev_event_hash, event_hash, payload_json, occurred_at
-       FROM crove_sign.signing_event
+       FROM ludy_sign.signing_event
        WHERE org_id = $1 AND envelope_id = $2
        ORDER BY seq ASC`,
       [orgA, envA.envelopeId],
@@ -653,13 +653,13 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
       routingMode: 'parallel',
       signers: [{ routingOrder: 1, signerRole: 'signer', name: 'Signer B', email: 'hmac-b@sign-inv.test', requireEmailOtp: false }],
     });
-    await appPool!.query('SELECT crove_sign.public_record_view($1, $2, $3)', [
+    await appPool!.query('SELECT ludy_sign.public_record_view($1, $2, $3)', [
       hashSigningToken(envOrgBCheck.links[0]!.token),
       ipHash,
       'InvTest/1.0',
     ]);
     const keyedOrgBIpRow = await adminPool!.query<{ signer_ip_hash: string | null }>(
-      'SELECT signer_ip_hash FROM crove_sign.signer WHERE org_id = $1 AND envelope_id = $2',
+      'SELECT signer_ip_hash FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2',
       [orgB, envOrgBCheck.envelopeId],
     );
     const keyedOrgBIp = keyedOrgBIpRow.rows[0]?.signer_ip_hash ?? '';
@@ -669,12 +669,12 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     // Zero raw tokens or OTP codes persist in any DB table.
     const tableDumps = await Promise.all([
-      adminPool!.query('SELECT * FROM crove_sign.signing_token WHERE org_id = $1', [orgA]),
-      adminPool!.query('SELECT * FROM crove_sign.signing_otp WHERE org_id = $1', [orgA]),
-      adminPool!.query('SELECT * FROM crove_sign.signing_event WHERE org_id = $1', [orgA]),
-      adminPool!.query('SELECT * FROM crove_kernel.audit_event WHERE org_id = $1', [orgA]),
-      adminPool!.query('SELECT * FROM crove_kernel.outbox_event WHERE org_id = $1', [orgA]),
-      adminPool!.query('SELECT * FROM crove_kernel.mail_message WHERE org_id = $1', [orgA]),
+      adminPool!.query('SELECT * FROM ludy_sign.signing_token WHERE org_id = $1', [orgA]),
+      adminPool!.query('SELECT * FROM ludy_sign.signing_otp WHERE org_id = $1', [orgA]),
+      adminPool!.query('SELECT * FROM ludy_sign.signing_event WHERE org_id = $1', [orgA]),
+      adminPool!.query('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [orgA]),
+      adminPool!.query('SELECT * FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgA]),
+      adminPool!.query('SELECT * FROM ludy_kernel.mail_message WHERE org_id = $1', [orgA]),
     ]);
     const serialized = JSON.stringify(tableDumps.map((r) => r.rows));
     for (const secret of [rawToken1, rawToken2Waiting, otpMailData1.code, otpMailData3.code]) {
@@ -698,22 +698,22 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     const [d1, d2] = await Promise.all([
       appPool!.query<{ v: { status: string; envelopeStatus?: string } }>(
-        "SELECT crove_sign.public_decline($1, 'Terms rejected', $2, 'InvTest/1.0') AS v",
+        "SELECT ludy_sign.public_decline($1, 'Terms rejected', $2, 'InvTest/1.0') AS v",
         [hashA, ipHash],
       ),
       appPool!.query<{ v: { status: string; envelopeStatus?: string } }>(
-        "SELECT crove_sign.public_decline($1, 'Terms rejected', $2, 'InvTest/1.0') AS v",
+        "SELECT ludy_sign.public_decline($1, 'Terms rejected', $2, 'InvTest/1.0') AS v",
         [hashA, ipHash],
       ),
     ]);
     expect([d1.rows[0]!.v.status, d2.rows[0]!.v.status].sort()).toEqual(['already_used', 'ok']);
 
     const tokB = await adminPool!.query<{ revoked_at: Date | null }>(
-      'SELECT revoked_at FROM crove_sign.signing_token WHERE token_sha256 = $1',
+      'SELECT revoked_at FROM ludy_sign.signing_token WHERE token_sha256 = $1',
       [hashB],
     );
     expect(tokB.rows[0]?.revoked_at).not.toBeNull();
-    const viewB = await appPool!.query<{ v: unknown }>('SELECT crove_sign.public_record_view($1, $2, $3) AS v', [
+    const viewB = await appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_record_view($1, $2, $3) AS v', [
       hashB,
       ipHash,
       'InvTest/1.0',
@@ -723,7 +723,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const eventRows = await adminPool!.query<SigningEventChainRow>(
       `SELECT id, org_id, envelope_id, signer_id, seq, event_type, actor_type, actor_id, actor_label,
               ip_hash, user_agent, document_sha256, prev_event_hash, event_hash, payload_json, occurred_at
-       FROM crove_sign.signing_event
+       FROM ludy_sign.signing_event
        WHERE org_id = $1 AND envelope_id = $2
        ORDER BY seq ASC`,
       [orgB, envDecline.envelopeId],
@@ -752,13 +752,13 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const sealedSignerField = sealedEnv.fieldIdsBySigner.get(sealedEnv.signerIds[0]!)![0]!;
     const sealedHashToken = hashSigningToken(sealedEnv.links[0]!.token);
     await appPool!.query(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4)",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4)",
       [sealedHashToken, JSON.stringify([{ fieldId: sealedSignerField, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     const certSha = sha256Hex('sealed-pdf-bytes-toggle');
     const certCode = generateCertificateCode(sealedEnv.envelopeId, '2027-01-05T00:00:00.000Z', certSha);
     await adminPool!.query(
-      `UPDATE crove_sign.envelope
+      `UPDATE ludy_sign.envelope
        SET seal_status = 'sealed',
            sealed_sha256 = $2,
            certificate_code = $3
@@ -767,7 +767,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     );
 
     const beforeDisableCert = await appPool!.query<{ v: Record<string, unknown> | null }>(
-      'SELECT crove_sign.public_verify_certificate($1, $2) AS v',
+      'SELECT ludy_sign.public_verify_certificate($1, $2) AS v',
       [certCode, certSha],
     );
     expect(beforeDisableCert.rows[0]?.v).toMatchObject({ orgId: orgB, matched: true });
@@ -780,18 +780,18 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     const probe = async (h: string) => {
       const [resolve, pdf, view, otpReq, otpVer, submit, decline, cert] = await Promise.all([
-        appPool!.query<{ v: unknown }>('SELECT crove_sign.public_token_resolve($1, false) AS v', [h]),
-        appPool!.query<{ v: unknown }>('SELECT crove_sign.public_pdf_source($1) AS v', [h]),
-        appPool!.query<{ v: unknown }>('SELECT crove_sign.public_record_view($1, $2, $3) AS v', [h, ipHash, 'InvTest/1.0']),
-        appPool!.query<{ v: unknown }>('SELECT crove_sign.public_request_otp($1, $2) AS v', [h, DEFAULT_MESSAGE_ID_DOMAIN]),
-        appPool!.query<{ v: unknown }>('SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v', [h, '123456', ipHash, 'InvTest/1.0']),
-        appPool!.query<{ v: unknown }>("SELECT crove_sign.public_submit($1, true, 'draw', NULL, '[]'::jsonb, $2, 'InvTest/1.0', $3) AS v", [
+        appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_token_resolve($1, false) AS v', [h]),
+        appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_pdf_source($1) AS v', [h]),
+        appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_record_view($1, $2, $3) AS v', [h, ipHash, 'InvTest/1.0']),
+        appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_request_otp($1, $2) AS v', [h, DEFAULT_MESSAGE_ID_DOMAIN]),
+        appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v', [h, '123456', ipHash, 'InvTest/1.0']),
+        appPool!.query<{ v: unknown }>("SELECT ludy_sign.public_submit($1, true, 'draw', NULL, '[]'::jsonb, $2, 'InvTest/1.0', $3) AS v", [
           h,
           ipHash,
           DEFAULT_MESSAGE_ID_DOMAIN,
         ]),
-        appPool!.query<{ v: unknown }>("SELECT crove_sign.public_decline($1, 'off', $2, 'InvTest/1.0') AS v", [h, ipHash]),
-        appPool!.query<{ v: unknown }>('SELECT crove_sign.public_verify_certificate($1, $2) AS v', [certCode, certSha]),
+        appPool!.query<{ v: unknown }>("SELECT ludy_sign.public_decline($1, 'off', $2, 'InvTest/1.0') AS v", [h, ipHash]),
+        appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_verify_certificate($1, $2) AS v', [certCode, certSha]),
       ]);
       return [
         resolve.rows[0]?.v,
@@ -817,7 +817,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
       { actor: asUser(userB), orgId: orgB, idempotencyKey: randomUUID() },
     );
     const afterEnableCert = await appPool!.query<{ v: Record<string, unknown> | null }>(
-      'SELECT crove_sign.public_verify_certificate($1, $2) AS v',
+      'SELECT ludy_sign.public_verify_certificate($1, $2) AS v',
       [certCode, certSha],
     );
     expect(afterEnableCert.rows[0]?.v).toMatchObject({ orgId: orgB, matched: true });
@@ -837,12 +837,12 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const hash1 = hashSigningToken(token1);
 
     const otpReq1 = await appPool!.query<{ v: { status: string; sent: boolean } }>(
-      'SELECT crove_sign.public_request_otp($1, $2) AS v',
+      'SELECT ludy_sign.public_request_otp($1, $2) AS v',
       [hash1, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(otpReq1.rows[0]?.v).toMatchObject({ status: 'ok', sent: true });
     const otpRow1 = await adminPool!.query<{ id: string }>(
-      'SELECT id FROM crove_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
+      'SELECT id FROM ludy_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
       [orgA, signerId],
     );
     const otpMail1 = await workerRuntime.execute<{ code: string }>(
@@ -851,13 +851,13 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
       { actor: asSystem('mail-worker'), orgId: orgA },
     );
     const otpVerify1 = await appPool!.query<{ v: { ok: boolean } }>(
-      'SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v',
+      'SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v',
       [hash1, otpMail1.code, ipHash, 'InvTest/1.0'],
     );
     expect(otpVerify1.rows[0]?.v.ok).toBe(true);
 
     const readyPdf1 = await appPool!.query<{ v: { otpRequired: boolean } }>(
-      'SELECT crove_sign.public_pdf_source($1) AS v',
+      'SELECT ludy_sign.public_pdf_source($1) AS v',
       [hash1],
     );
     expect(readyPdf1.rows[0]?.v.otpRequired).toBe(false);
@@ -871,28 +871,28 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const hash2 = hashSigningToken(rotated.token);
     expect(hash2).not.toBe(hash1);
 
-    expect((await appPool!.query<{ v: unknown }>('SELECT crove_sign.public_token_resolve($1, false) AS v', [hash1])).rows[0]?.v).toBeNull();
-    expect((await appPool!.query<{ v: { otpRequired: boolean } }>('SELECT crove_sign.public_pdf_source($1) AS v', [hash2])).rows[0]?.v).toEqual({
+    expect((await appPool!.query<{ v: unknown }>('SELECT ludy_sign.public_token_resolve($1, false) AS v', [hash1])).rows[0]?.v).toBeNull();
+    expect((await appPool!.query<{ v: { otpRequired: boolean } }>('SELECT ludy_sign.public_pdf_source($1) AS v', [hash2])).rows[0]?.v).toEqual({
       orgId: orgA,
       otpRequired: true,
     });
-    expect((await appPool!.query<{ v: { state: string } }>('SELECT crove_sign.public_record_view($1, $2, $3) AS v', [hash2, ipHash, 'InvTest/1.0'])).rows[0]?.v).toMatchObject({
+    expect((await appPool!.query<{ v: { state: string } }>('SELECT ludy_sign.public_record_view($1, $2, $3) AS v', [hash2, ipHash, 'InvTest/1.0'])).rows[0]?.v).toMatchObject({
       state: 'otp_required',
     });
     const submitBlocked = await appPool!.query<{ v: { status: string; code: string } }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash2, JSON.stringify([{ fieldId, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(submitBlocked.rows[0]?.v).toMatchObject({ status: 'error', code: 'SIGN_OTP_REQUIRED' });
 
     // Completing a fresh OTP challenge on Link 2 unblocks Link 2 cleanly.
     const otpReq2 = await appPool!.query<{ v: { status: string; sent: boolean } }>(
-      'SELECT crove_sign.public_request_otp($1, $2) AS v',
+      'SELECT ludy_sign.public_request_otp($1, $2) AS v',
       [hash2, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(otpReq2.rows[0]?.v).toMatchObject({ status: 'ok', sent: true });
     const otpRow2 = await adminPool!.query<{ id: string }>(
-      'SELECT id FROM crove_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
+      'SELECT id FROM ludy_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
       [orgA, signerId],
     );
     const otpMail2 = await workerRuntime.execute<{ code: string }>(
@@ -902,7 +902,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     );
     expect(
       (
-        await appPool!.query<{ v: { ok: boolean } }>('SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v', [
+        await appPool!.query<{ v: { ok: boolean } }>('SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v', [
           hash2,
           otpMail2.code,
           ipHash,
@@ -911,7 +911,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
       ).rows[0]?.v.ok,
     ).toBe(true);
     const submitAfterOtp2 = await appPool!.query<{ v: { status: string; completed: boolean } }>(
-      "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+      "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
       [hash2, JSON.stringify([{ fieldId, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(submitAfterOtp2.rows[0]?.v).toMatchObject({ status: 'ok', completed: true });
@@ -934,16 +934,16 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const f1 = envSubmitRace.fieldIdsBySigner.get(signer1!)![0]!;
     const f2 = envSubmitRace.fieldIdsBySigner.get(signer2!)![0]!;
     const beforeVer = (
-      await adminPool!.query<{ version: number }>('SELECT version FROM crove_sign.envelope WHERE org_id = $1 AND id = $2', [orgA, envSubmitRace.envelopeId])
+      await adminPool!.query<{ version: number }>('SELECT version FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2', [orgA, envSubmitRace.envelopeId])
     ).rows[0]!.version;
 
     const [sub1, sub2] = await Promise.all([
       appPool!.query<{ v: { status: string; completed: boolean } }>(
-        "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+        "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
         [hashSigningToken(tok1), JSON.stringify([{ fieldId: f1, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
       ),
       appPool!.query<{ v: { status: string; completed: boolean } }>(
-        "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+        "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
         [hashSigningToken(tok2), JSON.stringify([{ fieldId: f2, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
       ),
     ]);
@@ -952,7 +952,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
 
     const afterEnv = (
       await adminPool!.query<{ status: string; version: number; seal_status: string | null }>(
-        'SELECT status, version, seal_status FROM crove_sign.envelope WHERE org_id = $1 AND id = $2',
+        'SELECT status, version, seal_status FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
         [orgA, envSubmitRace.envelopeId],
       )
     ).rows[0]!;
@@ -960,7 +960,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     expect(afterEnv.version).toBe(beforeVer + 2);
     expect(afterEnv.seal_status).toBeNull();
     const sealOutbox = await adminPool!.query<{ cnt: number }>(
-      "SELECT count(*)::int AS cnt FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.envelope.seal_queued' AND payload->>'envelopeId' = $2",
+      "SELECT count(*)::int AS cnt FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'sign.envelope.seal_queued' AND payload->>'envelopeId' = $2",
       [orgA, envSubmitRace.envelopeId],
     );
     expect(sealOutbox.rows[0]?.cnt).toBe(1);
@@ -981,16 +981,16 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     const mTok2 = envMixedRace.links.find((l) => l.signerId === m2)!.token;
     const mf1 = envMixedRace.fieldIdsBySigner.get(m1!)![0]!;
     const mixVerBefore = (
-      await adminPool!.query<{ version: number }>('SELECT version FROM crove_sign.envelope WHERE org_id = $1 AND id = $2', [orgA, envMixedRace.envelopeId])
+      await adminPool!.query<{ version: number }>('SELECT version FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2', [orgA, envMixedRace.envelopeId])
     ).rows[0]!.version;
 
     const [mixSub, mixDec] = await Promise.all([
       appPool!.query<{ v: { status: string } }>(
-        "SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
+        "SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'InvTest/1.0', $4) AS v",
         [hashSigningToken(mTok1), JSON.stringify([{ fieldId: mf1, signaturePngBase64: VALID_PNG_BASE64 }]), ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
       ),
       appPool!.query<{ v: { status: string } }>(
-        "SELECT crove_sign.public_decline($1, 'concurrent decline', $2, 'InvTest/1.0') AS v",
+        "SELECT ludy_sign.public_decline($1, 'concurrent decline', $2, 'InvTest/1.0') AS v",
         [hashSigningToken(mTok2), ipHash],
       ),
     ]);
@@ -998,7 +998,7 @@ suite('eSign Slice 1b public link & OTP PostgreSQL security invariants (#3324)',
     expect(['ok', 'not_found']).toContain(mixSub.rows[0]?.v.status);
 
     const mixEnvAfter = (
-      await adminPool!.query<{ status: string; version: number }>('SELECT status, version FROM crove_sign.envelope WHERE org_id = $1 AND id = $2', [
+      await adminPool!.query<{ status: string; version: number }>('SELECT status, version FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2', [
         orgA,
         envMixedRace.envelopeId,
       ])

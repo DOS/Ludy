@@ -1,13 +1,13 @@
--- RLS matrix smoke (plan §10 G3, issue #1627): one tenant table, crove_kernel.party, probed as the API login role
--- crove_app, without a context and in the sealed context of org A, against a party of org B. The generated matrix over
+-- RLS matrix smoke (plan §10 G3, issue #1627): one tenant table, ludy_kernel.party, probed as the API login role
+-- ludy_app, without a context and in the sealed context of org A, against a party of org B. The generated matrix over
 -- every table and every runtime role is apps/kernel/test/invariant/rls-matrix.db.test.ts (T8); this file shows the
 -- same isolation in pgTAP. A gate file: `_*.test.sql` is a protected path.
 --
--- plan() runs as the superuser before SET ROLE: pgTAP keeps its state in temporary tables, which Crove roles may not
+-- plan() runs as the superuser before SET ROLE: pgTAP keeps its state in temporary tables, which Ludy roles may not
 -- create (T17). The runner rolls the transaction back.
 SELECT plan(9);
 
--- Resolve active kernel schema (crove_kernel or ludy_kernel) and API login role, seed two orgs and parties,
+-- Resolve active kernel schema (ludy_kernel) and API login role, seed two orgs and parties,
 -- sign a context token as the superuser, and enter the API role inside the enclosing runner transaction.
 DO $$
 DECLARE
