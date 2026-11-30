@@ -44,7 +44,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
 }));
 
 vi.mock('../src/components/entity-switcher.tsx', () => ({
-  useChosenEntity: () => ({ ready: true, legalEntityId: ENTITY_ID }),
+  useChosenEntity: () => ({ ready: true, legalEntityId: ENTITY_ID, entities: [{ id: ENTITY_ID, name: 'Test Entity', isDefault: true }] }),
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({

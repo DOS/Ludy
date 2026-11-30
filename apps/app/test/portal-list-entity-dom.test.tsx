@@ -8,6 +8,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const ENTITY_A = '00000000-0000-4000-8000-0000000000a1';
 const ENTITY_B = '00000000-0000-4000-8000-0000000000b2';
+const ENTITY_UNAUTH = '00000000-0000-4000-8000-0000000000e9';
 const LIST_ID = '00000000-0000-4000-8000-0000000000c3';
 
 const state = vi.hoisted(() => ({
@@ -15,6 +16,9 @@ const state = vi.hoisted(() => ({
   search: {} as Record<string, unknown>,
   navigated: [] as Array<Record<string, unknown>>,
   reconcileInputs: [] as Array<Record<string, unknown>>,
+  reconcileFetchedInputs: [] as Array<Record<string, unknown>>,
+  bookEntitiesLoader: null as null | (() => Promise<unknown>),
+  keepCalls: [] as Array<{ slug: string; id: string }>,
   readIds: [] as string[],
 }));
 
@@ -35,7 +39,15 @@ vi.mock('../src/lib/api.ts', async () => {
             const key = opts?.input === undefined ? path : [...path, opts.input];
             return {
               queryKey: key,
-              queryFn: async () => state.qc.getQueryData(key) ?? null,
+              queryFn: async () => {
+                if (route === 'bookEntities.list' && state.bookEntitiesLoader) {
+                  return state.bookEntitiesLoader();
+                }
+                if (route === 'portalList.reconcile' && opts?.input) {
+                  state.reconcileFetchedInputs.push(opts.input);
+                }
+                return state.qc.getQueryData(key) ?? null;
+              },
             };
           };
         }
@@ -114,6 +126,17 @@ vi.mock('@tanstack/react-router', async () => {
   };
 });
 
+vi.mock('../src/lib/legal-entity-choice.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/legal-entity-choice.ts')>();
+  return {
+    ...actual,
+    keepEntity: (slug: string, id: string) => {
+      state.keepCalls.push({ slug, id });
+      actual.keepEntity(slug, id);
+    },
+  };
+});
+
 // Install scoped DOM with `oninput`/`onchange` before loading react-dom/client.
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
@@ -140,8 +163,11 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     state.search = {};
     state.navigated = [];
     state.reconcileInputs = [];
+    state.reconcileFetchedInputs = [];
+    state.bookEntitiesLoader = null;
     state.readIds = [];
     keepEntity('hoa-mai', ENTITY_A);
+    state.keepCalls = [];
     setActiveLocale('vi');
   });
 
@@ -197,6 +223,33 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     expect(state.readIds).toEqual(['00000000-0000-4000-8000-000000000111']);
   });
 
+  const emptyReconcileData = {
+    direction: 'purchase',
+    period: { period: '2024-05', kind: 'month', from: '2024-05-01', to: '2024-05-31' },
+    lists: [],
+    summary: { portalInvoices: 0, matched: 0, unvaluedCount: 0, inInbox: 0, amountMismatch: 0, missing: 0, voidInLudy: 0, void: 0, notOnPortal: 0, declaredLate: 0, duplicateRows: 0 },
+    items: [],
+    truncated: false,
+  };
+
+  async function mountPortalList(): Promise<void> {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <PortalListPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+    });
+  }
+
   it('queries the URL legalEntityId, syncs the shell entity choice, and removes the transient search param', async () => {
     state.search = { period: '2024-05', legalEntityId: ENTITY_B };
     state.qc.setQueryData(['org', 'get'], { role: 'owner' });
@@ -207,35 +260,80 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     state.qc.setQueryData(['missingInvoices', 'status'], { contactEmail: null, reminderDay: null, mails: [] });
     state.qc.setQueryData(
       ['portalList', 'reconcile', { period: '2024-05', legalEntityId: ENTITY_B, direction: 'purchase' }],
-      {
-        direction: 'purchase',
-        period: { period: '2024-05', kind: 'month', from: '2024-05-01', to: '2024-05-31' },
-        lists: [],
-        summary: { portalInvoices: 0, matched: 0, unvaluedCount: 0, inInbox: 0, amountMismatch: 0, missing: 0, voidInLudy: 0, void: 0, notOnPortal: 0, declaredLate: 0, duplicateRows: 0 },
-        items: [],
-        truncated: false,
-      },
+      emptyReconcileData,
     );
 
-    const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={state.qc}>
-          <I18nProvider>
-            <PortalListPage />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
-    });
+    await mountPortalList();
 
     expect(state.reconcileInputs).toContainEqual({ period: '2024-05', legalEntityId: ENTITY_B, direction: 'purchase' });
     expect(state.reconcileInputs.some((i) => i.legalEntityId === ENTITY_A)).toBe(false);
+    expect(state.keepCalls).toEqual([{ slug: 'hoa-mai', id: ENTITY_B }]);
     expect(keptEntity('hoa-mai')).toBe(ENTITY_B);
+    expect(state.navigated).toContainEqual({
+      to: '/o/$slug/portal-invoices',
+      params: { slug: 'hoa-mai' },
+      search: { period: '2024-05' },
+      replace: true,
+    });
+  });
+
+  it('ignores an invalid or unauthorized URL legalEntityId without calling keepEntity while stripping the query param', async () => {
+    state.search = { period: '2024-05', legalEntityId: ENTITY_UNAUTH };
+    state.qc.setQueryData(['org', 'get'], { role: 'owner' });
+    state.qc.setQueryData(['bookEntities', 'list'], [
+      { id: ENTITY_A, name: 'Trụ sở chính', isDefault: true },
+      { id: ENTITY_B, name: 'Chi nhánh B', isDefault: false },
+    ]);
+    state.qc.setQueryData(['missingInvoices', 'status'], { contactEmail: null, reminderDay: null, mails: [] });
+    state.qc.setQueryData(
+      ['portalList', 'reconcile', { period: '2024-05', legalEntityId: ENTITY_A, direction: 'purchase' }],
+      emptyReconcileData,
+    );
+
+    await mountPortalList();
+
+    expect(state.reconcileInputs).toContainEqual({ period: '2024-05', legalEntityId: ENTITY_A, direction: 'purchase' });
+    expect(state.reconcileInputs.some((i) => i.legalEntityId === ENTITY_UNAUTH)).toBe(false);
+    expect(state.reconcileFetchedInputs.some((i) => i.legalEntityId === ENTITY_UNAUTH)).toBe(false);
+    expect(state.keepCalls).toEqual([]);
+    expect(keptEntity('hoa-mai')).toBe(ENTITY_A);
+    expect(state.navigated).toContainEqual({
+      to: '/o/$slug/portal-invoices',
+      params: { slug: 'hoa-mai' },
+      search: { period: '2024-05' },
+      replace: true,
+    });
+  });
+
+  it('waits until visible entities settle and never issues an unauthorized entity query while replacing', async () => {
+    state.search = { period: '2024-05', legalEntityId: ENTITY_UNAUTH };
+    state.qc.setQueryData(['org', 'get'], { role: 'owner' });
+    state.qc.setQueryData(['missingInvoices', 'status'], { contactEmail: null, reminderDay: null, mails: [] });
+    let resolveEntities!: (rows: Array<{ id: string; name: string; isDefault: boolean }>) => void;
+    state.bookEntitiesLoader = () =>
+      new Promise((resolve) => {
+        resolveEntities = resolve;
+      });
+
+    await mountPortalList();
+
+    expect(state.reconcileFetchedInputs).toEqual([]);
+    expect(state.reconcileInputs.some((i) => i.legalEntityId === ENTITY_UNAUTH)).toBe(false);
+    expect(state.keepCalls).toEqual([]);
+    expect(state.navigated).toEqual([]);
+
+    await act(async () => {
+      resolveEntities([
+        { id: ENTITY_A, name: 'Trụ sở chính', isDefault: true },
+        { id: ENTITY_B, name: 'Chi nhánh B', isDefault: false },
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    expect(state.reconcileFetchedInputs).toEqual([{ period: '2024-05', legalEntityId: ENTITY_A, direction: 'purchase' }]);
+    expect(state.reconcileInputs.some((i) => i.legalEntityId === ENTITY_UNAUTH)).toBe(false);
+    expect(state.keepCalls).toEqual([]);
+    expect(keptEntity('hoa-mai')).toBe(ENTITY_A);
     expect(state.navigated).toContainEqual({
       to: '/o/$slug/portal-invoices',
       params: { slug: 'hoa-mai' },
