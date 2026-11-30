@@ -204,7 +204,7 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  async function mountPanel(locale: 'vi' | 'en' = 'vi', onParentKeyDown?: (e: unknown) => void): Promise<FakeDomNode> {
+  async function mountPanel(locale: 'vi' | 'en' = 'vi', onParentKeyDown?: (e: unknown) => void, includeExternalSibling = false): Promise<FakeDomNode> {
     const body = domHarness.installScopedDom();
     setActiveLocale(locale);
     const wrapper = new FakeDomNode(1, 'div');
@@ -218,6 +218,11 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
       <QueryClientProvider client={testState.queryClient}>
         <I18nProvider>
           <DeliveryPanel orderId={ORDER_ID} canEdit />
+          {includeExternalSibling && (
+            <button type="button" data-testid="external-focus-target">
+              Outside
+            </button>
+          )}
         </I18nProvider>
       </QueryClientProvider>
     );
@@ -370,13 +375,13 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     expect(activeElement()).toBe(undoBtn);
   });
 
-  it('keeps focus out of document.body while stock move is pending and moves focus to order-delivery-undo once settled', async () => {
+  async function startPendingStockDelivery(includeExternalSibling = false) {
     let releaseStock = () => {};
     testState.stockGate = new Promise<void>((resolve) => {
       releaseStock = resolve;
     });
 
-    const container = await mountPanel('en');
+    const container = await mountPanel('en', undefined, includeExternalSibling);
     await waitUntil(() => container.querySelector('[data-testid="order-delivery-mark"]') !== null, 'deliver trigger rendered');
 
     await act(async () => {
@@ -387,10 +392,16 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
       await flushAsync();
     });
 
-    // crm.salesOrders.get settles while stock.moveFromOrderLine is still pending: undo renders disabled, focus stays on row (not document.body).
     await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]') !== null, 'disabled undo rendered while stock pending');
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
     const rowNode = container.querySelector('[data-testid="order-delivery-line"]')!;
+    return { container, docBody, rowNode, releaseStock };
+  }
+
+  it('keeps focus out of document.body while stock move is pending and moves focus to order-delivery-undo once settled', async () => {
+    const { container, docBody, rowNode, releaseStock } = await startPendingStockDelivery();
+
+    // crm.salesOrders.get settles while stock.moveFromOrderLine is still pending: undo renders disabled, focus stays on row (not document.body).
     expect(container.querySelector('[data-testid="order-delivery-undo"]')!.disabled).toBe(true);
     expect(container.querySelector('[data-testid="order-delivery-stock"]')?.textContent).toContain(en.quotes.orders.delivery.stockWriting);
     expect(activeElement()).not.toBe(docBody);
@@ -413,6 +424,46 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]')?.disabled === false, 'undo enabled after stock settles');
     const enabledUndo = container.querySelector('[data-testid="order-delivery-undo"]')!;
     expect(activeElement()).toBe(enabledUndo);
+    expect(container.querySelector('[data-testid="order-delivery-stock"]')?.textContent).toContain(en.quotes.orders.delivery.stockDone);
+  });
+
+  it('moves focus to order-delivery-undo when stock settles if focus fell back to document.body', async () => {
+    const { container, docBody, releaseStock } = await startPendingStockDelivery();
+
+    docBody.focus();
+    expect(activeElement()).toBe(docBody);
+
+    await act(async () => {
+      releaseStock();
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]')?.disabled === false, 'undo enabled after stock settles');
+    const enabledUndo = container.querySelector('[data-testid="order-delivery-undo"]')!;
+    expect(activeElement()).toBe(enabledUndo);
+  });
+
+  it('does not steal focus from an external element during pending refetch or when stock settles', async () => {
+    const { container, rowNode, releaseStock } = await startPendingStockDelivery(true);
+    expect(activeElement()).toBe(rowNode);
+
+    const externalBtn = container.querySelector('[data-testid="external-focus-target"]')!;
+    externalBtn.focus();
+    expect(activeElement()).toBe(externalBtn);
+
+    // Intermediate order refetch while stock is still pending leaves external focus untouched.
+    await act(async () => {
+      await testState.queryClient.invalidateQueries({ queryKey: ['crm', 'salesOrders'] });
+      await flushAsync();
+    });
+    expect(activeElement()).toBe(externalBtn);
+
+    // Settling stock move must not pull focus back to the row's undo button.
+    await act(async () => {
+      releaseStock();
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]')?.disabled === false, 'undo enabled after stock settles');
+    expect(activeElement()).toBe(externalBtn);
     expect(container.querySelector('[data-testid="order-delivery-stock"]')?.textContent).toContain(en.quotes.orders.delivery.stockDone);
   });
 });

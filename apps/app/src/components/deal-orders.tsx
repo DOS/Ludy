@@ -218,9 +218,9 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
     }),
   );
   useEffect(() => {
-    const focusRowIfWithin = () => {
+    const focusIfWithinRow = (target: HTMLElement | null) => {
       const active = document.activeElement;
-      if (!active || active === document.body || rowRef.current?.contains(active)) rowRef.current?.focus();
+      if (!active || active === document.body || rowRef.current?.contains(active)) target?.focus();
     };
     if (confirming && delivery === undefined) {
       cancelRef.current?.focus();
@@ -228,14 +228,14 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
       returnFocus.current = false;
       if (delivery.reversed) {
         moveToPostDeliverFocus.current = false;
-        focusRowIfWithin();
+        focusIfWithinRow(rowRef.current);
       } else if (stock.isPending) {
         // Keep focus anchored on the row while stock.moveFromOrderLine runs: undoRef is disabled until it settles,
         // and browsers ignore focus() on disabled buttons while triggerRef has unmounted.
-        focusRowIfWithin();
+        focusIfWithinRow(rowRef.current);
       } else {
         moveToPostDeliverFocus.current = false;
-        undoRef.current?.focus();
+        focusIfWithinRow(undoRef.current);
       }
     } else if (returnFocus.current && delivery === undefined) {
       returnFocus.current = false;

@@ -498,13 +498,22 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
         );
       });
 
-      // R1: 200 opening + 122 purchase - 200 historical sales = 122 entering window; 112 net sold in window (56 + 56, plus a reversed 30-unit sale) => 10 on hand, 2/day, 5 days cover.
+      // R1: 200 opening + 122 purchase - 200 historical sales = 122 entering window; 112 net sold in window (56 + 56, plus a reversed 30-unit sale, a reversed 25-unit purchase, and a reversed 15-unit manual move) => 10 on hand, 2/day, 5 days cover.
       await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 200, 'manual')", [o.orgId, r1, today]);
       await line(o, r1 as string, supplier, 'purchase', 80, '122');
       await line(o, r1 as string, customer, 'sale', 20, '-56');
       await line(o, r1 as string, customer, 'sale', 10, '-56');
       const r1Reversed = await line(o, r1 as string, customer, 'sale', 5, '-30');
       await execute(o, 'finance.stock_move.reverse', { moveId: r1Reversed.moveId });
+      // Reversals of non-sale moves (a purchase document_line with quantity > 0 and a manual stock_move) stay excluded from out_moves.
+      const r1PurchaseReversed = await line(o, r1 as string, supplier, 'purchase', 4, '25');
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1PurchaseReversed.moveId });
+      const [r1ManualReversed] = await rows<{ id: string }>(
+        "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 3, 15, 'manual') RETURNING id",
+        [o.orgId, r1, today],
+      );
+      if (!r1ManualReversed) throw new Error('expected manual stock_move row');
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1ManualReversed.id });
 
       // M1: 162 opening - 100 historical ships = 62 entering window; old 70d ship + today return stay out of window; recent 15d ship (-80) + today return (+24) => 56 net sold, 6 on hand, 1/day, 6 days cover.
       await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 162, 'manual')", [o.orgId, m1, today]);
