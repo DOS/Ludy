@@ -112,9 +112,9 @@ describe('refusal when a settlement spans a books switch (#5337)', () => {
       details: { periodTo: '2027-01-15', periodRegime: 'tt99', periodChartVersion: '2026.1', months: ['2026-11', '2026-12'], otherRegimes: ['tt133'] },
     });
     const msg = (caught as DomainError).message;
-    expect(msg).toContain('2026-11, 2026-12');
-    expect(msg).toContain('Thông tư 133');
+    expect(msg).toContain('2026-11, 2026-12 thuộc Thông tư 133');
     expect(msg).toContain('Thông tư 99');
+    expect(msg).not.toContain('phiên bản hệ thống tài khoản');
   });
 
   it('refuses when the period ends under TT99 while every delivery month was under TT133', () => {
@@ -143,7 +143,44 @@ describe('refusal when a settlement spans a books switch (#5337)', () => {
         status: 422,
         details: { periodRegime: 'tt99', periodChartVersion: '2026.9', months: ['2026-12'], otherRegimes: [] },
       });
-      expect((e as DomainError).message).toContain('2026-12');
+      const msg = (e as DomainError).message;
+      expect(msg).toContain('phiên bản hệ thống tài khoản khác với cuối kỳ (Thông tư 99): 2026-12');
+      expect(msg).not.toContain('chế độ kế toán khác');
+    }
+  });
+
+  it('separates regime-mismatched and chart-version-mismatched months when a settlement spans three charts (#5443)', () => {
+    const rows: BooksRow[] = [
+      { regime: 'tt133', version: '2026.1', effectiveFrom: '2026-01-01' },
+      { regime: 'tt99', version: '2026.1', effectiveFrom: '2027-01-01' },
+      { regime: 'tt99', version: '2026.9', effectiveFrom: '2027-02-01' },
+    ];
+    const cross = settlementMonthsOf(
+      [line('100000', '2026-11-20'), line('150000', '2026-12-28'), line('200000', '2027-01-10'), line('300000', '2027-02-05')],
+      '2027-02-15',
+    );
+    try {
+      assertSettlementMonthsSameBooks(cross.months, '2027-02-15', booksAt(rows));
+      expect.unreachable('should have refused 3-chart span');
+    } catch (e) {
+      expect(e).toBeInstanceOf(DomainError);
+      expect(e).toMatchObject({
+        code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
+        status: 422,
+        details: {
+          periodTo: '2027-02-15',
+          periodRegime: 'tt99',
+          periodChartVersion: '2026.9',
+          months: ['2026-11', '2026-12', '2027-01'],
+          otherRegimes: ['tt133'],
+        },
+      });
+      const msg = (e as DomainError).message;
+      expect(msg).toContain('2026-11, 2026-12 thuộc Thông tư 133');
+      expect(msg).toContain('phiên bản hệ thống tài khoản khác: 2027-01');
+      expect(msg).toContain('Thông tư 99');
+      expect(msg).not.toContain('2027-01 thuộc Thông tư 133');
+      expect(msg).not.toContain('2026-12, 2027-01 thuộc');
     }
   });
 });
