@@ -38,6 +38,7 @@ export function bootQuickAddUi(): void {
   let kind: 'note' | 'todo' = 'note';
   let busy = false;
   let notesEnabledState = false;
+  let savedOk = false;
 
   const contextEl = document.getElementById('quick-add-context')!;
   const reconnectWarning = document.getElementById('reconnect-warning')!;
@@ -164,17 +165,19 @@ export function bootQuickAddUi(): void {
       dueTimeInput.disabled = true;
       statusBox.textContent = kind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
       statusBox.classList.remove('hidden');
+      savedOk = true;
       setTimeout(() => {
         void bridge.quickAddClose();
       }, 600);
     } finally {
       busy = false;
-      submitBtn.disabled = !notesEnabledState;
+      submitBtn.disabled = savedOk || !notesEnabledState;
       submitBtn.textContent = 'Lưu vào Ludy';
     }
   });
 
   bridge.onQuickAddState((state) => {
+    savedOk = false;
     applyState(state);
     if (state.notesEnabled && document.activeElement === document.body) {
       titleInput.focus();
@@ -182,6 +185,7 @@ export function bootQuickAddUi(): void {
   });
 
   void bridge.quickAddInit().then((state) => {
+    savedOk = false;
     applyState(state);
     titleInput.focus();
   });

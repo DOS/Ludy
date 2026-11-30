@@ -190,4 +190,55 @@ describe('createNotificationPoller', () => {
     expect(unauthorized).toBe(1);
     poller.stop();
   });
+
+  it('surfaces overflow past MAX_NOTIFICATIONS_PER_POLL on the next poll and starts a fresh baseline on session switch while a poll is in flight', async () => {
+    const mkItem = (idx: number) => ({
+      id: `00000000-0000-4000-8000-${String(idx).padStart(12, '0')}`,
+      kind: 'kernel.approval_waiting',
+      subjectType: 'proposal',
+      subjectId: `10000000-0000-4000-8000-${String(idx).padStart(12, '0')}`,
+      createdAt: '2026-11-30T00:01:00.000Z',
+      read: false,
+    });
+    let currentFeed: ReturnType<typeof mkItem>[] = [];
+    const shown: string[] = [];
+    let token = 'crx_a';
+    let releaseFirst!: () => void;
+    let firstHeld = false;
+    const poller = createNotificationPoller({
+      fetch: async () => {
+        if (!firstHeld && token === 'crx_a') {
+          firstHeld = true;
+          await new Promise<void>((r) => {
+            releaseFirst = r;
+          });
+        }
+        return json(200, { json: { items: currentFeed } });
+      },
+      getSession: () => ({ ludyUrl: LUDY, token, orgSlug: 'acme', notificationsEnabled: true }),
+      isOptedIn: () => true,
+      showNotification: (n) => void shown.push(n.body),
+      openExternal: async () => undefined,
+      onUnauthorized: async () => undefined,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    poller.refreshConfig();
+    await new Promise((r) => setTimeout(r, 0));
+    token = 'crx_b';
+    currentFeed = [mkItem(1)];
+    poller.refreshConfig();
+    await new Promise((r) => setTimeout(r, 0));
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(shown).toHaveLength(0);
+
+    currentFeed = [mkItem(2), mkItem(3), mkItem(4), mkItem(5), mkItem(6), mkItem(7)];
+    await poller.pollNow();
+    expect(shown).toHaveLength(5);
+    await poller.pollNow();
+    expect(shown).toHaveLength(6);
+    poller.stop();
+  });
 });

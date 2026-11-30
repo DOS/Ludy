@@ -50,6 +50,7 @@ export function bootSettingsUi(): void {
 
   let defaultAcc = 'CommandOrControl+Shift+L';
   let busy = false;
+  let signedIn = false;
 
   const accountEl = document.getElementById('settings-account')!;
   const reconnectBox = document.getElementById('settings-reconnect-box')!;
@@ -79,6 +80,7 @@ export function bootSettingsUi(): void {
 
   const renderState = (state: SettingsViewState) => {
     defaultAcc = state.defaultAccelerator;
+    signedIn = Boolean(state.orgSlug);
     const osName = state.platform === 'darwin' ? 'macOS' : 'Windows';
     accountEl.textContent = state.orgSlug
       ? `Tổ chức: ${state.orgSlug} · Hệ điều hành: ${osName}`
@@ -146,6 +148,7 @@ export function bootSettingsUi(): void {
         quickAddAccelerator: shortcutInput.value,
       });
       if (!res.ok) {
+        if (res.state) renderState(res.state);
         setError(res.error ?? 'Không lưu được cài đặt.');
         return;
       }
@@ -154,7 +157,7 @@ export function bootSettingsUi(): void {
       statusBox.classList.remove('hidden');
     } finally {
       busy = false;
-      saveBtn.disabled = false;
+      saveBtn.disabled = !signedIn;
     }
   });
 

@@ -732,15 +732,21 @@ async function main(): Promise<void> {
       if (!accCheck.ok) {
         return { ok: false, error: accCheck.reason, state: buildSettingsViewState() };
       }
-      currentPrefs = await prefsStore.set(activePrefsKey, {
+      const nextPrefs: DesktopPrefs = {
         notificationsEnabled: Boolean(patch.notificationsEnabled),
         quickAddEnabled: Boolean(patch.quickAddEnabled),
         quickAddAccelerator: accCheck.accelerator,
-      });
+      };
+      currentPrefs = nextPrefs;
       syncDesktopCapabilities();
-      if (currentPrefs.quickAddEnabled && sess.notesEnabled && shortcutError !== null) {
-        return { ok: false, error: shortcutError, state: buildSettingsViewState() };
+      if (nextPrefs.quickAddEnabled && sess.notesEnabled && shortcutError !== null) {
+        const regError = shortcutError;
+        currentPrefs = await prefsStore.set(activePrefsKey, { ...nextPrefs, quickAddEnabled: false });
+        syncDesktopCapabilities();
+        return { ok: false, error: regError, state: buildSettingsViewState() };
       }
+      currentPrefs = await prefsStore.set(activePrefsKey, nextPrefs);
+      syncDesktopCapabilities();
       return { ok: true, state: buildSettingsViewState() };
     },
   );

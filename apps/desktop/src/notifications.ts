@@ -100,7 +100,8 @@ export function resolveNotificationUrl(ludyUrl: string, path: string): string | 
   if (!path.startsWith('/o/') || path.includes('\\') || hasControlChar(path)) return null;
   try {
     const resolved = new URL(path, checkedBase.url);
-    if (resolved.origin !== checkedBase.url) return null;
+    const baseOrigin = new URL(checkedBase.url).origin;
+    if (resolved.origin !== baseOrigin) return null;
     if (resolved.username !== '' || resolved.password !== '') return null;
     return resolved.toString();
   } catch {
@@ -147,6 +148,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   let activeKey: string | null = null;
   let baselineDone = false;
   let inFlight: Promise<void> | null = null;
+  let inFlightKey: string | null = null;
   const seenIds: string[] = [];
   const seenSet = new Set<string>();
 
@@ -179,9 +181,9 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   };
 
   const pollNow = async (): Promise<void> => {
-    if (inFlight) return inFlight;
     const key = activeSessionKey();
     if (key === null) return;
+    if (inFlight && inFlightKey === key) return inFlight;
     const sess = deps.getSession();
     if (!sess || !sess.notificationsEnabled) return;
 
@@ -195,10 +197,10 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
           return;
         }
         const unseen = items.filter((item) => !item.read && !seenSet.has(item.id));
-        for (const item of items) rememberId(item.id);
         let shown = 0;
         for (const item of unseen) {
           if (shown >= MAX_NOTIFICATIONS_PER_POLL) break;
+          rememberId(item.id);
           const presentation = describeDesktopNotification(item, sess.orgSlug);
           if (!presentation) continue;
           const targetUrl = resolveNotificationUrl(sess.ludyUrl, presentation.path);
@@ -225,8 +227,12 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     })();
 
     inFlight = run;
+    inFlightKey = key;
     void run.finally(() => {
-      if (inFlight === run) inFlight = null;
+      if (inFlight === run) {
+        inFlight = null;
+        inFlightKey = null;
+      }
     });
     return run;
   };
