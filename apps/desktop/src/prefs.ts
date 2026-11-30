@@ -260,6 +260,7 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
   let currentPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
   let lastPersistedPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
   let prefsLoadSeq = 0;
+  let lastPersistedSeq = 0;
 
   const keyForSession = (session: DesktopPrefsSessionInfo): string =>
     prefsKeyFor({
@@ -286,12 +287,14 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       lastPersistedPrefs = { ...DEFAULT_DESKTOP_PREFS };
       if (nextKey === null) {
         prefsLoadSeq += 1;
+        lastPersistedSeq = prefsLoadSeq;
         deps.onSignedOut?.();
         deps.applyCapabilities();
         return;
       }
-      deps.applyCapabilities();
       const seq = ++prefsLoadSeq;
+      lastPersistedSeq = seq;
+      deps.applyCapabilities();
       let loaded: DesktopPrefs;
       try {
         loaded = await deps.store.get(nextKey);
@@ -301,6 +304,7 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       if (seq !== prefsLoadSeq || activePrefsKey !== nextKey) return;
       currentPrefs = { ...loaded };
       lastPersistedPrefs = { ...loaded };
+      lastPersistedSeq = seq;
       deps.applyCapabilities();
     },
     async saveSettings(patch, session) {
@@ -347,11 +351,14 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
         deps.applyCapabilities();
         return { ok: false, error: 'Không lưu được cài đặt.', state: deps.buildState() };
       }
+      if (activePrefsKey === savedKey && saveSeq > lastPersistedSeq) {
+        lastPersistedPrefs = { ...persisted };
+        lastPersistedSeq = saveSeq;
+      }
       if (saveSeq !== prefsLoadSeq || activePrefsKey !== savedKey) {
         return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
       }
       currentPrefs = { ...persisted };
-      lastPersistedPrefs = { ...persisted };
       deps.applyCapabilities();
       if (regError !== null) {
         return { ok: false, error: regError, state: deps.buildState() };

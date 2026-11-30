@@ -637,4 +637,65 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
     });
     expect(controller.current()).toEqual(persistedP0);
   });
+
+  it('rolls back to the earlier succeeded save P1 when an overlapping save2 rejects on the same account', async () => {
+    const persistedP0: DesktopPrefs = {
+      notificationsEnabled: false,
+      quickAddEnabled: false,
+      quickAddAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+    };
+    const persistedP1: DesktopPrefs = {
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: 'Control+Shift+1',
+    };
+    const optimisticP2: DesktopPrefs = {
+      notificationsEnabled: true,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+2',
+    };
+    const write1 = createDeferred<DesktopPrefs>();
+    const write2 = createDeferred<DesktopPrefs>();
+    let setCalls = 0;
+    const store: PrefsStore = {
+      get: async () => ({ ...persistedP0 }),
+      set: async () => {
+        setCalls += 1;
+        return setCalls === 1 ? write1.promise : write2.promise;
+      },
+    };
+
+    let applyCount = 0;
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => {
+        applyCount += 1;
+        return { shortcutError: null };
+      },
+      buildState: (): DesktopPrefs => controller.current(),
+    });
+
+    await controller.syncSession(sessionA);
+    const save1 = controller.saveSettings(persistedP1, sessionA);
+    const save2 = controller.saveSettings(optimisticP2, sessionA);
+
+    const applyBeforeSave1 = applyCount;
+    write1.resolve(persistedP1);
+    const res1 = await save1;
+    expect(res1.ok).toBe(false);
+    expect('stale' in res1 && res1.stale).toBe(true);
+    // Stale save1 must not mutate currentPrefs early or trigger applyCapabilities while save2 is still in flight.
+    expect(controller.current()).toEqual(optimisticP2);
+    expect(applyCount).toBe(applyBeforeSave1);
+
+    // When save2 rejects, rollback restores P1 (matching disk), not P0.
+    write2.reject(new Error('ENOSPC'));
+    const res2 = await save2;
+    expect(res2).toEqual({
+      ok: false,
+      error: 'Không lưu được cài đặt.',
+      state: persistedP1,
+    });
+    expect(controller.current()).toEqual(persistedP1);
+  });
 });
