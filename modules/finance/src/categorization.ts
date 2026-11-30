@@ -34,39 +34,39 @@ export const RULE_LIST_LIMIT = 500;
 const USER_CHOSEN_REASON = 'Người dùng chọn';
 
 // Resolves a party to its canonical kept party id (coalesce(duplicate_of, id)), or null when missing from this org.
-// Write paths pass lock: true to lock both the asked party and its kept party FOR SHARE in id order (matching
-// kernel.party.mark_duplicate), so a concurrent merge, split, or rule write waits cleanly without lock-order inversion.
+// Write paths pass lock: true to lock both the asked party and its kept party FOR SHARE in one sorted query (matching
+// kernel.party.mark_duplicate), failing with 409 PARTY_CHANGING if duplicate_of changes before the lock lands.
 async function canonicalPartyId(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   partyId: string,
   opts?: { lock?: boolean },
 ): Promise<string | null> {
+  const normalizedPartyId = partyId.toLowerCase();
   const first = await ctx.trx
     .selectFrom('ludy_kernel.party')
     .select(['id', sql<string>`coalesce(duplicate_of, id)`.as('kept')])
     .where('org_id', '=', ctx.orgId)
-    .where('id', '=', partyId)
+    .where('id', '=', normalizedPartyId)
     .executeTakeFirst();
   if (!first) return null;
-  let guess = first.kept ?? partyId;
+  const guess = (first.kept ?? normalizedPartyId).toLowerCase();
   if (!opts?.lock) return guess;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const ids = guess === partyId ? [partyId] : [partyId, guess];
-    const locked = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(['id', sql<string>`coalesce(duplicate_of, id)`.as('kept')])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', ids)
-      .orderBy('id')
-      .forShare()
-      .execute();
-    const row = locked.find((r) => r.id === partyId);
-    if (!row) return null;
-    const current = row.kept ?? partyId;
-    if (current === guess) return current;
-    guess = current;
+  const ids = guess === normalizedPartyId ? [normalizedPartyId] : [normalizedPartyId, guess].sort();
+  const locked = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', sql<string>`coalesce(duplicate_of, id)`.as('kept')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', ids)
+    .orderBy('id')
+    .forShare()
+    .execute();
+  const row = locked.find((r) => r.id.toLowerCase() === normalizedPartyId);
+  if (!row) return null;
+  const current = (row.kept ?? normalizedPartyId).toLowerCase();
+  if (current !== guess) {
+    throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
   }
-  throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+  return current;
 }
 
 // The rules a suggestion reads for an invoice of `partyId` (null: a vendor/customer not yet in the books) and
@@ -80,21 +80,15 @@ export async function rulesForSuggestion(
   direction: DocumentDirection = 'purchase',
 ): Promise<LearnedRule[]> {
   const sale = direction === 'sale';
-  const kept = partyId === null ? null : await canonicalPartyId(ctx, partyId);
+  const normalizedPartyId = partyId === null ? null : partyId.toLowerCase();
   const load = async (vendor: boolean) => {
-    const scopeParty = vendor ? kept : null;
-    if (vendor && scopeParty === null) return [];
+    if (vendor && normalizedPartyId === null) return [];
     const base = ctx.trx
       .selectFrom('ludy_finance.categorization_rule as r')
       .select(['r.id', 'r.direction', 'r.match_kind', 'r.match_text', 'r.label', 'r.debit_account'])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.legal_entity_id', '=', legalEntityId)
       .where('r.direction', '=', direction)
-      .where((eb) =>
-        scopeParty !== null
-          ? sql<boolean>`r.vendor_party_id IN (SELECT m.id FROM ludy_kernel.party m WHERE m.org_id = r.org_id AND ((m.id = ${scopeParty} AND m.duplicate_of IS NULL) OR m.duplicate_of = ${scopeParty}))`
-          : eb('r.vendor_party_id', 'is', null),
-      )
       .where(({ or, exists, selectFrom }) =>
         or([
           exists(selectFrom('ludy_finance.account as a').select('a.code').whereRef('a.code', '=', 'r.debit_account')),
@@ -108,9 +102,27 @@ export async function rulesForSuggestion(
         ]),
       )
       .orderBy('r.confirmed_at', 'desc');
-    // Prefer rules already stored under the canonical kept party when timestamps tie.
-    const ordered = scopeParty !== null ? base.orderBy(sql`(r.vendor_party_id = ${scopeParty})`, 'desc') : base;
-    const rows = await ordered.orderBy('r.id', 'desc').limit(LEARNED_RULE_LIMIT).execute();
+    const rows =
+      vendor && normalizedPartyId !== null
+        ? await base
+            .crossJoin(
+              sql<{ kept: string }>`(SELECT coalesce(p.duplicate_of, p.id) AS kept FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId} AND p.id = ${normalizedPartyId}::uuid)`.as(
+                'resolved',
+              ),
+            )
+            .where(
+              sql<boolean>`r.vendor_party_id IN (SELECT m.id FROM ludy_kernel.party m WHERE m.org_id = ${ctx.orgId} AND ((m.id = resolved.kept AND m.duplicate_of IS NULL) OR m.duplicate_of = resolved.kept))`,
+            )
+            // Prefer rules already stored under the canonical kept party when timestamps tie.
+            .orderBy(sql`(r.vendor_party_id = resolved.kept)`, 'desc')
+            .orderBy('r.id', 'desc')
+            .limit(LEARNED_RULE_LIMIT)
+            .execute()
+        : await base
+            .where('r.vendor_party_id', 'is', null)
+            .orderBy('r.id', 'desc')
+            .limit(LEARNED_RULE_LIMIT)
+            .execute();
     return rows
       .filter((r) => isRevenueAccount(r.debit_account) === sale)
       .map((r) => ({ id: r.id, direction: r.direction, vendor, kind: r.match_kind, text: r.match_text, label: r.label, account: r.debit_account }));
@@ -149,7 +161,7 @@ export async function learnFromApproval(
     if (!kept || money(line.amount).abs().greaterThan(money(kept.amount).abs())) byText.set(text, line);
   }
   if (byText.size === 0) return [];
-  const keptPartyId = (await canonicalPartyId(ctx, input.partyId, { lock: true })) ?? input.partyId;
+  const keptPartyId = (await canonicalPartyId(ctx, input.partyId, { lock: true })) ?? input.partyId.toLowerCase();
   const learned: Array<{ ruleId: string; lineNo: number; account: string; created: boolean }> = [];
   for (const [text, line] of [...byText.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const provenance = {
