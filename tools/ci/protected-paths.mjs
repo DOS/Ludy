@@ -88,7 +88,7 @@ export const PROTECTED_PATHS = [
   [/^apps\/media\/src\/ffmpeg\.ts$/, 'media processing wrapper'],
   [/^apps\/extension\/src\/manifest-policy\.ts$/, 'extension manifest permission policy'],
   [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce)\.ts$/, 'desktop credential, config, and update trust boundary'],
-  [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts)$/, 'desktop capture preload and local UI trust boundary'],
+  [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts)$/, 'desktop capture preload, session permission, and local UI trust boundary'],
   [/^apps\/desktop\/entitlements\/darwin[^/]*\.plist$/, 'desktop macOS Hardened Runtime entitlements'],
   [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses)\.mjs$/, 'desktop build and installer packaging'],
   // Schema: every migration change (G6 lists GRANT/POLICY/DEFINER/ROLE; any SQL can drop a trigger or

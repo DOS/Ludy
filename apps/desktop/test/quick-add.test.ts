@@ -31,6 +31,14 @@ describe('Quick Add validation and parsing', () => {
       dueTime: '14:30',
       timeZone: 'Asia/Ho_Chi_Minh',
     });
+
+    expect(validateQuickAddDraft(null as unknown as Parameters<typeof validateQuickAddDraft>[0]).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'task' as unknown as 'todo', title: 'Call' }).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'note', title: 123 as unknown as string }).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'note', title: 'Ok', body: 123 as unknown as string }).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'note', title: 'Ok', tags: ['a'] as unknown as string }).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', timeZone: 123 as unknown as string }).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', timeZone: 'a'.repeat(65) }).ok).toBe(false);
   });
 
   it('submits notes and todos only on explicit submit and maps auth/module/network errors cleanly', async () => {

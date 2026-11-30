@@ -102,8 +102,9 @@ export async function verifyExtensionBearer(db: Db, token: string): Promise<Exte
   const row = rows[0];
   if (!row) throw invalidToken();
   const scopes = row.scopes.filter((s): s is ExtensionScope => (EXTENSION_SCOPES as readonly string[]).includes(s));
-  // A token holding a scope this build does not know is not trusted with the ones it does: it is refused outright. Only a desktop
-  // token may hold none (#4515), or meetings/agenda when desktop capture is on (#4516); desktop never holds notes. Any other marker is refused.
+  // A token holding a scope this build does not know is not trusted with the ones it does: it is refused outright.
+  // The browser extension must hold at least one scope from meetings/agenda/notes (never notifications); Ludy Desktop may
+  // hold none (#4515) or any subset of meetings/agenda/notes/notifications (#4516, #4886). Any other marker is refused.
   if (row.client !== 'extension' && row.client !== 'desktop') throw invalidToken();
   if (!extensionClientAllowsScopes(row.client, scopes) || scopes.length !== row.scopes.length) throw invalidToken();
   return { tokenId: row.token_id, orgId: row.org_id, userId: row.user_id, scopes, expiresAt: new Date(row.expires_at).toISOString(), client: row.client };
@@ -234,8 +235,9 @@ export function authorizeExtensionRoute(
   return { ok: false, error: EXTENSION_SCOPE_ERROR() };
 }
 
-// The edge's check for a request made with an extension token: refused unless it names a listed route whose scope the
-// token holds (and desktop tokens never reach notes routes, #4516). 403 EXTENSION_SCOPE, said before any handler, body read or database call.
+// The edge's check for a request made with an extension or desktop token: refused unless `client` is valid and the request
+// names a listed route whose scope the token holds (token issuance and verifyExtensionBearer enforce client-specific scope rules
+// via extensionClientAllowsScopes). 403 EXTENSION_SCOPE, said before any handler, body read or database call.
 export function refuseOutsideScopes(
   scopes: readonly string[],
   method: string,

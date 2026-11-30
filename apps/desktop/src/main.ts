@@ -27,6 +27,7 @@ import {
   shell,
   Tray,
   type IpcMainEvent,
+  type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
 import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts';
@@ -710,12 +711,21 @@ async function main(): Promise<void> {
     });
   };
 
-  const isQuickAddSender = (senderId: number): boolean => Boolean(quickAddWindow && !quickAddWindow.isDestroyed() && senderId === quickAddWindow.webContents.id);
-  const isSettingsSender = (senderId: number): boolean => Boolean(settingsWindow && !settingsWindow.isDestroyed() && senderId === settingsWindow.webContents.id);
+  const isWindowMainFrameSender = (ev: IpcMainInvokeEvent, win: BrowserWindow | null): boolean =>
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        ev.sender.id === win.webContents.id &&
+        ev.senderFrame !== null &&
+        ev.senderFrame === win.webContents.mainFrame &&
+        isExpectedUiOrigin(ev.senderFrame?.url, CAPTURE_UI_SPECS.origin),
+    );
+  const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow);
+  const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow);
 
-  ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev.sender.id) ? buildQuickAddViewState() : null));
+  ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
-    if (!isQuickAddSender(ev.sender.id)) return { ok: false, error: 'INVALID_SENDER' };
+    if (!isQuickAddSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
     const result = await submitQuickAdd(globalThis.fetch, desktop.currentSession(), draft);
     if (!result.ok && result.unauthorized) {
       void desktop.checkSessionNow();
@@ -723,58 +733,67 @@ async function main(): Promise<void> {
     return result;
   });
   ipcMain.handle('desktop:quick-add-close', (ev) => {
-    if (!isQuickAddSender(ev.sender.id)) return;
+    if (!isQuickAddSender(ev)) return;
     if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
   });
   ipcMain.handle('desktop:quick-add-open-settings', (ev) => {
-    if (!isQuickAddSender(ev.sender.id)) return;
+    if (!isQuickAddSender(ev)) return;
     void ensureSettingsWindow();
   });
 
-  ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev.sender.id) ? buildSettingsViewState() : null));
-  ipcMain.handle(
-    'desktop:settings-save',
-    async (ev, patch: { notificationsEnabled: boolean; quickAddEnabled: boolean; quickAddAccelerator: string }) => {
-      if (!isSettingsSender(ev.sender.id)) return { ok: false, error: 'INVALID_SENDER' };
-      const sess = desktop.currentSession();
-      if (!sess || activePrefsKey === null) {
-        return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.', state: buildSettingsViewState() };
-      }
-      const accCheck = validateAccelerator(patch.quickAddAccelerator);
-      if (!accCheck.ok) {
-        return { ok: false, error: accCheck.reason, state: buildSettingsViewState() };
-      }
-      const nextPrefs: DesktopPrefs = {
-        notificationsEnabled: Boolean(patch.notificationsEnabled),
-        quickAddEnabled: Boolean(patch.quickAddEnabled),
-        quickAddAccelerator: accCheck.accelerator,
-      };
-      currentPrefs = nextPrefs;
+  ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev) ? buildSettingsViewState() : null));
+  ipcMain.handle('desktop:settings-save', async (ev, patch: unknown) => {
+    if (!isSettingsSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
+    if (
+      patch === null ||
+      typeof patch !== 'object' ||
+      Array.isArray(patch) ||
+      typeof (patch as { notificationsEnabled?: unknown }).notificationsEnabled !== 'boolean' ||
+      typeof (patch as { quickAddEnabled?: unknown }).quickAddEnabled !== 'boolean' ||
+      typeof (patch as { quickAddAccelerator?: unknown }).quickAddAccelerator !== 'string'
+    ) {
+      return { ok: false, error: 'Dữ liệu cài đặt không hợp lệ.', state: buildSettingsViewState() };
+    }
+    const typedPatch = patch as { notificationsEnabled: boolean; quickAddEnabled: boolean; quickAddAccelerator: string };
+    const sess = desktop.currentSession();
+    if (!sess || activePrefsKey === null) {
+      return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.', state: buildSettingsViewState() };
+    }
+    const accCheck = validateAccelerator(typedPatch.quickAddAccelerator);
+    if (!accCheck.ok) {
+      return { ok: false, error: accCheck.reason, state: buildSettingsViewState() };
+    }
+    const nextPrefs: DesktopPrefs = {
+      notificationsEnabled: typedPatch.notificationsEnabled,
+      quickAddEnabled: typedPatch.quickAddEnabled,
+      quickAddAccelerator: accCheck.accelerator,
+    };
+    prefsLoadSeq += 1;
+    currentPrefs = nextPrefs;
+    syncDesktopCapabilities();
+    if (nextPrefs.quickAddEnabled && sess.notesEnabled && shortcutError !== null) {
+      const regError = shortcutError;
+      currentPrefs = await prefsStore.set(activePrefsKey, { ...nextPrefs, quickAddEnabled: false });
       syncDesktopCapabilities();
-      if (nextPrefs.quickAddEnabled && sess.notesEnabled && shortcutError !== null) {
-        const regError = shortcutError;
-        currentPrefs = await prefsStore.set(activePrefsKey, { ...nextPrefs, quickAddEnabled: false });
-        syncDesktopCapabilities();
-        return { ok: false, error: regError, state: buildSettingsViewState() };
-      }
-      currentPrefs = await prefsStore.set(activePrefsKey, nextPrefs);
-      syncDesktopCapabilities();
-      return { ok: true, state: buildSettingsViewState() };
-    },
-  );
+      return { ok: false, error: regError, state: buildSettingsViewState() };
+    }
+    currentPrefs = await prefsStore.set(activePrefsKey, nextPrefs);
+    syncDesktopCapabilities();
+    return { ok: true, state: buildSettingsViewState() };
+  });
   ipcMain.handle('desktop:settings-open-web-notifications', (ev) => {
-    if (!isSettingsSender(ev.sender.id)) return;
+    if (!isSettingsSender(ev)) return;
     const sess = desktop.currentSession();
     if (!sess) return;
     const url = resolveNotificationUrl(sess.ludyUrl, `/o/${encodeURIComponent(sess.orgSlug)}/settings/notifications`);
     if (url) void openExternalChecked(url).catch((error: unknown) => log(`open web notifications failed: ${error instanceof Error ? error.message : String(error)}`));
   });
   ipcMain.handle('desktop:settings-reconnect', (ev) => {
-    if (!isSettingsSender(ev.sender.id)) return;
+    if (!isSettingsSender(ev)) return;
     void desktop.reconnectForCapture();
   });
   ipcMain.handle('desktop:settings-close', (ev) => {
-    if (!isSettingsSender(ev.sender.id)) return;
+    if (!isSettingsSender(ev)) return;
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
   });
 

@@ -39,6 +39,14 @@ export function bootQuickAddUi(): void {
   let busy = false;
   let notesEnabledState = false;
   let savedOk = false;
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearPendingClose = () => {
+    if (closeTimer !== null) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  };
 
   const contextEl = document.getElementById('quick-add-context')!;
   const reconnectWarning = document.getElementById('reconnect-warning')!;
@@ -166,7 +174,9 @@ export function bootQuickAddUi(): void {
       statusBox.textContent = kind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
       statusBox.classList.remove('hidden');
       savedOk = true;
-      setTimeout(() => {
+      clearPendingClose();
+      closeTimer = setTimeout(() => {
+        closeTimer = null;
         void bridge.quickAddClose();
       }, 600);
     } finally {
@@ -177,6 +187,7 @@ export function bootQuickAddUi(): void {
   });
 
   bridge.onQuickAddState((state) => {
+    clearPendingClose();
     savedOk = false;
     applyState(state);
     if (state.notesEnabled && document.activeElement === document.body) {
@@ -185,6 +196,7 @@ export function bootQuickAddUi(): void {
   });
 
   void bridge.quickAddInit().then((state) => {
+    clearPendingClose();
     savedOk = false;
     applyState(state);
     titleInput.focus();

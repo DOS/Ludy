@@ -50,7 +50,7 @@ export const zExtensionAuthorize = z.strictObject({
   codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   codeChallengeMethod: z.literal('S256'),
   // The agenda scope rides with the meetings scope (B2): the token's own exchange is a meetings command, and the card exists to start a recording.
-  // The browser extension requires at least one scope; Ludy Desktop holds none (sign-in only) or meetings/agenda when capture is enabled (#4516), never notes.
+  // The browser extension requires at least one of meetings/agenda/notes; Ludy Desktop holds none (sign-in only) or meetings/agenda/notes/notifications (#4516, #4886).
   scopes: z.array(zExtensionScope).max(EXTENSION_SCOPE_IDS.length).refine((scopes) => !scopes.includes('agenda') || scopes.includes('meetings'), 'agenda needs meetings'),
   deviceName: z.string().trim().min(1).max(80),
 }).refine((input) => extensionClientAllowsScopes(input.extensionId === DESKTOP_CLIENT_ID ? 'desktop' : 'extension', input.scopes), {
