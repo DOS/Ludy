@@ -396,6 +396,23 @@ suite('Marketplace push hook (#4316)', () => {
       await rows("UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2)", [orgId, pushConnectionId]);
       expect((await pushSet(owner, randomUUID())).body).toMatchObject({ code: 'MARKETPLACE_CONNECTION_NOT_FOUND' });
     });
+
+    it('never makes a key address for a connection made on Ludy\'s own partner app, at the definer and through the command, and takes it once the marker is cleared (#5550, L5)', async () => {
+      // A connection marked as made on the deployment's partner app (the marker the connect command writes). This deployment runs no partner app in its config, so the route's own refusal does not stand in: the SQL does the refusing.
+      const channel = randomUUID();
+      const partner = randomUUID();
+      await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'marketplace_shopee', $3, 'Sàn bằng ứng dụng của Ludy', $4)", [orgId, channel, `acct-${randomUUID().slice(0, 8)}`, owner.userId]);
+      await rows("INSERT INTO ludy_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform, partner_app) VALUES ($1, $2, $3, 'marketplace_shopee', 'lazada', true)", [orgId, partner, channel]);
+      const hash = sha(randomBytes(16).toString('base64url'));
+      await expect(asSealedApp(owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [partner, hash])).rejects.toMatchObject({ code: '22023', message: expect.stringContaining('MARKETPLACE_HOOK_PARTNER') });
+      expect(await pushSet(owner, partner)).toMatchObject({ status: 422, body: { code: 'MARKETPLACE_PUSH_UNSUPPORTED' } });
+      await expect(runtime.execute('finance.marketplace_connection.push_hook_set', { id: partner }, { actor: { type: 'user', userId: owner.userId, aal: 'aal1', sessionId: owner.session }, orgId })).rejects.toMatchObject({ code: 'MARKETPLACE_PUSH_UNSUPPORTED', status: 422 });
+      expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [partner])).toHaveLength(0);
+      // A connection that is not marked (made on the seller's own app, or reconnected on it, which clears the marker) takes its address as before.
+      await rows('UPDATE ludy_finance.marketplace_connection SET partner_app = false WHERE org_id = $1 AND id = $2', [orgId, partner]);
+      expect(await pushSet(owner, partner)).toMatchObject({ status: 200, body: { adapter: 'shopee', created: true } });
+      expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [partner])).toHaveLength(1);
+    });
   });
 
   it('finds a hook only for its own adapter and a real key: an unknown key, another adapter, the offline adapter and a malformed hash all find nothing', async () => {

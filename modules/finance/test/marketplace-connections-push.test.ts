@@ -10,6 +10,13 @@ describe('hookSetFailure', () => {
     expect(refusal).toBeInstanceOf(DomainError);
     expect(refusal).toMatchObject({ code: 'CHANNEL_NOT_ACTIVE', status: 409 });
   });
+  it('turns the definer\'s refusal of a connection made on Ludy\'s own partner app into MARKETPLACE_PUSH_UNSUPPORTED (422), as the route does (#5550)', () => {
+    const refusal = hookSetFailure(Object.assign(new Error('MARKETPLACE_HOOK_PARTNER'), { code: '22023' }));
+    expect(refusal).toBeInstanceOf(DomainError);
+    expect(refusal).toMatchObject({ code: 'MARKETPLACE_PUSH_UNSUPPORTED', status: 422 });
+    // Only the definer's own error code: another SQLSTATE with the same words is not this refusal.
+    expect(hookSetFailure(Object.assign(new Error('MARKETPLACE_HOOK_PARTNER'), { code: '40001' }))).toBeNull();
+  });
   it('leaves every other failure alone: another refusal of the definer, another error code, a plain error and a non-error', () => {
     expect(hookSetFailure(Object.assign(new Error('MARKETPLACE_HOOK_INVALID'), { code: '22023' }))).toBeNull();
     expect(hookSetFailure(Object.assign(new Error('MARKETPLACE_HOOK_FORBIDDEN'), { code: '42501' }))).toBeNull();

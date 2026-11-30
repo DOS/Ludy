@@ -80,6 +80,7 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
   let workerDb: Db;
   let app: ReturnType<typeof createHttpApp>;
   let appFlooded: ReturnType<typeof createHttpApp>;
+  let appOneBudget: ReturnType<typeof createHttpApp>;
   let appStrict: ReturnType<typeof createHttpApp>;
   let appOwnOnly: ReturnType<typeof createHttpApp>;
   let vault: CredentialVault;
@@ -223,10 +224,12 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
     const deps = { config, runtime: counted, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false, channels: { broker: vault, sandbox: false } };
     app = createHttpApp({ ...deps, marketplacePush: { adapters: ['lazada', 'shopee'], apps: { lazada: APP } } });
-    // A deployment whose app budget is already spent (the per-provider budget is checked before the signature), one whose per-seller budget is two a minute, and one that runs no partner app at all.
+    // A deployment whose app budget is already spent (the per-provider budget is charged by verified pushes only, #5550), one whose app budget is ONE verified push a minute and still unspent, one whose per-seller budget
+    // is two a minute, and one that runs no partner app at all.
     const spent = new RateLimiter({ perMinute: 1 });
     spent.take('lazada');
     appFlooded = createHttpApp({ ...deps, marketplacePush: { adapters: ['lazada'], apps: { lazada: APP }, appBudget: spent } });
+    appOneBudget = createHttpApp({ ...deps, marketplacePush: { adapters: ['lazada'], apps: { lazada: APP }, appBudget: new RateLimiter({ perMinute: 1 }) } });
     appStrict = createHttpApp({ ...deps, marketplacePush: { adapters: ['lazada'], apps: { lazada: APP }, budget: new RateLimiter({ perMinute: 2 }) } });
     appOwnOnly = createHttpApp({ ...deps, marketplacePush: { adapters: ['lazada'] } });
     const me = await rpc('me/get', await tokenFor(owner), undefined);
@@ -340,18 +343,39 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook WHERE rejected_count > 0')).toHaveLength(0);
   });
 
-  it('is a 404 for an adapter this deployment does not run on its own app, and the per-provider budget is checked before the signature', async () => {
+  it('is a 404 for an adapter this deployment does not run on its own app', async () => {
     const body = lazadaBody(6);
     // Another adapter, and a deployment with no partner app: a bare 404, nothing read.
     expect((await postApp(app, 'shopee', body, deploymentSign(body))).status).toBe(404);
     expect((await postApp(app, 'sandbox', body, deploymentSign(body))).status).toBe(404);
     // A deployment that runs no partner app does not register the route at all: the request falls to the authenticated routes and is refused, with nothing stored.
     expect([401, 404]).toContain((await postApp(appOwnOnly, 'lazada', body, deploymentSign(body))).status);
-    // The app's budget is spent: even a good push is answered with an empty 2xx and dropped, before any signature work or database call.
+    expect(await stored()).toEqual([]);
+  });
+
+  it('charges the per-provider budget to verified pushes only: a good push over a spent budget is dropped before any database call, and forged ones spend nothing of it', async () => {
+    await clearNotices();
+    // The app's budget is already spent: a genuinely signed push is answered with an empty 2xx and dropped, and the database is not called.
+    const body = lazadaBody(6);
     const before = orgless.count;
     expect((await postApp(appFlooded, 'lazada', body, deploymentSign(body))).status).toBe(200);
     expect(orgless.count).toBe(before);
     expect(await stored()).toEqual([]);
+    // A budget of ONE verified push a minute, still unspent: forged, stale and unsigned traffic (which a stranger can send without limit but the per-address one) does not touch it...
+    const good = lazadaBody(7);
+    for (let i = 0; i < 5; i++) expect((await postApp(appOneBudget, 'lazada', good, deploymentSign(good, `another-secret-${i}`))).status).toBe(200);
+    expect((await app.request(`${PUBLIC_URL}/api/marketplace/lazada/webhook`, { method: 'POST', body: good })).status).toBe(200);
+    expect(orgless.count).toBe(before);
+    // ...so the platform's genuine push still gets in (both partner connections of the seller)...
+    expect((await postApp(appOneBudget, 'lazada', good, deploymentSign(good))).status).toBe(200);
+    expect(await stored()).toHaveLength(2);
+    // ...and only that one verified push spent it: the next genuine one is dropped, with no database call.
+    const next = lazadaBody(8);
+    const calls = orgless.count;
+    expect((await postApp(appOneBudget, 'lazada', next, deploymentSign(next))).status).toBe(200);
+    expect(orgless.count).toBe(calls);
+    expect(await stored()).toHaveLength(2);
+    await clearNotices();
   });
 
   it('drops a seller\'s burst past its own budget, with an empty 2xx, and still serves the next seller', async () => {
@@ -387,6 +411,18 @@ suite('Marketplace app-level push (#5491, slice 4)', () => {
     expect((await app.request(`${PUBLIC_URL}/api/marketplace/lazada/webhook/${c.ownKey}`, { method: 'POST', headers: { authorization: deploymentSign(wrong) }, body: wrong })).status).toBe(200);
     expect(await relay()).toEqual({ claimed: 1, tally: { ok: 0, refused: 1, dropped: 0 } });
     expect(await rows('SELECT rejected_count FROM ludy_finance.marketplace_hook WHERE id = $1', [c.ownHookId])).toEqual([{ rejected_count: 1 }]);
+  });
+
+  it('stores the hex-case variant of a push at an own-app key address once, in lower case (the key route dedupes as the app route does)', async () => {
+    await clearNotices();
+    const body = lazadaBody(22);
+    const signature = ownSign(body);
+    const key = `${PUBLIC_URL}/api/marketplace/lazada/webhook/${c.ownKey}`;
+    expect((await app.request(key, { method: 'POST', headers: { authorization: signature }, body })).status).toBe(200);
+    expect((await app.request(key, { method: 'POST', headers: { authorization: signature.toUpperCase() }, body })).status).toBe(200);
+    expect(await stored()).toEqual([{ connection: c.own, request_url: null }]);
+    expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook_notice WHERE authorization_header <> lower(authorization_header)')).toHaveLength(0);
+    await clearNotices();
   });
 
   it('turns the key hook of a connection that was reconnected to the deployment\'s app into an app hook, and the push reaches it', async () => {

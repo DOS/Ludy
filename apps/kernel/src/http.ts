@@ -175,7 +175,7 @@ import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
-import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
+import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import {
   GITHUB_DELIVERY_HEADER,
@@ -408,8 +408,9 @@ export interface HttpDeps {
   // The marketplaces whose push (webhook) the route takes (TikTok Shop, Shopee, Lazada; #4346, S2 of #4315): POST /api/marketplace/<adapter>/webhook/<hookKey> exists for these alone, with finance installed, and only where
   // the deployment runs the adapter (MARKETPLACE_PROVIDERS) and holds a credential broker (the worker's relay opens the connection's secret). Unset or empty: the route does not exist.
   // `apps` (#5491, slice 4): the adapters this deployment runs on Ludy's OWN partner app, with the app (its key and secret, from the environment): each gets ONE callback address without a hook key, verified here
-  // with the deployment's secret. `appBudget`: the pushes the whole app takes a minute for one adapter (tests pass their own).
-  marketplacePush?: { adapters: readonly string[]; limit?: RateLimiter; budget?: RateLimiter; apps?: Readonly<Record<string, PartnerApp>>; appBudget?: RateLimiter };
+  // with the deployment's secret. `appLimit`: requests a minute per client address to that route, counted ahead of the signature (its own limit, not `limit`'s); `appBudget`: the VERIFIED pushes the whole app takes a minute
+  // for one adapter, charged only after the signature checks out (#5550; tests pass their own).
+  marketplacePush?: { adapters: readonly string[]; limit?: RateLimiter; budget?: RateLimiter; apps?: Readonly<Record<string, PartnerApp>>; appLimit?: RateLimiter; appBudget?: RateLimiter };
   // MISA AMIS's callback with the result of a save (#3903): the route exists only where the deployment holds the ClientID (the HMAC key of the signature); without it the path is not served.
   // The HMAC keys of the callback's signature: one ClientID (MISA AMIS's), or one per product the deployment holds (MISA AMIS and MISA ASP, #4103), tried all, never told apart.
   misaAmisCallback?: { clientId: string } | { keys: readonly AmisCallbackKey[] };
@@ -1552,22 +1553,22 @@ export function createHttpApp(deps: HttpDeps) {
       },
     );
     // The ONE callback address of Ludy's own partner app for an adapter (#5491, slice 4), `POST /api/marketplace/<adapter>/webhook`: no hook key, the platform signs with the DEPLOYMENT's app secret, so this process checks the
-    // signature itself, BEFORE any database work (acceptMarketplaceAppPush). In order: the adapter must be one the deployment runs on its own app (else a 404 and nothing is read), the per-address limit and the per-provider
-    // budget (both ahead of the body, so a flood costs only a counter; empty 2xx when over, never a 429), the 16 KB cap, then the signature and the seller's own budget. Every answer is an empty 2xx or a bare 404;
-    // nothing of the header, the body, the seller or the secret is logged or answered.
+    // signature itself, BEFORE any database work (acceptMarketplaceAppPush). In order: the adapter must be one the deployment runs on its own app (else a 404 and nothing is read), the route's OWN per-address limit
+    // (ahead of the body, so a flood from one address costs only a counter; empty 2xx when over, never a 429), the 16 KB cap, then the signature, and only then the seller's and the provider's budgets: they are charged by
+    // verified pushes alone, so junk cannot spend what the platform's genuine pushes use (#5550, M1). Every answer is an empty 2xx or a bare 404; nothing of the header, the body, the seller or the secret is logged or answered.
     const partnerApps = marketplacePush.apps;
     if (partnerApps && Object.keys(partnerApps).length > 0) {
+      const appAddressLimit = marketplacePush.appLimit ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE });
       const appBudget = marketplacePush.appBudget ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSHES_PER_MINUTE });
       app.post(
         '/api/marketplace/:adapter/webhook',
         async (c, next) => {
           const adapter = c.req.param('adapter');
           if (!Object.hasOwn(partnerApps, adapter) || !marketplacePush.adapters.includes(adapter)) return c.json({ code: 'NOT_FOUND' }, 404);
-          if (!pushAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))).allowed) {
+          if (!appAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))).allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             return c.body(null, 200);
           }
-          if (!appBudget.take(adapter).allowed) return c.body(null, 200);
           await next();
         },
         bodyLimit({ maxSize: MAX_MARKETPLACE_PUSH_BYTES, onError: (c) => c.body(null, 200) }),
@@ -1579,7 +1580,7 @@ export function createHttpApp(deps: HttpDeps) {
               adapter,
               partnerApps[adapter] as PartnerApp,
               { authorization: c.req.header('authorization'), body: new Uint8Array(await c.req.arrayBuffer()) },
-              pushBudget,
+              { seller: pushBudget, provider: appBudget },
               config.PUBLIC_URL,
             );
             return outcome.status === 404 ? c.json({ code: 'NOT_FOUND' }, 404) : c.body(null, 200);
