@@ -153,6 +153,9 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
     () => (resolvedOrgId && userId ? { serverUrl, orgId: resolvedOrgId, orgSlug, userId } : null),
     [serverUrl, resolvedOrgId, orgSlug, userId],
   );
+  const currentScopeKey = scope ? `${scope.serverUrl}|${scope.orgId}|${scope.userId}` : '';
+  const activeScopeKeyRef = useRef(currentScopeKey);
+  activeScopeKeyRef.current = currentScopeKey;
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
@@ -259,9 +262,11 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
   const runDrain = useCallback(
     async (force = false) => {
       if (!scope || isReadOnly || isViewer) return;
+      const startedKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
       setDraining(true);
       try {
         const result = await ctrl.drain(scope, { force, isReadOnly });
+        if (activeScopeKeyRef.current !== startedKey || result.stoppedReason === 'stale-session') return;
         setItems(result.items);
         if (result.stoppedReason === 'mfa') {
           setFeedback({ tone: 'warn', text: t('capture.feedback.mfaRequired') });
@@ -324,11 +329,12 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
     if (!scope || isReadOnly || !isActiveTab || !isAppActive || !hasReadingFiles) return;
     extractionPollCountRef.current = 0;
     let cancelled = false;
+    const startedKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
     const poll = async () => {
       if (extractionPollCountRef.current >= MAX_EXTRACTION_POLLS) return;
       extractionPollCountRef.current += 1;
       const updated = await ctrl.refreshExtractionStatuses(scope, client);
-      if (!cancelled) {
+      if (!cancelled && activeScopeKeyRef.current === startedKey) {
         setItems(updated);
         if (updated.some((i) => i.extractionStatus === 'proposed')) {
           void qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
@@ -432,12 +438,15 @@ export function CaptureReceiptScreen(props: CaptureReceiptScreenProps) {
 
   async function handleRefresh() {
     if (!scope) return;
+    const startedKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
     setRefreshing(true);
     try {
       if (!isReadOnly && !isViewer) {
         await runDrain(true);
         const updated = await ctrl.refreshExtractionStatuses(scope, client);
-        setItems(updated);
+        if (activeScopeKeyRef.current === startedKey) {
+          setItems(updated);
+        }
       } else {
         await reloadQueue();
       }

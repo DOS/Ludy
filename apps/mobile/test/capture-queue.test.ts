@@ -189,8 +189,12 @@ describe('capture persistent queue store', () => {
     await store.clearScope(SCOPE_A);
 
     expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBeNull();
     expect(store.getMemoryBytes(SCOPE_A, 'item-1')).toBeNull();
     expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['item-2']);
+    expect(await store.resolveVerifiedOrgId(SCOPE_B_ORG.serverUrl, SCOPE_B_ORG.orgSlug, SCOPE_B_ORG.userId)).toBe(
+      SCOPE_B_ORG.orgId,
+    );
     expect(store.getMemoryBytes(SCOPE_B_ORG, 'item-2')).not.toBeNull();
   });
 

@@ -118,7 +118,7 @@ export interface CaptureQueueStore {
   /** Releases in-memory receipt bytes for one item. */
   deleteMemoryBytes(scope: CaptureScope, itemId: string): void;
   /** Wipes one specific tenant scope (e.g. when org access is revoked). */
-  clearScope(scope: { serverUrl: string; orgId: string; userId: string }): Promise<void>;
+  clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   /** Wipes ALL scopes, chunks, manifest, verified org mappings, and in-memory byte buffers cleanly on sign-out. */
   clear(): Promise<void>;
 }
@@ -936,7 +936,12 @@ export function createCaptureQueueStore(store: KeyValue): CaptureQueueStore {
         }
         const existingOrgs = await readVerifiedOrgs();
         const remainingVerified = existingOrgs.filter(
-          (o) => !(o.serverUrl === scope.serverUrl && o.orgId === scope.orgId && o.userId === scope.userId),
+          (o) =>
+            !(
+              o.serverUrl === scope.serverUrl &&
+              o.userId === scope.userId &&
+              (o.orgId === scope.orgId || (Boolean(scope.orgSlug) && o.orgSlug === scope.orgSlug))
+            ),
         );
         await writeVerifiedOrgs(remainingVerified);
       });

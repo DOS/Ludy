@@ -506,7 +506,7 @@ export interface CaptureQueueController {
   removeItem(scope: CaptureScope, itemId: string): Promise<QueuedReceiptItem[]>;
   clearCompleted(scope: CaptureScope): Promise<QueuedReceiptItem[]>;
   refreshExtractionStatuses(scope: CaptureScope, client: LudyClient): Promise<QueuedReceiptItem[]>;
-  clearScope(scope: { serverUrl: string; orgId: string; userId: string }): Promise<void>;
+  clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clearAll(): Promise<void>;
 }
 
@@ -823,6 +823,41 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
             return { items: existing, write: false, result: { kind: 'deduplicated', item: duplicate } };
           }
 
+          // If a failed item already holds this idempotencyKey, revive and update it in place so at most one queue
+          // entry per idempotencyKey ever exists in the scope (prevents key collision on subsequent retry/drain).
+          const existingFailed = existing.find(
+            (item) => item.idempotencyKey === idempotencyKey && item.status === 'failed',
+          );
+          if (existingFailed) {
+            const revived: QueuedReceiptItem = {
+              ...existingFailed,
+              contentSha256: contentSha256 ?? existingFailed.contentSha256,
+              filename: validated.value.filename,
+              mimeType: validated.value.mimeType,
+              sizeBytes: validated.value.sizeBytes,
+              uri: validated.value.uri,
+              note: validated.value.note,
+              amountHint: validated.value.amountHint,
+              legalEntityId: input.legalEntityId ?? existingFailed.legalEntityId,
+              status: 'queued',
+              attempts: 0,
+              nextRetryAt: null,
+              retryable: true,
+              lastErrorCode: null,
+              lastErrorMessage: null,
+              updatedAt: nowMs,
+            };
+            if (validated.value.bytes) {
+              deps.store.putMemoryBytes(scope, revived.id, validated.value.bytes);
+            }
+            const rest = existing.filter((i) => i.id !== revived.id);
+            return {
+              items: [revived, ...rest],
+              write: true,
+              result: { kind: 'added', item: revived },
+            };
+          }
+
           let baseList = [...existing];
           if (baseList.length >= MAX_QUEUED_ITEMS) {
             const uploadedIdx = [...baseList]
@@ -890,6 +925,9 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
       const shouldDrain = options?.autoDrain !== false && !options?.isOffline && !options?.isReadOnly;
       if (shouldDrain) {
         const drained = await drain(scope, { force: true, isOffline: options?.isOffline, isReadOnly: options?.isReadOnly });
+        if (drained.stoppedReason === 'stale-session') {
+          return { ok: true, item: addedItem, items: updateRes.items, deduplicated: false };
+        }
         const latestItem = drained.items.find((i) => i.id === addedItem.id) ?? addedItem;
         return { ok: true, item: latestItem, items: drained.items, deduplicated: false };
       }
@@ -996,7 +1034,7 @@ export function createCaptureQueueController(deps: CaptureControllerDeps): Captu
 
       try {
         const batch = await client.files.batch({ ids: fileIds });
-        if (!isActive(scope, startEpoch)) return [];
+        if (!isActive(scope, startEpoch)) return current;
         const byFileId = new Map(batch.map((entry) => [entry.id, entry]));
 
         const updateRes = await deps.store.update<boolean>(

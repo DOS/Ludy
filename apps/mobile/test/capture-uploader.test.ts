@@ -502,4 +502,78 @@ describe('receipt capture uploader and idempotent drain controller', () => {
     expect(isSafePresignedUrl('http://[::1]:9000/upload', 'http://localhost:3000')).toBe(true);
     expect(isSafePresignedUrl('https://user:pass@bucket.example.test/upload', 'https://api.example.test')).toBe(false);
   });
+
+  it('revives a failed receipt in place when re-captured with identical bytes and preserves items on stale-session drain/poll', async () => {
+    clearCaptureConfigCache();
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+    let scopeActive = true;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/files`]: [
+        jsonResponse(403, { code: 'FORBIDDEN', detail: 'Vai trò chỉ xem không tải được chứng từ' }),
+        jsonResponse(200, { files: [{ fileId: 'file-revived-1', duplicate: false }] }),
+      ],
+    });
+
+    const controller = createCaptureQueueController({
+      store,
+      crypto: nodeCrypto,
+      blobPort: fakeBlobPort(),
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_600_000_000,
+      isScopeActive: () => scopeActive,
+    });
+
+    const first = await controller.enqueue(SCOPE, {
+      asset: {
+        uri: 'file:///tmp/retry-same.jpg',
+        bytes: JPEG_BYTES,
+        filename: 'retry-same.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: JPEG_BYTES.byteLength,
+      },
+      note: 'Lần 1',
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.item.status).toBe('failed');
+    const originalId = first.item.id;
+    const originalKey = first.item.idempotencyKey;
+
+    // Re-capturing the exact same photo revives the failed item in place (single row, same idempotencyKey).
+    const second = await controller.enqueue(SCOPE, {
+      asset: {
+        uri: 'file:///tmp/retry-same.jpg',
+        bytes: JPEG_BYTES,
+        filename: 'retry-same.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: JPEG_BYTES.byteLength,
+      },
+      note: 'Lần 2',
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.items).toHaveLength(1);
+    expect(second.item.id).toBe(originalId);
+    expect(second.item.idempotencyKey).toBe(originalKey);
+    expect(second.item.status).toBe('uploaded');
+    expect(second.item.note).toBe('Lần 2');
+    expect(second.item.serverFileId).toBe('file-revived-1');
+
+    // If session becomes stale mid-poll, refreshExtractionStatuses preserves current items instead of wiping them to [].
+    const fakeClient = {
+      files: {
+        batch: async () => {
+          scopeActive = false;
+          return [];
+        },
+      },
+    } as unknown as LudyClient;
+    const afterStalePoll = await controller.refreshExtractionStatuses(SCOPE, fakeClient);
+    expect(afterStalePoll).toHaveLength(1);
+    expect(afterStalePoll[0]?.serverFileId).toBe('file-revived-1');
+  });
 });
