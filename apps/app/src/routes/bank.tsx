@@ -4,7 +4,7 @@
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BankImportPreview, BankImportResult, BankLine, BankLineStatus, BankLineVoucher, BankRowError, BankSignDepositCandidate, SkippedStatementRow } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -183,7 +183,10 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
-  const parsed = file.status === 'read' && mapping ? readStatementRows(file.rows, mapping) : null;
+  const parsed = useMemo(
+    () => (file.status === 'read' && mapping ? readStatementRows(file.rows, mapping) : null),
+    [file, mapping],
+  );
   const statement = parsed?.rows ?? null;
   const skippedRows = parsed?.skipped ?? [];
   const skippedRowCount = parsed?.skippedCount ?? 0;
