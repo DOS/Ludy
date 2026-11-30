@@ -2,6 +2,8 @@
 // The switch of Ludy's app-level marketplace push (#5491 slices 4 and 5, MARKETPLACE_APP_PUSH): an adapter's app route, its worker relay entry and the push card are on only when the adapter is LISTED there AND is
 // offered (MARKETPLACE_PROVIDERS) AND its partner app is complete. Unset means `lazada` only (it has been live since slice 4, so unset changes nothing); empty means none; TikTok Shop and Shopee are added to the list only
 // after their callbacks are registered and the live check (#2522) has passed. No database and no network: the pure gating and the config's reading of the variable.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { marketplacePartnerAppsOf } from '../src/kernel.ts';
@@ -62,5 +64,17 @@ describe('which apps take app-level pushes', () => {
     expect(on({ MARKETPLACE_PROVIDERS: 'sandbox', MARKETPLACE_APP_PUSH: list })).toEqual([]);
     // Nothing set at all: nothing on, whatever the list says.
     expect(Object.keys(marketplacePartnerAppsOf({ MARKETPLACE_PROVIDERS: list, MARKETPLACE_APP_PUSH: list }))).toEqual([]);
+  });
+});
+
+describe('how the variable reaches the kernel', () => {
+  it('compose passes it without a colon, so an unset variable passes `lazada` and an empty one passes empty, and .env.example documents it unset', () => {
+    const compose = readFileSync(fileURLToPath(new URL('../../../docker-compose.yml', import.meta.url)), 'utf8');
+    expect(compose).toContain('MARKETPLACE_APP_PUSH: ${MARKETPLACE_APP_PUSH-lazada}');
+    // The colon form would turn an unset variable into an empty one, which means none: it must never be the line.
+    expect(compose).not.toContain('MARKETPLACE_APP_PUSH: ${MARKETPLACE_APP_PUSH:-');
+    const example = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    expect(example).toMatch(/^# MARKETPLACE_APP_PUSH=lazada$/m);
+    expect(example).not.toMatch(/^MARKETPLACE_APP_PUSH=/m);
   });
 });

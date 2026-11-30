@@ -366,7 +366,7 @@ services:
       MISA_ASP_PUSH: ${MISA_ASP_PUSH:-}
       MARKETPLACE_PROVIDERS: ${MARKETPLACE_PROVIDERS-sandbox}
       MARKETPLACE_INCOME_PROVIDERS: ${MARKETPLACE_INCOME_PROVIDERS:-}
-      # No colon: an unset line stays unset (the kernel's default is `lazada`), an empty one means none.
+      # No colon: an unset variable passes `lazada` (the kernel's default, so nothing changes for Lazada), an empty one passes empty (none).
       MARKETPLACE_APP_PUSH: ${MARKETPLACE_APP_PUSH-lazada}
       MARKETPLACE_LAZADA_APP_KEY: ${MARKETPLACE_LAZADA_APP_KEY:-}
       MARKETPLACE_LAZADA_APP_SECRET: ${MARKETPLACE_LAZADA_APP_SECRET:-}

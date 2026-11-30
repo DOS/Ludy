@@ -78,7 +78,7 @@ const ENV = {
 };
 const APPS = marketplacePartnerAppsOf(ENV);
 const SHOPEE_ADDRESS = `${PUBLIC_URL}/api/marketplace/shopee/webhook`;
-const LEAKABLE = [TT.appSecret, SH.partnerKey];
+const LEAKABLE = [TT.appSecret, TT.appKey, SH.partnerKey];
 
 type Adapter = 'tiktok_shop' | 'shopee';
 const SELLER: Record<Adapter, string> = { tiktok_shop: '7100000000001', shopee: '300100200' };
@@ -109,7 +109,7 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
   let org1 = '';
   let org2 = '';
   // Per adapter: the partner connection that must receive the push, the one of another seller, and an own-app connection of the same seller (with the key hook it always had).
-  const layout = {} as Record<Adapter, { reached: string; other: string; own: string; ownKey: string }>;
+  const layout = {} as Record<Adapter, { reached: string; other: string; own: string; ownKey: string; cross: string }>;
   const sent: Array<{ name: string; data: object | null | undefined; options: object | undefined }> = [];
   const sender: JobSender = {
     send: async (name, data, options) => {
@@ -275,7 +275,10 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
       const other = await connect(org1, adapter, partnerSecret(adapter, OTHER_SELLER[adapter]), publicIdOf(adapter), OTHER_SELLER[adapter], 'lazada');
       const own = await connect(org2, adapter, ownSecret(adapter, SELLER[adapter]), ownPublicIdOf(adapter), SELLER[adapter]);
       await rows('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3)', [org2, own, sha(ownKey)]);
-      layout[adapter] = { reached, other, own, ownKey };
+      // A connection of the OTHER adapter that has this adapter's seller_ref and even its app's public id: a push of this adapter must never reach it.
+      const otherAdapter: Adapter = adapter === 'tiktok_shop' ? 'shopee' : 'tiktok_shop';
+      const cross = await connect(org1, otherAdapter, partnerSecret(otherAdapter, SELLER[adapter]), publicIdOf(adapter), SELLER[adapter], adapter);
+      layout[adapter] = { reached, other, own, ownKey, cross };
     }
   }, 240_000);
 
@@ -372,6 +375,19 @@ suite('Marketplace app-level push for TikTok Shop and Shopee (#5491, slice 5)', 
       });
       expect(tally).toEqual({ ok: 0, refused: 0, dropped: 1 });
     });
+  });
+
+  it('never reaches a connection of the OTHER adapter that has the same seller_ref (and even the same app public id)', async () => {
+    await clearNotices();
+    for (const adapter of ADAPTERS) {
+      const body = pushBody(8, SELLER[adapter]);
+      expect((await postApp(app, adapter, body, sign[adapter](body))).status).toBe(200);
+      const connections = (await stored()).map((r) => r.connection);
+      expect(connections, adapter).toEqual([layout[adapter].reached]);
+      expect(connections, adapter).not.toContain(layout[adapter].cross);
+      expect(await rows('SELECT 1 FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [layout[adapter].cross]), adapter).toHaveLength(0);
+      await clearNotices();
+    }
   });
 
   it('is a 404 for an adapter this deployment does not run on its own app', async () => {

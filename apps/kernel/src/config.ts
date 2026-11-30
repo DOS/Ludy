@@ -435,7 +435,7 @@ const schema = z.object({
   // The marketplaces whose app-level PUSH (#5491 slices 4 and 5: POST /api/marketplace/<adapter>/webhook, the one callback address of Ludy's own partner app) this deployment takes, a comma-separated list of
   // `lazada`, `tiktok_shop` and `shopee`. An adapter's app route, its worker relay entry and the card that says Ludy receives the marketplace's notifications are on only when the adapter is listed HERE and its
   // partner app (below) is set; every other connection is read every 15 minutes. Unset: `lazada` only (it is live since slice 4, so unset changes nothing). Empty: none. Add `tiktok_shop` and `shopee` only after
-  // their callbacks are registered on the platform and the live check (#2522) has passed. A compose file passes it with `${MARKETPLACE_APP_PUSH-lazada}`, so an unset line stays unset.
+  // their callbacks are registered on the platform and the live check (#2522) has passed. A compose file passes it with `${MARKETPLACE_APP_PUSH-lazada}`: an unset variable passes `lazada`, an empty one passes empty (none).
   MARKETPLACE_APP_PUSH: z
     .string()
     .default('lazada')
