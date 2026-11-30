@@ -20,7 +20,12 @@ export function ExtensionConnectPage() {
   const t = useTranslations('extensionConnect');
   // Read once: the request was moved from the address bar to this tab's storage before sign-in.
   const read = useRef<ConnectRequest | null | undefined>(undefined);
-  if (read.current === undefined) read.current = pendingConnect(getConfig().extensionIds ?? [], Date.now(), { desktopCapture: Boolean(getConfig().meetingsDesktopCapture) });
+  if (read.current === undefined) {
+    read.current = pendingConnect(getConfig().extensionIds ?? [], Date.now(), {
+      desktopSignIn: getConfig().desktopSignIn !== false,
+      desktopCapture: Boolean(getConfig().meetingsDesktopCapture),
+    });
+  }
   const request = read.current;
   const me = useQuery(orpc.me.get.queryOptions());
   const [chosen, setChosen] = useState<string | null>(null);

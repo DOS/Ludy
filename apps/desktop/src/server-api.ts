@@ -6,6 +6,7 @@ import type { FetchLike } from './exchange.ts';
 import type { CaptureHeld } from './capture/consent.ts';
 
 export interface PublicDesktopConfig {
+  desktopSignIn: boolean;
   meetingsDesktopCapture: boolean;
   uploads: 'presigned' | 'direct';
   modules: string[];
@@ -66,6 +67,7 @@ export class DesktopApiError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const REVOKE_TIMEOUT_MS = 3_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 async function readFailure(response: Response): Promise<DesktopApiError> {
@@ -191,16 +193,28 @@ export async function fetchPublicConfig(fetchImpl: FetchLike, ludyUrl: string): 
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) return { meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    if (!response.ok) return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     return {
+      desktopSignIn: body?.desktopSignIn !== false,
       meetingsDesktopCapture: body?.meetingsDesktopCapture === true,
       uploads: body?.uploads === 'presigned' ? 'presigned' : 'direct',
       modules: Array.isArray(body?.modules) ? body.modules.filter((m): m is string => typeof m === 'string') : [],
     };
   } catch {
-    return { meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
   }
+}
+
+export async function revokeDesktopToken(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<void> {
+  const response = await fetchImpl(`${ludyUrl}/api/extension/revoke`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: '{}',
+    redirect: 'error',
+    signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+  });
+  await response?.body?.cancel().catch(() => undefined);
 }
 
 export type DesktopMeResult = { status: 'valid'; me: DesktopMe } | { status: 'revoked' } | { status: 'unreachable' };

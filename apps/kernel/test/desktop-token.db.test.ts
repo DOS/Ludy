@@ -163,7 +163,7 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect(accepted.status).toBe(200);
   }
 
-  function buildHttpApp(desktopCapture: 'on' | 'off', store: BlobStore = new MemoryStore()) {
+  function buildHttpApp(desktopCapture: 'on' | 'off', store: BlobStore = new MemoryStore(), desktopSignIn: 'on' | 'off' = 'on') {
     const config = loadConfig({
       DATABASE_URL: appUrlString,
       AUTH_JWT_SECRET: SECRET,
@@ -172,6 +172,7 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
       EXTENSION_IDS: EXT_ID,
+      DESKTOP_SIGN_IN: desktopSignIn,
       MEETINGS_DESKTOP_CAPTURE: desktopCapture,
     });
     return createHttpApp({
@@ -327,8 +328,9 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect((await rpc('notifications/desktopFeed', asToken(rawToken), {})).status).toBe(200);
   });
 
-  it('refuses a zero-scope desktop token on every route but /api/extension/me, at the edge and in the runtime', async () => {
+  it('refuses a zero-scope desktop token on every route but /api/extension/me and /api/extension/revoke, at the edge and in the runtime', async () => {
     const { token, tokenId } = await desktopSignIn('worker');
+    const second = await desktopSignIn('worker');
     expect((await app.request('/api/extension/me', { headers: asToken(token) })).status).toBe(200);
     const routes: Array<[string, string]> = [
       ['POST', '/api/rpc/meetings/create'],
@@ -350,18 +352,39 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
       expect(response.status, `${method} ${path}`).toBe(403);
       expect(((await response.json()) as { code?: string }).code, `${method} ${path}`).toBe('FORBIDDEN');
     }
-    // Past the edge, the runtime holds the same line: no command or query declares an access a scope-less token has.
+    // Past the edge, the runtime holds the same line: scoped commands and arbitrary-token revoke stay closed to a scope-less token.
     const identity = await verifyExtensionBearer(db, token);
     const actor = actorOf({ userId: identity.userId, email: '', name: null, aal: 'aal1', sessionId: '', mfaAt: null, extension: identity });
     for (const call of [
       () => runtime.query('kernel.extension.token.list', {}, { actor, orgId }),
-      () => runtime.execute('kernel.extension.token.revoke', { tokenId }, { actor, orgId }),
+      () => runtime.execute('kernel.extension.token.revoke', { tokenId: second.tokenId }, { actor, orgId }),
       () => runtime.execute('meetings.meeting.create', {}, { actor, orgId }),
     ]) {
       const error = await call().then(() => null, (e: unknown) => e);
       expect(error).toBeInstanceOf(DomainError);
       expect((error as DomainError).details?.rule === 'extension_scope' || (error as DomainError).code === 'VALIDATION').toBe(true);
     }
+
+    // Browser sessions cannot call the token-only self-revoke endpoint.
+    const browserSelfRevoke = await app.request('/api/extension/revoke', { method: 'POST', headers: await asBrowser('worker'), body: '{}' });
+    expect(browserSelfRevoke.status).toBe(403);
+
+    // Zero-scope desktop token self-revokes on sign-out, cutting itself off immediately while leaving other tokens active.
+    const selfRevoke = await app.request('/api/extension/revoke', { method: 'POST', headers: asToken(token), body: '{}' });
+    expect(selfRevoke.status).toBe(200);
+    expect(await selfRevoke.json()).toEqual({ tokenId, revoked: true });
+    expect((await app.request('/api/extension/me', { headers: asToken(token) })).status).toBe(401);
+    expect((await app.request('/api/extension/revoke', { method: 'POST', headers: asToken(token), body: '{}' })).status).toBe(401);
+    expect((await app.request('/api/extension/me', { headers: asToken(second.token) })).status).toBe(200);
+    const revokeAudit = await admin(async (c) =>
+      (await c.query<{ target_id: string | null; detail: Record<string, unknown> }>(
+        `SELECT target_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.extension.token.revoke_self' AND detail->>'tokenId' = $2 AND outcome = 'ok'`,
+        [orgId, tokenId],
+      )).rows,
+    );
+    expect(revokeAudit).toHaveLength(1);
+    expect(revokeAudit[0]?.target_id).toBeNull();
+    expect(revokeAudit[0]?.detail).toMatchObject({ tokenId, extensionToken: tokenId });
   });
 
   it('lists the desktop device next to the extension\'s, and revoking it refuses the token at once, like an extension token', async () => {
@@ -534,5 +557,32 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     ] as const) {
       expect((await rpc(path, asToken(d3.token), input)).status, path).toBe(403);
     }
+  });
+
+  it('refuses desktop authorize and code exchange when DESKTOP_SIGN_IN=off while leaving browser extensions working (#4586)', async () => {
+    const offApp = buildHttpApp('on', new MemoryStore(), 'off');
+    const cfgOn = (await (await app.request('/api/config')).json()) as { desktopSignIn?: boolean };
+    const cfgOff = (await (await offApp.request('/api/config')).json()) as { desktopSignIn?: boolean };
+    expect(cfgOn.desktopSignIn).toBe(true);
+    expect(cfgOff.desktopSignIn).toBe(false);
+
+    // Authorize refuses DESKTOP_CLIENT_ID with 403 desktop_sign_in_off for both bare and scoped requests.
+    const authBare = await authorize('worker', DESKTOP_CLIENT_ID, [], offApp);
+    expect(authBare.status).toBe(403);
+    expect(authBare.body).toMatchObject({ code: 'FORBIDDEN' });
+    expect((await authorize('worker', DESKTOP_CLIENT_ID, ['meetings'], offApp)).status).toBe(403);
+
+    // An in-flight desktop code issued when sign-in was on is refused flat 400 at exchange when off, without spending the code.
+    const issued = await authorize('worker', DESKTOP_CLIENT_ID, [], app);
+    expect(issued.status).toBe(200);
+    const exchangedOff = await exchange(issued.code, issued.verifier, {}, offApp);
+    expect(exchangedOff.status).toBe(400);
+    expect(exchangedOff.body.code).toBe('EXTENSION_CODE_INVALID');
+    expect((await exchange(issued.code, issued.verifier, {}, app)).status).toBe(200);
+
+    // Browser extensions listed in EXTENSION_IDS remain unaffected.
+    const extAuth = await authorize('worker', EXT_ID, ['meetings'], offApp);
+    expect(extAuth.status).toBe(200);
+    expect((await exchange(extAuth.code, extAuth.verifier, { origin: `chrome-extension://${EXT_ID}`, client: null }, offApp)).status).toBe(200);
   });
 });

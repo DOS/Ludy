@@ -85,6 +85,22 @@ describe('fake Ludy with the real desktop sign-in code', () => {
     second.stop();
   });
 
+  it('revokes the token on the server when the shell signs out', async () => {
+    fake = await startFakeLudy();
+    const { make } = build(fake.url);
+    const shell = make();
+    await shell.start();
+    await shell.signIn();
+    const [token] = fake.issuedTokens();
+    expect(token).toBeTruthy();
+    await shell.signOut();
+    expect(shell.model().auth.kind).toBe('signed-out');
+    expect(fake.revokeCalls).toBe(1);
+    const me = await fetch(`${fake.url}/api/extension/me`, { headers: { authorization: `Bearer ${token}` } });
+    expect(me.status).toBe(401);
+    shell.stop();
+  });
+
   it('refuses a wrong verifier and a reused code', async () => {
     fake = await startFakeLudy();
     const challenge = 'A'.repeat(43);
