@@ -9,7 +9,7 @@
 //
 // Each provider declares static capability data (page size, window and rate per platform), its hosts and the fields the org types to connect. The offline provider reaches no host,
 // asks for no field and serves a small recorded set of orders for each platform: made-up SKUs and names, no buyer data of any kind, amounts as decimal strings, dates as ISO days.
-// A real adapter (a later issue, one per platform with its own review) reaches its platform only through guardedRequest of @ludy/kernel-runtime (egress.ts), never with a bare fetch.
+// A real adapter (lazada, tiktok_shop, shopee in apps/kernel/src) reaches its platform only through hostBoundFetch (apps/kernel/src/marketplace-adapter-kit.ts, backed by allowlistedFetch of @ludy/bank-feed), never with a bare fetch.
 import { z } from 'zod';
 import { MARKETPLACE_PLATFORM_KEYS } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
@@ -177,7 +177,7 @@ export interface MarketplaceAuthorizeReturned {
 
 export interface MarketplaceProvider {
   readonly id: MarketplaceAdapterId;
-  // The hosts this adapter's calls are bound to (through guardedRequest).
+  // The hosts this adapter's calls are bound to (through hostBoundFetch, backed by allowlistedFetch).
   readonly hosts: readonly string[];
   // The fields the org types to connect its own seller account: their names, in the order the form shows them. They are sealed together at the edge and reach the adapter only as
   // the opaque secret of a call; the offline provider needs none.
