@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import {
+  createDesktopPrefsController,
   createPrefsStore,
   DEFAULT_DESKTOP_PREFS,
   DEFAULT_QUICK_ADD_ACCELERATOR,
   formatAcceleratorLabel,
   prefsKeyFor,
   validateAccelerator,
+  type DesktopPrefs,
+  type DesktopPrefsSessionInfo,
+  type PrefsStore,
 } from '../src/prefs.ts';
 import type { FileIO } from '../src/token-store.ts';
 
@@ -112,5 +116,285 @@ describe('validateAccelerator and formatAcceleratorLabel', () => {
   it('formats labels differently for macOS vs Windows', () => {
     expect(formatAcceleratorLabel('CommandOrControl+Alt+L', 'win32')).toBe('Ctrl+Alt+L');
     expect(formatAcceleratorLabel('CommandOrControl+Alt+L', 'darwin')).toBe('Cmd+Option+L');
+  });
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('createDesktopPrefsController post-await settings-save race guards', () => {
+  const sessionA: DesktopPrefsSessionInfo = {
+    ludyUrl: 'https://ludy.example.vn',
+    orgId: 'org-a',
+    orgSlug: 'acme',
+    userId: 'user-a',
+    notesEnabled: true,
+  };
+  const sessionB: DesktopPrefsSessionInfo = {
+    ludyUrl: 'https://ludy.example.vn',
+    orgId: 'org-b',
+    orgSlug: 'beta',
+    userId: 'user-b',
+    notesEnabled: true,
+  };
+
+  it('saves valid settings and persists quickAddEnabled=false when shortcut registration fails', async () => {
+    const { io } = memoryIo();
+    const store = createPrefsStore({ file: 'prefs.json', io });
+    let nextShortcutError: string | null = null;
+    const appliedSnapshots: DesktopPrefs[] = [];
+
+    const controller = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => {
+        appliedSnapshots.push(controller.current());
+        return { shortcutError: nextShortcutError };
+      },
+      buildState: () => ({ prefs: controller.current(), activeKey: controller.activeKey() }),
+    });
+
+    await controller.syncSession(sessionA);
+    const keyA = prefsKeyFor({ ludyUrl: sessionA.ludyUrl, orgId: sessionA.orgId ?? null, userId: sessionA.userId ?? null });
+    const saved = await controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'ctrl+shift+k' },
+      sessionA,
+    );
+    expect(saved).toEqual({
+      ok: true,
+      state: {
+        prefs: { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'Control+Shift+K' },
+        activeKey: keyA,
+      },
+    });
+
+    nextShortcutError = 'Shortcut busy';
+    const failedShortcut = await controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'Alt+Shift+M' },
+      sessionA,
+    );
+    expect(failedShortcut).toEqual({
+      ok: false,
+      error: 'Shortcut busy',
+      state: {
+        prefs: { notificationsEnabled: true, quickAddEnabled: false, quickAddAccelerator: 'Alt+Shift+M' },
+        activeKey: keyA,
+      },
+    });
+    expect(controller.current().quickAddEnabled).toBe(false);
+    expect(appliedSnapshots.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('skips post-await currentPrefs mutation and capability sync when sign-out happens during prefsStore.set', async () => {
+    const setGate = createDeferred<DesktopPrefs>();
+    let applyCount = 0;
+    let buildStateCount = 0;
+    let signedOutCount = 0;
+
+    const store: PrefsStore = {
+      get: async () => ({ ...DEFAULT_DESKTOP_PREFS }),
+      set: async () => setGate.promise,
+    };
+
+    const controller = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => {
+        applyCount += 1;
+        return { shortcutError: null };
+      },
+      buildState: () => {
+        buildStateCount += 1;
+        return controller.current();
+      },
+      onSignedOut: () => {
+        signedOutCount += 1;
+      },
+    });
+
+    await controller.syncSession(sessionA);
+    const savePromise = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'CommandOrControl+Shift+K' },
+      sessionA,
+    );
+
+    await controller.syncSession(null);
+    expect(signedOutCount).toBe(1);
+    expect(controller.activeKey()).toBeNull();
+    expect(controller.current()).toEqual(DEFAULT_DESKTOP_PREFS);
+
+    const applyCountBeforeResolve = applyCount;
+    const buildStateBeforeResolve = buildStateCount;
+    setGate.resolve({
+      notificationsEnabled: true,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+K',
+    });
+
+    const result = await savePromise;
+    expect(result.ok).toBe(false);
+    expect('stale' in result && result.stale).toBe(true);
+    expect('state' in result).toBe(false);
+    expect(controller.activeKey()).toBeNull();
+    expect(controller.current()).toEqual(DEFAULT_DESKTOP_PREFS);
+    expect(applyCount).toBe(applyCountBeforeResolve);
+    expect(buildStateCount).toBe(buildStateBeforeResolve);
+  });
+
+  it('leaves the new account prefs untouched when switching accounts while prefsStore.set is in flight', async () => {
+    const keyB = prefsKeyFor({ ludyUrl: sessionB.ludyUrl, orgId: sessionB.orgId ?? null, userId: sessionB.userId ?? null });
+    const prefsB: DesktopPrefs = {
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Alt+Shift+B',
+    };
+    const setGate = createDeferred<DesktopPrefs>();
+    let applyCount = 0;
+
+    const store: PrefsStore = {
+      get: async (key) => (key === keyB ? { ...prefsB } : { ...DEFAULT_DESKTOP_PREFS }),
+      set: async () => setGate.promise,
+    };
+
+    const controller = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => {
+        applyCount += 1;
+        return { shortcutError: null };
+      },
+      buildState: () => controller.current(),
+    });
+
+    await controller.syncSession(sessionA);
+    const saveA = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: false, quickAddAccelerator: 'CommandOrControl+Shift+A' },
+      sessionA,
+    );
+
+    await controller.syncSession(sessionB);
+    expect(controller.activeKey()).toBe(keyB);
+    expect(controller.current()).toEqual(prefsB);
+
+    const applyCountBeforeResolve = applyCount;
+    setGate.resolve({
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: 'CommandOrControl+Shift+A',
+    });
+
+    const result = await saveA;
+    expect(result.ok).toBe(false);
+    expect('stale' in result && result.stale).toBe(true);
+    expect(controller.activeKey()).toBe(keyB);
+    expect(controller.current()).toEqual(prefsB);
+    expect(applyCount).toBe(applyCountBeforeResolve);
+  });
+
+  it('guards both the shortcut-error fallback write and overlapping saves on the same account via saveSeq', async () => {
+    const firstWrite = createDeferred<DesktopPrefs>();
+    const secondWrite = createDeferred<DesktopPrefs>();
+    let setCalls = 0;
+    let shortcutErr: string | null = 'Busy';
+
+    const store: PrefsStore = {
+      get: async () => ({ ...DEFAULT_DESKTOP_PREFS }),
+      set: async () => {
+        setCalls += 1;
+        return setCalls === 1 ? firstWrite.promise : secondWrite.promise;
+      },
+    };
+
+    const controller = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => ({ shortcutError: shortcutErr }),
+      buildState: () => controller.current(),
+    });
+
+    await controller.syncSession(sessionA);
+
+    // Save 1 enters shortcut-error fallback branch and pauses in store.set.
+    const save1 = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'CommandOrControl+Shift+1' },
+      sessionA,
+    );
+
+    // Save 2 supersedes Save 1 on the same account and finishes first.
+    shortcutErr = null;
+    const save2 = controller.saveSettings(
+      { notificationsEnabled: false, quickAddEnabled: true, quickAddAccelerator: 'CommandOrControl+Shift+2' },
+      sessionA,
+    );
+    const prefs2: DesktopPrefs = {
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+2',
+    };
+    secondWrite.resolve(prefs2);
+    expect(await save2).toEqual({ ok: true, state: prefs2 });
+
+    // Save 1 resolves late: activePrefsKey still matches, but saveSeq is stale -> must not clobber prefs2.
+    firstWrite.resolve({
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: 'CommandOrControl+Shift+1',
+    });
+    const stale1 = await save1;
+    expect(stale1.ok).toBe(false);
+    expect('stale' in stale1 && stale1.stale).toBe(true);
+    expect(controller.current()).toEqual(prefs2);
+  });
+
+  it('rolls back on disk write failure only when still current, and ignores failure if stale', async () => {
+    const failWrite = createDeferred<DesktopPrefs>();
+    const staleFailWrite = createDeferred<DesktopPrefs>();
+    let setCalls = 0;
+    const store: PrefsStore = {
+      get: async () => ({ ...DEFAULT_DESKTOP_PREFS }),
+      set: async () => {
+        setCalls += 1;
+        return setCalls === 1 ? failWrite.promise : staleFailWrite.promise;
+      },
+    };
+
+    let applyCount = 0;
+    const controller = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => {
+        applyCount += 1;
+        return { shortcutError: null };
+      },
+      buildState: () => controller.current(),
+    });
+
+    await controller.syncSession(sessionA);
+    const savePromise = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: false, quickAddAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR },
+      sessionA,
+    );
+    failWrite.reject(new Error('ENOSPC'));
+    const failed = await savePromise;
+    expect(failed.ok).toBe(false);
+    expect('stale' in failed).toBe(false);
+    expect(controller.current()).toEqual(DEFAULT_DESKTOP_PREFS);
+
+    // If session changes before a failing write settles, do not touch the new session's state or capabilities.
+    const staleSavePromise = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'CommandOrControl+Shift+K' },
+      sessionA,
+    );
+    await controller.syncSession(sessionB);
+    const applyBeforeReject = applyCount;
+    staleFailWrite.reject(new Error('EIO'));
+    const staleFailed = await staleSavePromise;
+    expect(staleFailed.ok).toBe(false);
+    expect('stale' in staleFailed && staleFailed.stale).toBe(true);
+    expect(controller.activeKey()).toBe(prefsKeyFor({ ludyUrl: sessionB.ludyUrl, orgId: sessionB.orgId ?? null, userId: sessionB.userId ?? null }));
+    expect(controller.current()).toEqual(DEFAULT_DESKTOP_PREFS);
+    expect(applyCount).toBe(applyBeforeReject);
   });
 });
