@@ -444,4 +444,47 @@ describe('StagedStatements DOM pagination (#2187)', () => {
     await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 5, 'page 3 loaded from cursorTail1');
     expect(testState.pagedCalls.map((call) => call.cursor)).toEqual([cursor1, cursorTail1]);
   });
+
+  it('keeps activeExtra totalCount when extra.fetchedAt equals listed.dataUpdatedAt in the same millisecond (#2187)', async () => {
+    const cursor1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.100000Z',
+      id: makeId(2),
+    };
+    const cursorTail1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.050000Z',
+      id: makeId(4),
+    };
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      testState.firstPage = {
+        items: [makeStagedFile(1), makeStagedFile(2)],
+        nextCursor: cursor1,
+        totalCount: 5,
+      };
+      testState.pagedHandler = async () => ({
+        items: [makeStagedFile(3), makeStagedFile(4)],
+        nextCursor: cursorTail1,
+        totalCount: 6,
+      });
+
+      const container = await mountStaged('en');
+      await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 2, 'page 1 loaded');
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="staged-statements-load-more"]')!);
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 4, 'page 2 merged');
+
+      expect(container.querySelector('[data-testid="staged-statements-status"]')?.textContent).toBe(
+        'Showing 4 of 6 waiting statements (2 older remaining).',
+      );
+      expect(container.querySelector('[data-testid="staged-statements-load-more"]')?.textContent).toContain(
+        'Load older statements (2 left)',
+      );
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
 });
