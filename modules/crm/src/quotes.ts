@@ -9,7 +9,7 @@
 // @ludy/l10n-vn (the one an e-invoice draft uses), never taken from the caller. The audit rows and the timeline hold ids and counts, never a customer
 // value, a price or a line text.
 import { createHash, randomBytes } from 'node:crypto';
-import { sql } from 'kysely';
+import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import {
   QUOTE_DEFAULT_VAT,
@@ -50,7 +50,7 @@ import {
   type QuoteStatus,
   type QuoteSummary,
 } from '@ludy/kernel-contract';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -245,7 +245,7 @@ function trimDecimal(value: string): string {
 // Reading
 // ---------------------------------------------------------------------------------------------------------------
 
-interface SummaryRow {
+export interface SummaryRow {
   id: string;
   deal_id: string;
   party_id: string;
@@ -277,7 +277,14 @@ interface SummaryRow {
   buyer_email: string | null;
 }
 
-function base(ctx: Reader) {
+export type QuoteBaseDb = Database & {
+  q: Database['ludy_crm.quote'];
+  d: Database['ludy_crm.deal'];
+  p: Database['ludy_kernel.party'];
+  r: Nullable<Database['ludy_crm.quote']>;
+};
+
+function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r', SummaryRow> {
   return ctx.trx
     .selectFrom('ludy_crm.quote as q')
     .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'q.org_id').onRef('d.id', '=', 'q.deal_id'))

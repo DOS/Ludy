@@ -1,0 +1,852 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { oc } from '@orpc/contract';
+import { z } from 'zod';
+import {
+  zId,
+} from './schemas.ts';
+import {
+  zNoteWritten,
+} from './notes.ts';
+import {
+  COLUMN_CREATE_PLACEMENT_ISSUE,
+  DELETE_SAME_FALLBACK_COLUMN_ISSUE,
+  REORDER_SAME_COLUMN_ISSUE,
+  TASK_MOVE_COLUMN_PLACEMENT_ISSUE,
+  distinctDeleteFallbackColumn,
+  distinctColumnReorderTargets,
+  validColumnCreatePlacement,
+  validTaskMoveColumnPlacement,
+  zProjectArchive,
+  zProjectBoard,
+  zProjectBoardInput,
+  zProjectCandidateTask,
+  zProjectColumnCreateFields,
+  zProjectColumnDeleteFields,
+  zProjectColumnDeleteResult,
+  zProjectColumnInitDefaultsInput,
+  zProjectColumnInitDefaultsResult,
+  zProjectColumnMutateResult,
+  zProjectColumnReorderFields,
+  zProjectColumnReorderResult,
+  zProjectColumnUpdateInput,
+  zProjectCreate,
+  zProjectCreateFromTemplateFields,
+  zProjectCreateFromTemplateResult,
+  zProjectDetail,
+  zProjectListInput,
+  zProjectListResult,
+  zProjectMemberMutate,
+  zProjectSetOwner,
+  zProjectSetStatus,
+  zProjectStatus,
+  zProjectTaskCreate,
+  zProjectTaskMoveColumnFields,
+  zProjectTaskMoveColumnResult,
+  zProjectTaskMutate,
+  zProjectTaskProjectEntry,
+  zProjectTaskProjectsInput,
+  zProjectTaskRecurrenceClearInput,
+  zProjectTaskRecurrenceClearResult,
+  zProjectTaskRecurrenceGetInput,
+  zProjectTaskRecurrenceSetInput,
+  zProjectTaskRecurrenceView,
+  zProjectTaskSetDatesInput,
+  zProjectTaskSetDatesResult,
+  zProjectTimeline,
+  zProjectTimelineInput,
+  zProjectDependencyAddInput,
+  zProjectDependencyAddResult,
+  zProjectDependencyListInput,
+  zProjectDependencyListResult,
+  zProjectDependencyRemoveInput,
+  zProjectDependencyRemoveResult,
+  zProjectTaskReorderFields,
+  zProjectTaskReorderResult,
+  zProjectCycleCompleteInput,
+  zProjectCycleCompleteResult,
+  zProjectCycleCreateInput,
+  zProjectCycleDeleteInput,
+  zProjectCycleDeleteResult,
+  zProjectCycleListInput,
+  zProjectCycleListResult,
+  zProjectCycleMetrics,
+  zProjectCycleMetricsInput,
+  zProjectCycleMutateResult,
+  zProjectCycleStartInput,
+  zProjectCycleSummary,
+  zProjectCycleSummaryInput,
+  zProjectCycleUpdateInput,
+  zProjectTaskSetCycleInput,
+  zProjectTaskSetCycleResult,
+  zProjectTaskSetPointsInput,
+  zProjectTaskSetPointsResult,
+  distinctReorderTargets,
+  REORDER_SAME_TASK_ISSUE,
+  validTemplateCreateFromSource,
+  validTemplateCreateSource,
+  TEMPLATE_CREATE_FROM_SOURCE_ISSUE,
+  TEMPLATE_CREATE_SOURCE_ISSUE,
+  zProjectTasksFromNoteConfirmInput,
+  zProjectTasksFromNoteConfirmResult,
+  zProjectTasksFromNoteInput,
+  zProjectTasksFromSourceConfirmInput,
+  zProjectTasksFromSourceConfirmResult,
+  zProjectTasksFromSourceInput,
+  zProjectTasksFromSourceResult,
+  zProjectTasksFromNoteResult,
+  zProjectTasksFromNoteStatus,
+  zProjectTemplateArchiveInput,
+  zProjectTemplateArchiveResult,
+  zProjectTemplateCreateFields,
+  zProjectTemplateCreateResult,
+  zProjectTemplateListInput,
+  zProjectTemplateListResult,
+  zProjectTimeDeleteInput,
+  zProjectTimeDeleteResult,
+  zProjectTimeExportCsvInput,
+  zProjectTimeExportCsvResult,
+  zProjectTimeLogFields,
+  zProjectTimeMutateResult,
+  zProjectTimeStartInput,
+  zProjectTimeStartResult,
+  zProjectTimeStopInput,
+  zProjectTimeStopResult,
+  zProjectTimeSummaryInput,
+  zProjectTimeSummaryResult,
+  zProjectTimeUpdateFields,
+  validTimeLogRange,
+  validTimeUpdateRange,
+  PROJECT_TIME_LOG_RANGE_ISSUE,
+  PROJECT_TIME_UPDATE_RANGE_ISSUE,
+  zProjectUpdate,
+  zProjectWeeklyStatus,
+  zProjectWeeklyStatusInput,
+  zProjectWeeklyStatusSendMailInput,
+  zProjectWeeklyStatusSendMailResult,
+  zProjectWeeklyStatusShareNoteInput,
+} from './projects.ts';
+import {
+  zRoadmapAdminItem,
+  zRoadmapAnnouncement,
+  zRoadmapAnnouncementCreateInput,
+  zRoadmapAnnouncementDeleteInput,
+  zRoadmapAnnouncementPublishInput,
+  zRoadmapAnnouncementSendNotificationsInput,
+  zRoadmapAnnouncementSendNotificationsResult,
+  zRoadmapAnnouncementUpdateInput,
+  zRoadmapBoardCreateInput,
+  zRoadmapBoardDetailInput,
+  zRoadmapBoardDetailResult,
+  zRoadmapBoardListResult,
+  zRoadmapBoardSummary,
+  zRoadmapBoardUpdateInput,
+  zRoadmapChangelogDraftInput,
+  zRoadmapChangelogDraftResult,
+  zRoadmapDedupeInput,
+  zRoadmapDedupeResult,
+  zRoadmapItemConvertToTaskInput,
+  zRoadmapItemCreateInput,
+  zRoadmapItemMergeInput,
+  zRoadmapItemModerateInput,
+  zRoadmapItemSyncStageInput,
+  zRoadmapSignalCreateInput,
+  zRoadmapSignalCreateResult,
+  zRoadmapSignalDeleteInput,
+  zRoadmapSignalDeleteResult,
+  zRoadmapSignalListInput,
+  zRoadmapSignalListResult,
+  zRoadmapSignalMatchInput,
+  zRoadmapSignalMatchResult,
+  zRoadmapSignalRollupInput,
+  zRoadmapSignalRollupResult,
+} from './projects-roadmap.ts';
+import {
+  PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
+  validProjectTriageSourcePair,
+  zProjectTriageAcceptInput,
+  zProjectTriageAcceptResult,
+  zProjectTriageAssistInput,
+  zProjectTriageAssistResult,
+  zProjectTriageCreateFields,
+  zProjectTriageDeclineInput,
+  zProjectTriageListInput,
+  zProjectTriageListResult,
+  zProjectTriageMergeInput,
+  zProjectTriageMutateResult,
+  zProjectTriageReopenInput,
+  zProjectTriageSnoozeInput,
+} from './projects-triage.ts';
+import {
+  zGithubAppOAuthStartRpcInput,
+  zGithubAppOAuthStartRpcResult,
+  zGithubBindingGetInput,
+  zGithubBindingGetResult,
+  zGithubBindingSaveInput,
+  zGithubBindingSaveResult,
+  zGithubConnectAppRpcInput,
+  zGithubConnectAppRpcResult,
+  zGithubConnectPatRpcInput,
+  zGithubConnectPatRpcResult,
+  zGithubListAvailableReposRpcInput,
+  zGithubListAvailableReposRpcResult,
+  zGithubProjectBindingView,
+  zGithubRepoBindInput,
+  zGithubRepoUnbindInput,
+  zGithubRotatePatHookRpcInput,
+  zGithubRotatePatHookRpcResult,
+  zGithubSyncLogQueryInput,
+  zGithubSyncLogQueryResult,
+  zGithubPrSummaryRpcInput,
+  zGithubPrSummaryRpcResult,
+  zGithubIssueMatchRpcInput,
+  zGithubIssueMatchRpcResult,
+  zGithubTaskLinkAddRpcInput,
+  zGithubTaskLinkAddRpcResult,
+  zGithubTaskLinkRemoveInput,
+  zGithubTaskLinksQueryInput,
+  zGithubTaskLinksQueryResult,
+} from './projects-github.ts';
+import {
+  ADS_SANDBOX_CURRENCIES,
+  zAdAccountLiveView,
+  zAdAccountView,
+  zAdsFlag,
+  zAdsAccountConfigure,
+  zAdsAccountDeleteHistory,
+  zAdsCapLowerCall,
+  zAdsCommitted,
+  zAdsCommittedInput,
+  zAdsChangeRequest,
+  zAdsFlagSettingCall,
+  zAdsFlagSettings,
+  zAdsProposalView,
+  zAdsSummary,
+  zAdsSummaryInput,
+  zAdsSyncRunView,
+  zAdsWeeklyNote,
+  zAdsWriteState,
+} from './ads.ts';
+import {
+  zAdsBoostDraftCall,
+  zAdsBoostDrafted,
+  zAdsBoostOptions,
+  zAdsBoostStatesInput,
+  zAdsBoostStateView,
+} from './ads-boost.ts';
+import {
+  zAdsBudgetLowerCall,
+  zAdsManageCancelCall,
+  zAdsManageChanged,
+  zAdsManageStateView,
+  zAdsManageSuggestion,
+  zAdsObjectCall,
+  zAdsScheduleShortenCall,
+} from './ads-manage.ts';
+import {
+  zAdsCampaignDraftDiscardCall,
+  zAdsCampaignDraftSaveCall,
+  zAdsCampaignDraftView,
+  zAdsCampaignRequestAsked,
+  zAdsCampaignRequestCall,
+  zAdsCampaignRequestView,
+  zAdsLaunchCancelCall,
+  zAdsLaunchLiveView,
+  zAdsLaunchRetryCall,
+  zAdsLaunchStopCall,
+} from './ads-campaign.ts';
+import {
+  zSignAcceptanceDraftInput,
+  zSignAcceptanceDraftResult,
+  zSignAiAnalysisRecord,
+  zSignAiAnalyzeInput,
+  zSignAiAnalyzeResult,
+  zSignCaConnectionDisableInput,
+  zSignCaConnectionRecord,
+  zSignCaConnectionSaveInput,
+  zSignCaConnectionTestInput,
+  zSignCaRequestInitiateInput,
+  zSignCaRequestListResult,
+  zSignCaSettingsResult,
+  zSignCaSigningRequestRecord,
+  zSignDepositProfile,
+  zSignDepositProfileClearInput,
+  zSignDepositProfileClearResult,
+  zSignDepositProfileGetResult,
+  zSignDepositProfileUpsertInput,
+  zSignDiffCompareInput,
+  zSignEnvelopeDepositClearInput,
+  zSignEnvelopeDepositClearResult,
+  zSignEnvelopeDepositRecord,
+  zSignEnvelopeDepositSetInput,
+  zSignDiffCompareResult,
+  zSignDrafterProposeInput,
+  zSignDrafterProposeResult,
+  zSignDrafterRenderPdfInput,
+  zSignDrafterRenderPdfResult,
+  zSignEnvelopeBySourceInput,
+  zSignEnvelopeBySourceResult,
+  zSignEnvelopeAcknowledgeDeclineInput,
+  zSignEnvelopeAcknowledgeDeclineResult,
+  zSignEnvelopeCreateInput,
+  zSignEnvelopeCreateResult,
+  zSignEnvelopeDetail,
+  zSignEnvelopeEventsResult,
+  zSignEnvelopeListInput,
+  zSignEnvelopeListResult,
+  zSignEnvelopeRemindInput,
+  zSignEnvelopeRemindResult,
+  zSignEnvelopeSendInput,
+  zSignEnvelopeSendResult,
+  zSignEnvelopeSharedSummarySetInput,
+  zSignEnvelopeSharedSummarySetResult,
+  zSignEnvelopeUpdateInput,
+  zSignEnvelopeUpdateResult,
+  zSignEnvelopeVerifyResult,
+  zSignEnvelopeVoidInput,
+  zSignEnvelopeVoidResult,
+  zSignFieldSetInput,
+  zSignFieldSetResult,
+  zSignMemberSignatureDeleteInput,
+  zSignMemberSignatureDeleteResult,
+  zSignMemberSignatureListInput,
+  zSignMemberSignatureListResult,
+  zSignMemberSignatureUpsertInput,
+  zSignMemberSignatureUpsertResult,
+  zSignOrgStampArchiveInput,
+  zSignOrgStampArchiveResult,
+  zSignOrgStampCreateInput,
+  zSignOrgStampCreateResult,
+  zSignOrgStampListInput,
+  zSignOrgStampListResult,
+  zSignWebhookCreateInput,
+  zSignWebhookDeleteInput,
+  zSignWebhookDeleteResult,
+  zSignWebhookDeliveriesInput,
+  zSignWebhookDeliveriesResult,
+  zSignWebhookListInput,
+  zSignWebhookListResult,
+  zSignWebhookPingInput,
+  zSignWebhookPingResult,
+  zSignWebhookRecord,
+  zSignWebhookRotateSecretInput,
+  zSignWebhookUpdateInput,
+  zSignWebhookWithSecretResult,
+  zSignEnvelopePlaybookCheckRecord,
+  zSignPlaybookEvaluateInput,
+  zSignPlaybookEvaluateResult,
+  zSignPlaybookGetResult,
+  zSignPlaybookOverrideFindingInput,
+  zSignPlaybookRuleDeleteInput,
+  zSignPlaybookRuleDeleteResult,
+  zSignPlaybookRuleRecord,
+  zSignPlaybookRulesListInput,
+  zSignPlaybookRulesListResult,
+  zSignPlaybookRuleUpsertInput,
+  zSignPlaybookSeedDefaultsInput,
+  zSignSignerAddInput,
+  zSignSignerAddResult,
+  zSignSignerCorrectRecipientInput,
+  zSignSignerCorrectRecipientResult,
+  zSignSignerCreateLinkInput,
+  zSignSignerCreateLinkResult,
+  zSignSignerStartInPersonInput,
+  zSignSignerStartInPersonResult,
+  zSignSignerRemoveInput,
+  zSignSignerRemoveResult,
+  zSignSignerReorderInput,
+  zSignSignerReorderResult,
+  zSignTemplateArchiveInput,
+  zSignTemplateArchiveResult,
+  zSignTemplateCreateInput,
+  zSignTemplateCreateResult,
+  zSignTemplateDetail,
+  zSignTemplateDirectLinkResult,
+  zSignTemplateDirectLinkRotateInput,
+  zSignTemplateDirectLinkSetInput,
+  zSignTemplateFieldsSetInput,
+  zSignTemplateFieldsSetResult,
+  zSignTemplateInstantiateInput,
+  zSignTemplateInstantiateResult,
+  zSignTemplateListInput,
+  zSignTemplateListResult,
+  zSignTemplatePrefillInput,
+  zSignTemplatePrefillResult,
+  zSignTemplateRolesSetInput,
+  zSignTemplateRolesSetResult,
+  zSignTemplateSharedSummarySetInput,
+  zSignTemplateSharedSummarySetResult,
+  zSignTemplateUpdateInput,
+  zSignTemplateUpdateResult,
+  zSignEnvelopeObligationRecord,
+  zSignObligationCompleteItemInput,
+  zSignObligationDismissInput,
+  zSignObligationDismissResult,
+  zSignObligationExtractInput,
+  zSignObligationExtractResult,
+  zSignObligationGetResult,
+  zSignObligationRenewalsListInput,
+  zSignObligationRenewalsListResult,
+  zSignObligationUpsertInput,
+  zSignKycAnalyzeInput,
+  zSignKycAnalyzeResult,
+  zSignKycCheckRecord,
+  zSignKycConfirmInput,
+  zSignKycListResult,
+  zSignKycRunDeterministicInput,
+  zSignVaultAskInput,
+  zSignVaultAskResult,
+  zSignVaultSearchInput,
+  zSignVaultSearchResult,
+  zSignApiKeyCreateInput,
+  zSignApiKeyCreateResult,
+  zSignApiKeyListInput,
+  zSignApiKeyListResult,
+  zSignApiKeyRecord,
+  zSignApiKeyRevokeInput,
+  zSignEnvelopeDocumentAddInput,
+  zSignEnvelopeDocumentAddResult,
+  zSignEnvelopeDocumentRemoveInput,
+  zSignEnvelopeDocumentRemoveResult,
+  zSignEnvelopeDocumentReorderInput,
+  zSignEnvelopeDocumentReorderResult,
+  zSignPacketConsistencyCheckInput,
+  zSignPacketConsistencyCheckResult,
+  zSignTemplateDocumentAddInput,
+  zSignTemplateDocumentAddResult,
+  zSignTemplateDocumentRemoveInput,
+  zSignTemplateDocumentRemoveResult,
+  zSignTemplateDocumentReorderInput,
+  zSignTemplateDocumentReorderResult,
+} from './sign.ts';
+
+  // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
+  // member lists the accounts of the entities they read; owners and admins connect and configure. The sandbox ad platform
+  // is the offline one (ADS_SANDBOX); the real platforms connect through the channel layer's OAuth later (A2).
+export const adsContract = {
+  accounts: oc.output(z.array(zAdAccountView)),
+  liveAccounts: oc.output(z.array(zAdAccountLiveView)),
+  liveLaunches: oc.output(z.array(zAdsLaunchLiveView)),
+  connectSandbox: oc
+    .input(z.object({ displayName: z.string().trim().min(1).max(200), currency: z.enum(ADS_SANDBOX_CURRENCIES).optional(), legalEntityId: zId.optional(), idempotencyKey: zId }))
+    .output(z.object({ connectionId: zId, adAccountId: zId })),
+  // The offline write connection of a sandbox account (the owner, while the org's switch is on): its own sealed token, with the scope
+  // that can change campaigns, attached to the account the read connection linked (W0b).
+  connectSandboxWrite: oc.input(z.object({ adAccountId: zId, idempotencyKey: zId })).output(z.object({ connectionId: zId, adAccountId: zId })),
+  // Closes the read connection of an account and its write connection, dropping both sealed tokens (owners and admins).
+  disconnectAccount: oc.input(z.object({ adAccountId: zId, idempotencyKey: zId })).output(z.object({ adAccountId: zId, closed: z.number() })),
+  configure: oc.input(zAdsAccountConfigure.extend({ idempotencyKey: zId })).output(z.object({ adAccountId: zId })),
+  // Asks for a refresh of one account, at most one a minute.
+  requestSync: oc.input(z.object({ adAccountId: zId, idempotencyKey: zId })).output(z.object({ adAccountId: zId })),
+  // Deletes an account's stored figures and sync log (owners and admins): a connected account reads its 13 months again, one
+  // whose connection is closed also loses its row (#2219).
+  deleteHistory: oc.input(zAdsAccountDeleteHistory.extend({ idempotencyKey: zId })).output(z.object({ adAccountId: zId, days: z.number(), runs: z.number(), removed: z.boolean() })),
+  // Running ads (ADR-0043, #2294): the switches, the spend caps, the stops and the requests. Owners and admins read the state
+  // and stop everything with pauseAll; the owner switches writing off, an account's flag off and lowers a cap. What opens the
+  // way to spend (the org switch, an account's flag, a cap set or raised, launches opened again) is asked for with
+  // requestChange: a proposal approved in the Inbox (P10, P11), never a direct change. Nothing here calls a platform yet.
+  writeState: oc.output(zAdsWriteState),
+  // The committed spend of one account's month next to the caps and the room left (#3297): owners and admins, read only.
+  committed: oc.input(zAdsCommittedInput).output(zAdsCommitted),
+  // The deterministic spend-pace and cost-per-result flags (#2378): owners and admins, read only.
+  flags: oc.output(z.array(zAdsFlag)),
+  // The deterministic 7-day side-by-side comparison note across connected platforms (#2220): every member who reads Ads, read only.
+  weeklyNote: oc.output(z.array(zAdsWeeklyNote)),
+  // The thresholds of those flags: owners and admins read them and set them (nothing spends or changes by it).
+  flagSettings: oc.output(zAdsFlagSettings),
+  setFlagSettings: oc.input(zAdsFlagSettingCall).output(zAdsFlagSettings),
+  requestChange: oc.input(zAdsChangeRequest).output(z.object({ proposalId: zId })),
+  // Campaign drafts (W1, #2295): one campaign with its ad set and ad, built and checked here; nothing leaves Ludy. Owners, admins and members
+  // draft (a member limited to some legal entities sees those entities' accounts only); submitting a draft for approval is requestChange
+  // with change campaign_launch, owners and admins.
+  campaignDrafts: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignDraftView)),
+  campaignDraft: oc.input(z.strictObject({ draftId: zId })).output(zAdsCampaignDraftView),
+  saveCampaignDraft: oc.input(zAdsCampaignDraftSaveCall).output(zAdsCampaignDraftView),
+  discardCampaignDraft: oc.input(zAdsCampaignDraftDiscardCall).output(z.object({ draftId: zId })),
+  // Boost a published Social post (W3, #3834): the options (is it possible, with which accounts), the newest boost of each of some posts, and drafting one from a
+  // post. Drafting makes the same draft W1 builds; asking for approval is requestChange (campaign_launch), the same approval and launch as any plan.
+  boostOptions: oc.output(zAdsBoostOptions),
+  boostStates: oc.input(zAdsBoostStatesInput).output(z.array(zAdsBoostStateView)),
+  draftBoost: oc.input(zAdsBoostDraftCall).output(zAdsBoostDrafted),
+  // Cancels a launch that has not started (W2-2): an approved plan's commitment against the caps is released. Owners and admins.
+  cancelLaunch: oc.input(zAdsLaunchCancelCall).output(z.object({ launchId: zId, released: z.string() })),
+  // Stops a launch that has started (W2-4a): owners and admins. It keeps the launch's commitment against the caps to at least today in the account's time zone (a person's
+  // stop never releases spend that ran or is in flight), and the objects it made at the platform are paused from the queue after the commit.
+  stopLaunch: oc.input(zAdsLaunchStopCall).output(z.object({ launchId: zId, state: z.literal('stopped'), commitUntil: z.string().nullable() })),
+  // Runs a launch that needs attention again (W2-4b): owners and admins. The request is stamped and the launch job takes it, with the next attempt: it first looks at what the
+  // earlier attempts left unsettled at the platform, then creates what is missing, then switches the objects on if the approved launch is still in force.
+  retryLaunch: oc.input(zAdsLaunchRetryCall).output(z.object({ launchId: zId, requested: z.boolean() })),
+  // Managing a running ad (W4, #3835): owners and admins. A pause, an archive, a lower budget and a shorter schedule only reduce spend, so they are their own commands; each is
+  // queued and the platform is called afterwards, from the queue (never in this request). A resume, a raise and an extension are proposals (requestChange). Members read the state.
+  pauseObject: oc.input(zAdsObjectCall).output(zAdsManageChanged),
+  archiveObject: oc.input(zAdsObjectCall).output(zAdsManageChanged),
+  lowerBudget: oc.input(zAdsBudgetLowerCall).output(zAdsManageChanged),
+  shortenSchedule: oc.input(zAdsScheduleShortenCall).output(zAdsManageChanged),
+  cancelChange: oc.input(zAdsManageCancelCall).output(z.object({ changeId: zId, cancelled: z.literal(true) })),
+  manageState: oc.input(z.strictObject({ launchId: zId })).output(zAdsManageStateView),
+  // What the AI coworker suggests for a campaign that spends with poor results: a pause or a lower budget for a person to apply, never a raise (owners and admins).
+  manageSuggestions: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsManageSuggestion)),
+  // Asking the AI coworker for a draft (W1b, #2295): a request the worker answers with a draft or a visible reason why there is none; the model call
+  // is rationed by the member's draft budget (RATE_LIMITED over it) and the org's AI budget (the job records AI_BUDGET), and the core works with AI off.
+  campaignRequests: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignRequestView)),
+  requestCampaignDraft: oc.input(zAdsCampaignRequestCall).output(zAdsCampaignRequestAsked),
+  // What an Inbox item of an ads kind changes (owners and admins), for the approval card.
+  proposal: oc.input(z.object({ id: zId })).output(zAdsProposalView),
+  lowerCap: oc.input(zAdsCapLowerCall).output(z.object({ capId: zId, previous: z.string() })),
+  writeDisable: oc.input(z.object({ idempotencyKey: zId })).output(z.object({ writeEnabled: z.literal(false), accountsDisabled: z.number(), connectionsClosed: z.number(), readConnectionsClosed: z.number() })),
+  disableAccountWrite: oc.input(z.object({ adAccountId: zId, idempotencyKey: zId })).output(z.object({ adAccountId: zId, writeEnabled: z.literal(false), connectionsClosed: z.number() })),
+  pauseAll: oc.input(z.object({ idempotencyKey: zId })).output(z.object({ launchesBlocked: z.literal(true), paused: z.number() })),
+  summary: oc.input(zAdsSummaryInput).output(zAdsSummary),
+  syncRuns: oc.input(z.object({ adAccountId: zId })).output(z.array(zAdsSyncRunView)),
+};
+
+  // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
+export const projectsContract = {
+  list: oc.input(zProjectListInput).output(zProjectListResult),
+  get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
+  board: oc.input(zProjectBoardInput).output(zProjectBoard),
+  weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
+  weeklyStatusShareNote: oc.input(zProjectWeeklyStatusShareNoteInput.extend({ idempotencyKey: zId })).output(zNoteWritten),
+  weeklyStatusSendMail: oc.input(zProjectWeeklyStatusSendMailInput.extend({ idempotencyKey: zId })).output(zProjectWeeklyStatusSendMailResult),
+  unassignedTasks: oc.input(z.strictObject({})).output(z.array(zProjectCandidateTask)),
+  taskProjects: oc.input(zProjectTaskProjectsInput).output(z.array(zProjectTaskProjectEntry)),
+  create: oc.input(zProjectCreate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId })),
+  update: oc.input(zProjectUpdate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId })),
+  setStatus: oc.input(zProjectSetStatus.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, status: zProjectStatus })),
+  archive: oc.input(zProjectArchive.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, status: z.literal('archived') })),
+  setOwner: oc.input(zProjectSetOwner.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, ownerUserId: zId })),
+  addMember: oc.input(zProjectMemberMutate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, userId: zId, added: z.boolean() })),
+  removeMember: oc.input(zProjectMemberMutate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, userId: zId, removed: z.boolean() })),
+  addTask: oc.input(zProjectTaskMutate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, taskId: zId, added: z.boolean() })),
+  removeTask: oc.input(zProjectTaskMutate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, taskId: zId, removed: z.boolean() })),
+  reorderTask: oc
+    .input(zProjectTaskReorderFields.extend({ idempotencyKey: zId }).refine(distinctReorderTargets, REORDER_SAME_TASK_ISSUE))
+    .output(zProjectTaskReorderResult),
+  createTask: oc.input(zProjectTaskCreate.extend({ idempotencyKey: zId })).output(z.object({ projectId: zId, taskId: zId })),
+  tasksFromNoteStatus: oc.input(z.strictObject({})).output(zProjectTasksFromNoteStatus),
+  proposeTasksFromNote: oc.input(zProjectTasksFromNoteInput).output(zProjectTasksFromNoteResult),
+  confirmTasksFromNote: oc
+    .input(zProjectTasksFromNoteConfirmInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTasksFromNoteConfirmResult),
+  tasksFromSourceStatus: oc.input(z.strictObject({})).output(zProjectTasksFromNoteStatus),
+  proposeTasksFromSource: oc.input(zProjectTasksFromSourceInput).output(zProjectTasksFromSourceResult),
+  confirmTasksFromSource: oc
+    .input(zProjectTasksFromSourceConfirmInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTasksFromSourceConfirmResult),
+  listTemplates: oc.input(zProjectTemplateListInput).output(zProjectTemplateListResult),
+  createTemplate: oc
+    .input(zProjectTemplateCreateFields.extend({ idempotencyKey: zId }).refine(validTemplateCreateSource, TEMPLATE_CREATE_SOURCE_ISSUE))
+    .output(zProjectTemplateCreateResult),
+  archiveTemplate: oc
+    .input(zProjectTemplateArchiveInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTemplateArchiveResult),
+  createFromTemplate: oc
+    .input(
+      zProjectCreateFromTemplateFields
+        .extend({ idempotencyKey: zId })
+        .refine(validTemplateCreateFromSource, TEMPLATE_CREATE_FROM_SOURCE_ISSUE),
+    )
+    .output(zProjectCreateFromTemplateResult),
+  getTaskRecurrence: oc.input(zProjectTaskRecurrenceGetInput).output(zProjectTaskRecurrenceView.nullable()),
+  setTaskRecurrence: oc
+    .input(zProjectTaskRecurrenceSetInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTaskRecurrenceView),
+  clearTaskRecurrence: oc
+    .input(zProjectTaskRecurrenceClearInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTaskRecurrenceClearResult),
+  listDependencies: oc.input(zProjectDependencyListInput).output(zProjectDependencyListResult),
+  addDependency: oc
+    .input(zProjectDependencyAddInput.extend({ idempotencyKey: zId }))
+    .output(zProjectDependencyAddResult),
+  removeDependency: oc
+    .input(zProjectDependencyRemoveInput.extend({ idempotencyKey: zId }))
+    .output(zProjectDependencyRemoveResult),
+  initDefaultColumns: oc
+    .input(zProjectColumnInitDefaultsInput.extend({ idempotencyKey: zId }))
+    .output(zProjectColumnInitDefaultsResult),
+  createColumn: oc
+    .input(zProjectColumnCreateFields.extend({ idempotencyKey: zId }).refine(validColumnCreatePlacement, COLUMN_CREATE_PLACEMENT_ISSUE))
+    .output(zProjectColumnMutateResult),
+  updateColumn: oc
+    .input(zProjectColumnUpdateInput.extend({ idempotencyKey: zId }))
+    .output(zProjectColumnMutateResult),
+  reorderColumn: oc
+    .input(zProjectColumnReorderFields.extend({ idempotencyKey: zId }).refine(distinctColumnReorderTargets, REORDER_SAME_COLUMN_ISSUE))
+    .output(zProjectColumnReorderResult),
+  deleteColumn: oc
+    .input(zProjectColumnDeleteFields.extend({ idempotencyKey: zId }).refine(distinctDeleteFallbackColumn, DELETE_SAME_FALLBACK_COLUMN_ISSUE))
+    .output(zProjectColumnDeleteResult),
+  moveTaskColumn: oc
+    .input(zProjectTaskMoveColumnFields.extend({ idempotencyKey: zId }).refine(validTaskMoveColumnPlacement, TASK_MOVE_COLUMN_PLACEMENT_ISSUE))
+    .output(zProjectTaskMoveColumnResult),
+  timeline: oc.input(zProjectTimelineInput).output(zProjectTimeline),
+  setTaskDates: oc
+    .input(zProjectTaskSetDatesInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTaskSetDatesResult),
+  listCycles: oc.input(zProjectCycleListInput).output(zProjectCycleListResult),
+  cycleMetrics: oc.input(zProjectCycleMetricsInput).output(zProjectCycleMetrics),
+  cycleSummary: oc.input(zProjectCycleSummaryInput).output(zProjectCycleSummary),
+  createCycle: oc.input(zProjectCycleCreateInput.extend({ idempotencyKey: zId })).output(zProjectCycleMutateResult),
+  updateCycle: oc.input(zProjectCycleUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCycleMutateResult),
+  deleteCycle: oc.input(zProjectCycleDeleteInput.extend({ idempotencyKey: zId })).output(zProjectCycleDeleteResult),
+  startCycle: oc.input(zProjectCycleStartInput.extend({ idempotencyKey: zId })).output(zProjectCycleMutateResult),
+  completeCycle: oc.input(zProjectCycleCompleteInput.extend({ idempotencyKey: zId })).output(zProjectCycleCompleteResult),
+  setTaskCycle: oc.input(zProjectTaskSetCycleInput.extend({ idempotencyKey: zId })).output(zProjectTaskSetCycleResult),
+  setTaskPoints: oc.input(zProjectTaskSetPointsInput.extend({ idempotencyKey: zId })).output(zProjectTaskSetPointsResult),
+  roadmap: {
+    boards: oc.input(z.strictObject({})).output(zRoadmapBoardListResult),
+    boardDetail: oc.input(zRoadmapBoardDetailInput).output(zRoadmapBoardDetailResult),
+    boardCreate: oc
+      .input(zRoadmapBoardCreateInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ board: zRoadmapBoardSummary })),
+    boardUpdate: oc
+      .input(zRoadmapBoardUpdateInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ board: zRoadmapBoardSummary })),
+    itemCreate: oc
+      .input(zRoadmapItemCreateInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ item: zRoadmapAdminItem })),
+    itemModerate: oc
+      .input(zRoadmapItemModerateInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ item: zRoadmapAdminItem })),
+    itemMerge: oc
+      .input(zRoadmapItemMergeInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ sourceItem: zRoadmapAdminItem, targetItem: zRoadmapAdminItem })),
+    itemConvertToTask: oc
+      .input(zRoadmapItemConvertToTaskInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ item: zRoadmapAdminItem, projectId: zId, taskId: zId })),
+    itemSyncStage: oc
+      .input(zRoadmapItemSyncStageInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ item: zRoadmapAdminItem })),
+    announcementCreate: oc
+      .input(zRoadmapAnnouncementCreateInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ announcement: zRoadmapAnnouncement })),
+    announcementUpdate: oc
+      .input(zRoadmapAnnouncementUpdateInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ announcement: zRoadmapAnnouncement })),
+    announcementPublish: oc
+      .input(zRoadmapAnnouncementPublishInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ announcement: zRoadmapAnnouncement })),
+    announcementDelete: oc
+      .input(zRoadmapAnnouncementDeleteInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ deleted: z.boolean() })),
+    announcementSendNotifications: oc
+      .input(zRoadmapAnnouncementSendNotificationsInput.extend({ idempotencyKey: zId }))
+      .output(zRoadmapAnnouncementSendNotificationsResult),
+    dedupeSuggest: oc.input(zRoadmapDedupeInput).output(zRoadmapDedupeResult),
+    changelogDraft: oc.input(zRoadmapChangelogDraftInput).output(zRoadmapChangelogDraftResult),
+    signalList: oc.input(zRoadmapSignalListInput).output(zRoadmapSignalListResult),
+    signalRollup: oc.input(zRoadmapSignalRollupInput).output(zRoadmapSignalRollupResult),
+    signalCreate: oc
+      .input(zRoadmapSignalCreateInput.extend({ idempotencyKey: zId }))
+      .output(zRoadmapSignalCreateResult),
+    signalDelete: oc
+      .input(zRoadmapSignalDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zRoadmapSignalDeleteResult),
+    signalMatchSuggest: oc.input(zRoadmapSignalMatchInput).output(zRoadmapSignalMatchResult),
+  },
+  startTime: oc
+    .input(zProjectTimeStartInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeStartResult),
+  stopTime: oc
+    .input(zProjectTimeStopInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeStopResult),
+  logTime: oc
+    .input(zProjectTimeLogFields.extend({ idempotencyKey: zId }).refine(validTimeLogRange, PROJECT_TIME_LOG_RANGE_ISSUE))
+    .output(zProjectTimeMutateResult),
+  updateTimeEntry: oc
+    .input(zProjectTimeUpdateFields.extend({ idempotencyKey: zId }).refine(validTimeUpdateRange, PROJECT_TIME_UPDATE_RANGE_ISSUE))
+    .output(zProjectTimeMutateResult),
+  deleteTimeEntry: oc
+    .input(zProjectTimeDeleteInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeDeleteResult),
+  timeSummary: oc.input(zProjectTimeSummaryInput).output(zProjectTimeSummaryResult),
+  exportTimeCsv: oc.input(zProjectTimeExportCsvInput).output(zProjectTimeExportCsvResult),
+  triage: {
+    create: oc
+      .input(
+        zProjectTriageCreateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE),
+      )
+      .output(zProjectTriageMutateResult),
+    list: oc.input(zProjectTriageListInput).output(zProjectTriageListResult),
+    accept: oc
+      .input(zProjectTriageAcceptInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageAcceptResult),
+    merge: oc
+      .input(zProjectTriageMergeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMutateResult),
+    snooze: oc
+      .input(zProjectTriageSnoozeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMutateResult),
+    decline: oc
+      .input(zProjectTriageDeclineInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMutateResult),
+    reopen: oc
+      .input(zProjectTriageReopenInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMutateResult),
+    assist: oc.input(zProjectTriageAssistInput).output(zProjectTriageAssistResult),
+  },
+  github: {
+    bindingGet: oc.input(zGithubBindingGetInput).output(zGithubBindingGetResult),
+    bindingSave: oc
+      .input(zGithubBindingSaveInput.extend({ idempotencyKey: zId }))
+      .output(zGithubBindingSaveResult),
+    connectPat: oc.input(zGithubConnectPatRpcInput).output(zGithubConnectPatRpcResult),
+    appOAuthStart: oc.input(zGithubAppOAuthStartRpcInput).output(zGithubAppOAuthStartRpcResult),
+    connectApp: oc.input(zGithubConnectAppRpcInput).output(zGithubConnectAppRpcResult),
+    rotatePatHook: oc.input(zGithubRotatePatHookRpcInput).output(zGithubRotatePatHookRpcResult),
+    listAvailableRepos: oc.input(zGithubListAvailableReposRpcInput).output(zGithubListAvailableReposRpcResult),
+    repoBind: oc
+      .input(zGithubRepoBindInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ binding: zGithubProjectBindingView })),
+    repoUnbind: oc
+      .input(zGithubRepoUnbindInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ binding: zGithubProjectBindingView })),
+    taskLinks: oc.input(zGithubTaskLinksQueryInput).output(zGithubTaskLinksQueryResult),
+    taskLinkAdd: oc.input(zGithubTaskLinkAddRpcInput).output(zGithubTaskLinkAddRpcResult),
+    taskLinkRemove: oc
+      .input(zGithubTaskLinkRemoveInput.extend({ idempotencyKey: zId }))
+      .output(z.strictObject({ removed: z.boolean() })),
+    syncLog: oc.input(zGithubSyncLogQueryInput).output(zGithubSyncLogQueryResult),
+    aiPrSummary: oc.input(zGithubPrSummaryRpcInput).output(zGithubPrSummaryRpcResult),
+    aiIssueMatch: oc.input(zGithubIssueMatchRpcInput).output(zGithubIssueMatchRpcResult),
+  },
+};
+
+  // Electronic signatures (docs/plan/esign.md, #3325). Off-switchable via LUDY_MODULES and org_app_on.
+export const signContract = {
+  envelope: {
+    list: oc.input(zSignEnvelopeListInput).output(zSignEnvelopeListResult),
+    get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeDetail),
+    by_source: oc.input(zSignEnvelopeBySourceInput).output(zSignEnvelopeBySourceResult),
+    events: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeEventsResult),
+    verify: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeVerifyResult),
+    create: oc.input(zSignEnvelopeCreateInput).output(zSignEnvelopeCreateResult),
+    update: oc.input(zSignEnvelopeUpdateInput).output(zSignEnvelopeUpdateResult),
+    shared_summary_set: oc.input(zSignEnvelopeSharedSummarySetInput).output(zSignEnvelopeSharedSummarySetResult),
+    send: oc.input(zSignEnvelopeSendInput).output(zSignEnvelopeSendResult),
+    remind: oc.input(zSignEnvelopeRemindInput).output(zSignEnvelopeRemindResult),
+    void: oc.input(zSignEnvelopeVoidInput).output(zSignEnvelopeVoidResult),
+    acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
+    document: {
+      add: oc.input(zSignEnvelopeDocumentAddInput).output(zSignEnvelopeDocumentAddResult),
+      remove: oc.input(zSignEnvelopeDocumentRemoveInput).output(zSignEnvelopeDocumentRemoveResult),
+      reorder: oc.input(zSignEnvelopeDocumentReorderInput).output(zSignEnvelopeDocumentReorderResult),
+    },
+  },
+  packet: {
+    consistency_check: oc.input(zSignPacketConsistencyCheckInput).output(zSignPacketConsistencyCheckResult),
+  },
+  signer: {
+    add: oc.input(zSignSignerAddInput).output(zSignSignerAddResult),
+    remove: oc.input(zSignSignerRemoveInput).output(zSignSignerRemoveResult),
+    reorder: oc.input(zSignSignerReorderInput).output(zSignSignerReorderResult),
+    create_link: oc.input(zSignSignerCreateLinkInput).output(zSignSignerCreateLinkResult),
+    correct_recipient: oc.input(zSignSignerCorrectRecipientInput).output(zSignSignerCorrectRecipientResult),
+    start_in_person: oc.input(zSignSignerStartInPersonInput).output(zSignSignerStartInPersonResult),
+  },
+  field: {
+    set: oc.input(zSignFieldSetInput).output(zSignFieldSetResult),
+  },
+  ai: {
+    analyze: oc.input(zSignAiAnalyzeInput).output(zSignAiAnalyzeResult),
+    get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignAiAnalysisRecord.nullable()),
+  },
+  acceptance: {
+    draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
+  },
+  diff: {
+    compare: oc.input(zSignDiffCompareInput).output(zSignDiffCompareResult),
+  },
+  drafter: {
+    proposeClauses: oc.input(zSignDrafterProposeInput).output(zSignDrafterProposeResult),
+    renderPdf: oc.input(zSignDrafterRenderPdfInput).output(zSignDrafterRenderPdfResult),
+  },
+  template: {
+    list: oc.input(zSignTemplateListInput).output(zSignTemplateListResult),
+    get: oc.input(z.strictObject({ templateId: zId })).output(zSignTemplateDetail),
+    create: oc.input(zSignTemplateCreateInput).output(zSignTemplateCreateResult),
+    update: oc.input(zSignTemplateUpdateInput).output(zSignTemplateUpdateResult),
+    shared_summary_set: oc.input(zSignTemplateSharedSummarySetInput).output(zSignTemplateSharedSummarySetResult),
+    roles_set: oc.input(zSignTemplateRolesSetInput).output(zSignTemplateRolesSetResult),
+    fields_set: oc.input(zSignTemplateFieldsSetInput).output(zSignTemplateFieldsSetResult),
+    archive: oc.input(zSignTemplateArchiveInput).output(zSignTemplateArchiveResult),
+    instantiate: oc.input(zSignTemplateInstantiateInput).output(zSignTemplateInstantiateResult),
+    prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
+    direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),
+    direct_link_rotate: oc.input(zSignTemplateDirectLinkRotateInput).output(zSignTemplateDirectLinkResult),
+    document: {
+      add: oc.input(zSignTemplateDocumentAddInput).output(zSignTemplateDocumentAddResult),
+      remove: oc.input(zSignTemplateDocumentRemoveInput).output(zSignTemplateDocumentRemoveResult),
+      reorder: oc.input(zSignTemplateDocumentReorderInput).output(zSignTemplateDocumentReorderResult),
+    },
+  },
+  ca: {
+    settings: oc.output(zSignCaSettingsResult),
+    save_connection: oc.input(zSignCaConnectionSaveInput).output(zSignCaConnectionRecord),
+    disable_connection: oc.input(zSignCaConnectionDisableInput).output(zSignCaConnectionRecord),
+    test_connection: oc.input(zSignCaConnectionTestInput).output(zSignCaConnectionRecord),
+    list_requests: oc.input(z.strictObject({ envelopeId: zId })).output(zSignCaRequestListResult),
+    initiate_request: oc.input(zSignCaRequestInitiateInput).output(zSignCaSigningRequestRecord),
+  },
+  obligation: {
+    get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignObligationGetResult),
+    renewals_list: oc.input(zSignObligationRenewalsListInput).output(zSignObligationRenewalsListResult),
+    extract: oc.input(zSignObligationExtractInput).output(zSignObligationExtractResult),
+    upsert: oc.input(zSignObligationUpsertInput).output(zSignEnvelopeObligationRecord),
+    dismiss_proposal: oc.input(zSignObligationDismissInput).output(zSignObligationDismissResult),
+    complete_item: oc.input(zSignObligationCompleteItemInput).output(zSignEnvelopeObligationRecord),
+  },
+  member_signature: {
+    list: oc.input(zSignMemberSignatureListInput).output(zSignMemberSignatureListResult),
+    upsert: oc.input(zSignMemberSignatureUpsertInput).output(zSignMemberSignatureUpsertResult),
+    delete: oc.input(zSignMemberSignatureDeleteInput).output(zSignMemberSignatureDeleteResult),
+  },
+  stamp: {
+    list: oc.input(zSignOrgStampListInput).output(zSignOrgStampListResult),
+    create: oc.input(zSignOrgStampCreateInput).output(zSignOrgStampCreateResult),
+    archive: oc.input(zSignOrgStampArchiveInput).output(zSignOrgStampArchiveResult),
+  },
+  vault: {
+    search: oc.input(zSignVaultSearchInput).output(zSignVaultSearchResult),
+    ask: oc.input(zSignVaultAskInput).output(zSignVaultAskResult),
+  },
+  webhook: {
+    list: oc.input(zSignWebhookListInput).output(zSignWebhookListResult),
+    deliveries: oc.input(zSignWebhookDeliveriesInput).output(zSignWebhookDeliveriesResult),
+    create: oc.input(zSignWebhookCreateInput).output(zSignWebhookWithSecretResult),
+    update: oc.input(zSignWebhookUpdateInput).output(zSignWebhookRecord),
+    rotate_secret: oc.input(zSignWebhookRotateSecretInput).output(zSignWebhookWithSecretResult),
+    delete: oc.input(zSignWebhookDeleteInput).output(zSignWebhookDeleteResult),
+    ping: oc.input(zSignWebhookPingInput).output(zSignWebhookPingResult),
+  },
+  playbook: {
+    rules_list: oc.input(zSignPlaybookRulesListInput).output(zSignPlaybookRulesListResult),
+    rule_upsert: oc.input(zSignPlaybookRuleUpsertInput).output(zSignPlaybookRuleRecord),
+    rule_delete: oc.input(zSignPlaybookRuleDeleteInput).output(zSignPlaybookRuleDeleteResult),
+    seed_defaults: oc.input(zSignPlaybookSeedDefaultsInput).output(zSignPlaybookRulesListResult),
+    get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignPlaybookGetResult),
+    evaluate: oc.input(zSignPlaybookEvaluateInput).output(zSignPlaybookEvaluateResult),
+    override_finding: oc.input(zSignPlaybookOverrideFindingInput).output(zSignEnvelopePlaybookCheckRecord),
+  },
+  kyc: {
+    list: oc.input(z.strictObject({ envelopeId: zId })).output(zSignKycListResult),
+    run_deterministic: oc.input(zSignKycRunDeterministicInput).output(zSignKycCheckRecord),
+    analyze: oc.input(zSignKycAnalyzeInput).output(zSignKycAnalyzeResult),
+    confirm: oc.input(zSignKycConfirmInput).output(zSignKycCheckRecord),
+  },
+  api_keys: {
+    list: oc.input(zSignApiKeyListInput).output(zSignApiKeyListResult),
+    create: oc.input(zSignApiKeyCreateInput).output(zSignApiKeyCreateResult),
+    revoke: oc.input(zSignApiKeyRevokeInput).output(zSignApiKeyRecord),
+  },
+  depositProfile: {
+    get: oc.output(zSignDepositProfileGetResult),
+    upsert: oc.input(zSignDepositProfileUpsertInput).output(zSignDepositProfile),
+    clear: oc.input(zSignDepositProfileClearInput).output(zSignDepositProfileClearResult),
+  },
+  deposit: {
+    set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),
+    clear: oc.input(zSignEnvelopeDepositClearInput).output(zSignEnvelopeDepositClearResult),
+  },
+};
