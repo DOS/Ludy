@@ -77,6 +77,8 @@ export interface LudyInvoice {
 
 // The outcomes (RECONCILE_OUTCOMES, shared with the API contract):
 // - matched: on both sides, amounts agree. in_inbox: the same, but Ludy's copy waits in the Inbox.
+// - unvalued: a counting portal row with blank VAT and total that matches a booked document in Ludy with matching
+//   currency, so amounts could not be compared and it is kept out of matched (#2157).
 // - amount_mismatch: on both sides with a different total, VAT or currency.
 // - missing: a counting invoice on the portal that Ludy lacks: upload its XML.
 // - void_in_ludy: replaced or cancelled on the portal but held by Ludy (booked or waiting): reverse it or reject it.

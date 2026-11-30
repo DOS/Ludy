@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mounted browser-like DOM tests for BooksRegimeCard (#5335): opening the choice form, checkbox confirmation
-// gating, StepUpPrompt + MFA verification, success announcement, taking a waiting choice back, blocked take-back
-// when PENDING_PROPOSALS or BOOKS_PENDING_PROPOSALS is returned, and focus moving / returning to the opener.
+// gating, StepUpPrompt + MFA verification, invalid MFA refocus, StepUpPrompt cancel focus lifecycle, success
+// announcement, taking a waiting choice back, blocked take-back when PENDING_PROPOSALS or BOOKS_PENDING_PROPOSALS
+// is returned, and focus moving / returning or falling back cleanly.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ const testState = vi.hoisted(() => ({
   setCalls: [] as Array<Record<string, unknown>>,
   cancelCalls: [] as Array<Record<string, unknown>>,
   verifyCalls: [] as Array<{ factorId: string; code: string }>,
+  verifyError: null as { code?: string; message: string } | null,
   cancelError: null as unknown,
   onCancelRefused: null as (() => void) | null,
 }));
@@ -42,6 +44,9 @@ vi.mock('../src/lib/auth.ts', () => ({
   }),
   verifySecondFactor: async ({ factorId, code }: { factorId: string; code: string }) => {
     testState.verifyCalls.push({ factorId, code });
+    if (testState.verifyError) {
+      return { error: testState.verifyError };
+    }
     testState.mfaVerified = true;
     return { error: null };
   },
@@ -228,6 +233,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     testState.setCalls = [];
     testState.cancelCalls = [];
     testState.verifyCalls = [];
+    testState.verifyError = null;
     testState.cancelError = null;
     testState.onCancelRefused = null;
   });
@@ -457,10 +463,13 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     const enDate = formatDate('2027-01-01', 'en');
     const takeBackLabel = en.booksRegime.takeBack.replace('{date}', enDate);
     await waitUntil(() => findButton(enContainer, takeBackLabel) !== null, 'take-back button ready');
+    const takeBackBtn = findButton(enContainer, takeBackLabel)!;
 
     await act(async () => {
-      clickNode(findButton(enContainer, takeBackLabel)!);
+      clickNode(takeBackBtn);
     });
+    const closeBtn = findButton(enContainer, en.booksRegime.cancel)!;
+    expect(activeElement()).toBe(closeBtn);
     await act(async () => {
       clickNode(findButton(enContainer, en.booksRegime.confirmTakeBack)!);
       await flushAsync();
@@ -470,12 +479,181 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     const alert = enContainer.querySelector('[role="alert"]');
     expect(alert?.textContent).toBe(en.kernelErrors.codes.BOOKS_PENDING_PROPOSALS);
     expect(findButton(enContainer, takeBackLabel)).toBeNull();
+    expect(takeBackBtn.isConnected).toBe(false);
     expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
+    expect(activeElement()).toBe(closeBtn);
 
-    // Closing the open take-back panel after the opener button unmounted does not throw.
+    // Closing the open take-back panel after the opener button unmounted does not throw and falls back cleanly without focusing a detached node.
     await act(async () => {
-      clickNode(findButton(enContainer, en.booksRegime.cancel)!);
+      clickNode(closeBtn);
     });
+    const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
     expect(enContainer.querySelector('[role="alert"]')).toBeNull();
+    expect(findButton(enContainer, en.booksRegime.cancel)).toBeNull();
+    expect(enContainer.querySelectorAll('[role="group"]')).toHaveLength(1);
+    expect(activeElement()).toBe(docBody);
+    expect((activeElement() as FakeDomNode).isConnected).toBe(true);
+    expect(enContainer.querySelector('[data-testid="books-blocker-PENDING_PROPOSALS"]')).not.toBeNull();
+    expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
+  });
+
+  it('cancels StepUpPrompt inside ChooseForm without losing form state and returns focus to opener on Close', async () => {
+    const container = await mountCard('owner', 'en');
+    const dateText = formatDate('2027-01-01', 'en');
+    const chooseLabel = en.booksRegime.choose.replace('{date}', dateText);
+    const confirmChooseLabel = en.booksRegime.confirmChoose.replace('{date}', dateText);
+
+    await waitUntil(() => findButton(container, chooseLabel) !== null, 'choose button rendered');
+    const chooseBtn = findButton(container, chooseLabel)!;
+
+    await act(async () => {
+      clickNode(chooseBtn);
+    });
+    await act(async () => {
+      setCheckboxChecked(container, true);
+    });
+    await act(async () => {
+      clickNode(findButton(container, confirmChooseLabel)!);
+      await flushAsync();
+    });
+    await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'choose step-up mounted');
+
+    const codeInput = container.querySelector('form')!.querySelector('input')!;
+    expect(activeElement()).toBe(codeInput);
+    const stepUpCancelBtn = findButton(container, en.twoFactor.stepUp.cancel)!;
+    stepUpCancelBtn.focus();
+    expect(activeElement()).toBe(stepUpCancelBtn);
+
+    await act(async () => {
+      clickNode(stepUpCancelBtn);
+    });
+
+    const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
+    expect(container.querySelector('form')).toBeNull();
+    expect(container.textContent).not.toContain(en.twoFactor.stepUp.title);
+    expect(codeInput.isConnected).toBe(false);
+    expect(chooseBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(activeElement()).toBe(docBody);
+    expect((activeElement() as FakeDomNode).isConnected).toBe(true);
+
+    const closeBtn = findButton(container, en.booksRegime.cancel)!;
+    await act(async () => {
+      clickNode(closeBtn);
+    });
+    expect(chooseBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(activeElement()).toBe(chooseBtn);
+  });
+
+  it('cancels StepUpPrompt inside take-back and returns focus to opener on Close', async () => {
+    testState.entities = [
+      entity({
+        nextSwitchDate: null,
+        scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+        blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }],
+      }),
+    ];
+
+    const container = await mountCard('admin', 'en');
+    const dateText = formatDate('2027-01-01', 'en');
+    const takeBackLabel = en.booksRegime.takeBack.replace('{date}', dateText);
+
+    await waitUntil(() => findButton(container, takeBackLabel) !== null, 'take-back button rendered');
+    const takeBackBtn = findButton(container, takeBackLabel)!;
+
+    await act(async () => {
+      clickNode(takeBackBtn);
+    });
+    await act(async () => {
+      clickNode(findButton(container, en.booksRegime.confirmTakeBack)!);
+      await flushAsync();
+    });
+    await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'take-back step-up mounted');
+
+    const codeInput = container.querySelector('form')!.querySelector('input')!;
+    expect(activeElement()).toBe(codeInput);
+    const stepUpCancelBtn = findButton(container, en.twoFactor.stepUp.cancel)!;
+    stepUpCancelBtn.focus();
+
+    await act(async () => {
+      clickNode(stepUpCancelBtn);
+    });
+
+    const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
+    expect(container.querySelector('form')).toBeNull();
+    expect(takeBackBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(activeElement()).toBe(docBody);
+    expect((activeElement() as FakeDomNode).isConnected).toBe(true);
+
+    const closeBtn = findButton(container, en.booksRegime.cancel)!;
+    await act(async () => {
+      clickNode(closeBtn);
+    });
+    expect(takeBackBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(activeElement()).toBe(takeBackBtn);
+  });
+
+  it('refocuses the MFA input, clears its value, and links the field error on invalid MFA before retrying', async () => {
+    const container = await mountCard('owner', 'en');
+    const dateText = formatDate('2027-01-01', 'en');
+    const chooseLabel = en.booksRegime.choose.replace('{date}', dateText);
+    const confirmChooseLabel = en.booksRegime.confirmChoose.replace('{date}', dateText);
+
+    await waitUntil(() => findButton(container, chooseLabel) !== null, 'choose button rendered');
+    await act(async () => {
+      clickNode(findButton(container, chooseLabel)!);
+    });
+    await act(async () => {
+      setCheckboxChecked(container, true);
+    });
+    await act(async () => {
+      clickNode(findButton(container, confirmChooseLabel)!);
+      await flushAsync();
+    });
+    await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'step-up MFA form mounted');
+
+    const mfaForm = container.querySelector('form')!;
+    const codeInput = mfaForm.querySelector('input')!;
+    const submitBtn = findButton(mfaForm, en.twoFactor.confirm)!;
+    testState.verifyError = { code: 'invalid_mfa_code', message: 'Invalid TOTP code' };
+
+    await act(async () => {
+      setInputValue(codeInput, '000000');
+    });
+    submitBtn.focus();
+    expect(activeElement()).toBe(submitBtn);
+
+    await act(async () => {
+      submitForm(mfaForm);
+      await flushAsync();
+    });
+    await waitUntil(() => mfaForm.querySelector('[role="alert"]') !== null, 'invalid MFA alert rendered');
+
+    const mfaAlert = mfaForm.querySelector('[role="alert"]')!;
+    expect(testState.verifyCalls).toEqual([{ factorId: 'totp-1', code: '000000' }]);
+    expect(testState.mfaVerified).toBe(false);
+    expect(testState.setCalls).toHaveLength(1);
+    expect(codeInput.value).toBe('');
+    expect(codeInput.getAttribute('aria-invalid')).toBe('true');
+    expect(codeInput.getAttribute('aria-describedby')).toBe(mfaAlert.getAttribute('id'));
+    expect(mfaAlert.textContent).toContain('Invalid TOTP code');
+    expect(activeElement()).toBe(codeInput);
+
+    // Entering a valid code afterward succeeds and retries with the same idempotencyKey.
+    testState.verifyError = null;
+    await act(async () => {
+      setInputValue(codeInput, '123456');
+    });
+    await act(async () => {
+      submitForm(mfaForm);
+      await flushAsync();
+    });
+    await waitUntil(
+      () => (container.querySelector('[data-testid="books-regime-done"]')?.textContent ?? '') !== '',
+      'choose succeeded after invalid MFA retry',
+    );
+    expect(testState.setCalls).toHaveLength(2);
+    expect(testState.setCalls[1]?.idempotencyKey).toBe(testState.setCalls[0]?.idempotencyKey);
+    expect(container.querySelector('[data-testid="books-regime-done"]')?.textContent).toBe(en.booksRegime.doneChoose.replace('{date}', dateText));
   });
 });

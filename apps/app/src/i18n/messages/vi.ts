@@ -10954,7 +10954,7 @@ export const vi = {
       failed: 'Không dùng được',
       skipped: '{count, plural, other {# dòng}} không đọc được',
       ownSales: '{count, plural, other {# dòng}} bán ra, đã bỏ qua',
-      otherBuyers: '{count, plural, other {# dòng}} của người mua khác, đã bỏ qua',
+      otherBuyers: '{count, plural, other {# dòng}} của người mua khác hoặc pháp nhân khác, đã bỏ qua',
     },
     incompleteTitle: 'Đối chiếu chưa đầy đủ: {count, plural, other {# dòng}} trong danh sách không đọc được',
     incompleteHint: 'Các hóa đơn ở những dòng này chưa được đối chiếu. Hãy kiểm tra các dòng đó trong tệp (hoặc xuất lại từ cổng thuế) rồi nhập lại danh sách.',
@@ -10964,7 +10964,7 @@ export const vi = {
     droppedHint:
       'Thường là do tệp xuất lẫn cả hóa đơn bán ra hoặc hóa đơn của doanh nghiệp khác. Nhưng nếu mã số thuế người mua trên một dòng bị ghi sai, hóa đơn mua vào đó sẽ bị sót khỏi đối chiếu, nên hãy rà lại các dòng này trong tệp.',
     droppedOwnSales: '{file}: {count, plural, other {# dòng}} là hóa đơn bán ra của chính công ty',
-    droppedOtherBuyers: '{file}: {count, plural, other {# dòng}} ghi người mua là doanh nghiệp khác',
+    droppedOtherBuyers: '{file}: {count, plural, other {# dòng}} là hóa đơn của người mua khác hoặc pháp nhân khác',
     truncatedSection: 'Chỉ hiển thị {shown, number} hóa đơn đầu tiên trong tổng số {total, number}; phần tóm tắt phía trên vẫn tính đủ tất cả.',
     skipReasons: {
       no_tax_code: 'thiếu mã số thuế người bán',
