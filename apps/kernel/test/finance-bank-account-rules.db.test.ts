@@ -7,8 +7,8 @@
 // - Reversing the teaching voucher stops the rule at read time and lets a later approval re-learn cleanly.
 // - Two different accounts learned for the same key collide deterministically (suggesting neither) until resolved.
 // - Custom sub-accounts, party vouchers, multi-line vouchers, and non-bank vouchers do not teach a rule.
-// - Settings list/remove enforce org + le_scope, member read vs manager remove, R1 audit without key_hash, DB constraints,
-//   and org_purge cleanup.
+// - Settings list/remove enforce org + le_scope, member read vs manager remove, R1 audit without key_hash, and DB constraints
+//   (org_purge rule coverage and cleanup execution are verified in apps/kernel/test/org-purge.db.test.ts).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
