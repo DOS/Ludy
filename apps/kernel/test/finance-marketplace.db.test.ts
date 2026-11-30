@@ -11,10 +11,19 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries, readMarketplaceFile } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, marketplaceOrdersCsv, parseMarketplaceOrderPage, readMarketplaceFile } from '@ludy/mod-finance';
 import { fileURLToPath } from 'node:url';
 import { buildXlsx, type XlsxCell } from '../../extract/test/xlsx-fixture.ts';
+import { hostBoundFetch } from '../src/marketplace-adapter-kit.ts';
+import { LAZADA_HOSTS, lazadaMarketplace } from '../src/marketplace-lazada.ts';
+import { SHOPEE_HOSTS, shopeeCaller } from '../src/marketplace-shopee.ts';
+import { shopeeMarketplace } from '../src/marketplace-shopee-orders.ts';
+import { TIKTOK_HOSTS } from '../src/marketplace-tiktok.ts';
+import { tiktokMarketplace } from '../src/marketplace-tiktok-orders.ts';
 import { inProcessExtract } from './extract-service.ts';
+import { fakeLazada, fakeOrder as fakeLazadaOrder } from './fake-lazada.ts';
+import { fakeShopee, fakeShopeeOrder } from './fake-shopee.ts';
+import { fakeLine as fakeTiktokLine, fakeOrder as fakeTiktokOrder, fakeReturn as fakeTiktokReturn, fakeShop as fakeTiktokShop, fakeTiktok } from './fake-tiktok.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -81,20 +90,20 @@ suite('marketplace order reports (#2515)', () => {
   const orderRows = (o: Org) => rows<{ order_no: string; stage: string; quantity: string }>('SELECT o.order_no, l.stage, l.quantity::text FROM ludy_finance.channel_order_line l JOIN ludy_finance.channel_order o ON o.org_id = l.org_id AND o.id = l.order_id WHERE l.org_id = $1 ORDER BY o.order_no, l.line_key', [o.orgId]);
   const lineOf = async (o: Org, orderNo: string) =>
     (await rows<{ id: string }>('SELECT l.id::text AS id FROM ludy_finance.channel_order_line l JOIN ludy_finance.channel_order o ON o.org_id = l.org_id AND o.id = l.order_id WHERE l.org_id = $1 AND o.order_no = $2', [o.orgId, orderNo]))[0]?.id as string;
-  async function ingest(o: Org, bytes: Uint8Array) {
+  async function ingest(o: Org, bytes: Uint8Array, filename = 'don-hang.xlsx', contentType = 'application/zip') {
     const sha256 = sha256Hex(bytes);
     const storageKey = fileKey(o.orgId, sha256);
     const generation = await store.put(storageKey, bytes);
     const { fileId } = await rt.execute<{ fileId: string }>(
       'kernel.file.ingest',
-      { filename: 'don-hang.xlsx', contentType: 'application/zip', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+      { filename, contentType, sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     return fileId;
   }
   // The worker's side: the file is read as an order report; handled is false for a file that is none.
-  async function read(o: Org, bytes: Uint8Array) {
-    const fileId = await ingest(o, bytes);
+  async function read(o: Org, bytes: Uint8Array, filename = 'don-hang.xlsx', contentType = 'application/zip') {
+    const fileId = await ingest(o, bytes, filename, contentType);
     const result = await readMarketplaceFile({ runtime: worker, store, extract }, o.orgId, fileId);
     return { fileId, ...result };
   }
@@ -665,5 +674,496 @@ suite('marketplace order reports (#2515)', () => {
     const other = await org();
     expect(await orderRows(other)).toEqual([]);
     expect(await query(other, 'finance.marketplace.staged', {}, other.member)).toEqual([]);
+  });
+
+  it('flags TikTok system-cancelled post-collection parcels as lostParcel, never restocks until a return arrives, and enforces SQL/return guards', async () => {
+    const o = await org();
+    const lostSku = 'TT-LOST-SKU';
+    const okSku = 'TT-OK-SKU';
+    const lostItem = await makeItem(o, lostSku);
+    const okItem = await makeItem(o, okSku);
+
+    const TT_KEY = { appKey: '123abc', appSecret: 'helloworld', accessToken: 'TTP_access_token_1' };
+    const TT_CIPHER = 'GCP_XF90igAAAABh00qsWgtvOiGFNqyubMt3';
+    const TT_SECRET = JSON.stringify({ ...TT_KEY, shopCipher: TT_CIPHER, shopId: '7000714532876273420' });
+    const TT_NOW = Date.parse('2026-11-21T08:00:00Z');
+    const sec = Math.floor(TT_NOW / 1000) - 3600;
+
+    const lostLine = fakeTiktokLine({ seller_sku: lostSku, display_status: 'CANCELLED', cancel_user: 'SYSTEM' });
+    const lostOrder = fakeTiktokOrder({ id: '576461413038710001', status: 'CANCELLED', update_time: sec + 10, collection_time: sec - 500, rts_time: sec - 900, line_items: [lostLine] });
+    const okOrder = fakeTiktokOrder({ id: '576461413038710002', status: 'IN_TRANSIT', update_time: sec + 20, collection_time: sec - 400, rts_time: sec - 800, line_items: [fakeTiktokLine({ seller_sku: okSku, display_status: 'IN_TRANSIT' })] });
+    const preOrder = fakeTiktokOrder({ id: '576461413038710003', status: 'CANCELLED', update_time: sec + 30, line_items: [fakeTiktokLine({ seller_sku: lostSku, display_status: 'CANCELLED', cancel_user: 'SYSTEM' })] });
+
+    const fake1 = fakeTiktok({ ...TT_KEY, shops: [fakeTiktokShop()], now: () => TT_NOW, orders: [lostOrder, okOrder, preOrder] });
+    const provider1 = tiktokMarketplace({ fetch: hostBoundFetch(TIKTOK_HOSTS, fake1.fetch), now: () => new Date(TT_NOW), sleep: async () => undefined });
+    const page1 = parseMarketplaceOrderPage(await provider1.listOrders(TT_SECRET, 'tiktok_shop', null));
+    expect(page1).not.toBeNull();
+    const csv1 = marketplaceOrdersCsv('tiktok_shop', page1!.orders, '0192a000-0000-7000-8000-000000000001');
+
+    const read1 = await read(o, new TextEncoder().encode(csv1), 'tiktok-poll-1.csv', 'text/csv');
+    expect(read1.handled).toBe(true);
+    const staged1 = await query<Array<{ fileId: string; summary: { lostParcels?: number } }>>(o, 'finance.marketplace.staged', {}, o.member);
+    expect(staged1[0]?.summary.lostParcels).toBe(1);
+    expect(await confirm(o, read1.fileId)).toMatchObject({ newLines: 3, stockMoves: 2 });
+
+    expect(await onHand(o, lostItem)).toBe('-1');
+    expect(await onHand(o, okItem)).toBe('-1');
+    expect(await moves(o, lostItem)).toEqual([{ order_move: 'ship', quantity: '-1.000000' }]);
+
+    const orders1 = await query<Array<{ orderNo: string; stage: string; lines: Array<{ id: string; stage: string; lostParcel: boolean }> }>>(o, 'finance.marketplace.orders', { platform: 'tiktok_shop' }, o.member);
+    const lostRow = orders1.find((ord) => ord.orderNo === '576461413038710001')?.lines[0];
+    const okRow = orders1.find((ord) => ord.orderNo === '576461413038710002')?.lines[0];
+    const preRow = orders1.find((ord) => ord.orderNo === '576461413038710003')?.lines[0];
+    expect(lostRow).toMatchObject({ stage: 'shipped', lostParcel: true });
+    expect(okRow).toMatchObject({ stage: 'shipped', lostParcel: false });
+    expect(preRow).toMatchObject({ stage: 'cancelled', lostParcel: false });
+
+    // Lost parcel is never offered for return-to-stock and decide refuses it.
+    const worklist1 = await query<{ returns: Array<{ orderLineId: string }> }>(o, 'finance.marketplace.worklist', {}, o.member);
+    expect(worklist1.returns.map((r) => r.orderLineId)).not.toContain(lostRow!.id);
+    await expect(execute(o, 'finance.marketplace_return.decide', { orderLineId: lostRow!.id, decision: 'back' }, o.member)).rejects.toMatchObject({ code: 'MARKETPLACE_RETURN_NOT_OFFERED' });
+
+    // Database guards refuse cancelling a lost line or writing a return stock move while lost_parcel is true.
+    await expect(rows("UPDATE ludy_finance.channel_order_line SET stage = 'cancelled' WHERE org_id = $1 AND id = $2", [o.orgId, lostRow!.id])).rejects.toThrow(/CHANNEL_ORDER_STAGE/);
+    await expect(
+      rows(
+        "INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, order_line_id, order_move, order_attempt) SELECT org_id, legal_entity_id, $3, '2026-11-21'::date, 1, 'order_line', id, 'return', attempt FROM ludy_finance.channel_order_line WHERE org_id = $1 AND id = $2",
+        [o.orgId, lostRow!.id, lostItem],
+      ),
+    ).rejects.toThrow(/STOCK_ORDER_STAGE/);
+
+    // A later report with Cancelled for the same order does not overwrite lost_parcel or restock.
+    const staleCsv = marketplaceOrdersCsv(
+      'tiktok_shop',
+      [{ orderNo: '576461413038710001', orderedAt: '2026-11-20', shippedAt: null, deliveredAt: null, stage: 'cancelled', lines: [{ lineKey: String(lostLine.id), sku: lostSku, itemName: 'Áo thun mẫu', quantity: '1', unitPrice: '180000', amount: '150000' }] }],
+      '0192a000-0000-7000-8000-000000000002',
+    );
+    const readStale = await read(o, new TextEncoder().encode(staleCsv), 'tiktok-stale.csv', 'text/csv');
+    expect(await confirm(o, readStale.fileId)).toMatchObject({ newLines: 0, updatedLines: 0, duplicateLines: 1, stockMoves: 0 });
+    expect(await onHand(o, lostItem)).toBe('-1');
+
+    // A later RETURN_AND_REFUND (goods back) from TikTok moves stage to returned and clears lost_parcel, allowing a person to decide goods_back.
+    const fake2 = fakeTiktok({
+      ...TT_KEY,
+      shops: [fakeTiktokShop()],
+      now: () => TT_NOW,
+      orders: [lostOrder],
+      returns: [fakeTiktokReturn({ order_id: lostOrder.id, update_time: sec + 50, return_line_items: [{ order_line_item_id: lostLine.id }] })],
+    });
+    const provider2 = tiktokMarketplace({ fetch: hostBoundFetch(TIKTOK_HOSTS, fake2.fetch), now: () => new Date(TT_NOW), sleep: async () => undefined });
+    const page2 = parseMarketplaceOrderPage(await provider2.listOrders(TT_SECRET, 'tiktok_shop', null));
+    const csv2 = marketplaceOrdersCsv('tiktok_shop', page2!.orders, '0192a000-0000-7000-8000-000000000003');
+    const read2 = await read(o, new TextEncoder().encode(csv2), 'tiktok-poll-2.csv', 'text/csv');
+    expect(await confirm(o, read2.fileId)).toMatchObject({ newLines: 0, updatedLines: 1, stockMoves: 0 });
+
+    const orders2 = await query<Array<{ orderNo: string; stage: string; lines: Array<{ id: string; stage: string; lostParcel: boolean }> }>>(o, 'finance.marketplace.orders', { platform: 'tiktok_shop' }, o.member);
+    expect(orders2.find((ord) => ord.orderNo === '576461413038710001')?.lines[0]).toMatchObject({ stage: 'returned', lostParcel: false });
+
+    const worklist2 = await query<{ returns: Array<{ orderLineId: string }> }>(o, 'finance.marketplace.worklist', {}, o.member);
+    expect(worklist2.returns.map((r) => r.orderLineId)).toContain(lostRow!.id);
+    await execute(o, 'finance.marketplace_return.decide', { orderLineId: lostRow!.id, decision: 'back' }, o.member);
+    expect(await onHand(o, lostItem)).toBe('0');
+
+    // Zero buyer/reason free text stored anywhere in orders, extractions, or audits.
+    const dump = await rows<{ t: string }>(
+      `SELECT (SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) FROM ludy_finance.channel_order_line l WHERE l.org_id = $1)::text || (SELECT coalesce(jsonb_agg(e.result), '[]'::jsonb) FROM ludy_kernel.extraction e WHERE e.org_id = $1)::text AS t`,
+      [o.orgId],
+    );
+    expect(dump[0]?.t).not.toContain('Nguyễn Văn Thử');
+    expect(dump[0]?.t).not.toContain('Không vừa');
+  });
+
+  it('flags Lazada lost/damaged/scrapped parcels across poll updates with zero duplicate ship move, zero restock, and clears on shipped_back_success', async () => {
+    const o = await org();
+    const skuA = 'LZ-SKU-1';
+    const skuB = 'LZ-SKU-2';
+    const itemA = await makeItem(o, skuA);
+    const itemB = await makeItem(o, skuB);
+
+    const LZ_KEY = { appKey: '123456', appSecret: 'helloworld', accessToken: '50000000001abcDEF' };
+    const LZ_SECRET = JSON.stringify(LZ_KEY);
+    const LZ_NOW = Date.parse('2026-11-10T03:00:00Z');
+    const LZ_CONN = '0192a000-0000-7000-8000-000000000009';
+
+    // Poll 1: order 1 starts shipping (not yet lost), order 2 arrives directly as package_scrapped, order 3 arrives as lost_by_3pl.
+    const fake1 = fakeLazada({
+      ...LZ_KEY,
+      orders: [
+        fakeLazadaOrder({ id: '9001', number: '9109000001', updatedAt: '2026-11-09T10:00:00+07:00' }, [{ id: '900101', sku: skuA, status: 'shipping' }]),
+        fakeLazadaOrder({ id: '9002', number: '9109000002', updatedAt: '2026-11-09T10:05:00+07:00' }, [{ id: '900201', sku: skuB, status: 'package_scrapped' }]),
+        fakeLazadaOrder({ id: '9003', number: '9109000003', updatedAt: '2026-11-09T10:06:00+07:00' }, [{ id: '900301', sku: skuB, status: 'lost_by_3pl' }]),
+      ],
+    });
+    const lp1 = parseMarketplaceOrderPage(await lazadaMarketplace({ fetch: hostBoundFetch(LAZADA_HOSTS, fake1.fetch), now: () => new Date(LZ_NOW), sleep: async () => undefined }).listOrders(LZ_SECRET, 'lazada', null));
+    const csv1 = marketplaceOrdersCsv('lazada', lp1!.orders, LZ_CONN);
+    const r1 = await read(o, new TextEncoder().encode(csv1), 'lazada-poll-1.csv', 'text/csv');
+    expect(await confirm(o, r1.fileId)).toMatchObject({ newLines: 3, stockMoves: 3 });
+    expect(await onHand(o, itemA)).toBe('-1');
+    expect(await onHand(o, itemB)).toBe('-2');
+
+    // Poll 2: order 1 updates from shipping to damaged_by_3pl (same stage `shipped`, now flagged lostParcel: true); bytes differ only via preamble row.
+    const fake2 = fakeLazada({
+      ...LZ_KEY,
+      orders: [fakeLazadaOrder({ id: '9001', number: '9109000001', updatedAt: '2026-11-09T12:00:00+07:00' }, [{ id: '900101', sku: skuA, status: 'damaged_by_3pl' }])],
+    });
+    const lp2 = parseMarketplaceOrderPage(await lazadaMarketplace({ fetch: hostBoundFetch(LAZADA_HOSTS, fake2.fetch), now: () => new Date(LZ_NOW), sleep: async () => undefined }).listOrders(LZ_SECRET, 'lazada', null));
+    const csv2 = marketplaceOrdersCsv('lazada', lp2!.orders, LZ_CONN);
+    const r2 = await read(o, new TextEncoder().encode(csv2), 'lazada-poll-2.csv', 'text/csv');
+    expect(await confirm(o, r2.fileId)).toMatchObject({ newLines: 0, updatedLines: 1, stockMoves: 0 });
+    expect(await onHand(o, itemA)).toBe('-1');
+
+    const listed = await query<Array<{ orderNo: string; lines: Array<{ id: string; stage: string; lostParcel: boolean }> }>>(o, 'finance.marketplace.orders', { platform: 'lazada' }, o.member);
+    expect(listed.find((x) => x.orderNo === '9109000001')?.lines[0]).toMatchObject({ stage: 'shipped', lostParcel: true });
+    expect(listed.find((x) => x.orderNo === '9109000002')?.lines[0]).toMatchObject({ stage: 'shipped', lostParcel: true });
+    expect(listed.find((x) => x.orderNo === '9109000003')?.lines[0]).toMatchObject({ stage: 'shipped', lostParcel: true });
+    expect(await moves(o, itemA)).toEqual([{ order_move: 'ship', quantity: '-1.000000' }]);
+
+    // Poll 3: order 2 returns via shipped_back_success (stage returned) and order 3 ends delivered (stage completed); both clear lost_parcel to false.
+    const fake3 = fakeLazada({
+      ...LZ_KEY,
+      orders: [
+        fakeLazadaOrder({ id: '9002', number: '9109000002', updatedAt: '2026-11-09T14:00:00+07:00' }, [{ id: '900201', sku: skuB, status: 'shipped_back_success' }]),
+        fakeLazadaOrder({ id: '9003', number: '9109000003', updatedAt: '2026-11-09T14:05:00+07:00' }, [{ id: '900301', sku: skuB, status: 'delivered' }]),
+      ],
+    });
+    const lp3 = parseMarketplaceOrderPage(await lazadaMarketplace({ fetch: hostBoundFetch(LAZADA_HOSTS, fake3.fetch), now: () => new Date(LZ_NOW), sleep: async () => undefined }).listOrders(LZ_SECRET, 'lazada', null));
+    const csv3 = marketplaceOrdersCsv('lazada', lp3!.orders, LZ_CONN);
+    const r3 = await read(o, new TextEncoder().encode(csv3), 'lazada-poll-3.csv', 'text/csv');
+    expect(await confirm(o, r3.fileId)).toMatchObject({ newLines: 0, updatedLines: 2, stockMoves: 0 });
+
+    const listedAfter = await query<Array<{ orderNo: string; lines: Array<{ id: string; stage: string; lostParcel: boolean }> }>>(o, 'finance.marketplace.orders', { platform: 'lazada' }, o.member);
+    expect(listedAfter.find((x) => x.orderNo === '9109000002')?.lines[0]).toMatchObject({ stage: 'returned', lostParcel: false });
+    expect(listedAfter.find((x) => x.orderNo === '9109000003')?.lines[0]).toMatchObject({ stage: 'completed', lostParcel: false });
+    expect(await onHand(o, itemB)).toBe('-2');
+
+    // Buyer details planted in fakeLazada never reach stored DB rows.
+    const stored = await rows<{ t: string }>(
+      `SELECT (SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) FROM ludy_finance.channel_order_line l WHERE l.org_id = $1)::text || (SELECT coalesce(jsonb_agg(c), '[]'::jsonb) FROM ludy_finance.channel_order c WHERE c.org_id = $1)::text AS t`,
+      [o.orgId],
+    );
+    expect(stored[0]?.t).not.toContain('Nguyễn Văn Thử');
+    expect(stored[0]?.t).not.toContain('0912345678');
+  });
+
+  it('keeps both stored quantities and moves 2 units when a Shopee order with two lines of one SKU returns only the quantity-2 line (#4288)', async () => {
+    const o = await org();
+    const sku = 'QC-SAME';
+    const item = await makeItem(o, sku);
+
+    const SHP_KEY = { partnerId: '1000012', partnerKey: 'test-only-partner-key', shopId: '77777', accessToken: 'SHP_access' };
+    const SHP_SECRET = JSON.stringify(SHP_KEY);
+    const SHP_NOW = Date.parse('2026-11-21T08:00:00Z');
+    const SHP_CONN = '0192a000-0000-7000-8000-000000000010';
+    const DAY = 86_400_000;
+    const HOUR = 3_600_000;
+
+    const shopeeOrder = fakeShopeeOrder({
+      sn: '2611A0001',
+      status: 'COMPLETED',
+      createdMs: SHP_NOW - 5 * DAY,
+      updatedMs: SHP_NOW - 2 * HOUR,
+      pickupDoneMs: SHP_NOW - 4 * DAY,
+      items: [
+        { itemId: 2600144043, modelId: 5074620257, name: 'Áo thun mẫu', modelName: 'Size S', itemSku: sku, modelSku: sku, quantity: 1, original: '100000', discounted: '100000' },
+        { itemId: 2600144045, modelId: 5074620259, name: 'Áo thun mẫu', modelName: 'Size L', itemSku: sku, modelSku: sku, quantity: 2, original: '100000', discounted: '100000' },
+      ],
+    });
+
+    // Poll 1: both lines arrive completed (row 1 qty 1, row 2 qty 2).
+    const fake1 = fakeShopee({ ...SHP_KEY, raws: [shopeeOrder], returns: [], now: () => SHP_NOW });
+    const opts1 = { fetch: hostBoundFetch(SHOPEE_HOSTS, fake1.fetch), now: () => new Date(SHP_NOW), spacingMs: 0 };
+    const page1 = parseMarketplaceOrderPage(await shopeeMarketplace(opts1, shopeeCaller(opts1)).listOrders(SHP_SECRET, 'shopee', null));
+    expect(page1).not.toBeNull();
+    const csv1 = marketplaceOrdersCsv('shopee', page1!.orders, SHP_CONN);
+    const read1 = await read(o, new TextEncoder().encode(csv1), 'shopee-poll-1.csv', 'text/csv');
+    expect(read1.handled).toBe(true);
+    expect(await confirm(o, read1.fileId)).toMatchObject({ newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 });
+    expect(await onHand(o, item)).toBe('-3');
+
+    // Poll 2: only the quantity-2 line returns; the adapter writes returned lines first (reversing CSV row order).
+    const fake2 = fakeShopee({
+      ...SHP_KEY,
+      raws: [shopeeOrder],
+      returns: [
+        {
+          returnSn: 'R2611A0001',
+          orderSn: '2611A0001',
+          status: 'CLOSED',
+          updatedMs: SHP_NOW - HOUR,
+          solution: 0,
+          items: [{ itemId: 2600144045, modelId: 5074620259, amount: 2 }],
+          reverseStatus: 'LOGISTICS_DELIVERY_DONE',
+          validation: 'seller_validation',
+        },
+      ],
+      now: () => SHP_NOW,
+    });
+    const opts2 = { fetch: hostBoundFetch(SHOPEE_HOSTS, fake2.fetch), now: () => new Date(SHP_NOW), spacingMs: 0 };
+    const page2 = parseMarketplaceOrderPage(await shopeeMarketplace(opts2, shopeeCaller(opts2)).listOrders(SHP_SECRET, 'shopee', null));
+    expect(page2).not.toBeNull();
+    expect(page2!.orders.map((ord) => [ord.stage, ord.lines.map((l) => l.lineKey)])).toEqual([
+      ['returned', ['2600144045-5074620259']],
+      ['completed', ['2600144043-5074620257']],
+    ]);
+    const csv2 = marketplaceOrdersCsv('shopee', page2!.orders, SHP_CONN);
+    const read2 = await read(o, new TextEncoder().encode(csv2), 'shopee-poll-2.csv', 'text/csv');
+    expect(read2.handled).toBe(true);
+    expect(await confirm(o, read2.fileId)).toEqual({ newLines: 0, updatedLines: 1, duplicateLines: 1, stockMoves: 0 });
+
+    // Both stored quantities remain 1 and 2, and only the quantity-2 line moved to returned.
+    const listed = await query<Array<{ orderNo: string; lines: Array<{ id: string; lineKey: string; quantity: string; stage: string }> }>>(o, 'finance.marketplace.orders', { platform: 'shopee' }, o.member);
+    const lines = listed.find((ord) => ord.orderNo === '2611A0001')?.lines ?? [];
+    expect(lines.map((l) => [l.lineKey, l.quantity, l.stage])).toEqual([
+      ['2600144043-5074620257', '1', 'completed'],
+      ['2600144045-5074620259', '2', 'returned'],
+    ]);
+
+    // Only the quantity-2 returned line enters the return worklist, and confirming goods back moves 2 units.
+    const worklist = await query<{ returns: Array<{ orderLineId: string; quantity: string; stage: string }> }>(o, 'finance.marketplace.worklist', {}, o.member);
+    const qty2Line = lines.find((l) => l.lineKey === '2600144045-5074620259')!;
+    expect(worklist.returns).toEqual([expect.objectContaining({ orderLineId: qty2Line.id, quantity: '2', stage: 'returned' })]);
+    await execute(o, 'finance.marketplace_return.decide', { orderLineId: qty2Line.id, decision: 'back' }, o.member);
+    expect(await onHand(o, item)).toBe('-1');
+    expect((await moves(o, item)).map((m) => `${m.order_move}:${m.quantity}`).sort()).toEqual(['return:2.000000', 'ship:-1.000000', 'ship:-2.000000']);
+
+    // Zero buyer free text stored anywhere in orders, extractions, or audits.
+    const stored = await rows<{ t: string }>(
+      `SELECT (SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) FROM ludy_finance.channel_order_line l WHERE l.org_id = $1)::text || (SELECT coalesce(jsonb_agg(e.result), '[]'::jsonb) FROM ludy_kernel.extraction e WHERE e.org_id = $1)::text AS t`,
+      [o.orgId],
+    );
+    expect(stored[0]?.t).not.toContain('nguyenvanthu_buyer');
+    expect(stored[0]?.t).not.toContain('Nguyễn Văn Thử');
+    expect(stored[0]?.t).not.toContain('0901234567');
+  });
+
+  it('confirms overlapping reports concurrently without deadlocking or regressing line stages (#5454, #2635)', async () => {
+    const o = await org();
+    const item = await makeItem(o, 'QC-LOCK');
+
+    // Initial confirm creates placed lines so later overlapping confirms contend on existing channel_order_line rows.
+    const initial = await read(
+      o,
+      report(
+        row('L1', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L2', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L3', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L4', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L5', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L6', 'Chờ xác nhận', 'QC-LOCK', 1),
+      ),
+    );
+    expect(await confirm(o, initial.fileId)).toEqual({ newLines: 6, updatedLines: 0, duplicateLines: 0, stockMoves: 0 });
+
+    // 1) Mixed advance + unchanged across two reports in opposite row order: locking all matched lines up front avoids deadlock with final touched locking.
+    const fwdMixed = await read(
+      o,
+      report(
+        row('L1', 'Đang giao', 'QC-LOCK', 1),
+        row('L2', 'Đang giao', 'QC-LOCK', 1),
+        row('L3', 'Đang giao', 'QC-LOCK', 1),
+        row('L4', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L5', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L6', 'Chờ xác nhận', 'QC-LOCK', 1),
+      ),
+    );
+    const revMixed = await read(
+      o,
+      report(
+        row('L6', 'Đang giao', 'QC-LOCK', 1),
+        row('L5', 'Đang giao', 'QC-LOCK', 1),
+        row('L4', 'Đang giao', 'QC-LOCK', 1),
+        row('L3', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L2', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L1', 'Chờ xác nhận', 'QC-LOCK', 1),
+      ),
+    );
+    const [resA, resB] = await Promise.all([confirm(o, fwdMixed.fileId, o.member), confirm(o, revMixed.fileId, o.owner)]);
+    expect(resA).toEqual({ newLines: 0, updatedLines: 3, duplicateLines: 3, stockMoves: 3 });
+    expect(resB).toEqual({ newLines: 0, updatedLines: 3, duplicateLines: 3, stockMoves: 3 });
+    expect(await onHand(o, item)).toBe('-6');
+
+    // 2) Concurrent overlapping advances to different target stages (completed with deliveredAt vs returned) in opposite row order:
+    // regardless of lock winner, stages only move forward, delivered_at is set once, and no CHANNEL_ORDER_STAGE error or deadlock occurs.
+    const headWithDelivered: XlsxCell[] = [
+      'Mã đơn hàng',
+      'Ngày đặt hàng',
+      'Thời gian hoàn thành đơn hàng',
+      'Trạng Thái Đơn Hàng',
+      'SKU phân loại hàng',
+      'Tên sản phẩm',
+      'Giá ưu đãi',
+      'Số lượng',
+      'Tổng giá bán (sản phẩm)',
+    ];
+    const rowDelivered = (order: string, delivered: string, status: string): XlsxCell[] => [order, '2026-10-30 14:05', delivered, status, 'QC-LOCK', 'Sản phẩm QC-LOCK', 50000, 1, 50000];
+    const rDone = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('L1', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L2', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L3', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L4', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L5', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L6', '2026-11-05', 'Hoàn thành'),
+      ]),
+    );
+    const rRet = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('L6', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L5', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L4', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L3', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L2', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L1', '2026-11-06', 'Đã hoàn trả'),
+      ]),
+    );
+    const [doneRes, retRes] = await Promise.all([confirm(o, rDone.fileId, o.member), confirm(o, rRet.fileId, o.owner)]);
+    expect(retRes).toEqual({ newLines: 0, updatedLines: 6, duplicateLines: 0, stockMoves: 0 });
+    expect(doneRes.newLines).toBe(0);
+    expect(doneRes.updatedLines + doneRes.duplicateLines).toBe(6);
+    expect(doneRes.stockMoves).toBe(0);
+
+    // 3) Concurrent delivered_at backfill on completed lines without delivery date, in opposite row order: only one sets delivered_at without conflict.
+    const initCompleted = await read(
+      o,
+      report(
+        row('C1', 'Hoàn thành', 'QC-LOCK', 1),
+        row('C2', 'Hoàn thành', 'QC-LOCK', 1),
+        row('C3', 'Hoàn thành', 'QC-LOCK', 1),
+        row('C4', 'Hoàn thành', 'QC-LOCK', 1),
+      ),
+    );
+    expect(await confirm(o, initCompleted.fileId)).toEqual({ newLines: 4, updatedLines: 0, duplicateLines: 0, stockMoves: 4 });
+    const backfillA = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('C1', '2026-11-08', 'Hoàn thành'),
+        rowDelivered('C2', '2026-11-08', 'Hoàn thành'),
+        rowDelivered('C3', '2026-11-08', 'Hoàn thành'),
+        rowDelivered('C4', '2026-11-08', 'Hoàn thành'),
+      ]),
+    );
+    const backfillB = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('C4', '2026-11-09', 'Hoàn thành'),
+        rowDelivered('C3', '2026-11-09', 'Hoàn thành'),
+        rowDelivered('C2', '2026-11-09', 'Hoàn thành'),
+        rowDelivered('C1', '2026-11-09', 'Hoàn thành'),
+      ]),
+    );
+    const [bfA, bfB] = await Promise.all([confirm(o, backfillA.fileId, o.member), confirm(o, backfillB.fileId, o.owner)]);
+    expect(bfA.updatedLines + bfB.updatedLines).toBe(4);
+    expect(bfA.duplicateLines + bfB.duplicateLines).toBe(4);
+
+    const finalRows = await rows<{ order_no: string; stage: string; delivered_at: string | null }>(
+      "SELECT o.order_no, l.stage, l.delivered_at::text AS delivered_at FROM ludy_finance.channel_order_line l JOIN ludy_finance.channel_order o ON o.org_id = l.org_id AND o.id = l.order_id WHERE l.org_id = $1 AND o.order_no ~ '^[LC][0-9]+$' ORDER BY o.order_no",
+      [o.orgId],
+    );
+    expect(finalRows.filter((r) => r.order_no.startsWith('L')).every((r) => r.stage === 'returned')).toBe(true);
+    expect(finalRows.filter((r) => r.order_no.startsWith('C')).every((r) => r.stage === 'completed' && (r.delivered_at === '2026-11-08' || r.delivered_at === '2026-11-09'))).toBe(true);
+    expect(await onHand(o, item)).toBe('-10');
+    expect(await moves(o, item)).toHaveLength(10);
+  });
+
+  it('confirms overlapping brand-new orders and lines concurrently in opposite row orders without deadlocking (Refs #5600)', async () => {
+    const o = await org();
+    const itemA = await makeItem(o, 'QC-A');
+    const itemB = await makeItem(o, 'QC-B');
+    const itemBase = await makeItem(o, 'QC-BASE');
+
+    const settleWithRetry = async (pairs: ReadonlyArray<readonly [fileId: string, user: string]>) => {
+      const settled = await Promise.allSettled(pairs.map(([fileId, user]) => confirm(o, fileId, user)));
+      const outcomes: Array<{ newLines: number; updatedLines: number; duplicateLines: number; stockMoves: number }> = [];
+      for (const [index, result] of settled.entries()) {
+        if (result.status === 'fulfilled') {
+          outcomes.push(result.value);
+          continue;
+        }
+        expect(result.reason).toMatchObject({ code: 'MARKETPLACE_BUSY', status: 409 });
+        const [fileId, user] = pairs[index]!;
+        outcomes.push(await confirm(o, fileId, user));
+      }
+      return outcomes.sort((a, b) => b.newLines - a.newLines);
+    };
+
+    // 1) Initial confirms for shared brand-new orders (N1, N2) and multi-line order N1 in opposite row orders:
+    // canonical (orderNo, lineKey) ordering avoids 40P01 deadlocks on channel_order_no_uq and channel_order_line_key_uq.
+    const fwdNew = await read(
+      o,
+      report(row('N1', 'Đang giao', 'QC-A', 1), row('N1', 'Đang giao', 'QC-B', 1), row('N2', 'Đang giao', 'QC-A', 2)),
+    );
+    const revNew = await read(
+      o,
+      report(row('N2', 'Đang giao', 'QC-A', 2), row('N1', 'Đang giao', 'QC-B', 1), row('N1', 'Đang giao', 'QC-A', 1)),
+    );
+    expect(await settleWithRetry([[fwdNew.fileId, o.member], [revNew.fileId, o.owner]])).toEqual([
+      { newLines: 3, updatedLines: 0, duplicateLines: 0, stockMoves: 3 },
+      { newLines: 0, updatedLines: 0, duplicateLines: 3, stockMoves: 0 },
+    ]);
+
+    // 2) Concurrent confirms for shared brand-new orders (N5, N6) with disjoint line keys in opposite row order:
+    // canonical orderNo ordering serializes ensureOrder(N5) cleanly so both confirms succeed with zero MARKETPLACE_BUSY or 40P01.
+    const disjointFwd = await read(o, report(row('N5', 'Đang giao', 'QC-A', 1), row('N6', 'Đang giao', 'QC-B', 1)));
+    const disjointRev = await read(o, report(row('N6', 'Đang giao', 'QC-A', 1), row('N5', 'Đang giao', 'QC-B', 1)));
+    const [disjointResA, disjointResB] = await Promise.all([confirm(o, disjointFwd.fileId, o.member), confirm(o, disjointRev.fileId, o.owner)]);
+    expect(disjointResA).toEqual({ newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 });
+    expect(disjointResB).toEqual({ newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 });
+
+    // 3) Existing parent order (N3) with concurrent brand-new overlapping lines only (no shared existing line in these reports):
+    // canonical (orderNo, lineKey) ordering contends directly on channel_order_line_key_uq in deterministic QC-A -> QC-B order.
+    const seed = await read(o, report(row('N3', 'Chờ xác nhận', 'QC-BASE', 1)));
+    expect(await confirm(o, seed.fileId)).toEqual({ newLines: 1, updatedLines: 0, duplicateLines: 0, stockMoves: 0 });
+    const sameOrderFwd = await read(o, report(row('N3', 'Đang giao', 'QC-A', 1), row('N3', 'Đang giao', 'QC-B', 1)));
+    const sameOrderRev = await read(o, report(row('N3', 'Đang giao', 'QC-B', 1), row('N3', 'Đang giao', 'QC-A', 1)));
+    expect(await settleWithRetry([[sameOrderFwd.fileId, o.member], [sameOrderRev.fileId, o.owner]])).toEqual([
+      { newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 },
+      { newLines: 0, updatedLines: 0, duplicateLines: 2, stockMoves: 0 },
+    ]);
+
+    // 4) Mixed existing (N3/QC-BASE) + brand-new order/lines (N4/QC-A, N4/QC-B) in opposite row orders:
+    // upfront FOR UPDATE on N3/QC-BASE plus canonical (orderNo, lineKey) new inserts settle cleanly without 40P01.
+    const mixedFwd = await read(
+      o,
+      report(row('N3', 'Đang giao', 'QC-BASE', 1), row('N4', 'Đang giao', 'QC-A', 1), row('N4', 'Đang giao', 'QC-B', 1)),
+    );
+    const mixedRev = await read(
+      o,
+      report(row('N4', 'Đang giao', 'QC-B', 1), row('N4', 'Đang giao', 'QC-A', 1), row('N3', 'Đang giao', 'QC-BASE', 1)),
+    );
+    expect(await settleWithRetry([[mixedFwd.fileId, o.member], [mixedRev.fileId, o.owner]])).toEqual([
+      { newLines: 2, updatedLines: 1, duplicateLines: 0, stockMoves: 3 },
+      { newLines: 0, updatedLines: 0, duplicateLines: 3, stockMoves: 0 },
+    ]);
+
+    const stored = await rows<{ order_no: string; line_key: string; stage: string; quantity: string }>(
+      'SELECT o.order_no, l.line_key, l.stage, l.quantity::text FROM ludy_finance.channel_order_line l JOIN ludy_finance.channel_order o ON o.org_id = l.org_id AND o.id = l.order_id WHERE l.org_id = $1 ORDER BY o.order_no, l.line_key',
+      [o.orgId],
+    );
+    expect(stored).toEqual([
+      { order_no: 'N1', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N1', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N2', line_key: 'QC-A', stage: 'shipped', quantity: '2.000000' },
+      { order_no: 'N3', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N3', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N3', line_key: 'QC-BASE', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N4', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N4', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N5', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N5', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N6', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N6', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+    ]);
+    expect(await onHand(o, itemA)).toBe('-7');
+    expect(await onHand(o, itemB)).toBe('-5');
+    expect(await onHand(o, itemBase)).toBe('-1');
+    expect(await moves(o, itemA)).toHaveLength(6);
+    expect(await moves(o, itemB)).toHaveLength(5);
+    expect(await moves(o, itemBase)).toHaveLength(1);
   });
 });

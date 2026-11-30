@@ -9,7 +9,16 @@ import { landingFor } from './lib/clients.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
-import { CONNECT_PATH, parseConnectRequest, pendingConnect, rememberConnect } from './lib/extension-connect.ts';
+import {
+  CONNECT_PATH,
+  forgetDesktopSignInOff,
+  isDesktopSignInOffRequest,
+  parseConnectRequest,
+  pendingConnect,
+  pendingDesktopSignInOff,
+  rememberConnect,
+  rememberDesktopSignInOff,
+} from './lib/extension-connect.ts';
 import { signOut } from './lib/session-actions.ts';
 import { AdsPage } from './routes/ads.tsx';
 import { AdsCampaignsPage } from './routes/ads-campaigns.tsx';
@@ -238,7 +247,9 @@ const indexRoute = createRoute({
     // An invite opened before signing in (or signing up) is answered first.
     if (pendingInvite()) throw redirect({ to: '/-/invite' });
     // So is the Ludy extension's sign-in (#2582), opened in a window before the member signed in.
-    if (pendingConnect(getConfig().extensionIds ?? [], Date.now(), { desktopCapture: Boolean(getConfig().meetingsDesktopCapture) })) throw redirect({ to: CONNECT_PATH });
+    const desktopSignIn = getConfig().desktopSignIn !== false;
+    if (pendingConnect(getConfig().extensionIds ?? [], Date.now(), { desktopSignIn, desktopCapture: Boolean(getConfig().meetingsDesktopCapture) })) throw redirect({ to: CONNECT_PATH });
+    if (pendingDesktopSignInOff(Date.now(), { desktopSignIn })) throw redirect({ to: CONNECT_PATH });
     // So is an MCP client's consent page (#2975), opened before the person signed in.
     const waitingConsent = pendingInteraction();
     if (waitingConsent) throw redirect({ to: '/oauth/interaction/$uid', params: { uid: waitingConsent } });
@@ -366,8 +377,19 @@ const extensionConnectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: CONNECT_PATH,
   beforeLoad: async () => {
-    const request = parseConnectRequest(window.location.search, getConfig().extensionIds ?? [], { desktopCapture: Boolean(getConfig().meetingsDesktopCapture) });
-    if (request) rememberConnect(request);
+    const cfg = getConfig();
+    const desktopSignIn = cfg.desktopSignIn !== false;
+    const request = parseConnectRequest(window.location.search, cfg.extensionIds ?? [], {
+      desktopSignIn,
+      desktopCapture: Boolean(cfg.meetingsDesktopCapture),
+    });
+    if (request) {
+      rememberConnect(request);
+    } else if (isDesktopSignInOffRequest(window.location.search, { desktopSignIn })) {
+      rememberDesktopSignInOff();
+    } else if (window.location.search) {
+      forgetDesktopSignInOff();
+    }
     if (window.location.search) window.history.replaceState(window.history.state, '', window.location.pathname);
     await requireAuth();
   },
@@ -733,14 +755,26 @@ const aiConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: '
 const tasksRoute = createRoute({ getParentRoute: () => orgRoute, path: 'tasks', validateSearch: parseTasksSearch, component: TasksPage });
 // The bookings of the public booking page (#1320), with the crm module.
 const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', component: BookingsPage });
+const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string } =>
+  typeof search.c === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.c)
+    ? { c: search.c.toLowerCase() }
+    : {};
 // The contacts of the CRM (#2228): the org's parties with search, filters and saved views.
-const contactsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts', component: ContactsPage });
+const contactsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts', validateSearch: parseContactTargetSearch, component: ContactsPage });
 // The companies, apart from the people (#2438): the same list with the kind fixed.
-const companiesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies', component: CompaniesPage });
+const companiesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies', validateSearch: parseContactTargetSearch, component: CompaniesPage });
 // Importing contacts from a CSV (#2229).
 const contactImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts/import', component: ContactImportPage });
 // The org's deals (#2225), with the crm module.
-const dealsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'deals', component: DealsPage });
+const dealsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'deals',
+  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string } => ({
+    ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
+    ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
+  }),
+  component: DealsPage,
+});
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.
 const notesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'notes', validateSearch: parseNotesSearch, component: NotesPage });
 // The member's own to-dos (#1673), with the notes module.

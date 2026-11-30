@@ -28,6 +28,7 @@ export const zMarketplaceSummary = z.object({
   stages: z.object({ placed: z.number().int(), shipped: z.number().int(), completed: z.number().int(), cancelled: z.number().int(), returned: z.number().int(), unknown: z.number().int() }),
   unknownStatuses: z.array(z.string().max(100)).max(20),
   ignoredRows: z.number().int().nonnegative(),
+  lostParcels: z.number().int().nonnegative().optional(),
   newLines: z.number().int().nonnegative().optional(),
   updatedLines: z.number().int().nonnegative().optional(),
   duplicateLines: z.number().int().nonnegative().optional(),
@@ -85,6 +86,7 @@ export const zMarketplaceOrder = z.object({
       unitPrice: z.string().nullable(),
       amount: z.string().nullable(),
       stage: zMarketplaceStage,
+      lostParcel: z.boolean(),
       shippedAt: zLocalDate.nullable(),
       // The stock item the line moved, by its code, or null while it moved nothing.
       itemCode: z.string().nullable(),
@@ -236,7 +238,7 @@ export const MARKETPLACE_PURGE_EXPIRED_DAYS = 30;
 // The posting of a stored settlement (#2516, ADR-0045 point 6): ONE general journal voucher per settlement, Dr 131 (the platform) / Cr 511, or the reverse when the refunds and the seller discounts
 // exceed the sales. A person asks for it with the settlement alone (kernel.proposal.request with command `finance.marketplace_settlement.record`); the server builds the entry from the stored
 // lines, and builds it again when the proposal is approved, so the request carries nothing else. Nothing is requested or posted until the accountant has confirmed the account map (#2520).
-// MARKETPLACE_POSTING_MAP_UNCONFIRMED (409), MARKETPLACE_POSTING_REGIME_UNKNOWN, MARKETPLACE_SETTLEMENT_NOT_POSTABLE, MARKETPLACE_SETTLEMENT_MISMATCH, PERIOD_LOCKED (409),
+// MARKETPLACE_POSTING_MAP_UNCONFIRMED (409), MARKETPLACE_POSTING_REGIME_UNKNOWN, MARKETPLACE_SETTLEMENT_NOT_POSTABLE, MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH (422), MARKETPLACE_SETTLEMENT_MISMATCH, PERIOD_LOCKED (409),
 // MARKETPLACE_SETTLEMENT_POSTED (409), MARKETPLACE_SETTLEMENT_NOT_FOUND (404).
 export const MARKETPLACE_SETTLEMENT_COMMAND = 'finance.marketplace_settlement.record';
 export const zMarketplaceSettlementRequest = z.strictObject({ settlementId: zId });
@@ -268,7 +270,7 @@ export type MarketplaceSettlementProposal = z.infer<typeof zMarketplaceSettlemen
 // (kernel.proposal.request with command `finance.marketplace_payout.record`); every amount comes from the stored settlement's lines, the bank line only has to be money in, equal to the net the
 // settlement paid, and free. The server builds the entry again when the proposal is approved. Nothing is requested or posted until the accountant has confirmed the account map (#2520), and a
 // payout whose settlement is not posted yet is refused: MARKETPLACE_PAYOUT_SETTLEMENT_NOT_POSTED (409). Other codes: MARKETPLACE_POSTING_MAP_UNCONFIRMED (409), MARKETPLACE_PAYOUT_NOT_POSTABLE (422),
-// MARKETPLACE_PAYOUT_BANK_LINE (409 or 422), MARKETPLACE_PAYOUT_POSTED (409), MARKETPLACE_PAYOUT_MISMATCH (422), PERIOD_LOCKED (409), MARKETPLACE_SETTLEMENT_NOT_FOUND (404).
+// MARKETPLACE_PAYOUT_BANK_LINE (409 or 422), MARKETPLACE_PAYOUT_PENDING (409), MARKETPLACE_PAYOUT_POSTED (409), MARKETPLACE_PAYOUT_MISMATCH (422), PERIOD_LOCKED (409), MARKETPLACE_SETTLEMENT_NOT_FOUND (404).
 export const MARKETPLACE_PAYOUT_COMMAND = 'finance.marketplace_payout.record';
 // What a person says a settlement line's unexplained money is (#4303 S4, research rules 2, 3 and 4). The report gives only the residual `other` (net less what the named columns explain) and one withheld-tax figure,
 // no reason a reader can trust, so a person classifies each such line and the server never guesses: an unclassified line is refused as before. Each adjustment names a stored line of the settlement and its

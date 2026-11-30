@@ -29,7 +29,8 @@ import {
 import { assertUsableAccounts, isInactiveDefaultRefusal } from './accounts.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { booksOn } from './payroll-posting.ts';
+import { booksOn, isTt133Books, lockBooks, type BooksOn } from './books.ts';
+import { approvalRegimeRefused, booksRegimeChanged, learnsRules, learnsVendorDefault, reviseRegimeRefused } from './purchase-regime.ts';
 import { latestRevision } from './source-entry.ts';
 import { learnFromApproval } from './categorization.ts';
 import { postReversal } from './reversal.ts';
@@ -50,11 +51,12 @@ export function invoiceJournal(direction: DocumentDirection, lines: ProposedLine
   return direction === 'sale' ? buildSalesJournal(lines, vatTotal, memo, regime) : buildPurchaseJournal(lines, vatTotal, memo);
 }
 
-// The books regime a sale is posted under (#3712 slice 4): the entity's books row in force on the day of the entry. Only a sale needs it (a Circular 99 sale debits its revenue deductions to 521);
-// a purchase has none.
-async function saleRegime(ctx: CommandContext, direction: DocumentDirection, legalEntityId: string | null | undefined, date: string): Promise<string | undefined> {
-  if (direction !== 'sale') return undefined;
-  return (await booksOn(ctx, await resolveLegalEntity(ctx, legalEntityId), date)).regime;
+// The books a document is posted under: the entity's books row in force on the day of the entry. A sale always names the regime (#3712 slice 4: a Circular 99 sale debits its revenue deductions to 521); a purchase only
+// when it is not TT133 2026.1 (#1403), so every TT133 proposal stays as it was. A proposal that carries a regime is posted only while the entity's books are still that regime and chart version.
+// The entity is the one already resolved, and the caller has locked its books (lockBooks) when it posts.
+async function documentBooks(ctx: CommandContext, direction: DocumentDirection, legalEntityId: string, date: string): Promise<BooksOn | undefined> {
+  const books = await booksOn(ctx, legalEntityId, date);
+  return direction === 'sale' || !isTt133Books(books) ? books : undefined;
 }
 
 // The legal entity a proposal was stamped with (#1538: the entity of the reading it came from), none for a call that is not an approval.
@@ -64,28 +66,71 @@ async function proposalEntity(ctx: CommandContext): Promise<string | undefined> 
   return row?.legal_entity_id ?? undefined;
 }
 
+// Fallback counterparty name when a tax-codeless invoice or opening balance omits the name, shared with extraction lookup so both resolve the same party.
+export function fallbackPartyName(direction: DocumentDirection): string {
+  return direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên';
+}
+
+// Locks an existing party (and its kept party when merged, in ascending id order matching kernel.party.mark_duplicate)
+// FOR SHARE before any lock is taken on the duplicate alone, so later canonicalPartyId locks never invert lock order.
+async function lockExistingParty(
+  ctx: CommandContext,
+  existing: { id: string; duplicate_of: string | null },
+  expectedTaxCode: string,
+): Promise<string> {
+  const id = existing.id.toLowerCase();
+  const guessKept = existing.duplicate_of ? existing.duplicate_of.toLowerCase() : null;
+  const ids = guessKept && guessKept !== id ? [id, guessKept].sort() : [id];
+  const locked = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'duplicate_of', 'tax_code'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', ids)
+    .orderBy('id')
+    .forShare()
+    .execute();
+  const row = locked.find((r) => r.id.toLowerCase() === id);
+  if (!row || (row.duplicate_of?.toLowerCase() ?? null) !== guessKept || row.tax_code !== expectedTaxCode) {
+    throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+  }
+  return id;
+}
+
 // The party of the invoice in Ludy's books: the supplier of a purchase, the customer of a sale. Matched by tax code,
 // or by name when the invoice gives none. Opening balances per party (#689) find or create theirs the same way.
 export async function upsertParty(ctx: CommandContext, ref: PurchaseProposal['seller'], direction: DocumentDirection): Promise<string> {
   const taxCode = parseTaxCode(ref.taxCode)?.normalized ?? null;
-  const name = ref.name.trim() || (direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên');
+  const name = ref.name.trim() || fallbackPartyName(direction);
   // The party found is locked for share until this transaction ends: a journal line of an opening balance names it without a foreign key, so without the lock
   // a change of its kind (#2438, kernel.party.update checks that nothing points at the party) could commit between that check and the line.
-  const existing = taxCode
-    ? await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('tax_code', '=', taxCode)
-        .forShare()
-        .executeTakeFirst()
-    : await findPartyByName(ctx, name, { lock: true });
-  if (existing) return existing.id;
-  // A member limited to some legal entities may not see a company the org already knows under this tax code (#1280):
-  // the kernel links that party to the member's entities and it is used (a person's party needs an owner to link it).
-  if (taxCode && ctx.actor.type === 'user') {
-    const linked = await ctx.run<{ partyId: string | null }>('kernel.party.link_for_tax_code', { taxCode });
-    if (linked.partyId) return linked.partyId;
+  // For tax-code lookups, read unlocked first and then lock [id, duplicate_of] in id order so a merged duplicate locks its kept party before itself.
+  if (taxCode) {
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'duplicate_of'])
+      .where('org_id', '=', ctx.orgId)
+      .where('tax_code', '=', taxCode)
+      .executeTakeFirst();
+    if (existing) return lockExistingParty(ctx, existing, taxCode);
+    // A member limited to some legal entities may not see a company the org already knows under this tax code (#1280):
+    // the kernel links that party to the member's entities and it is used (a person's party needs an owner to link it).
+    if (ctx.actor.type === 'user') {
+      const linked = await ctx.run<{ partyId: string | null }>('kernel.party.link_for_tax_code', { taxCode });
+      if (linked.partyId) {
+        const linkedRow = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'duplicate_of'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', linked.partyId.toLowerCase())
+          .executeTakeFirst();
+        if (linkedRow) return lockExistingParty(ctx, linkedRow, taxCode);
+        return linked.partyId.toLowerCase();
+      }
+    }
+  } else {
+    // findPartyByName already filters `duplicate_of IS NULL` and locks that single party FOR SHARE.
+    const existing = await findPartyByName(ctx, name, { lock: true });
+    if (existing) return existing.id.toLowerCase();
   }
   // The id is given here and the row inserted without RETURNING: the link a member limited to some entities gets for its
   // new party (party_link_new) is not visible to the same statement's RETURNING check.
@@ -191,7 +236,7 @@ async function correctedDocument(ctx: CommandContext, legalEntityId: string, dir
 async function documentEntry(ctx: CommandContext, documentId: string) {
   const entry = await ctx.trx
     .selectFrom('ludy_finance.journal_entry as e')
-    .select(['e.id', 'e.entry_date', 'e.description', 'e.source_type', 'e.source_id'])
+    .select(['e.id', 'e.entry_date', 'e.description', 'e.source_type', 'e.source_id', 'e.legal_entity_id'])
     .where('e.org_id', '=', ctx.orgId)
     .where('e.source_type', '=', 'finance.purchase_document')
     .where('e.source_id', '=', documentId)
@@ -328,15 +373,29 @@ export const revisePurchase = defineCommand({
     // The legal entity whose books the invoice is recorded in (#1280): the editor must see it; approval posts it there.
     // Only the proposal's own since #1764: kernel.proposal.edit and the database refuse another.
     legalEntityId: zId.optional(),
+    // Optional payment due date for purchase invoices (#4395): null clears it, undefined keeps the current value.
+    dueDate: zLocalDate.nullable().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'proposal_revision',
   revises: 'finance.purchase.record',
-  handler: async (ctx, { payload: before, lineAccounts, exchangeRate, legalEntityId }) => {
+  handler: async (ctx, { payload: before, lineAccounts, exchangeRate, legalEntityId, dueDate }) => {
+    const currentDueDate = before.invoice.dueDate ?? null;
+    const changesDueDate = dueDate !== undefined && dueDate !== currentDueDate;
+    if (dueDate !== undefined) {
+      // A sale has no payment due date to set or to clear: null is refused too, not taken as "no change" (#5257).
+      if (directionOf(before) === 'sale') {
+        throw new DomainError('DUE_DATE_PURCHASE_ONLY', 422, 'Chỉ hóa đơn mua mới có hạn thanh toán');
+      }
+      if (dueDate !== null && dueDate < before.invoice.issueDate) {
+        throw new DomainError('INVALID_DUE_DATE', 422, 'Hạn thanh toán không được trước ngày lập hóa đơn');
+      }
+    }
     const rated = exchangeRate ? withEnteredRate(before, exchangeRate) : before;
     const movesEntity = legalEntityId !== undefined && legalEntityId !== before.legalEntityId;
-    const payload = movesEntity ? { ...rated, legalEntityId: await resolveLegalEntity(ctx, legalEntityId) } : rated;
+    const withEntity = movesEntity ? { ...rated, legalEntityId: await resolveLegalEntity(ctx, legalEntityId) } : rated;
+    const payload = changesDueDate ? { ...withEntity, invoice: { ...withEntity.invoice, dueDate } } : withEntity;
     const lineNos = new Set(payload.lines.map((l) => l.lineNo));
     if (lineAccounts.some((l) => !lineNos.has(l.lineNo))) throw new DomainError('UNKNOWN_LINE', 422, 'Có dòng không thuộc hóa đơn này');
     const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.debitAccount]));
@@ -351,16 +410,26 @@ export const revisePurchase = defineCommand({
       const corrected = was?.source === 'learned' ? was.ruleId : was?.source === 'user' ? was.correctedRuleId : undefined;
       return { ...l, debitAccount: account, reason: 'Người dùng chọn', accountRule: { source: 'user' as const, ...(corrected ? { correctedRuleId: corrected } : {}) } };
     });
-    if (chosen.length === 0 && !exchangeRate && !movesEntity) return { changed: false as const, payload };
+    if (chosen.length === 0 && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
     // The accounts the user picked now; the others are checked again when the proposal is approved.
     assertDirectionAccounts(directionOf(payload), chosen);
-    await assertUsableAccounts(ctx, chosen.map((l) => l.debitAccount));
+    // In the chart of the entity's books on the invoice's date (#1403): the entity of the proposal, else the one resolved for the caller.
+    const reviseEntity = await resolveLegalEntity(ctx, payload.legalEntityId ?? (await proposalEntity(ctx)));
+    // The books are read under the entity's lock: a switch of regime cannot commit between this read and the revision's own commit.
+    await lockBooks(ctx, reviseEntity);
+    await assertUsableAccounts(ctx, chosen.map((l) => l.debitAccount), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
     // The accounts check (#2091) names the lines still waiting for an account, so it follows the picks: the
     // proposal carries one only when extraction found a line no rule matched.
     const classification = payload.checks.some((c) => c.id === 'accounts') ? classificationCheck(lines) : null;
     const checks = classification ? payload.checks.map((c) => (c.id === 'accounts' ? classification : c)) : payload.checks;
-    const regime = await saleRegime(ctx, directionOf(payload), payload.legalEntityId ?? (await proposalEntity(ctx)), payload.invoice.issueDate);
-    const revised = { ...payload, lines, checks, ...(regime ? { regime } : {}), journal: invoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, journalMemo(payload), regime) };
+    const books = await documentBooks(ctx, directionOf(payload), reviseEntity, payload.invoice.issueDate);
+    const regime = books?.regime;
+    // Only the lines a person changed are checked above, so a purchase is revised only under the regime it carries: stamping another one here would let
+    // the lines left alone pass as the other circular's accounts (a sale always names the regime in force, as before).
+    if (directionOf(payload) === 'purchase' && reviseRegimeRefused({ regime: payload.regime, version: payload.chartVersion }, books)) {
+      throw booksRegimeChanged(payload.regime, regime, { proposed: payload.chartVersion, current: books?.version });
+    }
+    const revised = { ...payload, lines, checks, ...(books ? { regime: books.regime, chartVersion: books.version } : {}), journal: invoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, journalMemo(payload), regime) };
     return { changed: true as const, payload: revised };
   },
 });
@@ -413,6 +482,9 @@ export const recordPurchase = defineCommand({
     const { invoice } = payload;
     const direction = directionOf(payload);
     const sale = direction === 'sale';
+    if (!sale && invoice.dueDate !== undefined && invoice.dueDate !== null && invoice.dueDate < invoice.issueDate) {
+      throw new DomainError('INVALID_DUE_DATE', 422, 'Hạn thanh toán không được trước ngày lập hóa đơn');
+    }
     // Posted later than its invoice date (#478); the invoice date itself is the ordinary case.
     const lateDate = postingDate !== undefined && postingDate !== invoice.issueDate ? postingDate : null;
     if (lateDate) {
@@ -458,21 +530,30 @@ export const recordPurchase = defineCommand({
     // deactivated since the proposal was made is refused here, with its code.
     const { lines } = payload;
     assertDirectionAccounts(direction, lines);
-    await assertUsableAccounts(ctx, lines.map((l) => l.debitAccount));
+    // The entry the approver saw is the entry posted (DESIGN.md 5.1): a document posts under the regime its proposal carries, the one its preview and its accounts were worked out with. A sale raised before the regime
+    // was carried has none and keeps the earlier posting (Dr 511). The rules for a purchase are in purchase-regime.ts. Refusals are named errors: the proposal is rejected and read again. Checked before the accounts, which the new chart may not have.
+    const postingDay = lateDate ?? invoice.issueDate;
+    const regime = payload.regime;
+    // The entity whose books the document goes to, resolved first so its books are locked before the first read of them: a switch of regime cannot commit between the regime read here and this approval's own
+    // commit (it waits for this approval, or this approval waits for it and reads the new books). The accounts below and the regime are read under that lock.
+    const accountsEntity = await resolveLegalEntity(ctx, payload.legalEntityId ?? (await proposalEntity(ctx)));
+    await lockBooks(ctx, accountsEntity);
+    // The books in force on the day the entry is posted; the vendor default and the learned rules follow them, not the proposal's.
+    const postingBooks = regime !== undefined || !sale ? await documentBooks(ctx, direction, accountsEntity, postingDay) : await booksOn(ctx, accountsEntity, postingDay);
+    const postingRegime = postingBooks?.regime;
+    if (regime !== undefined || !sale) {
+      if (approvalRegimeRefused({ carried: regime, carriedVersion: payload.chartVersion, current: postingBooks, accounts: lines.map((l) => l.debitAccount) })) {
+        throw booksRegimeChanged(regime, postingRegime, { proposed: payload.chartVersion, current: postingBooks?.version });
+      }
+    }
+    // The accounts are in the chart of the entity's books on the day of the invoice (the document's lines are checked by the database on that day) and on the day of the entry (its lines are).
+    const accountCodes = lines.map((l) => l.debitAccount);
+    await assertUsableAccounts(ctx, accountCodes, { legalEntityId: accountsEntity, date: invoice.issueDate });
+    if (postingDay !== invoice.issueDate) await assertUsableAccounts(ctx, accountCodes, { legalEntityId: accountsEntity, date: postingDay });
 
     // A foreign-currency invoice says what it was in its entry's description, which the journal and the MISA export
     // show (#918).
     const memo = foreign ? `${journalMemo(payload)} (${foreignNote(foreign)})` : journalMemo(payload);
-    // The entry the approver saw is the entry posted (DESIGN.md 5.1): a sale posts under the regime its proposal carries, the one its preview was worked out with. A proposal raised before the regime
-    // was carried has none and keeps the earlier posting (Dr 511). If the entity's books have changed since the proposal was made, the entry would no longer be the one shown, so it is refused
-    // with a named error and the proposal is rejected and read again.
-    const regime = sale ? payload.regime : undefined;
-    if (regime !== undefined) {
-      const current = await saleRegime(ctx, direction, payload.legalEntityId ?? (await proposalEntity(ctx)), lateDate ?? invoice.issueDate);
-      if (current !== regime) {
-        throw new DomainError('BOOKS_REGIME_CHANGED', 409, 'Chế độ kế toán của sổ đã đổi từ khi lập đề xuất nên bút toán sẽ khác bản đã xem; hãy từ chối đề xuất này và đọc lại hóa đơn', { proposed: regime, current });
-      }
-    }
     const journal = invoiceJournal(direction, lines, invoice.vatTotal, memo, regime);
     if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
     // The payable (purchase) or receivable (sale) booked must equal the invoice total exactly.
@@ -523,6 +604,7 @@ export const recordPurchase = defineCommand({
         invoice_series: invoice.series,
         invoice_number: invoice.number,
         invoice_date: invoice.issueDate,
+        due_date: sale ? null : (invoice.dueDate ?? null),
         // Upper case: a proposal read before #918 may carry 'vnd', which the CHECK constraint compares with 'VND'.
         currency: invoice.currency.toUpperCase(),
         ...(foreign
@@ -636,8 +718,9 @@ export const recordPurchase = defineCommand({
       lines.map((l) => ({ lineNo: l.lineNo, description: l.description, unit: l.unit, quantity: l.quantity, amount: l.amount, account: l.debitAccount, source: carried(l) })),
     );
 
-    // Remember the debit account carrying the largest amount (either sign) for this vendor. Sales remember nothing.
-    const main = sale ? undefined : [...lines].sort((a, b) => money(b.amount).abs().comparedTo(money(a.amount).abs()))[0];
+    // Remember the debit account carrying the largest amount (either sign) for this vendor. Sales have no customer default, nor does a purchase of a TT99 entity (#1403): the default is one account for the whole org,
+    // checked against the TT133 chart, and it would carry a TT99 code into TT133 books.
+    const main = !learnsVendorDefault(sale, postingRegime) ? undefined : [...lines].sort((a, b) => money(b.amount).abs().comparedTo(money(a.amount).abs()))[0];
     if (main) {
       await ctx.trx
         .insertInto('ludy_finance.vendor_account_rule')
@@ -662,8 +745,8 @@ export const recordPurchase = defineCommand({
         });
     }
 
-    // The accounts a user chose on this revision teach the vendor's learned rules (#1399). Sales learn nothing.
-    const learned = sale ? [] : await learnFromApproval(ctx, { partyId, documentId: document.id, lines });
+    // The accounts a user chose on this revision teach the vendor's or customer's learned rules (#1399, #1452), when posting under TT133 (#1403).
+    const learned = !learnsRules(postingRegime) ? [] : await learnFromApproval(ctx, { direction, partyId, documentId: document.id, lines });
 
     ctx.audit({
       direction,

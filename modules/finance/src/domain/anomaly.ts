@@ -7,14 +7,14 @@
 // What each rule compares with is the vendor's own history, read by finance.extraction.lookup from the books: the totals
 // of its last invoices, the unit prices of their lines, and the bank accounts its earlier proposals carried. A vendor
 // with too little history raises nothing: the first account, the first few invoices and the first price are never odd.
-import { bankAccountRuns, Decimal, descriptionRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
+import { bankAccountRuns, Decimal, normalizeRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
 
 // What the books remember of a vendor.
 export interface VendorHistory {
-  // The VND totals of the vendor's last invoices in force, newest first.
+  // The positive VND totals of the vendor's last non-correction invoices in force, newest first.
   totals: readonly string[];
-  // The unit prices of their lines, newest invoice first (VND, as booked).
-  prices: ReadonlyArray<{ description: string; unitPrice: string }>;
+  // The lines of their last invoices in force, newest invoice first (unitPrice in VND as booked, null when unpriced).
+  prices: ReadonlyArray<{ description: string; unitPrice: string | null; documentId?: string }>;
   // The bank accounts its earlier invoices named, newest first, as the invoice wrote them.
   bankAccounts: readonly string[];
 }
@@ -48,7 +48,8 @@ function median(values: readonly DecimalValue[]): DecimalValue {
   return sorted.length % 2 === 1 ? (sorted[mid] as DecimalValue) : (sorted[mid - 1] as DecimalValue).plus(sorted[mid] as DecimalValue).dividedBy(2);
 }
 
-const positive = (value: string): DecimalValue | null => {
+const positive = (value: string | null): DecimalValue | null => {
+  if (value === null) return null;
   try {
     const d = new Decimal(value);
     return d.isFinite() && d.greaterThan(0) ? d : null;
@@ -56,6 +57,34 @@ const positive = (value: string): DecimalValue | null => {
     return null;
   }
 };
+
+export const isPositiveAmount = (value: string | null): boolean => positive(value) !== null;
+
+// Calendar dates, compact date ranges, and billing months stripped from a line description before building its anomaly
+// price key (#2424): recurring service lines carry their billing period ("Cước internet tháng 10/2026." ->
+// "cuoc internet thang", "01/10/2026-31/10/2026" stripped), while item variants, sizes and models with digits
+// ("Giấy A4", "Giấy A3", "Dell 5420", "Gói 12 tháng", "T8") and hyphenated SKUs ("SN-05/2025-A", "Model-10/2026-v2")
+// stay distinct.
+const CALENDAR_DATE =
+  /(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-](?:0?[1-9]|1[0-2])(?:[./-](?:0?[1-9]|[12]\d|3[01]))?|t?(?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}/;
+const CALENDAR_DATE_PATTERN = new RegExp(
+  `(?<![\\p{L}\\p{N}/.-])(?:${CALENDAR_DATE.source})(?:-(?:${CALENDAR_DATE.source}))?(?![\\p{L}\\p{N}/-]|\\.(?=[\\p{L}\\p{N}]))`,
+  'gu',
+);
+const BILLING_MONTH_PATTERN = /(?<![\p{L}\p{N}])tháng\s+(?:0?[1-9]|1[0-2])(?:\s+năm\s+(?:19|20)\d{2})?(?![\p{L}\p{N}])/gu;
+
+// Item key used only by anomaly price checks (#2424), leaving categorization's descriptionRuleText unchanged.
+// Preserves digit-bearing variants (A4 vs A3, models, sizes) while normalizing case, Vietnamese marks,
+// punctuation, whitespace and calendar month/date noise.
+export function anomalyPriceKey(description: string): string | null {
+  const withoutDates = description
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(CALENDAR_DATE_PATTERN, ' ')
+    .replace(BILLING_MONTH_PATTERN, 'tháng');
+  const key = normalizeRuleText(withoutDates);
+  return key.length >= 2 && /[a-z]/.test(key) ? key : null;
+}
 
 // The invoice names a bank account the vendor's earlier invoices did not: the classic payment fraud. Nothing without an
 // account on this invoice or without earlier ones to compare with.
@@ -85,7 +114,7 @@ export type AmountSubject = 'invoice' | 'payment';
 // only with AMOUNT_MIN_HISTORY of them. Both are in VND as booked; a null total (a foreign-currency invoice still waiting for
 // its rate) is judged by nothing, since its amount is not in dong.
 export function amountCheck(total: string | null, earlier: readonly string[], subject: AmountSubject = 'invoice'): InvoiceCheck | null {
-  const now = total === null ? null : positive(total);
+  const now = positive(total);
   const history = earlier.map(positive).filter((d): d is DecimalValue => d !== null);
   if (now === null || history.length < AMOUNT_MIN_HISTORY) return null;
   const usual = median(history);
@@ -111,25 +140,56 @@ export function amountCheck(total: string | null, earlier: readonly string[], su
   };
 }
 
-// A line's unit price is at least PRICE_RISE_PERCENT above the median of the last PRICE_BASELINE_PRICES earlier prices of
-// the same item (the description with its numbers dropped, the key the learned rules use). The largest rise is named; a
-// price that fell is no flag.
-export function priceCheck(lines: ReadonlyArray<{ description: string; unitPrice: string | null }>, earlier: ReadonlyArray<{ description: string; unitPrice: string }>): InvoiceCheck | null {
+// A line's unit price is at least PRICE_RISE_PERCENT above the median of up to PRICE_BASELINE_PRICES earlier invoices of
+// the same item (at most one price per earlier invoice; any invoice where the key appears on more than one line is
+// skipped, as is a multi-line key on the current invoice, #2424). The largest rise is named; a price that fell is no flag.
+export function priceCheck(
+  lines: ReadonlyArray<{ description: string; unitPrice: string | null }>,
+  earlier: ReadonlyArray<{ description: string; unitPrice: string | null; documentId?: string }>,
+): InvoiceCheck | null {
+  // Group earlier lines by (key, invoice) so each invoice contributes at most one price and multi-line keys on one invoice are skipped.
+  const perKeyByInvoice = new Map<string, Map<string, { count: number; price: DecimalValue | null }>>();
+  for (const [i, e] of earlier.entries()) {
+    const key = anomalyPriceKey(e.description);
+    if (key === null) continue;
+    const invoice = e.documentId ? `doc:${e.documentId}` : `row:${i}`;
+    let invoices = perKeyByInvoice.get(key);
+    if (!invoices) {
+      invoices = new Map();
+      perKeyByInvoice.set(key, invoices);
+    }
+    const existing = invoices.get(invoice);
+    if (!existing) {
+      invoices.set(invoice, { count: 1, price: positive(e.unitPrice) });
+    } else {
+      existing.count += 1;
+    }
+  }
   const byItem = new Map<string, DecimalValue[]>();
-  for (const e of earlier) {
-    const key = descriptionRuleText(e.description);
-    const price = positive(e.unitPrice);
-    if (key === null || price === null) continue;
-    const list = byItem.get(key) ?? [];
-    if (list.length < PRICE_BASELINE_PRICES) list.push(price);
-    byItem.set(key, list);
+  for (const [key, invoices] of perKeyByInvoice) {
+    const baseline: DecimalValue[] = [];
+    for (const entry of invoices.values()) {
+      if (entry.count !== 1 || entry.price === null) continue;
+      baseline.push(entry.price);
+      if (baseline.length >= PRICE_BASELINE_PRICES) break;
+    }
+    if (baseline.length > 0) byItem.set(key, baseline);
+  }
+  // Skip any price key appearing on more than one line of the current invoice as well.
+  const currentCounts = new Map<string, number>();
+  const keyedLines: Array<{ key: string; line: { description: string; unitPrice: string | null } }> = [];
+  for (const line of lines) {
+    const key = anomalyPriceKey(line.description);
+    if (key === null) continue;
+    currentCounts.set(key, (currentCounts.get(key) ?? 0) + 1);
+    keyedLines.push({ key, line });
   }
   let worst: { item: string; usual: DecimalValue; now: DecimalValue; percent: DecimalValue } | null = null;
-  for (const line of lines) {
-    const key = descriptionRuleText(line.description);
-    const now = line.unitPrice === null ? null : positive(line.unitPrice);
-    const before = key === null ? undefined : byItem.get(key);
-    if (key === null || now === null || before === undefined || before.length === 0) continue;
+  for (const { key, line } of keyedLines) {
+    if ((currentCounts.get(key) ?? 0) !== 1) continue;
+    const now = positive(line.unitPrice);
+    const before = byItem.get(key);
+    if (now === null || before === undefined || before.length === 0) continue;
     const usual = median(before);
     const percent = now.minus(usual).dividedBy(usual).times(100);
     if (percent.lessThan(PRICE_RISE_PERCENT)) continue;
@@ -147,14 +207,23 @@ export function priceCheck(lines: ReadonlyArray<{ description: string; unitPrice
 }
 
 // The flags of a purchase invoice, in a fixed order. `history` is null for a vendor the books do not know yet.
+// An adjustment or replacement invoice (`related` set) carries a delta or reissued total against an earlier invoice, so
+// the amount rule skips it while bank account and unit price checks still run (#2425).
 export function anomalyChecks(
-  invoice: { sellerBankAccount: string | null | undefined; total: string | null; lines: ReadonlyArray<{ description: string; unitPrice: string | null }> },
+  invoice: {
+    sellerBankAccount: string | null | undefined;
+    total: string | null;
+    lines: ReadonlyArray<{ description: string; unitPrice: string | null }>;
+    related?: boolean | { kind: 'replacement' | 'adjustment' } | null | undefined;
+  },
   history: VendorHistory | null,
 ): InvoiceCheck[] {
   if (history === null) return [];
-  return [bankAccountCheck(invoice.sellerBankAccount, history.bankAccounts), amountCheck(invoice.total, history.totals), priceCheck(invoice.lines, history.prices)].filter(
-    (c): c is InvoiceCheck => c !== null,
-  );
+  return [
+    bankAccountCheck(invoice.sellerBankAccount, history.bankAccounts),
+    invoice.related ? null : amountCheck(invoice.total, history.totals),
+    priceCheck(invoice.lines, history.prices),
+  ].filter((c): c is InvoiceCheck => c !== null);
 }
 
 // The net pay of a pay run paid in cash while some net pay is 5 million or more (#2532, docs/plan/payroll.md row 19: a payment of 5 million or more in one go must be non-cash for the pay to be

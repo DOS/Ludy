@@ -18,6 +18,7 @@ import {
   parseNotificationsSearch,
   periodParts,
   resolveNotificationSelection,
+  restoreNotificationFallbackFocus,
   restoreNotificationRowFocus,
   stepNotificationRowIndex,
   unreadIdChunks,
@@ -76,6 +77,10 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.bank_attention', subjectId: id, detail: { bankAccount: '1121' } })).toEqual({ to: 'bank', account: '1121' });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: {} })).toEqual({ to: 'portal' });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale' } })).toEqual({ to: 'portal', sale: true });
+    const entityB = '00000000-0000-4000-8000-0000000000e2';
+    expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', legalEntityId: entityB });
+    expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale', period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', sale: true, legalEntityId: entityB });
+    expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { legalEntityId: entityB } })).toEqual({ to: 'portal', legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
@@ -277,6 +282,36 @@ describe('keyboard row navigation, focus restoration, and relative time', () => 
     expect(restoreNotificationRowFocus(root, 'missing', false)).toBe(true);
     expect(focusedId).toBe('n2');
     expect(restoreNotificationRowFocus({ querySelector: () => null }, 'missing', false)).toBe(false);
+  });
+
+  it('prefers [role="radio"][aria-checked="true"] over an unchecked tabIndex=-1 radio on empty mobile fallback (#4936)', () => {
+    let focused: string | null = null;
+    const allRadio = { focus: () => { focused = 'all'; }, isConnected: true, tabIndex: -1 };
+    const unreadRadio = { focus: () => { focused = 'unread'; }, isConnected: true, tabIndex: 0 };
+    const showAllBtn = { focus: () => { focused = 'showAll'; }, isConnected: true, tabIndex: 0 };
+    const filterRoot = {
+      querySelector: (sel: string) => {
+        if (sel === '[role="radio"][aria-checked="true"]') return unreadRadio;
+        if (sel === 'button, [role="radio"]') return allRadio;
+        return null;
+      },
+    };
+    expect(restoreNotificationFallbackFocus(filterRoot, showAllBtn, true)).toBe(false);
+    expect(focused).toBeNull();
+    expect(restoreNotificationFallbackFocus(filterRoot, showAllBtn, false)).toBe(true);
+    expect(focused).toBe('unread');
+
+    // Falls back to empty-state Show all button if no checked radio is present.
+    focused = null;
+    expect(restoreNotificationFallbackFocus({ querySelector: () => null }, showAllBtn, false)).toBe(true);
+    expect(focused).toBe('showAll');
+  });
+
+  it('prunes unused notifications.detail.receivedAt and appLabel i18n keys (#4936)', () => {
+    expect('receivedAt' in en.notifications.detail).toBe(false);
+    expect('appLabel' in en.notifications.detail).toBe(false);
+    expect('receivedAt' in vi.notifications.detail).toBe(false);
+    expect('appLabel' in vi.notifications.detail).toBe(false);
   });
 
   it('formats relative timestamps cleanly in both vi and en without em dashes', () => {

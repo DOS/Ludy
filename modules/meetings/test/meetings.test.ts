@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import {
+  IMPORT_CONSENT_METHODS,
+  IMPORT_CONSENT_NOTICE_VERSION,
+  consentMethodAllowed,
+  importConsentMethodsFor,
+  zMeetingImportStart,
+} from '@ludy/kernel-contract';
+import {
   AUDIO_MAX_BYTES,
   AUDIO_RETENTION_DAYS,
   CONSENT_NOTICE_VERSION,
@@ -146,6 +153,9 @@ describe('meetings commands and queries construction', () => {
       'meetings.ask.start',
       'meetings.brief.start',
       'meetings.brief.store_lines',
+      'meetings.brief_draft.save',
+      'meetings.brief_draft.remove',
+      'meetings.brief_draft.put_to_notes',
       'meetings.digest.start',
       'meetings.voice_cue.draft',
       'meetings.morning.set',
@@ -212,6 +222,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_esign.get',
       'meetings.minutes_link.switch.get',
       'meetings.minutes_link.list',
+      'meetings.minutes_link.org_list',
       'meetings.media.orphan_keys',
       'meetings.transcript.get',
       'meetings.transcript.redact_candidates',
@@ -254,6 +265,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.brief.facts',
       'meetings.brief.daily_facts',
       'meetings.brief.status',
+      'meetings.brief_draft.list',
       'meetings.digest.facts',
       'meetings.digest.status',
       'meetings.load.week',
@@ -277,6 +289,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.agenda.list',
       'meetings.agenda.next',
       'meetings.agenda.suggest',
+      'meetings.agenda.attendee_hashes',
       'meetings.chat.channels',
       'meetings.chat.preview',
       'meetings.chat.status',
@@ -340,5 +353,38 @@ describe('mediaExtension (#2703)', () => {
   it('falls back for an unknown type', () => {
     expect(mediaExtension('application/x-unknown', 'audio')).toBe('bin');
     expect(mediaExtension('application/x-unknown', 'video')).toBe('mp4');
+  });
+});
+
+describe('zMeetingImportStart consent methods (#3289)', () => {
+  const base = {
+    recordingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b',
+    consentNoticeVersion: IMPORT_CONSENT_NOTICE_VERSION,
+    consentConfirmed: true as const,
+  };
+
+  it('defaults to platform_notice and accepts written import methods (in_invite, in_writing)', () => {
+    const defaulted = zMeetingImportStart.parse(base);
+    expect(defaulted.consentMethod).toBe('platform_notice');
+    for (const consentMethod of IMPORT_CONSENT_METHODS) {
+      const parsed = zMeetingImportStart.safeParse({ ...base, consentMethod });
+      expect(parsed.success, consentMethod).toBe(true);
+    }
+  });
+
+  it('rejects non-written live methods, wrong notice version, and unconfirmed consent', () => {
+    for (const consentMethod of ['told_at_start', 'in_call_chat']) {
+      expect(zMeetingImportStart.safeParse({ ...base, consentMethod }).success, consentMethod).toBe(false);
+    }
+    expect(zMeetingImportStart.safeParse({ ...base, consentNoticeVersion: '2026-11-v1' }).success).toBe(false);
+    expect(zMeetingImportStart.safeParse({ ...base, consentConfirmed: false }).success).toBe(false);
+  });
+
+  it('filters import consent methods by org consent policy', () => {
+    expect(importConsentMethodsFor('standard')).toEqual(['platform_notice', 'in_invite', 'in_writing']);
+    expect(importConsentMethodsFor('strict')).toEqual(['in_invite', 'in_writing']);
+    expect(consentMethodAllowed('strict', 'platform_notice')).toBe(false);
+    expect(consentMethodAllowed('strict', 'in_invite')).toBe(true);
+    expect(consentMethodAllowed('strict', 'in_writing')).toBe(true);
   });
 });

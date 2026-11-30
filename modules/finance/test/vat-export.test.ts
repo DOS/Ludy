@@ -2,7 +2,7 @@
 // exact (text beyond Excel's 15 digits) and no text read as a formula.
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
-import { buildVatWorkbook, form01Indicators, sideTotals, vatPeriod, type VatInvoiceView, type VatReport } from '../src/index.ts';
+import { buildVatWorkbook, form01Indicators, sideTotals, vatPeriod, vatReportDocumentCount, type VatInvoiceView, type VatReport } from '../src/index.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
 function invoice(id: string, overrides: Partial<VatInvoiceView> = {}): VatInvoiceView {
@@ -110,6 +110,36 @@ describe('buildVatWorkbook', () => {
     expect(clean.some((r) => r[1] === OTHER)).toBe(false);
   });
 
+  it('says so when a sale has VAT but no taxed line, whose VAT is on the unplaced rate with a taxable value of 0 (#5238)', async () => {
+    const OTHER = 'Doanh thu bán ra chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai';
+    const OTHER_SUPP = 'Doanh thu bán ra cần kê khai bổ sung chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai bổ sung';
+    const vatOnly = (id: string, vat: string, warnings: VatInvoiceView['warnings'] = ['rate_unknown']) =>
+      invoice(id, { vatAmount: vat, rates: [{ rate: 'other', taxable: '0', vat }], warnings });
+    const summaryOf = async (r: VatReport) => rowsOf((await readBack(r)).getWorksheet('Tổng hợp') as ExcelJS.Worksheet);
+
+    // The main sales: a VAT-only line gets the note, with its VAT beside it (the taxable value is 0).
+    const main = await summaryOf(report([], [vatOnly('s', '150000')]));
+    const mainNote = main.find((r) => r[1] === OTHER);
+    expect(mainNote?.[2]).toBe(0);
+    expect(mainNote?.[3]).toBe(150000);
+
+    // The supplementary sales: the same.
+    const supp = await summaryOf(report([], [invoice('s1')], [vatOnly('sup', '80000', ['late_sale', 'rate_unknown'])]));
+    const suppNote = supp.find((r) => r[1] === OTHER_SUPP);
+    expect(suppNote?.[2]).toBe(0);
+    expect(suppNote?.[3]).toBe(80000);
+    // The main sales were clean: no main note.
+    expect(supp.some((r) => r[1] === OTHER)).toBe(false);
+
+    // Both figures zero (an 'other' line of nothing): no note, in either place.
+    const empty = await summaryOf(report([], [invoice('z', { rates: [{ rate: 'other', taxable: '0', vat: '0' }], warnings: ['rate_unknown'] })], [invoice('zs', { rates: [{ rate: 'other', taxable: '0', vat: '0' }], warnings: ['late_sale', 'rate_unknown'] })]));
+    expect(empty.some((r) => r[1] === OTHER || r[1] === OTHER_SUPP)).toBe(false);
+
+    // A taxable value with no VAT keeps its note as before, now with 0 in the VAT column.
+    const taxableOnly = await summaryOf(report([], [invoice('t', { rates: [{ rate: 'other', taxable: '500000', vat: '0' }], warnings: ['rate_unknown'] })]));
+    expect(taxableOnly.find((r) => r[1] === OTHER)?.[2]).toBe(500000);
+  });
+
   it('keeps amounts beyond 15 digits as exact text and text as text', async () => {
     const workbook = await readBack(
       report(
@@ -214,5 +244,15 @@ describe('buildVatWorkbook', () => {
       'Ngày bán 2026-09-29; Hóa đơn lập sau kỳ của ngày bán (hóa đơn lập muộn): kê khai ở kỳ của ngày bán; Có dòng chưa rõ thuế suất',
     ]);
     expect(suppRows[4]).toEqual([undefined, undefined, undefined, undefined, undefined, 'Tổng cộng', undefined, '1234567890873456', 123456789052346]);
+  });
+});
+
+describe('vatReportDocumentCount', () => {
+  it('counts the supplementary sales with the purchases and the sales, as the export lists them (#5238)', () => {
+    expect(vatReportDocumentCount(report([invoice('p1'), invoice('p2')], [invoice('s1')], [invoice('late1'), invoice('late2'), invoice('late3')]))).toBe(6);
+    expect(vatReportDocumentCount(report([invoice('p1')], [invoice('s1')]))).toBe(2);
+    // An org without a tax code has no sales side: purchases and nothing else.
+    expect(vatReportDocumentCount(report([invoice('p1')], null))).toBe(1);
+    expect(vatReportDocumentCount(report([], [], []))).toBe(0);
   });
 });

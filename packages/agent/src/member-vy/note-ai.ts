@@ -9,6 +9,7 @@ import {
   hasPromptTagOrFenceLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
+  isTrustedPersonContact,
   stripStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
@@ -421,7 +422,7 @@ function hasUngroundedNumber(text: string, allowedFigures: ReadonlySet<string>):
 }
 
 function trustedContactsForNote(allowedContacts: ReadonlySet<string>): string[] {
-  return [...allowedContacts].filter((c) => c.startsWith('tel:') || (c.includes('@') && !c.includes('://') && !c.startsWith('www.')));
+  return [...allowedContacts].filter(isTrustedPersonContact);
 }
 
 export function checkNoteSummary(raw: string, sourceText: string): CheckedNoteSummary {
@@ -514,6 +515,7 @@ export function checkTodoSuggestions(
   const allowedContacts = contactsIn(sourceText);
   const trustedNoteContacts = trustedContactsForNote(allowedContacts);
   const allowedFigures = figuresIn(sourceText);
+  const sourceHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(sourceText);
   const suggestions: CheckedTodoSuggestion[] = [];
   const seenTitles = new Set<string>();
   let dropped = 0;
@@ -533,7 +535,8 @@ export function checkTodoSuggestions(
       hasUngroundedContact(title, allowedContacts) ||
       hasUngroundedNumber(title, allowedFigures) ||
       hasObfuscatedContactOrLink(title, trustedNoteContacts) ||
-      hasAutonomousActionDirective(title)
+      hasAutonomousActionDirective(title) ||
+      (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(title))
     ) {
       dropped += 1;
       continue;
@@ -554,7 +557,8 @@ export function checkTodoSuggestions(
       (hasUngroundedContact(details, allowedContacts) ||
         hasUngroundedNumber(details, allowedFigures) ||
         hasObfuscatedContactOrLink(details, trustedNoteContacts) ||
-        hasAutonomousActionDirective(details))
+        hasAutonomousActionDirective(details) ||
+        (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(details)))
     ) {
       details = '';
       dropped += 1;

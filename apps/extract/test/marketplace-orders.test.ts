@@ -137,6 +137,21 @@ describe('readMarketplaceOrders', () => {
       ['2610B3', 'unknown'],
     ]);
   });
+
+  it('reads a Shopee CSV with the stable line key column regardless of row order or duplicate SKUs', () => {
+    const csv = [
+      '"Ludy marketplace connection 0192a000-0000-7000-8000-00000000000a"',
+      '"Mã đơn hàng","Mã dòng đơn hàng","Ngày đặt hàng","Ngày gửi hàng","Trạng Thái Đơn Hàng","SKU phân loại hàng","Tên sản phẩm","Giá ưu đãi","Số lượng","Tổng giá bán (sản phẩm)","Thời gian hoàn thành đơn hàng"',
+      '"2611A1","2600144045-5074620259","2026-11-20","2026-11-21","Hoàn trả","SAME","Áo thun","100000","2","200000","2026-11-22"',
+      '"2611A1","2600144043-5074620257","2026-11-20","2026-11-21","Hoàn thành","SAME","Áo thun","100000","1","100000","2026-11-22"',
+    ].join('\n');
+    const read = readMarketplaceOrders(new TextEncoder().encode(csv));
+    expect(read).toMatchObject({ recognized: true, platform: 'shopee', skippedCount: 0 });
+    expect(read.lines.map((l) => [l.orderNo, l.lineKey, l.stage, l.quantity])).toEqual([
+      ['2611A1', '2600144045-5074620259', 'returned', '2'],
+      ['2611A1', '2600144043-5074620257', 'completed', '1'],
+    ]);
+  });
 });
 
 describe('the contract and the profiles agree', () => {
@@ -170,5 +185,27 @@ describe('through the parser and the sandbox', () => {
     const response = await app.fetch(new Request('http://crove-extract.test/extract?kind=marketplace_orders', { method: 'POST', body: over, headers: { 'content-type': 'application/octet-stream' } }));
     expect(response.status).toBe(413);
     expect(zExtractResponse.parse(await response.json())).toMatchObject({ ok: false, code: 'too_large' });
+  });
+});
+
+describe('lost-parcel preamble beside the report', () => {
+  it('reads lostParcel only on shipped rows named in the Ludy preamble and drops any flag on non-shipped stages', () => {
+    const csv = [
+      '"Ludy marketplace connection 0192a000-0000-7000-8000-00000000000a"',
+      '"Ludy marketplace lost parcel 1,3"',
+      '"Order ID","Order Status","Order Substatus","Seller SKU","Product Name","Quantity","SKU Unit Original Price","SKU Subtotal After Discount","Created Time","Shipped Time","Delivered Time"',
+      '"TT-LOST-1","In transit","In transit","SKU-LOST","Ao khoac","1","200000","200000","2026-11-20","2026-11-21",""',
+      '"TT-OK-2","In transit","In transit","SKU-OK","Ao thun","1","100000","100000","2026-11-20","2026-11-21",""',
+      '"TT-RET-3","Returned","Returned","SKU-RET","Quan bo","1","300000","300000","2026-11-20","2026-11-21","2026-11-25"',
+    ].join('\n');
+    const parsed = zExtractResponse.parse({ ok: true, kind: 'marketplace_orders', orders: readMarketplaceOrders(new TextEncoder().encode(csv)) });
+    expect(parsed).toMatchObject({ ok: true, kind: 'marketplace_orders' });
+    if (!parsed.ok || parsed.kind !== 'marketplace_orders') throw new Error('expected orders');
+    expect(parsed.orders.platform).toBe('tiktok_shop');
+    expect(parsed.orders.lines.map((l) => [l.orderNo, l.stage, l.lostParcel ?? false])).toEqual([
+      ['TT-LOST-1', 'shipped', true],
+      ['TT-OK-2', 'shipped', false],
+      ['TT-RET-3', 'returned', false],
+    ]);
   });
 });

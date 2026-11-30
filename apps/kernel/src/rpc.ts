@@ -2,17 +2,20 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
-import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
+import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { McpWakeView, MeetingHookView, QuoteLinkCreated } from '@ludy/kernel-contract';
+import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput, QuoteLinkCreated } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -27,10 +30,10 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, MonthClose, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -47,10 +50,16 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import { channelNotAllowed, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
 import {
+  TAX_LOOKUP_QUOTA_WARN_PERCENT,
+  TAX_LOOKUP_TIMEOUT_MS,
   TODAY_WEEKLY_READ,
+  TaxLookupLimiter,
+  TaxLookupUpstreamError,
   clientOverviews,
   createOrg,
+  isHouseholdTaxLookupResult,
   myOrgs,
+  offTaxLookupProvider,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
@@ -58,11 +67,16 @@ import {
   type AcceptedInvite,
   type BulkApproveResult,
   type ChannelConnectInput,
+  type PartyTaxLookupPrepareResult,
+  type TaxLookupResult,
   type ContactCandidates,
   type DirectMail,
   type IntentSource,
   type OrgSummary,
 } from '@ludy/kernel';
+import type { OriginalRemedy, PartyTaxLookupResult } from '@ludy/kernel-contract';
+import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
+import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, QuoteSuggestSource, SuggestedSlots } from '@ludy/mod-crm';
@@ -77,7 +91,7 @@ import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
-import { explainPayrollDiff, explainPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollReads } from './payroll-coworker-ai.ts';
+import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
 import {
@@ -89,9 +103,25 @@ import { draftProbationSummary, hrProbationAi, type HrProbationPorts } from './h
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { checkAddendumDraft, hrAddendumAi, type HrAddendumPorts } from './hr-addendum-ai.ts';
 import { draftOkrCheckinSummary, hrOkrAi, type HrOkrPorts } from './hr-okr-ai.ts';
-import type { HrAttendanceAnomaliesSnapshot } from '@ludy/kernel-contract';
+import {
+  generateShiftCoverageBrief,
+  type ShiftCoverageAi,
+  type ShiftCoveragePorts,
+} from './hr-shifts-ai.ts';
+import {
+  generateHrExecutiveDigest,
+  type ExecutiveDigestAi,
+  type ExecutiveDigestPorts,
+} from './hr-executive-ai.ts';
+import {
+  generateAbsenceCoverageBrief,
+  type AbsenceCoverageAi,
+  type AbsenceCoveragePorts,
+} from './hr-absence-ai.ts';
+import type { HrAbsenceCoverageSnapshot, HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
@@ -107,6 +137,7 @@ import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
+import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
@@ -118,6 +149,7 @@ import {
   askSignVault,
   compareSignPdfVersions,
   evaluateEnvelopePlaybook,
+  prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
   proposeEnvelopeKycCheck,
   proposeEnvelopeObligations,
@@ -128,19 +160,25 @@ import {
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
 import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
+import { authorizeReturnText } from './marketplace-authorize-return.ts';
+import { partnerConnectSecret } from './marketplace-partner-app.ts';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
+import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
+import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import type { FinanceQuarterSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
+import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
 import { explainMarketplaceFees, marketplaceFeeNoteAi } from './finance-marketplace-fee-note-ai.ts';
 import { explainMarketplaceProposal, marketplaceProposalNoteAi } from './finance-marketplace-proposal-note-ai.ts';
+import { explainOriginals, originalDifferenceAi } from './finance-original-difference-ai.ts';
 import { explainMarketplaceLine, marketplaceLineAi } from './finance-marketplace-line-ai.ts';
 import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-supplier-payable-line-ai.ts';
 import { misaCheck } from './misa-check.ts';
@@ -148,9 +186,10 @@ import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
 import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-candidates-line-ai.ts';
+import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -176,6 +215,19 @@ function tingeeConnectError(error: unknown): DomainError {
       return new DomainError('BANK_FEED_RATE_LIMITED', 429, 'Tingee báo gọi quá nhanh; hãy thử lại sau ít phút');
     default:
       return new DomainError('BANK_FEED_UPSTREAM', 503, 'Không gọi được Tingee lúc này; hãy thử lại sau');
+  }
+}
+
+// What a refused SePay test call says to the owner (S2 of #5492): a fixed sentence per kind, never SePay's own text or the API token.
+function sepayConnectError(error: unknown): DomainError {
+  if (!(error instanceof SepayError)) return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
+  switch (error.kind) {
+    case 'credentials':
+      return new DomainError('BANK_FEED_SEPAY_CREDENTIALS', 422, 'SePay không chấp nhận mã API này; hãy kiểm tra lại trong trang quản trị SePay');
+    case 'rate_limited':
+      return new DomainError('BANK_FEED_SEPAY_RATE_LIMITED', 429, 'SePay báo gọi quá nhanh; hãy thử lại sau ít phút');
+    default:
+      return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
   }
 }
 
@@ -259,6 +311,21 @@ async function clearAgenda(runtime: Runtime, as: { actor: UserActor; orgId: stri
     await runtime.execute('meetings.agenda.clear', { connectionId }, as);
   } catch (error: unknown) {
     console.error(`[calendar] cached meetings of connection ${connectionId.slice(0, 8)} not cleared: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+  }
+}
+
+// Clears the last-listed bank accounts of a bank feed connection right after channels.disconnect (#2086). Queries first so
+// non-bank disconnects emit no finance audit row, and swallows module-off or best-effort errors so disconnect never fails.
+async function pruneBankFeedListedBestEffort(runtime: Runtime, as: { actor: UserActor; orgId: string }, connectionId: string): Promise<void> {
+  if (!runtime.installed('finance')) return;
+  try {
+    const listed = await runtime.query<unknown[]>('finance.bank_feed.listed', { connectionId }, as);
+    if (listed.length === 0) return;
+    await runtime.execute('finance.bank_feed.prune_listed', { connectionId }, as);
+  } catch (error: unknown) {
+    if (moduleOffOf(error) !== null) return;
+    if (error instanceof DomainError && (error.code === 'COMMAND_NOT_FOUND' || error.code === 'QUERY_NOT_FOUND')) return;
+    console.error(`[bank-feed] listed accounts of connection ${connectionId.slice(0, 8)} not pruned: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
   }
 }
 
@@ -374,6 +441,8 @@ export interface RpcChannels {
   sandbox: boolean;
   // Tests only: how the wake-up receiver's name is looked up before it is accepted (the system resolver by default; the egress guard checks every send again).
   wakeResolve?: WakeResolve;
+  // Tests only: the clock of the bank feed connect limits (Tingee, SePay), so a test that spends the whole budget does not depend on how fast the machine is. Left out: the real clock.
+  connectClock?: () => number;
   // The offline sandbox bank feed is enabled (BANK_FEED_SANDBOX, ADR-0039).
   bankFeedSandbox?: boolean;
   // The real bank feed adapters this deployment offers, by provider id (BANK_FEED_TINGEE, #2045): the connect call tests a credential once through the adapter, then seals it; the worker alone opens it.
@@ -382,6 +451,8 @@ export interface RpcChannels {
   einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
   // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the offline sandbox when MARKETPLACE_PROVIDERS names it.
   marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+  // The adapters whose app-level push is on (#5491, MARKETPLACE_APP_PUSH): listed there AND on a complete partner app. A partner connection of any other adapter is read every 15 minutes (no push card).
+  marketplaceAppPush?: readonly string[];
   // Whether this deployment holds the integrator's ClientID for MISA AMIS (#3854): only that, never the value.
   misaAmis?: boolean;
   // Whether it holds the ClientID for MISA ASP too (#4111, S2 of #4103): each product is on only with its own.
@@ -502,6 +573,21 @@ function connectorFailure(error: unknown): DomainError {
   return new DomainError('OAUTH_PROVIDER_FAILED', 503, 'Nền tảng không phản hồi đúng, hãy thử lại sau');
 }
 
+// A CalDAV connect that did not work, as the answer the member sees (C6d, #2126). A fixed text for each reason the member can act on; never the server's own words, which can hold the account's
+// address, and never the password.
+function caldavFailure(error: unknown): DomainError {
+  const code = error instanceof ConnectorError ? error.code : undefined;
+  console.warn(`[calendar] CalDAV connect refused: ${error instanceof ConnectorError ? `${error.kind}${code ? ` (${code})` : ''}` : error instanceof Error ? error.name : typeof error}`);
+  if (code === 'UNAUTHORIZED') return new DomainError('CALDAV_UNAUTHORIZED', 422, 'Máy chủ lịch từ chối tên đăng nhập hoặc mật khẩu ứng dụng này, hãy kiểm tra và thử lại');
+  if (code === 'NO_CALENDAR') return new DomainError('CALDAV_NO_CALENDAR', 422, 'Không tìm thấy lịch nào ở địa chỉ này, hãy dán đúng địa chỉ CalDAV của một lịch');
+  if (code === 'NO_FREEBUSY') return new DomainError('CALDAV_NO_FREEBUSY', 422, 'Địa chỉ này chưa phải là một lịch cho xem giờ bận, hãy dán địa chỉ CalDAV của một lịch (không phải trang chủ của dịch vụ)');
+  if (code === 'NOT_HTTPS' || code === 'BAD_URL') return new DomainError('CALDAV_BAD_URL', 422, 'Địa chỉ máy chủ phải bắt đầu bằng https://, dùng cổng mặc định và không kèm tên đăng nhập');
+  if (code === 'REDIRECT' || code === 'OFF_ORIGIN') return new DomainError('CALDAV_REDIRECT', 422, 'Máy chủ chuyển sang một địa chỉ khác; Ludy không đi theo, hãy dán địa chỉ cuối cùng của lịch');
+  if (code === 'blocked' || code === 'invalid_url' || code === 'dns') return new DomainError('CALDAV_UNREACHABLE', 422, 'Không kết nối được tới địa chỉ này (chỉ nhận máy chủ công khai trên internet)');
+  if (code === 'NO_CREDENTIAL') return new DomainError('CALDAV_NO_CREDENTIAL', 422, 'Cần nhập tên đăng nhập và mật khẩu ứng dụng');
+  return new DomainError('CALDAV_PROVIDER_FAILED', 503, 'Máy chủ lịch không phản hồi đúng, hãy thử lại sau');
+}
+
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
 // connected through the API (the list and disconnect still work).
 // taxLookup unset: the public tax registry lookup is off (issue #324, TAX_CODE_LOOKUP_URL).
@@ -530,12 +616,21 @@ export function createRpcHandler(
   signAiReader: SignAi['reader'] = null,
   // Optional BlobStore for inline base64 image ingest (e.g., eSign VietQR deposit profile PNG #4723).
   store?: BlobStore,
+  // Optional offline ludy-extract client (used for PDPL-safe memory-only CCCD/BHXH OCR autofill).
+  extract?: ExtractClient,
 ) {
   const os = implement(contract).$context<RpcContext>();
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
-  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5 });
-  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
+  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126): a few tries a minute for a member, so it cannot be used to knock on a host.
+  const caldavConnects = new RateLimiter({ perMinute: 5 });
+  // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
+  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = new DraftBudget();
   // "Tuần này" has a rate limit of its own, apart from the brief's, so the two cards of Home never make each other wait.
@@ -574,10 +669,16 @@ export function createRpcHandler(
   const financeOverviewAi = overviewAi(conversationReader?.overviewSentence ? { overviewSentence: conversationReader.overviewSentence.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
+  const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
+  const financeHouseholdQttAi = householdQttAi(conversationReader?.householdQttNote ? { householdQttNote: conversationReader.householdQttNote.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): the same reader and model, a budget of its own; told the computed figures and dates only.
   const financeCashForecastAi = cashForecastAi(conversationReader?.cashForecastSentence ? { cashForecastSentence: conversationReader.cashForecastSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker that reads a question about the books (#5181): the same reader and model, a budget of its own; told only the owner's question with its dates and numbers blanked out, and it chooses an entry of a closed catalogue.
   const financeAskBooksAi = askBooksAi(conversationReader?.askBooksPick ? { askBooksPick: conversationReader.askBooksPick.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's plain-words note beside the VAT worksheet (#5422): the same reader and model, a budget of its own; told closed facts only (no amount, count, date or name).
+  const financeVatWorkingAi = vatWorkingAi(conversationReader?.vatWorkingNote ? { vatWorkingNote: conversationReader.vatWorkingNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's sentence naming the late sales invoices of a VAT working (#3540): the same reader and model, a budget of its own; told invoice numbers and periods only.
   const financeVatLateAi = vatLateAi(conversationReader?.vatLateSentence ? { vatLateSentence: conversationReader.vatLateSentence.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's possible reason per flagged expense line (#4392): the same reader and model, a budget of its own; told no figure at all.
@@ -595,9 +696,13 @@ export function createRpcHandler(
   const financeMarketplaceFeeNoteAi = marketplaceFeeNoteAi(conversationReader?.marketplaceFeeNotes ? { marketplaceFeeNotes: conversationReader.marketplaceFeeNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on a pending marketplace settlement or payout proposal (#4389): the same reader and model, a budget of its own; told whole-dong figures, the kinds of classified lines and the entry's account codes, and no platform name.
   const financeMarketplaceProposalNoteAi = marketplaceProposalNoteAi(conversationReader?.marketplaceProposalNote ? { marketplaceProposalNote: conversationReader.marketplaceProposalNote.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's words on the originals (XML) that arrived after an invoice was posted (#2376): the same reader and model, a budget of its own; told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original.
+  const financeOriginalDifferenceAi = originalDifferenceAi(conversationReader?.originalDifferenceNote ? { originalDifferenceNote: conversationReader.originalDifferenceNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's first mapping for the columns of an unrecognised order report (#4036): told the masked sheet the worker recorded (header texts and the shapes of a few values) and nothing else; a budget of its own.
   const financeMarketplaceColumnsAi = marketplaceColumnsAi(conversationReader?.marketplaceColumns ? { marketplaceColumns: conversationReader.marketplaceColumns.bind(conversationReader) } : null, suggestionBudget());
   const financeBankCandidatesLineAi = bankCandidatesLineAi(conversationReader?.bankCandidatesLineSentence ? { bankCandidatesLineSentence: conversationReader.bankCandidatesLineSentence.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's pick of the account for an open bank line that names no party (#5421): the same reader and model, a budget of its own; told the direction, the statement's text with its numbers masked and the options code decided, and answering one key or none.
+  const financeBankLineAccountAi = bankLineAccountAi(conversationReader?.bankLineAccount ? { bankLineAccount: conversationReader.bankLineAccount.bind(conversationReader) } : null, suggestionBudget());
   const financeSupplierPayableLineAi = supplierPayableLineAi(conversationReader?.supplierPayableLineSentence ? { supplierPayableLineSentence: conversationReader.supplierPayableLineSentence.bind(conversationReader) } : null, suggestionBudget());
   const financeMisaCheckLineAi = misaCheckLineAi(conversationReader?.misaCheckLineSentence ? { misaCheckLineSentence: conversationReader.misaCheckLineSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's notes on the kinds of blocker on the AMIS preview (#3904): the same reader and model, a budget of its own; told the kinds on the list and nothing else.
@@ -619,6 +724,10 @@ export function createRpcHandler(
     explainBudget: suggestionBudget(),
     diffBudget: suggestionBudget(),
   };
+  const selfPayrollExplainAi: PayrollExplainAi = {
+    reader: conversationReader?.payrollExplain ? { payrollExplain: conversationReader.payrollExplain.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const laborCheckAi: LaborCheckAi = {
     reader: conversationReader?.laborCheck ? { laborCheck: conversationReader.laborCheck.bind(conversationReader) } : null,
     budget: suggestionBudget(),
@@ -629,6 +738,18 @@ export function createRpcHandler(
   };
   const attendanceAnomaliesAi: AttendanceAnomaliesAi = {
     reader: conversationReader?.attendanceAnomalies ? { attendanceAnomalies: conversationReader.attendanceAnomalies.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
+  const shiftCoverageAi: ShiftCoverageAi = {
+    reader: conversationReader?.shiftCoverageSuggest ? { shiftCoverageSuggest: conversationReader.shiftCoverageSuggest.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
+  const hrExecutiveAi: ExecutiveDigestAi = {
+    reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
+  const absenceCoverageAi: AbsenceCoverageAi = {
+    reader: conversationReader?.absenceCoverageSummary ? { absenceCoverageSummary: conversationReader.absenceCoverageSummary.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
   const probationAi = hrProbationAi(
@@ -702,6 +823,8 @@ export function createRpcHandler(
   // Dy's brief before a booking linked to a deal (#3115): the same reader and model, a budget of its own. It is told the deal's facts and, while the org allows AI on customers' words, the latest messages the
   // member may read; what it answers is a summary and 2 to 3 points that are refused when they hold a figure, a link or a name the facts do not hold. Computed when read; nothing is stored or sent.
   const meetingBriefCoworker = meetingBriefAi(conversationReader?.meetingBrief ? { meetingBrief: conversationReader.meetingBrief.bind(conversationReader) } : null, suggestionBudget());
+  // Dy's pre-meeting research brief (#4992, PM2): PM1 facts plus optional confirmed company homepage fetch, sharing the drafts' rate budget.
+  const meetingResearchCoworker = meetingResearchAi(conversationReader?.meetingResearch ? { meetingResearch: conversationReader.meetingResearch.bind(conversationReader) } : null, drafts);
 
   // Vy's weekly status of one project (#2597): deterministic counts and task titles/comments in the member's own transaction
   // (never reading notes), then one metered model call outside it; refused when any number outside input appears.
@@ -810,9 +933,25 @@ export function createRpcHandler(
   // The e-invoice provider this deployment offers under an adapter id (EINVOICE_SANDBOX and, later, one switch per real adapter), or nothing.
   // Whether this deployment can give a seller a push address for an adapter (#4348): the adapter takes pushes (its id is on the contract's list), the API's public URL is an https URL a platform can reach and a credential
   // broker runs, which the push route needs too. The providers list tells the card with it, so the card is not drawn where the command would refuse.
+  // On an adapter that runs on Ludy's own partner app (#5491) this is true too: a PARTNER connection gets pushes at the app's one callback address (no address to paste), an own-app connection its own key address.
   const pushOffered = (adapter: string): boolean =>
-    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) && marketplaceHookBaseUsable(channels?.apiUrl) && channels?.broker !== undefined && channels.broker.id !== 'none';
+    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
+    (marketplaceProviderOf(adapter)?.partnerApp === undefined || (channels?.marketplaceAppPush ?? []).includes(adapter)) &&
+    marketplaceHookBaseUsable(channels?.apiUrl) &&
+    channels?.broker !== undefined &&
+    channels.broker.id !== 'none';
+  // Whether a connection runs on Ludy's own partner app (#5491): the deployment runs the adapter on one AND the connection holds the app's public id (kept beside the sealed secret; the secret is never opened here).
+  const isPartnerConnection = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): boolean => provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
   const marketplaceProviderOf = (id: string): MarketplaceProvider | undefined => (Object.hasOwn(channels?.marketplaceProviders ?? {}, id) ? channels?.marketplaceProviders?.[id] : undefined);
+  // The two answers about a connection and Ludy's own partner app (#5491, #5500, #5565), from ONE comparison, used by the list and by Authorize so they never disagree. `row.partnerApp` here is the raw marker the
+  // connect command wrote (the `partner_app` column), not the list's flow flag. `partnerApp` (the FLOW) follows the public id kept in the clear: it is the deployment's current partner id, the same comparison that picks the
+  // consent address. `partnerAppChanged` is true for a marked connection whose adapter is offered here and whose id is no longer the deployment's current one (or the deployment dropped its partner app): a partner seller
+  // has no key to fix, so the card words it as "connect again" and Authorize is refused. An adapter that is off says nothing. Public ids only; no secret is opened.
+  const partnerAppStateOf = (row: Pick<MarketplaceConnection, 'provider' | 'appKey' | 'partnerApp'>): { partnerApp: boolean; partnerAppChanged: boolean } => {
+    const provider = marketplaceProviderOf(row.provider.slice('marketplace_'.length));
+    const current = provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
+    return { partnerApp: current, partnerAppChanged: !current && row.partnerApp === true && provider !== undefined };
+  };
   const einvoiceProviderOf = (id: string): EInvoiceProvider | undefined => (Object.hasOwn(channels?.einvoiceProviders ?? {}, id) ? channels?.einvoiceProviders?.[id] : undefined);
   // The commands check the role again; this answers first, in words, before anything is sealed or called.
   const requireOwnerOrAdmin = async (context: RpcContext, message: string) => {
@@ -909,6 +1048,11 @@ export function createRpcHandler(
     payslip: (lineId) => runtime.query<HrPayslip>('hr.payroll.line.payslip', { lineId }, { actor, orgId }),
     previewDiff: (input) => runtime.query('hr.payroll.preview_diff', input, { actor, orgId }),
   });
+  const selfPayrollExplainReads = (orgId: string, actor: UserActor): SelfPayrollExplainReads => ({
+    authorize: () => runtime.query('hr.self.request_draft.context', {}, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.self.ai_status', {}, { actor, orgId })).aiStopped,
+    payslip: (lineId) => runtime.query<HrPayslip>('hr.self.payslip.get', { lineId }, { actor, orgId }),
+  });
   const laborCheckPorts = (orgId: string, actor: UserActor): LaborCheckPorts => ({
     read: (input) => runtime.query<HrLaborCheckSnapshot>('hr.payroll.labor_check.read', input, { actor, orgId }),
     record: (kind, checked) => runtime.execute('hr.payroll.labor_check.audit', { kind, checked }, { actor, orgId }),
@@ -923,6 +1067,25 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrAttendanceAnomaliesSnapshot>('hr.attendance.anomalies.read', input, { actor, orgId }),
     record: (month, legalEntityId, aiReason) =>
       runtime.execute('hr.attendance.anomalies.audit', { month, legalEntityId, aiReason }, { actor, orgId }),
+  });
+  const shiftCoveragePorts = (orgId: string, actor: UserActor): ShiftCoveragePorts => ({
+    read: (input) => runtime.query<HrShiftCoverageSnapshot>('hr.shift.coverage.read', input, { actor, orgId }),
+    record: (legalEntityId, weekStart, aiReason, conflictCount) =>
+      runtime.execute('hr.shift.coverage.audit', { legalEntityId, weekStart, aiReason, conflictCount }, { actor, orgId }),
+  });
+  const hrExecutivePorts = (orgId: string, actor: UserActor): ExecutiveDigestPorts => ({
+    read: (input) => runtime.query<HrExecutiveDigestSource>('hr.executive.digest.read', input, { actor, orgId }),
+    record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
+      runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
+  });
+  const absenceCoveragePorts = (orgId: string, actor: UserActor): AbsenceCoveragePorts => ({
+    read: (input) => runtime.query<HrAbsenceCoverageSnapshot>('hr.team.absence_coverage.read', input, { actor, orgId }),
+    record: (legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount) =>
+      runtime.execute(
+        'hr.team.absence_coverage.audit',
+        { legalEntityId, departmentId, startOn, endOn, aiReason, absenceCount },
+        { actor, orgId },
+      ),
   });
   const hrProbationPorts = (orgId: string, actor: UserActor): HrProbationPorts => ({
     read: (input) => runtime.query<HrProbationBriefSource>('hr.probation.brief.read', input, { actor, orgId }),
@@ -1135,6 +1298,7 @@ export function createRpcHandler(
     },
     today: {
       list: os.today.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.today', {}, { actor, orgId }))),
+      contactAttention: os.today.contactAttention.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.signals.contact_attention', {}, { actor, orgId }))),
       // What each AI coworker prepared over the last day: counts of the member's readable activity rows (#3256), no model.
       sinceYesterday: os.today.sinceYesterday.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.since_yesterday', {}, { actor, orgId }))),
       // Vy's brief (#2383): written from the member's own list only (the same query, in their context), so it can say
@@ -1344,6 +1508,15 @@ export function createRpcHandler(
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
       },
+      executive: {
+        dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
+        exportFile: os.hr.executive.exportFile.handler(hrQuery('hr.executive.export')),
+        digest: os.hr.executive.digest.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrExecutiveDigest(hrExecutiveAi, hrExecutivePorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
+      },
       self: {
         profile: { get: os.hr.self.profile.get.handler(hrQuery('hr.self.profile.get')) },
         leave: {
@@ -1355,6 +1528,19 @@ export function createRpcHandler(
         payslips: {
           list: os.hr.self.payslips.list.handler(hrQuery('hr.self.payslips.list')),
           get: os.hr.self.payslips.get.handler(hrQuery('hr.self.payslip.get')),
+          receipts: os.hr.self.payslips.receipts.handler(hrQuery('hr.self.payslip_receipt.list')),
+          markViewed: os.hr.self.payslips.markViewed.handler(hrCommand('hr.self.payslip.view')),
+          confirm: os.hr.self.payslips.confirm.handler(hrCommand('hr.self.payslip.confirm')),
+          dispute: os.hr.self.payslips.dispute.handler(hrCommand('hr.self.payslip.dispute')),
+          explain: os.hr.self.payslips.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainSelfPayslip(selfPayrollExplainAi, selfPayrollExplainReads(orgId, actor), orgId, actor.userId, input.lineId, input.lang ?? 'vi'),
+            ),
+          ),
+        },
+        policies: {
+          list: os.hr.self.policies.list.handler(hrQuery('hr.self.policy.acknowledgement.list')),
+          acknowledge: os.hr.self.policies.acknowledge.handler(hrCommand('hr.self.policy.acknowledge')),
         },
         attendance: {
           checkIn: os.hr.self.attendance.checkIn.handler(hrCommand('hr.self.attendance.check_in')),
@@ -1365,6 +1551,19 @@ export function createRpcHandler(
           get: os.hr.self.onboarding.get.handler(hrQuery('hr.self.onboarding.get')),
           submit: os.hr.self.onboarding.submit.handler(hrCommand('hr.self.onboarding.submit')),
           cancel: os.hr.self.onboarding.cancel.handler(hrCommand('hr.self.onboarding.cancel')),
+          ocrAutofill: os.hr.self.onboarding.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
+            return inHr(context, (orgId, actor) =>
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'self',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
@@ -1412,6 +1611,50 @@ export function createRpcHandler(
         assets: {
           list: os.hr.self.assets.list.handler(hrQuery('hr.self.assets.list')),
         },
+        shifts: {
+          list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
+          swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
+          swapCancel: os.hr.self.shifts.swapCancel.handler(hrCommand('hr.self.shift_swap.cancel')),
+        },
+      },
+      shifts: {
+        templates: {
+          list: os.hr.shifts.templates.list.handler(hrQuery('hr.shift.template.list')),
+          create: os.hr.shifts.templates.create.handler(hrCommand('hr.shift.template.create')),
+          update: os.hr.shifts.templates.update.handler(hrCommand('hr.shift.template.update')),
+          archive: os.hr.shifts.templates.archive.handler(hrCommand('hr.shift.template.archive')),
+          seedDefaults: os.hr.shifts.templates.seedDefaults.handler(hrCommand('hr.shift.template.seed_defaults')),
+        },
+        roster: {
+          get: os.hr.shifts.roster.get.handler(hrQuery('hr.shift.roster.get')),
+        },
+        assignments: {
+          upsert: os.hr.shifts.assignments.upsert.handler(hrCommand('hr.shift.assignment.upsert')),
+          delete: os.hr.shifts.assignments.delete.handler(hrCommand('hr.shift.assignment.delete')),
+        },
+        swaps: {
+          list: os.hr.shifts.swaps.list.handler(hrQuery('hr.shift_swap.list')),
+          approve: os.hr.shifts.swaps.approve.handler(hrCommand('hr.shift_swap.approve')),
+          reject: os.hr.shifts.swaps.reject.handler(hrCommand('hr.shift_swap.reject')),
+        },
+        coverage: {
+          suggest: os.hr.shifts.coverage.suggest.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateShiftCoverageBrief(shiftCoverageAi, shiftCoveragePorts(orgId, actor), orgId, actor.userId, input),
+            ),
+          ),
+        },
+      },
+      team: {
+        directory: os.hr.team.directory.handler(hrQuery('hr.team.directory')),
+        orgChart: os.hr.team.orgChart.handler(hrQuery('hr.team.org_chart')),
+        absences: os.hr.team.absences.handler(hrQuery('hr.team.absences')),
+        celebrations: os.hr.team.celebrations.handler(hrQuery('hr.team.celebrations')),
+        absenceCoverage: os.hr.team.absenceCoverage.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
@@ -1551,6 +1794,23 @@ export function createRpcHandler(
           erase: os.hr.payroll.employees.erase.handler(hrCommand('hr.payroll.employee.erase')),
           severance: os.hr.payroll.employees.severance.handler(hrQuery('hr.payroll.employee.severance')),
           job_loss: os.hr.payroll.employees.job_loss.handler(hrQuery('hr.payroll.employee.job_loss')),
+          bulkTemplate: os.hr.payroll.employees.bulkTemplate.handler(hrQuery('hr.employee.bulk_import.template')),
+          bulkPreview: os.hr.payroll.employees.bulkPreview.handler(hrQuery('hr.employee.bulk_import.preview')),
+          bulkCommit: os.hr.payroll.employees.bulkCommit.handler(hrCommand('hr.employee.bulk_import.commit')),
+          bulkExport: os.hr.payroll.employees.bulkExport.handler(hrQuery('hr.employee.bulk_export')),
+          ocrAutofill: os.hr.payroll.employees.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR hồ sơ');
+            return inHr(context, (orgId, actor) =>
+              runHrIdOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'admin',
+                input,
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
         },
         bankTemplates: {
           list: os.hr.payroll.bankTemplates.list.handler(hrQuery('hr.payroll.bank_template.list')),
@@ -1607,6 +1867,16 @@ export function createRpcHandler(
           explain: os.hr.payroll.coworker.explain.handler(({ context, input }) => inHr(context, (orgId, actor) => explainPayslip(payrollAi, payrollReads(orgId, actor), orgId, actor.userId, input.lineId, input.lang ?? 'vi'))),
           explainDiff: os.hr.payroll.coworker.explainDiff.handler(({ context, input }) => inHr(context, (orgId, actor) => explainPayrollDiff(payrollAi, payrollReads(orgId, actor), orgId, actor.userId, input))),
         },
+        payslips: {
+          publish: os.hr.payroll.payslips.publish.handler(hrCommand('hr.payslip.publish')),
+          receipts: os.hr.payroll.payslips.receipts.handler(hrQuery('hr.payslip.receipt.list')),
+          resolveDispute: os.hr.payroll.payslips.resolveDispute.handler(hrCommand('hr.payslip.dispute.resolve')),
+        },
+      },
+      policies: {
+        notes: os.hr.policies.notes.handler(hrQuery('hr.policy.notes.list')),
+        publish: os.hr.policies.publish.handler(hrCommand('hr.policy.publish')),
+        acknowledgements: os.hr.policies.acknowledgements.handler(hrQuery('hr.policy.acknowledgement.list')),
       },
       recruiting: {
         openings: {
@@ -1776,7 +2046,11 @@ export function createRpcHandler(
           inMeetings(context, async (orgId, actor) => {
             const draft = await runtime.query<FollowupDraft>(
               'meetings.followup.draft',
-              { meetingId: input.meetingId, ...(input.stage ? { stage: input.stage } : {}) },
+              {
+                meetingId: input.meetingId,
+                ...(input.stage ? { stage: input.stage } : {}),
+                ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),
+              },
               { actor, orgId },
             );
             return wordFollowup(followupAi, orgId, actor.userId, { lang: draft.lang, org: draft.org }, input.hint);
@@ -1866,6 +2140,7 @@ export function createRpcHandler(
         create: os.meetings.minutesLink.create.handler(meetingsCommand('meetings.minutes_link.create')),
         revoke: os.meetings.minutesLink.revoke.handler(meetingsCommand('meetings.minutes_link.revoke')),
         list: os.meetings.minutesLink.list.handler(meetingsQuery('meetings.minutes_link.list')),
+        orgList: os.meetings.minutesLink.orgList.handler(meetingsQuery('meetings.minutes_link.org_list')),
       },
       search: os.meetings.search.handler(meetingsQuery('meetings.search')),
       speakingStyle: { get: os.meetings.speakingStyle.get.handler(meetingsQuery('meetings.speaking_style.get')) },
@@ -1993,6 +2268,12 @@ export function createRpcHandler(
         write: os.meetings.brief.write.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingBrief({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingBriefs, price: aiPrice }, orgId, actor, input)),
         ),
+      },
+      briefDraft: {
+        list: os.meetings.briefDraft.list.handler(meetingsQuery('meetings.brief_draft.list')),
+        save: os.meetings.briefDraft.save.handler(meetingsCommand('meetings.brief_draft.save')),
+        remove: os.meetings.briefDraft.remove.handler(meetingsCommand('meetings.brief_draft.remove')),
+        putToNotes: os.meetings.briefDraft.putToNotes.handler(meetingsCommand('meetings.brief_draft.put_to_notes')),
       },
       // The recorder's Vy suggesting a title from the transcript (#3947): `status` feeds the button, `suggest` runs the recorder's own Vy once and returns up to three checked candidates to the browser; nothing
       // is stored. The pick is `rename`. See member-vy-ports.ts.
@@ -2186,7 +2467,13 @@ export function createRpcHandler(
         snooze: os.crm.nextSteps.snooze.handler(crmCommand('crm.next_step.snooze')),
         draft: os.crm.nextSteps.draft.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            const source = await runtime.query<FollowupSource>('crm.followup.source', { nextStepId: input.nextStepId }, { actor, orgId });
+            const queryInput =
+              'nextStepId' in input
+                ? { nextStepId: input.nextStepId }
+                : input.reason === 'quote_viewed'
+                  ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
+                  : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
+            const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
             const makeLink = (quoteId: string) => runtime.execute<QuoteLinkCreated>('crm.quote.create_link', { quoteId }, { actor, orgId });
             return draftCrmFollowup({ ai: followupCoworker, publicUrl: channels?.publicUrl ?? '', makeLink }, orgId, actor.userId, source, input.hint);
           }),
@@ -2220,6 +2507,7 @@ export function createRpcHandler(
         send: os.crm.quotes.send.handler(crmCommand('crm.quote.send')),
         createLink: os.crm.quotes.createLink.handler(crmCommand('crm.quote.create_link')),
         revokeLink: os.crm.quotes.revokeLink.handler(crmCommand('crm.quote.revoke_link')),
+        liveLinks: os.crm.quotes.liveLinks.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.live_links', {}, { actor, orgId }))),
         setting: os.crm.quotes.setting.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_setting.get', {}, { actor, orgId }))),
       },
       salesOrders: {
@@ -2239,7 +2527,19 @@ export function createRpcHandler(
       },
       contacts: {
         list: os.crm.contacts.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.contact.list', input, { actor, orgId }))),
+        get: os.crm.contacts.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.contact.get', input, { actor, orgId }))),
         conversations: os.crm.contacts.conversations.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.conversations', input, { actor, orgId }))),
+        meetingFacts: os.crm.contacts.meetingFacts.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.contact.meeting_facts', input, { actor, orgId }))),
+        meetingResearch: os.crm.contacts.meetingResearch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            prepareMeetingResearch(meetingResearchCoworker, orgId, actor.userId, input, {
+              readSource: (srcInput) => runtime.query<MeetingResearchSourceOutput>('crm.contact.meeting_research_source', srcInput, { actor, orgId }),
+              recordAudit: (auditInput) => runtime.execute('crm.contact.meeting_research.audit', auditInput, { actor, orgId }).then(() => undefined),
+            }),
+          ),
+        ),
+        attention: os.crm.contacts.attention.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.attention', input, { actor, orgId }))),
+        markAttentionSeen: os.crm.contacts.markAttentionSeen.handler(crmCommand('crm.party.attention_seen')),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -2254,6 +2554,19 @@ export function createRpcHandler(
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),
         preview: os.crm.contactImport.preview.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.import.preview', input, { actor, orgId }))),
+        taxLookup: os.crm.contactImport.taxLookup.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runContactImportTaxLookup({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              batchId: input.batchId,
+            }),
+          ),
+        ),
+        fillTaxSuggestions: os.crm.contactImport.fillTaxSuggestions.handler(crmCommand('crm.import.fill_tax_suggestions')),
         commit: os.crm.contactImport.commit.handler(crmCommand('crm.import.commit')),
         cancel: os.crm.contactImport.cancel.handler(crmCommand('crm.import.cancel')),
       },
@@ -2760,6 +3073,7 @@ export function createRpcHandler(
       },
       reportLinks: {
         list: os.social.reportLinks.list.handler(socialQuery('social.report_link.list')),
+        live: os.social.reportLinks.live.handler(socialQuery('social.report_link.live')),
         create: os.social.reportLinks.create.handler(socialCommand('social.report_link.create')),
         revoke: os.social.reportLinks.revoke.handler(socialCommand('social.report_link.revoke')),
       },
@@ -2833,6 +3147,7 @@ export function createRpcHandler(
       attentionInbox: os.social.attentionInbox.handler(socialQuery('social.attention.inbox')),
       reviewLinks: {
         list: os.social.reviewLinks.list.handler(socialQuery('social.review_link.list')),
+        live: os.social.reviewLinks.live.handler(socialQuery('social.review_link.live')),
         create: os.social.reviewLinks.create.handler(socialCommand('social.review_link.create')),
         createPlan: os.social.reviewLinks.createPlan.handler(socialCommand('social.review_link.create_plan')),
         plans: os.social.reviewLinks.plans.handler(socialQuery('social.review_link.list_plans')),
@@ -2900,9 +3215,11 @@ export function createRpcHandler(
         }),
       ),
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => {
+        inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
+          const done = await runtime.execute<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
+          await pruneBankFeedListedBestEffort(runtime, { actor, orgId }, done.connectionId);
+          return done;
         }),
       ),
       // Telegram bot chats on or off (#3132): the connection holds the bot token already; the webhook call is a job's.
@@ -3339,6 +3656,40 @@ export function createRpcHandler(
           return { ...done, displayName: account.displayName };
         }),
       ),
+      // CalDAV has no OAuth app: it is offered whenever the server can seal a credential (a key is set).
+      caldavAvailable: os.calendar.caldavAvailable.handler(({ context }) =>
+        guard(async () => {
+          await resolveMembership(runtime, context.user, context.orgSlug);
+          return Boolean(channels && channels.broker.id !== 'none' && channels.calendars?.caldav instanceof CalDavAdapter);
+        }),
+      ),
+      // The address, the user name and the app password come in here: the adapter checks them against the server (through the egress guard) and finds the calendar, the password is sealed at once and
+      // dropped, and only the envelope reaches the command. The password is in no log, error or audit row.
+      connectCaldav: os.calendar.connectCaldav.handler(({ context, input }) =>
+        guard(async () => {
+          const { orgId, actor, adapter, broker } = await calendarAdapter(context, 'caldav');
+          if (!(adapter instanceof CalDavAdapter)) throw new DomainError('CALENDAR_PROVIDER_DISABLED', 404, 'Loại lịch này chưa được cấu hình trên máy chủ');
+          const decision = caldavConnects.take(`${orgId}:${actor.userId}`);
+          if (!decision.allowed) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: decision.retryAfterSeconds });
+          const account = await adapter.connect(input).catch((error: unknown) => {
+            throw caldavFailure(error);
+          });
+          const sealed = broker.seal(account.secret, calendarBinding(orgId, adapter.provider, account.externalAccount));
+          const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+            'kernel.calendar.connect',
+            {
+              provider: adapter.provider,
+              externalAccount: account.externalAccount,
+              displayName: account.displayName,
+              scopes: account.scopes,
+              expiresAt: account.expiresAt.toISOString(),
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+            },
+            { actor, orgId },
+          );
+          return { ...done, displayName: account.displayName };
+        }),
+      ),
       setWriteBack: os.calendar.setWriteBack.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back.set', input, { actor, orgId }))),
       // The cached meetings of the connection go at once, not when the worker finishes the revoke (the list hides them meanwhile, as the connection is no longer active).
       disconnect: os.calendar.disconnect.handler(({ context, input }) =>
@@ -3597,8 +3948,8 @@ export function createRpcHandler(
       recent: os.inbound.recent.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.inbound.recent', {}, { actor, orgId }))),
     },
     files: {
-      staged: os.files.staged.handler(({ context }) =>
-        inOrg(context, (orgId, actor) => runtime.query('kernel.files.staged', {}, { actor, orgId })),
+      staged: os.files.staged.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.files.staged', input ?? {}, { actor, orgId })),
       ),
       recent: os.files.recent.handler(({ context }) =>
         inOrg(context, (orgId, actor) => runtime.query('kernel.files.recent', {}, { actor, orgId })),
@@ -3634,6 +3985,109 @@ export function createRpcHandler(
       ),
       setCompany: os.parties.setCompany.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.set_company', input, { actor, orgId }))),
       duplicateHints: os.parties.duplicateHints.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.duplicate_hints', {}, { actor, orgId }))),
+      taxLookup: os.parties.taxLookup.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const adapter = getPartyTaxLookupAdapter(runtime);
+          const provider = adapter?.provider ?? offTaxLookupProvider;
+          const limiter = adapter?.limiter ?? defaultTaxLookupLimiter;
+
+          // 1. Short read tx (closes before any outbound HTTP): enforces role/actor, code rules,
+          // deployment/org toggles, and reads fresh org-scoped cache.
+          const prepared = await runtime.query<PartyTaxLookupPrepareResult>(
+            'kernel.party.tax_lookup_prepare',
+            { taxCode: input.taxCode, deploymentEnabled: provider.id !== 'off' },
+            { actor, orgId },
+          );
+
+          if (prepared.status === 'hit') {
+            return runtime.execute<PartyTaxLookupResult>(
+              'kernel.party.tax_lookup',
+              { mode: 'hit', taxCode: prepared.normalized, provider: provider.id },
+              { actor, orgId },
+            );
+          }
+
+          // 2. External HTTPS lookup outside any PostgreSQL transaction.
+          const backoff = limiter.isBackedOff();
+          if (backoff.backedOff) {
+            throw new DomainError(
+              'TAX_LOOKUP_UNAVAILABLE',
+              503,
+              'Tạm thời không tra được mã số thuế, hãy nhập thủ công hoặc thử lại sau',
+              { retryAfterSeconds: backoff.retryAfterSeconds },
+            );
+          }
+
+          const acquired = limiter.tryAcquire(orgId, actor.userId);
+          if (!acquired.ok) {
+            if (acquired.scope === 'backoff') {
+              throw new DomainError(
+                'TAX_LOOKUP_UNAVAILABLE',
+                503,
+                'Tạm thời không tra được mã số thuế, hãy nhập thủ công hoặc thử lại sau',
+                { retryAfterSeconds: acquired.retryAfterSeconds },
+              );
+            }
+            const message =
+              acquired.scope === 'member'
+                ? 'Bạn tra cứu mã số thuế quá nhanh, hãy thử lại sau ít phút'
+                : 'Tổ chức đã đạt giới hạn tra cứu mã số thuế (tối đa 30 lượt/giờ và 200 lượt/ngày); kết quả lưu tạm không tính lượt';
+            throw new DomainError('TAX_LOOKUP_RATE_LIMIT', 429, message, {
+              scope: acquired.scope,
+              retryAfterSeconds: acquired.retryAfterSeconds,
+            });
+          }
+
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), TAX_LOOKUP_TIMEOUT_MS);
+          let answer: TaxLookupResult;
+          try {
+            answer = await provider.lookup(prepared.normalized, controller.signal);
+          } catch (error) {
+            if (error instanceof DomainError) throw error;
+            if (error instanceof TaxLookupUpstreamError && error.kind === 'rate_limited') {
+              limiter.triggerBackoff(error.retryAfterSeconds !== undefined ? error.retryAfterSeconds * 1000 : undefined);
+            }
+            throw new DomainError(
+              'TAX_LOOKUP_UNAVAILABLE',
+              503,
+              'Tạm thời không tra được mã số thuế, hãy nhập thủ công hoặc thử lại sau',
+            );
+          } finally {
+            clearTimeout(timer);
+          }
+
+          const household = isHouseholdTaxLookupResult(answer);
+          const orgPercent = Math.round((acquired.orgDailyCount / acquired.orgDailyLimit) * 100);
+          const effectivePercent = Math.max(orgPercent, answer.quotaUsedPercent ?? 0);
+          const quotaWarning = effectivePercent >= TAX_LOOKUP_QUOTA_WARN_PERCENT;
+          if (quotaWarning && limiter.shouldEmitQuotaWarning(orgId)) {
+            adapter?.onQuotaWarning?.({ orgId, provider: provider.id, usedPercent: effectivePercent });
+          }
+
+          // 3. Short write + metadata-only audit tx after external call completes.
+          return runtime.execute<PartyTaxLookupResult>(
+            'kernel.party.tax_lookup',
+            {
+              mode: 'miss',
+              taxCode: prepared.normalized,
+              provider: provider.id,
+              found: answer.found,
+              name: answer.name,
+              address: answer.address,
+              statusText: answer.statusText,
+              source: answer.source,
+              household,
+              quotaWarning,
+            },
+            { actor, orgId },
+          );
+        }),
+      ),
+      taxLookupSwitch: {
+        get: os.parties.taxLookupSwitch.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.tax_lookup_switch.get', {}, { actor, orgId }))),
+        set: os.parties.taxLookupSwitch.set.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.tax_lookup_switch.set', input, { actor, orgId }))),
+      },
     },
     documents: {
       list: os.documents.list.handler(({ context, input }) =>
@@ -3643,6 +4097,7 @@ export function createRpcHandler(
     },
     notifications: {
       list: os.notifications.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.notification.list', {}, { actor, orgId }))),
+      desktopFeed: os.notifications.desktopFeed.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.notification.desktop_feed', {}, { actor, orgId }))),
       read: os.notifications.read.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.notification.read', input, { actor, orgId }))),
       mute: os.notifications.mute.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.notification.mute', input, { actor, orgId }))),
       // Browser push (#1238, #3736): one subscription per browser serves every app's notices; each member reaches only their own devices.
@@ -3680,8 +4135,12 @@ export function createRpcHandler(
           }),
         ),
         register: os.notifications.nativePush.register.handler(({ context, input }) =>
-          inOrg(context, (orgId, actor) => {
-            if (!channels?.nativePush) throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+          inOrg(context, async (orgId, actor) => {
+            if (!channels?.nativePush) {
+              // Run a kernel query first so org-scoped session_check, membership, and extension-scope refusals fire before 404 NATIVE_PUSH_DISABLED.
+              await runtime.query('kernel.native_push.devices', {}, { actor, orgId });
+              throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+            }
             return runtime.execute<{ id: string }>('kernel.native_push.register', input, { actor, orgId });
           }),
         ),
@@ -3902,6 +4361,14 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank_party_rule.remove', input, { actor, orgId })),
       ),
     },
+    bankAccountRules: {
+      list: os.bankAccountRules.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank_account_rules.list', input ?? {}, { actor, orgId })),
+      ),
+      remove: os.bankAccountRules.remove.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.bank_account_rule.remove', input, { actor, orgId })),
+      ),
+    },
     financeCashForecast: {
       get: os.financeCashForecast.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<CashForecast>('finance.cash_forecast', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from the forecast read in the member's own one (their legal entities only).
@@ -3912,6 +4379,10 @@ export function createRpcHandler(
           return explainCashForecast(financeCashForecastAi, orgId, actor.userId, forecast, lang ?? 'vi');
         }),
       ),
+      // The items an owner enters into the forecast (#5326): a read for every role, and two audited R1 commands for owners and admins (a user only).
+      items: os.financeCashForecast.items.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.cash_forecast_items', input, { actor, orgId }))),
+      setItem: os.financeCashForecast.setItem.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cash_forecast_item_set', input, { actor, orgId }))),
+      removeItem: os.financeCashForecast.removeItem.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cash_forecast_item_remove', input, { actor, orgId }))),
     },
     // The three money tiles on Home (#4785): finance.home_money answers `available: false` for a member who may not see the org's money totals.
     financeHomeMoney: {
@@ -3938,6 +4409,19 @@ export function createRpcHandler(
           if (!financeMonthCloseAi.reader) return { ai: 'off' as const, text: null, order: [] };
           const checklist = await runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId });
           return explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi');
+        }),
+      ),
+    },
+    financeYearEnd: {
+      get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),
+      // The note is asked of the model outside any transaction, from which items the checklist found open and ready in the member's own one (their legal entities only).
+      explain: os.financeYearEnd.explain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...ask } = input;
+          // With no model there is nothing to ask, so the checklist is not read a second time for a note that cannot come.
+          if (!financeYearEndAi.reader) return { ai: 'off' as const, text: null, order: [] };
+          const checklist = await runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId });
+          return explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi');
         }),
       ),
     },
@@ -4024,6 +4508,7 @@ export function createRpcHandler(
         set: os.paymentReminders.settings.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.collection_setting.set', input, { actor, orgId }))),
       },
       customer: {
+        list: os.paymentReminders.customer.list.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.customer_collection.list', {}, { actor, orgId }))),
         get: os.paymentReminders.customer.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.customer_collection.get', input, { actor, orgId }))),
         set: os.paymentReminders.customer.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.customer_collection.set', input, { actor, orgId }))),
       },
@@ -4034,6 +4519,16 @@ export function createRpcHandler(
       rules: os.household.rules.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.rules', input ?? {}, { actor, orgId }))),
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
+      qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
+      // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
+      qttExplain: os.household.qttExplain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...ask } = input;
+          if (!financeHouseholdQttAi.reader) return { ai: 'off' as const, text: null };
+          const sheet = await runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId });
+          return explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi');
+        }),
+      ),
       s2a: os.household.s2a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2a', input, { actor, orgId }))),
       s2b: os.household.s2b.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2b', input, { actor, orgId }))),
       s2c: os.household.s2c.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2c', input, { actor, orgId }))),
@@ -4164,6 +4659,7 @@ export function createRpcHandler(
         correctionOptions: os.einvoice.drafts.correctionOptions.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice.correction_options', input, { actor, orgId }))),
         noticeOpen: os.einvoice.drafts.noticeOpen.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.einvoice.notice_open', input, { actor, orgId }))),
         noticeStep: os.einvoice.drafts.noticeStep.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.einvoice.notice_step', input, { actor, orgId }))),
+        noticeSend: os.einvoice.drafts.noticeSend.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.einvoice.notice_send', input, { actor, orgId }))),
         noticeList: os.einvoice.drafts.noticeList.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice.notice_list', input, { actor, orgId }))),
         issueRequest: os.einvoice.drafts.issueRequest.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice.issue_request', input, { actor, orgId }))),
         // The coworker's proposal for the form (#2505): the model is asked outside any transaction, from what the member's own read said it may see.
@@ -4176,6 +4672,17 @@ export function createRpcHandler(
         ),
       },
     },
+    originals: {
+      // The stored posted proposal is read again here in the caller's own context (the Inbox's visibility: another org or an entity outside the caller's scope is not found), so the comparison and what the model is told come from the books and the original's own reading, never from the caller; the note is a read and posts nothing.
+      explain: os.originals.explain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const facts = await runtime.query<OriginalsFacts | null>('finance.original.difference', { proposalId: input.proposalId }, { actor, orgId });
+          return facts === null ? null : explainOriginals(financeOriginalDifferenceAi, orgId, actor.userId, facts, input.lang ?? 'vi');
+        }),
+      ),
+      // What a person may do about an original that differs or is not verified (#2376 B2): read again here in the caller's own context, from the stored rows, and only a read: each step it names is a command a person presses.
+      remedy: os.originals.remedy.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<OriginalRemedy | null>('finance.original.remedy', { proposalId: input.proposalId }, { actor, orgId }))),
+    },
     marketplace: {
       // What the connect card may offer (#2519): the adapters this deployment enabled with the platforms each serves, and every platform with whether an adapter serves it. A platform with
       // none is read from the report file the org brings. Never a credential or a host.
@@ -4186,6 +4693,8 @@ export function createRpcHandler(
             offline: provider.hosts.length === 0,
             push: pushOffered(id),
             connectFields: [...provider.connectFields],
+            // Ludy's own partner app (#5491): the form asks for no key; the card says the marketplace's notifications reach Ludy when `push` is true (an app-level route verifies them), else that the orders are read every 15 minutes.
+            ...(provider.partnerApp ? { partnerApp: true } : {}),
             platforms: (Object.keys(provider.capabilities.platforms) as Array<(typeof MARKETPLACE_PLATFORM_KEYS)[number]>).sort(),
           }));
           return {
@@ -4199,7 +4708,20 @@ export function createRpcHandler(
       ),
       // The org's own seller account at a marketplace (ADR-0045 point 7). The fields it types are sealed here, once; the command gets the envelope, never the secret, and only the worker opens it.
       connections: {
-        list: os.marketplace.connections.list.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_connection.list', {}, { actor, orgId }))),
+        list: os.marketplace.connections.list.handler(({ context }) =>
+          inFinance(context, async (orgId, actor) => {
+            const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            // The flow follows the public id (#5491): a connection whose id is the deployment's current partner id is on the partner app (`partnerApp`), so the card and the consent address agree whatever the column says.
+            // The `partner_app` column (#5500) drives WORDING only: a connection made on Ludy's own app (marked) that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`.
+            // A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
+            return rows.map((raw) => {
+              const { partnerApp: _marker, ...row } = raw;
+              const state = partnerAppStateOf(raw);
+              if (state.partnerApp) return { ...row, partnerApp: true };
+              return state.partnerAppChanged ? { ...row, partnerAppChanged: true } : row;
+            });
+          }),
+        ),
         connect: os.marketplace.connections.connect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được sàn thương mại điện tử');
@@ -4217,7 +4739,9 @@ export function createRpcHandler(
             const channelProvider = `marketplace_${input.adapter}`;
             const externalAccountId = `${target.legalEntityId}:${input.platform}`;
             // The offline provider has no account: it is sealed with its own fixed word, so a credential row exists for the flow and holds nothing of the org's.
-            const secret = provider.hosts.length === 0 ? SANDBOX_MARKETPLACE_SECRET : JSON.stringify(input.fields);
+            // On Ludy's own partner app (#5491) the seller types nothing: what is sealed is a mark and the app's PUBLIC id, never the app's secret (that stays in the deployment's environment).
+            const partner = provider.partnerApp;
+            const secret = provider.hosts.length === 0 ? SANDBOX_MARKETPLACE_SECRET : partner ? partnerConnectSecret({ publicField: provider.authorizePublicField ?? 'appKey', publicId: partner.publicId }) : JSON.stringify(input.fields);
             const sealed = channels.broker.seal(secret, { orgId, provider: channelProvider, externalAccountId });
             const connected = await runtime.execute<{ id: string }>(
               'finance.marketplace_connection.connect',
@@ -4228,7 +4752,9 @@ export function createRpcHandler(
                 displayName: provider.hosts.length === 0 ? `Sàn thử nghiệm (${input.platform})` : `${input.adapter} (${input.platform})`,
                 credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
                 // The App Key is a public identifier, stored in the clear beside the sealed secret it belongs to (the same handler makes both, so they never disagree).
-                ...(isMarketplaceAuthorized(input.adapter) ? { appKey: input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
+                ...(isMarketplaceAuthorized(input.adapter) ? { appKey: partner ? partner.publicId : input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
+                // The connection says it runs on Ludy's own app (#5500); the seller cannot send this (it is not in the public input).
+                ...(partner ? { partnerApp: true } : {}),
               },
               { actor, orgId },
             );
@@ -4303,6 +4829,8 @@ export function createRpcHandler(
             if (!row) throw new DomainError('MARKETPLACE_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối sàn này');
             const provider = marketplaceProviderOf(row.provider.slice('marketplace_'.length));
             if (!provider) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
+            // A partner connection whose Ludy app changed (#5565): the address would be built from the OLD public id, so the seller would authorize an app Ludy no longer runs. Refused up front, before any state is made.
+            if (partnerAppStateOf(row).partnerAppChanged) throw new DomainError('MARKETPLACE_PARTNER_APP_CHANGED', 409, 'Ứng dụng của Ludy cho sàn này đã thay đổi; hãy ngắt kết nối rồi kết nối lại');
             if (!provider.authorizeUrl) throw new DomainError('MARKETPLACE_AUTHORIZE_UNSUPPORTED', 422, 'Kết nối này không cần cấp quyền trên sàn');
             // Without the public address the return address would be a relative one that the platform refuses.
             if (!channels?.publicUrl) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
@@ -4320,7 +4848,8 @@ export function createRpcHandler(
             const found = await runtime.query<{ id: string; provider: string; externalAccountId: string }>('finance.marketplace_connection.authorize_lookup', { stateHash }, { actor, orgId });
             if (!marketplaceProviderOf(found.provider.slice('marketplace_'.length))?.authorizeUrl) throw new DomainError('MARKETPLACE_AUTHORIZE_UNSUPPORTED', 422, 'Kết nối này không cần cấp quyền trên sàn');
             // The code is sealed under a binding of its own and never opened here; the worker opens it.
-            const sealed = channels.broker.seal(input.code, { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
+            // With the shop id Shopee's return names (#5491, slice 3), when it did: sealed with the code, so only the worker reads it. Without one the text is the bare code, as for every other platform.
+            const sealed = channels.broker.seal(authorizeReturnText(input.code, input.shopId), { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
             return runtime.execute<{ id: string }>('finance.marketplace_connection.authorize_finish', { stateHash, codeKeyId: sealed.keyId, codeEnvelope: sealed.envelope.toString('base64') }, { actor, orgId });
           }),
         ),
@@ -4337,6 +4866,10 @@ export function createRpcHandler(
             const provider = marketplaceProviderOf(adapter);
             if (!pushAdapter || !provider || !channels?.apiUrl || !pushOffered(pushAdapter)) {
               throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Sàn này chưa nhận thông báo đẩy ở hệ thống này');
+            }
+            // A connection on Ludy's own partner app has no address to make: its pushes arrive at the app's one callback address (#5491). An own-app connection of the same deployment still makes and rotates its own.
+            if (isPartnerConnection(row, provider)) {
+              throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
             }
             const made = await runtime.execute<{ adapter: (typeof MARKETPLACE_PUSH_ADAPTERS)[number]; key: string; created: boolean }>('finance.marketplace_connection.push_hook_set', { id: row.id }, { actor, orgId });
             return { adapter: made.adapter, address: marketplaceHookAddress(channels.apiUrl, made.adapter, made.key), created: made.created };
@@ -4502,14 +5035,8 @@ export function createRpcHandler(
         disconnect: os.misaAmis.connections.disconnect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối MISA AMIS');
-            const rows = await runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId });
-            const row = rows.find((r) => r.id === input.id);
-            if (!row) return { removed: false };
-            // Vouchers still awaiting MISA's answer refuse the disconnect before anything is revoked: the access code stays, so their results can still be read.
-            await runtime.query('finance.misa_amis_connection.can_disconnect', { id: row.id }, { actor, orgId });
-            // The credential goes first: a failure after it leaves a row of a closed connection that a second disconnect removes, never a live access code with no row.
-            await runtime.execute('kernel.channel.disconnect', { connectionId: row.connectionId }, { actor, orgId });
-            return runtime.execute<{ removed: boolean }>('finance.misa_amis_connection.unlink', { id: row.id }, { actor, orgId });
+            // Runs channel revocation and row unlink inside one transaction so pending-push checks and disconnect are atomic (#3910).
+            return runtime.execute<{ removed: boolean }>('finance.misa_amis_connection.disconnect', { id: input.id }, { actor, orgId });
           }),
         ),
         // The test is the worker's (S2b, #3885): the command queues it and the worker opens the access code and asks AMIS. The answer here is only "queued"; the list shows the state when it lands.
@@ -4579,6 +5106,30 @@ export function createRpcHandler(
           }),
         ),
       },
+      // Browsing the items of a connection's catalogue to pick its default item (#4153): the worker reads them (the API never opens the access code); the list is private to the member who asked and is emptied on close,
+      // after 10 minutes and with the connection. Owner or admin only. Nothing is sent by any of these, and a list already there stays readable and closable while the connector is switched off.
+      itemLookups: {
+        request: os.misaAmis.itemLookups.request.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới mở được danh sách mặt hàng của danh mục MISA');
+            // The job reads with the client of the connection's product and opens only an access code sealed for that product: a request is never queued to fail.
+            await requireMisaConnectorOf(actor, orgId, input.id);
+            return runtime.execute<{ queued: boolean; running: boolean }>('finance.misa_amis_item_lookup.request', input, { actor, orgId });
+          }),
+        ),
+        get: os.misaAmis.itemLookups.get.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách mặt hàng của danh mục MISA');
+            return runtime.query('finance.misa_amis_item_lookup.get', input, { actor, orgId });
+          }),
+        ),
+        close: os.misaAmis.itemLookups.close.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đóng được danh sách mặt hàng của danh mục MISA');
+            return runtime.execute<{ closed: boolean }>('finance.misa_amis_item_lookup.close', input, { actor, orgId });
+          }),
+        ),
+      },
       // The vouchers pushed through a connection (#3902, S3b-2): every role reads the rows; an owner or admin settles one MISA never answered for. Neither is gated by the push switch: rows pushed earlier stay readable
       // and settleable while it is off (nothing is sent by either).
       pushes: {
@@ -4628,6 +5179,10 @@ export function createRpcHandler(
         }),
       ),
       low: os.stock.low.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock.low', input ?? {}, { actor, orgId }))),
+      settings: {
+        get: os.stock.settings.get.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_setting.get', {}, { actor, orgId }))),
+        set: os.stock.settings.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_setting.set', input, { actor, orgId }))),
+      },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<ReorderSource>('finance.stock.reorder_source', input, { actor, orgId });
@@ -4670,6 +5225,15 @@ export function createRpcHandler(
           const { lang, ...ask } = input;
           const report = await runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId });
           return explainVatLate(financeVatLateAi, orgId, actor.userId, report, lang ?? 'vi');
+        }),
+      ),
+      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model answers `off` before any read.
+      workingExplain: os.vat.workingExplain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, deduct, carryEdited, ...ask } = input;
+          if (!financeVatWorkingAi.reader) return { ai: 'off' as const, text: null };
+          const report = await runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId });
+          return explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi');
         }),
       ),
       salesNumberGaps: os.vat.salesNumberGaps.handler(({ context, input }) =>
@@ -4775,6 +5339,21 @@ export function createRpcHandler(
         }),
       ),
     },
+    booksRegime: {
+      state: os.booksRegime.state.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.books.regime_state', {}, { actor, orgId }))),
+      set: os.booksRegime.set.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.books.set_regime', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      cancel: os.booksRegime.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.books.cancel_regime', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
     bank: {
       preview: os.bank.preview.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.preview', input, { actor, orgId })),
@@ -4844,6 +5423,13 @@ export function createRpcHandler(
           const { lang, bankLineId } = input;
           const read = await runtime.query<BankLineVoucher>('finance.bank.line_voucher', { bankLineId }, { actor, orgId });
           return explainBankCandidatesLine(financeBankCandidatesLineAi, orgId, actor.userId, read, lang ?? 'vi');
+        }),
+      ),
+      // The options are read here in the caller's own transaction (code decides: the line is open, names no party, and the entity's chart has the accounts); the model, if asked, only picks one of them and the person enters the voucher as before.
+      accountSuggest: os.bank.accountSuggest.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const read = await runtime.query<BankAccountSuggestRead>('finance.bank.account_suggestion', { bankLineId: input.bankLineId }, { actor, orgId });
+          return suggestBankLineAccount(financeBankLineAccountAi, orgId, actor.userId, read);
         }),
       ),
       suggestions: os.bank.suggestions.handler(({ context, input }) =>
@@ -4917,6 +5503,39 @@ export function createRpcHandler(
           return { connectionId };
         }),
       ),
+      connectSepay: os.bankFeeds.connectSepay.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const provider = hosted.bank_sepay as BankFeedProvider;
+          // The org's own credential, as the one value the worker opens (the adapter reads it back). The account list tests it before anything is sealed, and names the connection (see bank-feed-sepay-key.ts).
+          const secret = JSON.stringify({ apiToken: input.apiToken, ...(input.webhookSecret === undefined ? {} : { webhookSecret: input.webhookSecret }) });
+          // The org's ticket first: a refused org must not spend the deployment's. Both limits are per process.
+          const own = sepayConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [sepayConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối SePay nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const listed = await provider.accounts(secret).catch((error: unknown) => {
+            throw sepayConnectError(error);
+          });
+          // SePay gives a token no id of its own: the connection is keyed by the lowest id of the active bank accounts the token lists, nothing derived from the token (a rotated token for the same accounts is the same connection).
+          const externalAccountId = sepayConnectionKey(listed);
+          if (!externalAccountId) throw new DomainError('BANK_FEED_SEPAY_NO_ACCOUNT', 422, 'Mã API này chưa có tài khoản ngân hàng nào đang hoạt động trong SePay; hãy liên kết tài khoản ngân hàng ở SePay rồi thử lại');
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'SePay',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
       // The webhook hook key (#4203): no idempotency key, so a replay never hands the secret out again; the answer is the key, shown once.
       hookSet: os.bankFeeds.hookSet.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.bank_feed.hook_set', input, { actor, orgId }))),
       hook: os.bankFeeds.hook.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.bank_feed.hook', input, { actor, orgId }))),
@@ -4930,6 +5549,12 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.bank_feed.unmap', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      disconnect: os.bankFeeds.disconnect.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.bank_feed.disconnect', rest, { actor, orgId, idempotencyKey });
         }),
       ),
     },
@@ -4958,6 +5583,8 @@ export function createRpcHandler(
           return rows.map((row) => ({ ...row, resultKinds: [...(channels?.adsPlatforms?.[row.provider]?.capabilities.resultKinds ?? [])] }));
         }),
       ),
+      liveAccounts: os.ads.liveAccounts.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.account.live', {}, { actor, orgId }))),
+      liveLaunches: os.ads.liveLaunches.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.launch.live', {}, { actor, orgId }))),
       connectSandbox: os.ads.connectSandbox.handler(({ context, input }) =>
         inAds(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
@@ -5621,7 +6248,7 @@ export function createRpcHandler(
             if (!channels || channels.broker.id === 'none') {
               throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
             }
-            if (!channels.github || !channels.github.hasAppCredentials || !channels.github.hasAppOAuth) {
+            if (!channels.github || !channels.github.hasAppCredentials || !channels.github.hasAppOAuth || !channels.publicUrl) {
               throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
             }
             // Consume single-use state bound to projectId BEFORE making any GitHub OAuth/API calls.
@@ -5927,17 +6554,17 @@ export function createRpcHandler(
               });
             };
 
-            if (
+            const canFetchLiveAppIssues = Boolean(
               source.githubEnabled &&
-              source.provider === 'github_app' &&
-              source.externalAccountId &&
-              channels?.github?.hasAppCredentials
-            ) {
-              const installationId = source.externalAccountId;
+                source.provider === 'github_app' &&
+                source.externalAccountId &&
+                channels?.github?.hasAppCredentials,
+            );
+            if (canFetchLiveAppIssues) {
+              const installationId = source.externalAccountId!;
+              const reposToFetch = source.repos.slice(0, 5);
               const repoBatches = await Promise.allSettled(
-                source.repos
-                  .slice(0, 5)
-                  .map((repo) => channels.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
+                reposToFetch.map((repo) => channels!.github!.listOpenIssues({ kind: 'github_app', installationId }, repo.repoFullName, 20)),
               );
               const repoLists = repoBatches.map((s) => (s.status === 'fulfilled' ? s.value : []));
               const maxLen = Math.max(0, ...repoLists.map((list) => list.length));
@@ -5980,6 +6607,7 @@ export function createRpcHandler(
                 githubEnabled: source.githubEnabled,
                 aiStopped: source.aiStopped,
                 aiBudgetSpent: source.aiBudgetSpent,
+                cachedOnly: source.githubEnabled && !canFetchLiveAppIssues,
               },
             );
           }),
@@ -6132,8 +6760,26 @@ export function createRpcHandler(
         fields_set: os.sign.template.fields_set.handler(signCommand('sign.template.fields_set')),
         archive: os.sign.template.archive.handler(signCommand('sign.template.archive')),
         instantiate: os.sign.template.instantiate.handler(signNoIdempotencyCommand('sign.template.instantiate')),
+        prefill: os.sign.template.prefill.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            prefillSignTemplateVariables({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         direct_link_set: os.sign.template.direct_link_set.handler(signNoIdempotencyCommand('sign.template.direct_link_set')),
         direct_link_rotate: os.sign.template.direct_link_rotate.handler(signNoIdempotencyCommand('sign.template.direct_link_rotate')),
+        document: {
+          add: os.sign.template.document.add.handler(signCommand('sign.template.document.add')),
+          remove: os.sign.template.document.remove.handler(signCommand('sign.template.document.remove')),
+          reorder: os.sign.template.document.reorder.handler(signCommand('sign.template.document.reorder')),
+        },
       },
       ca: {
         settings: os.sign.ca.settings.handler(({ context }) =>

@@ -68,6 +68,7 @@ export const KERNEL_ERROR_CODES = [
   'LAST_OWNER',
   // The tax calendar (#921).
   'PIT_FILING_PERIOD_REQUIRED',
+  'FISCAL_YEAR_END_LOCKED',
   'TAX_PERIOD_MISMATCH',
   'MEMBER_NOT_FOUND',
   'CANNOT_REMOVE_SELF',
@@ -123,6 +124,9 @@ export const KERNEL_ERROR_CODES = [
   // Foreign-currency invoices booked in VND (#918).
   'FOREIGN_MISMATCH',
   'RATE_NOT_EDITABLE',
+  // Purchase invoice payment due date (#4395).
+  'DUE_DATE_PURCHASE_ONLY',
+  'INVALID_DUE_DATE',
   'TOTAL_MISMATCH',
   // Sales invoices and the org's tax code (#313).
   'NOT_OWN_SALE',
@@ -137,6 +141,10 @@ export const KERNEL_ERROR_CODES = [
   'TAX_CODE_NOT_FOUND',
   'TAX_LOOKUP_UNAVAILABLE',
   'TAX_LOOKUP_DISABLED',
+  // Pluggable enterprise tax-code lookup for parties (#4988, TC1).
+  'CITIZEN_ID_NOT_ALLOWED',
+  'TAX_LOOKUP_ORG_DISABLED',
+  'TAX_LOOKUP_RATE_LIMIT',
   'INVALID_ADDRESS',
   // The member's calendar (#1313).
   'WORKING_HOURS_EMPTY',
@@ -151,6 +159,16 @@ export const KERNEL_ERROR_CODES = [
   'OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED',
   'CALENDAR_OWNER_LEFT',
   'CALENDAR_PROVIDER_DISABLED',
+  // CalDAV (C6d, #2126).
+  'CALDAV_UNAUTHORIZED',
+  'CALDAV_NO_CALENDAR',
+  'CALDAV_NO_FREEBUSY',
+  'CALDAV_BAD_URL',
+  'CALDAV_REDIRECT',
+  'CALDAV_UNREACHABLE',
+  'CALDAV_NO_CREDENTIAL',
+  'CALDAV_PROVIDER_FAILED',
+  'CALDAV_CONNECT_LIMIT',
   // Event types of the crm module (#1314).
   'EVENT_TYPE_NOT_FOUND',
   'EVENT_TYPE_SLUG_TAKEN',
@@ -165,10 +183,12 @@ export const KERNEL_ERROR_CODES = [
   'IMPORT_NOT_STAGED',
   // Deals and the pipeline of the crm module (#2225); quotes (#2693) follow the deal codes below.
   'DEAL_NOT_FOUND',
-  // The follow-up draft of a next step (#3101).
+  // The follow-up draft of a next step (#3101) and contact attention items (#4993).
   'NEXT_STEP_NOT_FOUND',
   'NEXT_STEP_NOT_OPEN',
   'QUOTE_NOT_WAITING',
+  'QUOTE_NOT_VIEWED',
+  'ATTENTION_ITEM_NOT_FOUND',
   'DEAL_OWNER_INVALID',
   'DEAL_STAGE_CLOSED',
   'DEAL_LOST_REASON_INVALID',
@@ -345,6 +365,33 @@ export const KERNEL_ERROR_CODES = [
   'HR_OKR_PROJECTS_OFF',
   'HR_OKR_PROJECT_NOT_FOUND',
   'HR_OKR_TASK_NOT_IN_PROJECT',
+  // Stage 7A SME shifts, weekly roster, and 1-step shift swaps (#5216).
+  'HR_SHIFT_ASSIGNMENT_IN_SWAP',
+  'HR_SHIFT_SWAP_ASSIGNMENT_CHANGED',
+  'HR_SHIFT_SWAP_DUPLICATE_PENDING',
+  'HR_SHIFT_SWAP_IDENTICAL_SHIFT',
+  'HR_SHIFT_SWAP_NOT_PENDING',
+  'HR_SHIFT_SWAP_SAME_EMPLOYEE',
+  'HR_SHIFT_SWAP_TARGET_BUSY',
+  // Stage 7E payslip publishing & policy acknowledgements (#5382).
+  'HR_PAYSLIP_NOT_DISPUTED',
+  'HR_PAYSLIP_RECEIPT_INVALID_STATE',
+  'HR_PAYSLIP_RECEIPT_NOT_FOUND',
+  'HR_POLICY_ACK_NOT_FOUND',
+  'HR_POLICY_NOTE_NOT_SHARED',
+  'HR_POLICY_TITLE_REQUIRED',
+  'HR_SHIFT_TEMPLATE_ARCHIVED',
+  'HR_SHIFT_TEMPLATE_CODE_EXISTS',
+  'HR_SHIFT_WINDOW_INVALID',
+  // Stage 7B team absence calendar (#5379).
+  'HR_ABSENCE_RANGE_TOO_LONG',
+  // Stage 7D bulk employee import/export & offline ID/BHXH OCR autofill (#5381).
+  'HR_BULK_EMPTY',
+  'HR_BULK_TOO_MANY_ROWS',
+  'HR_BULK_INVALID_CSV',
+  'HR_BULK_DUPLICATE_IDENTITY',
+  'HR_ID_OCR_INVALID',
+  'HR_ID_OCR_TOO_LARGE',
   // The pay run (#2531).
   'HR_RUN_NOT_FOUND',
   'HR_LINE_NOT_FOUND',
@@ -397,6 +444,7 @@ export const KERNEL_ERROR_CODES = [
   'MARKETPLACE_SETTLEMENT_POSTED',
   'MARKETPLACE_SETTLEMENT_WAITING_DELIVERY',
   'MARKETPLACE_SETTLEMENT_WAITING_VAT_RATE',
+  'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
   'MARKETPLACE_TAX_RATE_UNCONFIRMED',
   'MARKETPLACE_FEE_CLEARING_RETIRED',
   // A confirmed column mapping the header row refuses (#4037).
@@ -408,6 +456,7 @@ export const KERNEL_ERROR_CODES = [
   'MARKETPLACE_PAYOUT_NOT_POSTABLE',
   'MARKETPLACE_PAYOUT_SETTLEMENT_NOT_POSTED',
   'MARKETPLACE_PAYOUT_BANK_LINE',
+  'MARKETPLACE_PAYOUT_PENDING',
   'MARKETPLACE_PAYOUT_POSTED',
   'MARKETPLACE_PAYOUT_MISMATCH',
   'MARKETPLACE_FEE_DOCUMENT',
@@ -451,6 +500,11 @@ export const KERNEL_ERROR_CODES = [
   'HOUSEHOLD_RETURN_NOT_REQUIRED',
   'HOUSEHOLD_RETURN_METHOD',
   'HOUSEHOLD_RETURN_PROFILE_CHANGED',
+  // The items an owner enters into the 90-day cash forecast (#5326).
+  'CASH_FORECAST_ITEM_LIMIT',
+  // The 02/CNKD-TNCN-QTT annual finalization worksheet (#5285).
+  'HOUSEHOLD_RETURN_HELD',
+  'HOUSEHOLD_QTT_INPUT',
   'HOUSEHOLD_RATE_MISSING',
   'HOUSEHOLD_SPLIT_INVALID',
   // Members' notes (#1671).
@@ -489,6 +543,9 @@ export const KERNEL_ERROR_CODES = [
   'AGENDA_NOT_FOUND',
   'AGENDA_MEETING_LINKED',
   'AGENDA_EVENT_LINKED',
+  'BRIEF_DRAFT_TARGET_MISMATCH',
+  'BRIEF_DRAFT_NOT_FOUND',
+  'BRIEF_DRAFT_NOTES_FULL',
   // Links of a meeting (L1, #2587).
   'MEETING_HAS_DEAL',
   'LINK_NOT_FOUND',
@@ -559,11 +616,13 @@ export const KERNEL_ERROR_CODES = [
   'MINUTES_TEMPLATE_NAME_TAKEN',
   'MINUTES_TEMPLATE_SECTIONS_INVALID',
   'MINUTES_TEMPLATES_MAX',
-  // The second-language version of the published minutes (#4777); MINUTES_NOT_PUBLISHED is the same code as the Word file's (#4774), below.
+  // The second-language version of the published minutes (#4777, #5225); MINUTES_NOT_PUBLISHED is the same code as the Word file's (#4774), below.
   'MINUTES_VERSION_STALE',
   'MINUTES_VERSION_SEGMENTS_INVALID',
   'MINUTES_VERSION_TEXT_REJECTED',
   'MINUTES_VERSION_TOO_LARGE',
+  'MINUTES_VERSION_NOT_FOUND',
+  'MINUTES_VERSION_STAGE',
   // The glossary an org keeps (Meetings #4043).
   'GLOSSARY_TERM_NOT_FOUND',
   'GLOSSARY_TERM_TAKEN',
@@ -935,6 +994,11 @@ export const KERNEL_ERROR_CODES = [
   'BANK_FEED_ACCOUNT_UNKNOWN',
   'BANK_FEED_DISABLED',
   'BANK_FEED_TINGEE_DISABLED',
+  'BANK_FEED_SEPAY_DISABLED',
+  'BANK_FEED_SEPAY_CREDENTIALS',
+  'BANK_FEED_SEPAY_NO_ACCOUNT',
+  'BANK_FEED_SEPAY_RATE_LIMITED',
+  'BANK_FEED_SEPAY_UPSTREAM',
   'BANK_FEED_CREDENTIALS',
   'BANK_FEED_CLOCK',
   'BANK_FEED_RATE_LIMITED',
@@ -1018,6 +1082,10 @@ export const KERNEL_ERROR_CODES = [
   'EINVOICE_DRAFT_NOT_FOUND',
   'EINVOICE_NOT_DRAFT',
   'EINVOICE_NOTICE_NOT_FOUND',
+  'EINVOICE_NOTICE_ALREADY_SENT',
+  'EINVOICE_NOTICE_MAIL_PENDING',
+  'EINVOICE_NOTICE_STALE',
+  'BUYER_EMAIL_REQUIRED',
   'SUPPLIER_NOT_FOUND',
   'SUPPLIER_BANK_ACCOUNT_NOT_FOUND',
   'SUPPLIER_BANK_NUMBER_INVALID',
@@ -1154,6 +1222,17 @@ export const KERNEL_ERROR_CODES = [
   'STOCK_SURPLUS_STALE',
   // The books of the entity changed since a sale was proposed (#3712 slice 4).
   'BOOKS_REGIME_CHANGED',
+  // A month of depreciation is not built across a change of the books' chart for an asset on an account the two circulars use differently (#1403).
+  'DEPRECIATION_BOOKS_CHANGED',
+  // The choice of Circular 99 for an entity's books (#1403, slice B1).
+  'BOOKS_DATE_INVALID',
+  'BOOKS_FISCAL_YEAR_UNSUPPORTED',
+  'BOOKS_ALREADY_TT99',
+  'BOOKS_LATER_ROW',
+  'BOOKS_NOT_FOUND',
+  'BOOKS_OPENING_ENTRY_BLOCKS',
+  'BOOKS_PENDING_PROPOSALS',
+  'BOOKS_REGIME_IN_USE',
   'STOCK_COUNT_ENTRY',
   'STOCK_COUNT_ITEM_INACTIVE',
   'STOCK_COUNT_ITEM_ENTITY',
@@ -1192,6 +1271,7 @@ export const KERNEL_ERROR_CODES = [
   'MARKETPLACE_TEST_RECENT',
   'MARKETPLACE_AUTHORIZE_INVALID',
   'MARKETPLACE_AUTHORIZE_UNSUPPORTED',
+  'MARKETPLACE_PARTNER_APP_CHANGED',
   'MARKETPLACE_APP_KEY_MISSING',
   // Marketplace order reports (#2515).
   'MARKETPLACE_NOT_STAGED',
@@ -1611,9 +1691,12 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_INVALID_FIELD',
   'SIGN_INVALID_FILE_TYPE',
   'SIGN_INVALID_INSPECT',
+  'SIGN_INVALID_MERGE_VARIABLE',
   'SIGN_INVALID_SIGNER',
   'SIGN_INVALID_SOURCE',
   'SIGN_INVALID_SOURCE_FILE',
+  'SIGN_MERGE_NO_SOURCE_DOCX',
+  'SIGN_MERGE_REVIEW_REQUIRED',
   'SIGN_NO_PENDING_SIGNERS',
   'SIGN_NO_SIGNERS',
   'SIGN_REMIND_RATE_LIMITED',
@@ -1637,7 +1720,10 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_QUERY_TOKEN_FORBIDDEN',
   // eSign Slice 2a reusable templates & direct links (#3526, #3551).
   'SIGN_DIRECT_LINK_MAX_USES_EXCEEDED',
+  'SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED',
+  'SIGN_DIRECT_LINK_MULTI_DOC_UNSUPPORTED',
   'SIGN_DIRECT_LINK_SINGLE_ROLE_REQUIRED',
+  'SIGN_DOCX_TOO_MANY_MERGE_VARS',
   'SIGN_DUPLICATE_ROLE_ID',
   'SIGN_DUPLICATE_ROLE_KEY',
   'SIGN_OTP_EMAIL_MISMATCH',
@@ -1720,6 +1806,7 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_PACKET_MIN_DOCS',
   'SIGN_PACKET_PAGE_LIMIT',
   'SIGN_PACKET_SIZE_LIMIT',
+  'SIGN_PAGE_LIMIT_EXCEEDED',
   'SIGN_PRIMARY_DOC_CHANGED',
   // eSign Slice 6d post-sign VietQR deposit request & accounting match (#4723).
   'SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN',
@@ -1770,6 +1857,8 @@ export const KERNEL_ERROR_RULES = {
   inbound_rotate_busy: 'RATE_LIMITED',
   inbound_rotate_total: 'RATE_LIMITED',
   inbound_rotate_per_day: 'RATE_LIMITED',
+  // Browsing the items of a MISA catalogue (#4153): one request a minute per member and connection.
+  misa_item_lookup_busy: 'RATE_LIMITED',
   invite_busy: 'INVITE_RATE_LIMITED',
   invite_org_per_day: 'INVITE_RATE_LIMITED',
   invite_email_per_day: 'INVITE_RATE_LIMITED',
@@ -1785,6 +1874,8 @@ export const KERNEL_ERROR_RULES = {
   extension_id: 'FORBIDDEN',
   // Ludy Desktop asked for capture scopes while MEETINGS_DESKTOP_CAPTURE is off (#4516).
   desktop_capture_off: 'FORBIDDEN',
+  // Ludy Desktop sign-in requested while DESKTOP_SIGN_IN is off (#4586).
+  desktop_sign_in_off: 'FORBIDDEN',
   // A connected AI app (an MCP grant) asked for something its scopes do not open (#3861, ADR-0051); it is the app's call, so a person rarely sees it.
   mcp_scope: 'FORBIDDEN',
 } as const satisfies Record<string, KernelErrorCode>;
@@ -1836,6 +1927,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'SIGN_PACKET_MIN_DOCS',
   'SIGN_PACKET_PAGE_LIMIT',
   'SIGN_PACKET_SIZE_LIMIT',
+  'SIGN_PAGE_LIMIT_EXCEEDED',
   'SIGN_PRIMARY_DOC_CHANGED',
   'SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN',
   'SIGN_DEPOSIT_EMVCO_INVALID',

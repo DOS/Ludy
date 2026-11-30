@@ -17,6 +17,7 @@ import {
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  suggestShiftCoverage,
   toParsed,
   type AiConfig,
 } from '../src/index.ts';
@@ -197,6 +198,25 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    yearEnd: async () => ({
+      output: {
+        note: 'Xem lai cac so du cong no truoc, vi chung thay doi diem bat dau cua khau hao va but toan ket chuyen.',
+        order: ['balances', 'depreciation'],
+      },
+      usage: zeroUsage,
+    }),
+    householdQtt: async () => ({
+      output: {
+        note: 'Doanh thu [09] 1.700.000.000 đồng từ tài khoản 511 trừ chi phí [10] 870.000.000 đồng ra thu nhập tính thuế [11] 830.000.000 đồng và thuế suất [12] 15%. Sau khi trừ số đã khấu trừ [14] 10.000.000 đồng và tạm nộp [15] 50.000.000 đồng, mức giảm 30% đưa số còn phải nộp sau giảm xuống 27.150.000 đồng.',
+      },
+      usage: zeroUsage,
+    }),
+    vatWorking: async () => ({
+      output: {
+        note: 'Các chỉ tiêu [23] và [24] lấy từ hóa đơn mua vào của kỳ này, còn [27] và [28] lấy từ hóa đơn bán ra theo từng mức thuế suất. Chỉ tiêu [22] lấy từ [43] của tờ khai kỳ trước đã được đánh dấu. Khối bổ sung liệt kê các hóa đơn bán ra lập sau khi kỳ đã đóng và nằm ngoài tổng. Một số hóa đơn mua vào chưa có chứng từ thanh toán không dùng tiền mặt, nên được hiện cảnh báo.',
+      },
+      usage: zeroUsage,
+    }),
     cashForecast: async () => ({
       output: {
         sentence:
@@ -221,6 +241,7 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    bankLineAccount: async () => ({ output: { choice: 'A' as const }, usage: zeroUsage }),
     bankCandidatesLine: async () => ({ output: { sentence: 'Ngay 15/09/2026 co 2 ung vien cho khoan 5.000.000 dong, can mot nguoi chon.' }, usage: zeroUsage }),
     payrollMatch: async () => ({ output: { sentence: 'Khoan chi luong thang 2026-09 tri gia 15.000.000 dong ngay 2026-09-30 da khop.' }, usage: zeroUsage }),
     marketplaceLine: async () => ({ output: { sentence: 'Co 2 ky doi soat da luu dang cho duoc ghi so.' }, usage: zeroUsage }),
@@ -233,6 +254,10 @@ function createStubRuntime() {
     }),
     marketplaceProposalNote: async () => ({
       output: { note: 'San giu lai phi truoc khi chuyen tien. Xem cac con so va dong but toan ben canh.' },
+      usage: zeroUsage,
+    }),
+    originalDifferenceNote: async () => ({
+      output: { note: 'Hoa don goc doc tong tien cao hon hoa don trong so. Xem cac con so tren man hinh.' },
       usage: zeroUsage,
     }),
     marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'orderNo' }] }, usage: zeroUsage }),
@@ -249,6 +274,17 @@ function createStubRuntime() {
       output: {
         summary: 'Cuoc hop ngay 2026-10-05 trao doi hop dong 20.000.000 dong.',
         points: ['Hop dong de xuat tri gia 20.000.000 dong ky vong chot 2026-10-20.', 'Chua co hoat dong tu ngay 2026-10-01.'],
+      },
+      usage: zeroUsage,
+    }),
+    meetingResearch: async () => ({
+      output: {
+        summary: 'Lien he Anh Hung co co hoi Hop dong 2026 tri gia 20.000.000 VND, du kien chot 2026-10-20.',
+        points: [
+          'Hoi tien do co hoi Hop dong 2026 tri gia 20.000.000 VND.',
+          'Xac nhan lich hen luc 14h theo tin nhan gan nhat.',
+        ],
+        websiteQuotes: [],
       },
       usage: zeroUsage,
     }),
@@ -388,6 +424,67 @@ function createStubRuntime() {
       output: { draft: 'Trong quý 2026-Q4, P1 đã đạt 3/4 công việc (75%) cho dự án Vận hành Q4.' },
       usage: zeroUsage,
     }),
+    shiftCoverageSuggest: async ({ prompt }) => {
+      const parsed = JSON.parse(prompt) as {
+        conflicts?: Array<{ alias: string; workDate: string; shiftCode: string }>;
+        gaps?: Array<{ workDate: string; candidateAliases?: Array<{ alias: string }> }>;
+      };
+      const targetAlias = parsed.conflicts?.[0]?.alias ?? 'E1';
+      const workDate = parsed.conflicts?.[0]?.workDate ?? '2026-10-06';
+      const candAlias = parsed.gaps?.[0]?.candidateAliases?.[0]?.alias ?? 'E2';
+      return {
+        output: {
+          summary: `Tuần này ghi nhận 1 xung đột ca cần bố trí người thay cho ${targetAlias}.`,
+          highlights: [`${targetAlias} trùng lịch ngày ${workDate}.`],
+          suggestions: [
+            {
+              workDate,
+              targetAlias,
+              candidateAlias: candAlias,
+              note: `Đề xuất ${candAlias} hỗ trợ ca ${parsed.conflicts?.[0]?.shiftCode ?? 'CA_SANG'} ngày ${workDate}.`,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      };
+    },
+    hrExecutiveDigest: async ({ prompt }) => {
+      const jsonPart = prompt.split('\n\nLocalized numbers reference:')[0] ?? '{}';
+      const parsed = JSON.parse(jsonPart) as {
+        asOfMonth?: string;
+        kpis?: { activeHeadcount?: number; payrollEmployerCostTotal?: string; remainingLeaveDaysTotal?: string };
+        departments?: Array<{ alias: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.alias ?? 'D1';
+      return {
+        output: {
+          summary: `Tháng ${parsed.asOfMonth ?? '2026-10'} có ${parsed.kpis?.activeHeadcount ?? 10} nhân sự đang làm việc.`,
+          highlights: [
+            `Phòng ${deptAlias} dẫn đầu chi phí doanh nghiệp trong kỳ.`,
+            `Tổng chi phí doanh nghiệp là ${parsed.kpis?.payrollEmployerCostTotal ?? '182000000'} đồng.`,
+            `Nghĩa vụ phép năm còn lại là ${parsed.kpis?.remainingLeaveDaysTotal ?? '24'} ngày.`,
+          ],
+        },
+        usage: zeroUsage,
+      };
+    },
+    absenceCoverageSummary: async ({ prompt }) => {
+      const parsed = JSON.parse(prompt) as {
+        departments?: Array<{ deptAlias: string; absentCount: number; pendingCount: number; activeHeadcount: number }>;
+        absences?: Array<{ alias: string; deptAlias: string; startOn: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.deptAlias ?? 'D1';
+      const empAlias = parsed.absences?.[0]?.alias ?? 'E1';
+      const absentCount = parsed.departments?.[0]?.absentCount ?? 1;
+      const pendingCount = parsed.departments?.[0]?.pendingCount ?? 1;
+      return {
+        output: {
+          summary: `Bộ phận ${deptAlias} có ${absentCount} người đã duyệt vắng và ${pendingCount} đơn chờ duyệt, đáng chú ý lịch của ${empAlias}.`,
+          highlights: [`${deptAlias}: ${empAlias} nghỉ từ ${parsed.absences?.[0]?.startOn ?? '2026-10-06'}.`],
+        },
+        usage: zeroUsage,
+      };
+    },
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -529,6 +626,13 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      templatePrefill: async () => ({
+        output: {
+          entries: [{ key: 'payment_terms', value: 'Thanh toan trong 15 ngay sau nghiem thu' }],
+          summary: 'Da dien cac bien mau tu du lieu CRM va ghi chu.',
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },
@@ -631,5 +735,117 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it('refuses shift coverage model outputs that claim auto-approval or already-assigned changes (#5216)', async () => {
+    const baseInput = {
+      weekStart: '2027-04-05',
+      weekEnd: '2027-04-11',
+      language: 'vi' as const,
+      conflicts: [
+        {
+          assignmentId: '00000000-0000-7000-8000-000000000001',
+          employeeId: '00000000-0000-7000-8000-000000000011',
+          employeeName: 'Nguyen Van An',
+          departmentId: null,
+          departmentName: null,
+          shiftTemplateId: '00000000-0000-7000-8000-000000000021',
+          shiftCode: 'CA_SANG',
+          shiftName: 'Ca sang',
+          workDate: '2027-04-06',
+          kind: 'approved_leave' as const,
+          detail: 'Nghi phep da duyet',
+        },
+      ],
+      gaps: [
+        {
+          date: '2027-04-06',
+          departmentId: null,
+          departmentName: null,
+          shiftCode: 'CA_SANG',
+          shiftName: 'Ca sang',
+          reason: 'Thieu nguoi truc ca sang',
+          candidates: [
+            {
+              employeeId: '00000000-0000-7000-8000-000000000012',
+              employeeName: 'Tran Thi Binh',
+              departmentId: null,
+              departmentName: null,
+              weeklyShiftCount: 1,
+              hasAdjacentRestGap: false,
+            },
+          ],
+        },
+      ],
+      eligibleCandidates: [
+        {
+          employeeId: '00000000-0000-7000-8000-000000000012',
+          employeeName: 'Tran Thi Binh',
+          departmentId: null,
+          departmentName: null,
+          weeklyShiftCount: 1,
+          hasAdjacentRestGap: false,
+        },
+      ],
+    };
+
+    for (const forbiddenClaim of [
+      'Ly đã gán E2 vào ca ngày 2027-04-06.',
+      'Yêu cầu đổi ca đã duyệt cho E2.',
+      'Đơn đổi ca đã duyệt cho E2.',
+      'Ly đã duyệt đổi ca cho E2.',
+      'Hệ thống đã đổi ca cho E1 sang E2.',
+      'Already assigned E2 to cover 2027-04-06.',
+      'Swap auto-approved for E2 on 2027-04-06.',
+    ]) {
+      const res = await suggestShiftCoverage(baseInput, {
+        generate: async ({ prompt }) => {
+          const parsed = JSON.parse(prompt) as {
+            conflicts: Array<{ alias: string }>;
+            gaps: Array<{ candidateAliases: Array<{ alias: string }> }>;
+          };
+          const e1 = parsed.conflicts[0]!.alias;
+          const e2 = parsed.gaps[0]!.candidateAliases[0]!.alias;
+          return {
+            output: {
+              summary: forbiddenClaim.replace(/E1/g, e1).replace(/E2/g, e2),
+              highlights: [],
+              suggestions: [],
+            },
+          };
+        },
+      });
+      expect(res.ai, forbiddenClaim).toEqual({ ok: false, reason: 'refused' });
+    }
+
+    for (const allowedSummary of [
+      'E1 có nghỉ phép đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có đơn nghỉ đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có đơn nghỉ phép đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có phép năm đã duyệt ngày DATE, gợi ý E2 thay thế.',
+      'E1 có đơn công tác đã duyệt ngày DATE, gợi ý E2 thay thế.',
+    ]) {
+      const okRes = await suggestShiftCoverage(baseInput, {
+        generate: async ({ prompt }) => {
+          const parsed = JSON.parse(prompt) as {
+            conflicts: Array<{ alias: string; workDate: string }>;
+            gaps: Array<{ candidateAliases: Array<{ alias: string }> }>;
+          };
+          const e1 = parsed.conflicts[0]!.alias;
+          const e2 = parsed.gaps[0]!.candidateAliases[0]!.alias;
+          return {
+            output: {
+              summary: allowedSummary
+                .replace(/E1/g, e1)
+                .replace(/E2/g, e2)
+                .replace(/DATE/g, parsed.conflicts[0]!.workDate),
+              highlights: [],
+              suggestions: [],
+            },
+          };
+        },
+      });
+      expect(okRes.ai, allowedSummary).toEqual({ ok: true, reason: 'ok' });
+    }
   });
 });

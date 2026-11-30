@@ -19,6 +19,7 @@ function inputId(query: Query): unknown {
 
 interface InboxDetailData {
   file?: { id?: unknown } | null;
+  readFromFile?: { id?: unknown } | null;
   result?: { documentId?: unknown; voidedDocumentId?: unknown; journalEntryId?: unknown; reversedEntryId?: unknown } | null;
 }
 
@@ -41,7 +42,7 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
       // extraction carries the id of the file whose reading changed. files.batch: a re-read of a file the intake list
       // watches (#2032).
       // marketplace.staged, marketplace.incomeStaged: an order or income report read in the sandbox waits as a card until a member decides it (#2515, #2516).
-      return path === 'files.recent' || path === 'files.staged' || path === 'marketplace.staged' || path === 'marketplace.incomeStaged' || path === 'files.batch' || path === 'inbox.list' || (path === 'inbox.get' && detail(query)?.file?.id === id);
+      return path === 'files.recent' || path === 'files.staged' || path === 'marketplace.staged' || path === 'marketplace.incomeStaged' || path === 'files.batch' || path === 'inbox.list' || (path === 'inbox.get' && (detail(query)?.file?.id === id || detail(query)?.readFromFile?.id === id));
     case 'journal_entry': {
       // The ledger reports (#321) read every posted entry, so any new one changes them. A voucher (#327) is posted, and
       // shown as reversed, with an entry.
@@ -62,7 +63,10 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
         path === 'financeCashForecast.get' ||
         path === 'financeCashForecast.explain' ||
         path === 'financeMonthClose.get' ||
-        path === 'financeMonthClose.explain'
+        path === 'financeMonthClose.explain' ||
+        // The year-end checklist reads the same entries (balances, depreciation, the closing entry, the lock).
+        path === 'financeYearEnd.get' ||
+        path === 'financeYearEnd.explain'
       )
         return true;
       if (path === 'journal.get') return inputId(query) === id;
@@ -100,7 +104,7 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     // A deal created, changed, moved or deleted by anyone in the org (#3293): the deal board and list, the deal of that id, a contact's deals and timeline (the hint does not name
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
-      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
+      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
       const options = query.queryKey[1] as { input?: { dealId?: unknown } } | undefined;
       return path === 'crm.deals.get' && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
     }
@@ -109,7 +113,7 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     case 'crm_party': {
       if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
-      return (path === 'crm.deals.byParty' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
+      return (path === 'crm.deals.byParty' || path === 'crm.contacts.attention' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
     }
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':

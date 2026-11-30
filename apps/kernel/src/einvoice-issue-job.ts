@@ -91,6 +91,8 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
   // has or may have is held and asked again later (never ended).
   if (!Object.hasOwn(deps.providers, adapter)) {
     if (action !== 'files') await record(action, { outcome: 'failed', code: 'PROVIDER_UNAVAILABLE' });
+    // The signed XML of an issued invoice waits for the adapter to be switched on again: the next try is set, or the sweep would take the draft every minute (#2619 L4).
+    else await deps.runtime.execute('finance.einvoice.job_files', { draftId, step: { kind: 'failed', code: 'PROVIDER_UNAVAILABLE' } }, options);
     return { action, state: 'provider_off' };
   }
   const provider = deps.providers[adapter] as EInvoiceProvider;
@@ -190,7 +192,17 @@ async function storeEvidence(
     return fileId;
   };
   const stem = `hoa-don-${draftId.slice(0, 8)}`;
-  const signedFileId = await store(files.xml, 'application/xml', `${stem}.xml`, 'upload', at.legalEntityId);
-  const pdfFileId = files.pdf ? await store(files.pdf, 'application/pdf', `${stem}.pdf`, 'import') : null;
-  await deps.runtime.execute('finance.einvoice.job_files', { draftId, step: { kind: 'stored', signedFileId, pdfFileId } }, options);
+  try {
+    const signedFileId = await store(files.xml, 'application/xml', `${stem}.xml`, 'upload', at.legalEntityId);
+    const pdfFileId = files.pdf ? await store(files.pdf, 'application/pdf', `${stem}.pdf`, 'import') : null;
+    await deps.runtime.execute('finance.einvoice.job_files', { draftId, step: { kind: 'stored', signedFileId, pdfFileId } }, options);
+  } catch (error) {
+    // Storing failed after the fetch was made: the next try waits, or the queue's retries and then the sweep would take the draft again and again (#2619 L4). The error still goes up.
+    try {
+      await deps.runtime.execute('finance.einvoice.job_files', { draftId, step: { kind: 'failed' } }, options);
+    } catch {
+      console.warn(`[einvoice] draft ${draftId.slice(0, 8)} files: the wait could not be set`);
+    }
+    throw error;
+  }
 }

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeTaxCode } from '@ludy/kernel-contract';
 import { parseTaxCode } from '@ludy/l10n-vn';
 import { journalMemo } from '../src/memo.ts';
-import { isOwnTaxCode, readSeller, type OwnTaxCodes } from '../src/own-tax-code.ts';
+import { isOwnTaxCode, isOwnTaxCodeInfo, ownTaxCodeForEntity, parseOwnTaxCodes, readSeller, readSellerInfo, type OwnTaxCodes } from '../src/own-tax-code.ts';
 
 describe('the org tax code and the invoice seller tax code', () => {
   it('normalize every input the same way', () => {
@@ -116,5 +116,38 @@ describe('what an invoice is to the books of one legal entity (#2502)', () => {
     expect(reading(HEAD, STRANGER, 'gone', { tenant: HEAD, entities: [] })).toBe('sale');
     expect(reading(STRANGER, HEAD, 'gone', { tenant: HEAD, entities: [] })).toBe('purchase');
     expect(reading(HEAD, STRANGER, 'head', { tenant: null, entities: [{ id: 'head', taxCode: null }] })).toBe('purchase');
+  });
+
+  it('resolves the own tax code of a visible entity, keeps null for a bare entity, and falls back to tenant when unseen', () => {
+    expect(ownTaxCodeForEntity('head', own)).toBe(HEAD);
+    expect(ownTaxCodeForEntity('branch', own)).toBe(BRANCH);
+    expect(ownTaxCodeForEntity('other', own)).toBe(OTHER);
+    expect(ownTaxCodeForEntity('bare', own)).toBeNull();
+    expect(ownTaxCodeForEntity('gone', own)).toBe(HEAD);
+    expect(ownTaxCodeForEntity('gone', { tenant: null, entities: [] })).toBeNull();
+  });
+
+  it('matches readSeller identically when using pre-parsed TaxCodeInfo helpers', () => {
+    const unformattedOwn: OwnTaxCodes = {
+      tenant: ' 0101.234.564 ',
+      entities: [
+        { id: 'head', taxCode: ' 0101.234.564 ' },
+        { id: 'branch', taxCode: '0101234564001' },
+        { id: 'other', taxCode: OTHER },
+        { id: 'bare', taxCode: null },
+      ],
+    };
+    const parsedOwn = parseOwnTaxCodes(unformattedOwn);
+    expect(isOwnTaxCodeInfo(parseTaxCode('0101234564002'), parsedOwn.tenant)).toBe(true);
+    for (const entityId of ['head', 'branch', 'other', 'bare', 'gone']) {
+      for (const seller of [HEAD, BRANCH, '0101234564-002', OTHER, STRANGER, null]) {
+        for (const buyer of [HEAD, BRANCH, OTHER, STRANGER, null]) {
+          expect(
+            readSellerInfo({ seller: parseTaxCode(seller), buyer: parseTaxCode(buyer), entityId }, parsedOwn),
+            `${entityId}:${seller}:${buyer}`,
+          ).toBe(readSeller({ seller, buyer, entityId }, unformattedOwn));
+        }
+      }
+    }
   });
 });

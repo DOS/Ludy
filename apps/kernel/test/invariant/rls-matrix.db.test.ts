@@ -51,6 +51,8 @@ const MACHINERY = new Set([
   'crove_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'crove_ads.ad_token_seal',
+  // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'crove_email.dkim_key',
   // #2975: the grant an owner or admin gave an MCP client (ADR-0051, ADR-0032): one org, the consenting user, a client, the scope `ludy.read`, R0. Definer-only, no login role grant.
   'crove_kernel.agent_grant',
   // #3024: the wake-up receiver and sealed secret of an MCP grant (ADR-0051 decision 4): reached only by definers, no login role grant.
@@ -124,29 +126,23 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #4993 (SG2): per-member contact attention seen marks (step 0 before v0.3.15 promotion).
-  'crove_crm.party_attention_seen',
-  // #5427: learned bank-line account rule (step 0 before v0.3.15 promotion).
-  'crove_finance.bank_account_rule',
-  // #5326: owner-entered 90-day cash forecast items (step 0 before v0.3.15 promotion).
-  'crove_finance.cash_forecast_item',
-  // #5382 (HR Stage 7E): payslip publishing receipts and handbook/policy acknowledgements (step 0 before v0.3.15 promotion).
-  'crove_hr.payslip_receipt',
-  'crove_hr.policy_acknowledgement',
-  // #5216 (HR Stage 7A): SME shift templates, weekly roster assignments, and 1-step shift swap requests (step 0).
-  'crove_hr.shift_assignment',
-  'crove_hr.shift_swap_request',
-  'crove_hr.shift_template',
-  // #4988: cached tax-code lookup entries per org (step 0 before v0.3.15 promotion).
-  'crove_kernel.tax_lookup_cache',
-  // #4991 (PM1): per-member pre-meeting facts draft (step 0 before v0.3.15 promotion).
-  'crove_meetings.meeting_brief_draft',
+  // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
+  'crove_email.dkim_key',
+  'crove_email.sender_domain',
+  // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.business_trip_expense',
+  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
+  'crove_hr.interview_scorecard',
+  'crove_hr.job_offer',
+  'crove_hr.kpi_commission_entry',
+  'crove_hr.offboarding_task',
+  'crove_hr.one_on_one_note',
+  'crove_hr.pulse_response',
+  'crove_hr.pulse_survey',
+  'crove_hr.recurring_allowance',
+  'crove_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'crove_meetings.morning_brief_lines',
-  // #5435 / #5437 (eSign Slice 7a-2): ordered child template documents (step 0 before v0.3.15 promotion).
-  'crove_sign.template_document',
-  // Dropped on dev by 20270405080000_ludy_social_drop_push_subscription.sql: still probed while present on main, skipped when absent on dev.
-  'crove_social.push_subscription',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -196,17 +192,23 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
   ['crove_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['crove_hr.attendance_qr_config', () => 'false'], // HR, as above.
+  ['crove_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['crove_hr.business_trip_request', () => 'false'], // HR, as above.
   ['crove_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
   ['crove_hr.candidate_stage_transition', () => 'false'], // HR, as above.
   ['crove_hr.contract_addendum', () => 'false'], // HR, as above.
   ['crove_hr.department', () => 'false'], // HR, as above.
   ['crove_hr.employee_asset_handover', () => 'false'], // HR, as above.
+  ['crove_hr.interview_scorecard', () => 'false'], // HR, as above.
+  ['crove_hr.job_offer', () => 'false'], // HR, as above.
   ['crove_hr.job_opening', () => 'false'], // HR, as above.
+  ['crove_hr.kpi_commission_entry', () => 'false'], // HR, as above.
   ['crove_hr.leave_request', () => 'false'], // HR, as above.
+  ['crove_hr.offboarding_task', () => 'false'], // HR, as above.
   ['crove_hr.okr_key_result', () => 'false'], // HR, as above.
   ['crove_hr.okr_objective', () => 'false'], // HR, as above.
   ['crove_hr.onboarding_submission', () => 'false'], // HR, as above.
+  ['crove_hr.one_on_one_note', () => 'false'], // HR, as above.
   ['crove_hr.overtime_request', () => 'false'], // HR, as above.
   ['crove_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['crove_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -219,10 +221,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_hr.payslip_receipt', () => 'false'], // HR, as above.
   ['crove_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['crove_hr.probation_review', () => 'false'], // HR, as above.
+  ['crove_hr.pulse_response', () => 'false'], // HR, as above.
+  ['crove_hr.pulse_survey', () => 'false'], // HR, as above.
+  ['crove_hr.recurring_allowance', () => 'false'], // HR, as above.
   ['crove_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['crove_hr.shift_assignment', () => 'false'], // HR, as above.
   ['crove_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['crove_hr.shift_template', () => 'false'], // HR, as above.
+  ['crove_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['crove_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['crove_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
   ['crove_kernel.conversation', () => 'false'], // The inbox is read per member.
@@ -234,7 +240,12 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_kernel.conversation_note', () => 'false'], // Reads through its conversation.
   ['crove_kernel.conversation_read', () => 'false'], // Per member.
   ['crove_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
+  ['crove_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
+  ['crove_kernel.inbound_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['crove_kernel.inbox_item', () => 'false'], // Per member.
+  ['crove_kernel.mail_event', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['crove_kernel.mail_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
+  ['crove_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['crove_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
   ['crove_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
   ['crove_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
@@ -294,7 +305,6 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['crove_social.notification', () => 'false'], // Per member.
   ['crove_social.notification_mail_off', () => 'false'], // Per member.
   ['crove_social.notification_mute', () => 'false'], // Per member.
-  ['crove_social.push_subscription', () => 'false'], // Per member.
   ['crove_social.saved_view', () => 'false'], // Per member.
 ]);
 // The tables whose rows member mode reads but whose own update or delete policy reaches none of them, so an UPDATE or DELETE of it runs and
@@ -344,17 +354,23 @@ const AUTHOR_ONLY = new Map<string, string>([
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
   ['crove_hr.attendance_log', 'false'],
   ['crove_hr.attendance_qr_config', 'false'],
+  ['crove_hr.business_trip_expense', 'false'],
   ['crove_hr.business_trip_request', 'false'],
   ['crove_hr.candidate', 'false'],
   ['crove_hr.candidate_stage_transition', 'false'],
   ['crove_hr.contract_addendum', 'false'],
   ['crove_hr.department', 'false'],
   ['crove_hr.employee_asset_handover', 'false'],
+  ['crove_hr.interview_scorecard', 'false'],
+  ['crove_hr.job_offer', 'false'],
   ['crove_hr.job_opening', 'false'],
+  ['crove_hr.kpi_commission_entry', 'false'],
   ['crove_hr.leave_request', 'false'],
+  ['crove_hr.offboarding_task', 'false'],
   ['crove_hr.okr_key_result', 'false'],
   ['crove_hr.okr_objective', 'false'],
   ['crove_hr.onboarding_submission', 'false'],
+  ['crove_hr.one_on_one_note', 'false'],
   ['crove_hr.overtime_request', 'false'],
   ['crove_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
@@ -369,10 +385,14 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['crove_hr.payslip_receipt', 'false'],
   ['crove_hr.policy_acknowledgement', 'false'],
   ['crove_hr.probation_review', 'false'],
+  ['crove_hr.pulse_response', 'false'],
+  ['crove_hr.pulse_survey', 'false'],
+  ['crove_hr.recurring_allowance', 'false'],
   ['crove_hr.salary_advance_request', 'false'],
   ['crove_hr.shift_assignment', 'false'],
   ['crove_hr.shift_swap_request', 'false'],
   ['crove_hr.shift_template', 'false'],
+  ['crove_hr.workplace_geofence', 'false'],
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
   ['crove_kernel.meeting_platform_recording', 'false'],
@@ -1561,6 +1581,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // The sealed DKIM key of such a domain (#540, step 0 of 2): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
+  'crove_email.dkim_key': {
+    make: (o) => {
+      const domain = randomUUID();
+      return {
+        setup: [
+          { table: 'crove_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // Email sender domains (#540, E3, step 0 of 2: the factory lands before the table, so PENDING_TABLES holds it until the migration of step 2): a domain the org sends from, pending until the
+  // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
+  // (a column grant): the system moves the result, a user only next_check_at, so the update probes assign updated_at to itself. A domain is unique per org; each seeded one takes a name of
+  // its own, and none is verified, so the one-org-per-verified-domain index is not touched.
+  'crove_email.sender_domain': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      setup: [],
+      row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
+    }),
+  },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
   // row gets its own. Written and removed whole by owners' and admins' commands: tenant roles read, insert and delete.
@@ -1673,7 +1716,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #5326 (step 0): an item the owner entered into the 90-day cash forecast (rent, a loan, payroll, a one-off): a label, a category, the direction of the money, an amount, a first date, a recurrence and an
   // optional end date, per legal entity. Tenant roles read, insert, update the editable columns (a column grant: never org_id, id, the entity or the author) and delete; the owner's and an admin's write is
   // the command's own access (finance.cash_forecast_item_set and finance.cash_forecast_item_remove), as for the other finance settings. The entity is the org's default, by its trigger (b_legal_entity); the columns
-  // with a default or that may be empty (the end date, the author, the two dates of the row) are left out.
+  // with a default or that may be empty (the end date, the author, the two dates of the row) are left out. Its table landed in #5326 (step 2), which removed it from PENDING_TABLES.
   'crove_finance.cash_forecast_item': {
     update: { set: 'label = label' },
     make: (o) => ({
@@ -2443,6 +2486,44 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
+  'crove_hr.business_trip_expense': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const trip = randomUUID();
+      const day = `${payrollMonth()}-02`;
+      return {
+        setup: [
+          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          {
+            table: 'crove_hr.business_trip_request',
+            values: {
+              org_id: o.id,
+              id: trip,
+              employee_id: employee,
+              destination: 'Da Nang',
+              purpose: 'RLS matrix',
+              start_on: day,
+              end_on: day,
+              estimated_allowance: '1500000',
+              status: 'pending_final',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          trip_request_id: trip,
+          employee_id: employee,
+          category: 'transport',
+          amount: '250000',
+          expense_on: day,
+          status: 'draft',
+        },
+      };
+    },
+  },
   // #4527 (Stage 6B): employee business trip request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'crove_hr.business_trip_request': {
     update: { set: 'updated_at = updated_at' },
@@ -2524,9 +2605,50 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecard per candidate (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.interview_scorecard': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const candidate = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        row: { org_id: o.id, id: randomUUID(), candidate_id: candidate, recommendation: 'yes' },
+      };
+    },
+  },
+  // #5383 (Stage 7F): Offer Letter PDF record per candidate (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.job_offer': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const candidate = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          candidate_id: candidate,
+          job_title: 'RLS matrix engineer',
+          offered_base_wage: '15000000',
+          start_on: '2026-12-01',
+          status: 'draft',
+        },
+      };
+    },
+  },
   'crove_hr.job_opening': {
     update: { set: 'title = title' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix opening' } }),
+  },
+  // #5424 (Stage 8C): KPI bonus or sales commission entry per employee and month (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.kpi_commission_entry': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_month: payrollMonth(), kind: 'commission', amount: '1000000', status: 'draft' },
+      };
+    },
   },
   // #4300: employee leave request with multi-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'crove_hr.leave_request': {
@@ -2538,6 +2660,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, month, start_on: day, end_on: day, kind: 'annual_leave', days: '1' },
+      };
+    },
+  },
+  // #5425 (Stage 8D): offboarding checklist task per leaving employee (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.offboarding_task': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, title: 'RLS matrix task', category: 'asset', status: 'pending' },
       };
     },
   },
@@ -2603,6 +2736,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, status: 'pending' },
+      };
+    },
+  },
+  // #5425 (Stage 8D): manager and employee 1:1 note (the manager, the employee and owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.one_on_one_note': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, manager_member_id: o.owner, note_date: `${payrollMonth()}-02`, summary: 'RLS matrix' },
       };
     },
   },
@@ -2779,6 +2923,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #5425 (Stage 8D): anonymous pulse eNPS response, one per employee and survey; never read as an individual rating (strict privacy; system and agent contexts read and write none).
+  'crove_hr.pulse_response': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const survey = randomUUID();
+      return {
+        setup: [
+          { table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'crove_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, employee_id: employee, score: 8 },
+      };
+    },
+  },
+  // #5425 (Stage 8D): pulse eNPS survey (owners and admins in a user context; system and agent contexts read and write none).
+  'crove_hr.pulse_survey': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }),
+  },
+  // #5424 (Stage 8C): recurring monthly allowance per employee with its PIT-exempt part (owner/admin and linked self employee in a user context; system and agent contexts read and write none).
+  'crove_hr.recurring_allowance': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'crove_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
   // #4527 (Stage 6B): employee salary advance request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'crove_hr.salary_advance_request': {
     update: { set: 'updated_at = updated_at' },
@@ -2889,6 +3064,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         start_minute: 480,
         end_minute: 1020,
       },
+    }),
+  },
+  // #5423 (Stage 8B): opt-in GPS and WiFi geofence of a workplace (owners and admins in a user context; system and agent contexts read and write none). enabled=false avoids unique collisions across matrix rows.
+  'crove_hr.workplace_geofence': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), name: `RLS matrix ${tag()}`, latitude: '10.7769', longitude: '106.7009', radius_meters: 100, enabled: 'false' },
     }),
   },
   'crove_kernel."position"': {
@@ -5351,22 +5533,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // A hold on all of an org's publishing (#946), by an owner or admin with a reason. The commands keep one live hold per
   // org under an advisory lock; the table has no unique index, so an org's rows may all be live.
   'crove_social.publish_hold': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), reason: `RLS matrix hold ${tag()}`, held_by: o.owner } }) },
-  // A member's browser push subscription on one device (#1238), under a restrictive policy like the mutes: each member
-  // sees and changes only their own. One endpoint per member, so every row gets its own; the keys are a P-256 point and
-  // a 16-byte secret, base64url.
-  'crove_social.push_subscription': {
-    make: (o) => ({
-      row: {
-        org_id: o.id,
-        id: randomUUID(),
-        user_id: o.owner,
-        endpoint: `https://push.example.com/rls-${tag()}`,
-        p256dh: Buffer.concat([Buffer.from([4]), randomBytes(64)]).toString('base64url'),
-        auth: randomBytes(16).toString('base64url'),
-        user_agent: 'RLS matrix',
-      },
-    }),
-  },
   // One queue per connection, so every queue row gets its own connection.
   'crove_social.queue': {
     make: (o) => {
@@ -5595,10 +5761,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   let memberVy: Actor;
   let memberVyUser = '';
   const memberVyReadCatalog = new Set<string>();
-  // Dual-accept flags for Step 0 before v0.3.15 promotion: detected from pg_policy so main keeps its
-  // exact assertions and dev's tightened policies (#5245 actor-scoped idempotency_key, #5540 member_vy_sealed_closed) are enforced.
-  let hasIdempotencyActorScope = false;
-  const memberVySealedClosedTables = new Set<string>();
   let memberVyAgent = '';
   let memberVyRun = '';
   // A member of org A limited by its external_accountant assignment to one legal entity, a branch with no rows: it
@@ -5702,9 +5864,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const rule =
       table === 'crove_meetings.meeting' && memberVyReadCatalog.has('crove_meetings.meeting')
         ? () => "t.visibility OPERATOR(pg_catalog.=) 'org'::text"
-        : (table === 'crove_kernel.idempotency_key' && hasIdempotencyActorScope) || memberVySealedClosedTables.has(table)
-          ? () => 'false'
-          : MEMBER_VY_READS.get(table);
+        : MEMBER_VY_READS.get(table);
     const where = `t.org_id OPERATOR(pg_catalog.=) $1::uuid AND (${rule ? rule(memberVyUser) : 'true'})`;
     const { rows: counted } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} t WHERE ${where}`, [orgs.A.id]);
     const { rows: total } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [orgs.A.id]);
@@ -5975,33 +6135,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     );
     for (const r of rawMemberVyReads) {
       memberVyReadCatalog.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
-    }
-    const idempotencyTable = dbIds ? dbIds.table('crove_kernel.idempotency_key') : 'crove_kernel.idempotency_key';
-    const { rows: idempotencyActorPolicies } = await admin.query<{ present: boolean }>(
-      `SELECT EXISTS (
-         SELECT 1
-         FROM pg_catalog.pg_policy p
-         WHERE p.polrelid = $1::regclass
-           AND p.polname = 'idempotency_key_actor_scope'
-           AND NOT p.polpermissive
-       ) AS present`,
-      [idempotencyTable],
-    );
-    hasIdempotencyActorScope = idempotencyActorPolicies[0]?.present === true;
-    const kernelSchema = dbIds ? dbIds.schema('kernel') : 'crove_kernel';
-    const { rows: sealedClosedMailRows } = await admin.query<{ table_name: string }>(
-      `SELECT n.nspname || '.' || c.relname AS table_name
-       FROM pg_catalog.pg_policy p
-       JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-       WHERE p.polname = 'member_vy_sealed_closed'
-         AND NOT p.polpermissive
-         AND n.nspname = $1
-         AND c.relname = ANY (ARRAY['inbound_message', 'mail_event', 'mail_message', 'mail_suppression'])`,
-      [kernelSchema],
-    );
-    for (const r of sealedClosedMailRows) {
-      memberVySealedClosedTables.add(dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name);
     }
 
     const vyUser = freshUser();
@@ -6348,7 +6481,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               // the wrong ones fails here.
               const read = expectRows(await probe(actor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)), where);
               expect(read.rows.map((r) => r.org).sort(), `${where}: its own org's rows that the system context reads, by id (AUTHOR_ONLY)`).toEqual(systemIds);
-            } else if (table === 'crove_kernel.idempotency_key' && actor.system && hasIdempotencyActorScope) {
+            } else if (table === 'crove_kernel.idempotency_key' && actor.system) {
               // Actor-scoped RLS (#5245): system reads only system:* rows, never user:<owner> matrix rows.
               expect(rows.length, `${where}: user:<owner> rows hidden from system context`).toBe(0);
             } else if (actor.memberMode) {
@@ -6495,7 +6628,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // Control: the same factory's row for the actor's own org is accepted, so the refusal above is about the org.
           // On an AUTHOR_ONLY table the member context runs it for the system context.
           const control = await probe(controlActor, insertOwn);
-          if (table === 'crove_kernel.idempotency_key' && controlActor.system && hasIdempotencyActorScope) {
+          if (table === 'crove_kernel.idempotency_key' && controlActor.system) {
             // Actor-scoped RLS (#5245): system cannot insert user:<owner> rows into its own org.
             expectDenied(control, RLS_DENIED, `${controlActor.name} inserting into ${table} for its own org`);
           } else {
@@ -6547,7 +6680,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expectDenied(memberMoved, RLS_DENIED, `${member.name} updating ${table} (moving org A rows to org B, for ${actor.name})`);
           } else if (guardedWrite(actor)) {
             expectGuarded(moved, guarded, `${where} (moving org A rows to org B)`);
-          } else if (table === 'crove_kernel.idempotency_key' && actor.system && hasIdempotencyActorScope) {
+          } else if (table === 'crove_kernel.idempotency_key' && actor.system) {
             // Actor-scoped RLS (#5245): system sees 0 user:<owner> rows to move.
             expect(expectRows(moved, `${where} (moving org A rows to org B)`).rowCount, `${where}: rows moved to org B`).toBe(0);
           } else {
@@ -6582,7 +6715,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           }
           // Control: the same update on its own rows runs, so the zero above is the org filter.
           const own = await probe(actor, updateOwn);
-          if (table === 'crove_kernel.idempotency_key' && actor.system && hasIdempotencyActorScope) {
+          if (table === 'crove_kernel.idempotency_key' && actor.system) {
             // Actor-scoped RLS (#5245): system sees 0 user:<owner> rows to update.
             expect(expectRows(own, `${where} (own rows, control)`).rowCount, `${where}: own rows updated`).toBe(0);
           } else {

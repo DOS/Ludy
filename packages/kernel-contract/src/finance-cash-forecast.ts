@@ -24,15 +24,22 @@ export const CASH_FORECAST_TOP_ITEMS = 5;
 // What the forecast leaves out, always shown: the money these would move is not in the figures.
 export const CASH_FORECAST_NOT_INCLUDED = ['payroll', 'insurance', 'tax', 'rent', 'loans', 'recurring'] as const;
 export const zCashForecastNotIncluded = z.enum(CASH_FORECAST_NOT_INCLUDED);
+export type CashForecastNotIncluded = z.infer<typeof zCashForecastNotIncluded>;
 
 // receipt: an open sales invoice on its due date. payable: an open purchase invoice on its estimated date (an overdue one on day 0). approved_payment: an approved supplier payment on the first
-// day its bank file may go. unlinked_payable: the part of 331 no purchase invoice covers, on day 0.
-export const CASH_FORECAST_ITEM_KINDS = ['receipt', 'payable', 'approved_payment', 'unlinked_payable'] as const;
+// day its bank file may go. unlinked_payable: the part of 331 no purchase invoice covers, on day 0. entered_in and entered_out: an occurrence of an item the owner entered (#5326), money coming in or going out.
+export const CASH_FORECAST_ITEM_KINDS = ['receipt', 'payable', 'approved_payment', 'unlinked_payable', 'entered_in', 'entered_out'] as const;
 export const zCashForecastItemKind = z.enum(CASH_FORECAST_ITEM_KINDS);
 export type CashForecastItemKind = z.infer<typeof zCashForecastItemKind>;
 
 // amount is positive; the kind says which way the money goes. Every date is derived (terms, the first day a file may go), none is stated by a document.
-export const zCashForecastItem = z.object({ kind: zCashForecastItemKind, date: zLocalDate, amount: zMoney });
+export const zCashForecastItem = z.object({
+  kind: zCashForecastItemKind,
+  date: zLocalDate,
+  amount: zMoney,
+  // For kind === 'payable': false when a purchase document carries a concrete due_date, true when falling back to +30 days (#4395).
+  estimated: z.boolean().optional(),
+});
 export type CashForecastItem = z.infer<typeof zCashForecastItem>;
 
 export const zCashForecastDay = z.object({ date: zLocalDate, balance: zMoney });
@@ -46,8 +53,12 @@ export type CashForecastCheckpoint = z.infer<typeof zCashForecastCheckpoint>;
 export const zCashForecastTaxMarker = z.object({ obligation: z.string().min(1).max(64), period: z.string().min(1).max(32), dueDate: zLocalDate });
 export type CashForecastTaxMarker = z.infer<typeof zCashForecastTaxMarker>;
 
-// asOf is day 0 (the database's today, in Vietnam, when left out); the screen leaves it out.
-export const zFinanceCashForecastInput = z.object({ asOf: zLocalDate.optional(), legalEntityId: zId.optional() });
+// asOf is day 0 (the database's today, in Vietnam, when left out); the screen leaves it out. It lies between these days: past the year 9999 a date has no four-digit text and the forecast's own day series (addDays)
+// would answer odd dates, and no books reach so far (the same bounds as the dates of an entered item below).
+const CASH_FORECAST_AS_OF_FIRST_DAY = '2000-01-01';
+const CASH_FORECAST_AS_OF_LAST_DAY = '2100-12-31';
+const zForecastAsOf = zLocalDate.refine((d) => d >= CASH_FORECAST_AS_OF_FIRST_DAY && d <= CASH_FORECAST_AS_OF_LAST_DAY, 'between 2000-01-01 and 2100-12-31');
+export const zFinanceCashForecastInput = z.object({ asOf: zForecastAsOf.optional(), legalEntityId: zId.optional() });
 export type FinanceCashForecastInput = z.infer<typeof zFinanceCashForecastInput>;
 
 export const zCashForecast = z.object({
@@ -68,6 +79,8 @@ export const zCashForecast = z.object({
   overdueReceiptsNotCounted: zMoney,
   unlinkedReceivablesNotCounted: zMoney,
   payableTermsDays: z.literal(PAYABLE_TERMS_DAYS),
+  // True when at least one counted payable fell back to invoice date + payableTermsDays; false when all counted payables carry a real due date (#4395).
+  estimatedPayables: z.boolean().optional(),
   notIncluded: z.array(zCashForecastNotIncluded),
   taxMarkers: z.array(zCashForecastTaxMarker),
   // True when the entity has more customers, suppliers, invoices or approved payments than one forecast reads: the figures are then partial.
@@ -84,3 +97,92 @@ export const zCashForecastExplanation = z.object({
   text: z.string().nullable(),
 });
 export type CashForecastExplanation = z.infer<typeof zCashForecastExplanation>;
+
+// The items the owner enters into the forecast (#5326): the costs and receipts it cannot read from the books (rent, a loan, payroll, a one-off). One row per item of ONE legal entity, written by owners and admins
+// (finance.cash_forecast_item_set and finance.cash_forecast_item_remove), read by every member with the forecast. The label is the owner's own words: it is shown to the owner, never written to an audit row and never sent to the model.
+// category is what the forecast's "left out" line drops once an item of it is entered (loan drops "loans"; other drops "recurring costs" only when it repeats). direction says which way the money goes
+// (the amount is above zero). recurrence: once (on the first date), monthly (the day of the first date each month, a short month on its last day) or quarterly (the same every third month); endDate, inclusive,
+// only for a repeating item.
+export const CASH_FORECAST_ENTERED_CATEGORIES = ['payroll', 'insurance', 'tax', 'rent', 'loan', 'other'] as const;
+export const zCashForecastEnteredCategory = z.enum(CASH_FORECAST_ENTERED_CATEGORIES);
+export type CashForecastEnteredCategory = z.infer<typeof zCashForecastEnteredCategory>;
+export const CASH_FORECAST_ENTERED_DIRECTIONS = ['out', 'in'] as const;
+export const zCashForecastEnteredDirection = z.enum(CASH_FORECAST_ENTERED_DIRECTIONS);
+export type CashForecastEnteredDirection = z.infer<typeof zCashForecastEnteredDirection>;
+export const CASH_FORECAST_ENTERED_RECURRENCES = ['once', 'monthly', 'quarterly'] as const;
+export const zCashForecastEnteredRecurrence = z.enum(CASH_FORECAST_ENTERED_RECURRENCES);
+export type CashForecastEnteredRecurrence = z.infer<typeof zCashForecastEnteredRecurrence>;
+// At most this many items an entity (a bound on the work of every forecast read; the 101st is refused CASH_FORECAST_ITEM_LIMIT).
+export const CASH_FORECAST_ITEMS_MAX = 100;
+export const CASH_FORECAST_ITEM_LABEL_MAX = 80;
+// The first and the end date of an item lie between these days (the table's own check).
+export const CASH_FORECAST_ITEM_FIRST_DAY = '2000-01-01';
+export const CASH_FORECAST_ITEM_LAST_DAY = '2100-12-31';
+
+// Whole dong, above zero, at most 15 digits (the table allows up to 10^15).
+const zItemAmount = z.string().regex(/^[1-9]\d{0,14}$/, 'whole dong above zero');
+const zItemDate = zLocalDate.refine((d) => d >= CASH_FORECAST_ITEM_FIRST_DAY && d <= CASH_FORECAST_ITEM_LAST_DAY, 'between 2000-01-01 and 2100-12-31');
+const zItemLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(CASH_FORECAST_ITEM_LABEL_MAX)
+  .refine((label) => !/\p{Cc}/u.test(label), 'no control characters');
+
+// Creates an item (no id) or edits one (id); the entity is the org's default or the one the caller sees when left out, as for the forecast read. An edit keeps the item's entity.
+export const zCashForecastItemSet = z
+  .object({
+    id: zId.optional(),
+    legalEntityId: zId.optional(),
+    label: zItemLabel,
+    category: zCashForecastEnteredCategory,
+    direction: zCashForecastEnteredDirection,
+    amount: zItemAmount,
+    firstDate: zItemDate,
+    recurrence: zCashForecastEnteredRecurrence,
+    endDate: zItemDate.nullable().optional(),
+  })
+  .superRefine((item, ctx) => {
+    const end = item.endDate ?? null;
+    if (end === null) return;
+    if (item.recurrence === 'once') ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'a one-off item has no end date' });
+    else if (end < item.firstDate) ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'the end date is before the first date' });
+  });
+export type CashForecastItemSet = z.infer<typeof zCashForecastItemSet>;
+
+export const zCashForecastItemRemove = z.object({ id: zId });
+export type CashForecastItemRemove = z.infer<typeof zCashForecastItemRemove>;
+
+// What finance.cash_forecast_item_set answers: which item it wrote, and nothing the owner typed. The label is the owner's own words (often a person's name) and a command's answer may be kept for a
+// caller's idempotency key for days, where an erasure does not reach it (#5333); the card reads the list again after a save.
+export const zCashForecastItemSaved = z.object({ id: zId, legalEntityId: zId });
+export type CashForecastItemSaved = z.infer<typeof zCashForecastItemSaved>;
+
+// An amount as the table holds it (numeric(20,4), above zero, up to 10^15): the list reads back whatever a row holds, so one written by the database owner (a restore, a repair) with a fraction
+// or the largest value the table allows does not fail the whole list (#5333). A new item is still whole dong (zItemAmount).
+const zStoredItemAmount = z.string().regex(/^\d{1,16}(\.\d{1,4})?$/, 'an amount the table holds');
+
+// An item as the owner sees it: what they entered and its next occurrence on or after day 0 within the 91 days of the forecast (null when none falls in it: finished, or later than day 90).
+export const zCashForecastItemView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  label: z.string(),
+  category: zCashForecastEnteredCategory,
+  direction: zCashForecastEnteredDirection,
+  amount: zStoredItemAmount,
+  firstDate: zLocalDate,
+  recurrence: zCashForecastEnteredRecurrence,
+  endDate: zLocalDate.nullable(),
+  nextDate: zLocalDate.nullable(),
+});
+export type CashForecastItemView = z.infer<typeof zCashForecastItemView>;
+
+export const zCashForecastItems = z.object({
+  legalEntityId: zId,
+  // Day 0 the next dates are counted from.
+  asOf: zLocalDate,
+  // The items of the entity, the next occurrence first (those with none last), at most CASH_FORECAST_ITEMS_MAX.
+  items: z.array(zCashForecastItemView).max(CASH_FORECAST_ITEMS_MAX),
+  limit: z.literal(CASH_FORECAST_ITEMS_MAX),
+});
+export type CashForecastItems = z.infer<typeof zCashForecastItems>;

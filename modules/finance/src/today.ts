@@ -17,7 +17,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { approvalPolicies, LEDGER_APPROVE_PERMISSION, liveApprovalCommands, ORIGINAL_FLAGGED, taxDuesOf } from '@ludy/kernel';
-import { STOCK_LEAD_DAYS_DEFAULT, type TodayItem, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { type TodayItem, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { closingPeriod } from './notifications.ts';
@@ -25,6 +25,7 @@ import { readCollectionSetting } from './collection-settings.ts';
 import { databaseToday } from './period-lock.ts';
 import { remindersToSendThisWeek } from './payment-reminders.ts';
 import { lowStockItems } from './stock-low.ts';
+import { readStockLeadDays } from './stock-settings.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ACTORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -72,7 +73,7 @@ export const financeToday = defineQuery({
     if (ACTORS.includes(ctx.role)) {
       items.push(...(await proposalTodayItems(ctx, userId, to)));
       items.push(...(await einvoiceItems(ctx, to)));
-      items.push(...(await originalItems(ctx)));
+      items.push(...(await originalItems(ctx, userId)));
       items.push(...(await bankItems(ctx, entities, to)));
       items.push(...(await reminderItems(ctx, entities, today, to)));
       items.push(...(await lowStockToday(ctx, to)));
@@ -271,18 +272,18 @@ async function einvoiceItems(ctx: QueryContext, to: Link): Promise<TodayItem[]> 
 // The originals still to fetch (a mail with only a lookup link or code, #2286: the kernel's read answers owners, admins
 // and members of the whole org only) and the originals attached to a posted invoice that differ from it or are not
 // verified, which the caller was told about and has not opened yet (#2335).
-async function originalItems(ctx: QueryContext): Promise<TodayItem[]> {
+async function originalItems(ctx: QueryContext, userId: string): Promise<TodayItem[]> {
   const items: TodayItem[] = [];
   const needed = await ctx.query<{ total: number }>('kernel.inbox.originals', {});
   if (needed.status === 'ok' && needed.value.total > 0) {
     items.push({ kind: 'flag', app: 'finance', id: 'originals-needed', title: { key: 'financeOriginalsNeeded', params: { count: needed.value.total } }, count: needed.value.total, severity: 'info', href: '/inbox' });
   }
-  // The caller's own unread notices of that kind (the policy keeps a member to their own rows), counted here rather than read
-  // from kernel.notification.list, which stops at its newest 30.
+  // The caller's own unread notices of that kind (filtered explicitly by caller and entity scope via RLS), counted
+  // here rather than read from kernel.notification.list, which stops at its newest 30.
   const { rows } = await sql<{ n: string; subject: string | null }>`
     SELECT pg_catalog.count(*)::text AS n, pg_catalog.min(subject_id::text) AS subject
     FROM ludy_kernel.notification
-    WHERE org_id = ${ctx.orgId} AND kind = ${ORIGINAL_FLAGGED} AND read_at IS NULL`.execute(ctx.trx);
+    WHERE org_id = ${ctx.orgId} AND user_id = ${userId}::uuid AND kind = ${ORIGINAL_FLAGGED} AND read_at IS NULL`.execute(ctx.trx);
   const flagged = Number(rows[0]?.n ?? 0);
   if (flagged > 0) {
     items.push({
@@ -302,9 +303,11 @@ async function originalItems(ctx: QueryContext): Promise<TodayItem[]> {
 // settles yet, in each entity the caller sees (#326).
 async function bankItems(ctx: QueryContext, entities: readonly string[], to: Link): Promise<TodayItem[]> {
   const items: TodayItem[] = [];
-  const staged = await ctx.query<Array<{ statement: { state?: string } | null }>>('kernel.files.staged', {});
+  const staged = await ctx.query<{ totalCount: number } | Array<{ statement: { state?: string } | null }>>('kernel.files.staged', { countOnly: true });
   if (staged.status === 'ok') {
-    const waiting = staged.value.filter((f) => f.statement?.state === 'staged').length;
+    const waiting = Array.isArray(staged.value)
+      ? staged.value.filter((f) => f.statement?.state === 'staged').length
+      : staged.value.totalCount;
     if (waiting > 0) items.push({ kind: 'message', app: 'finance', id: 'statements-staged', title: { key: 'financeStatementsStaged', params: { count: waiting } }, count: waiting, href: '/inbox' });
   }
   for (const entity of entities) {
@@ -328,11 +331,11 @@ async function reminderItems(ctx: QueryContext, entities: readonly string[], tod
   return items;
 }
 
-// The items running low (#2514), one count per legal entity: the same list as the Hàng hóa screen's "Hàng sắp hết" (finance.stock.low, the default lead days). It counts and links to the
+// The items running low (#2514, #2685), one count per legal entity: the same list as the Hàng hóa screen's "Hàng sắp hết" (finance.stock.low, the org's lead days setting). It counts and links to the
 // screen; it orders and sends nothing, and it clears itself as stock is bought in or the pace of sales falls.
 async function lowStockToday(ctx: QueryContext, to: Link): Promise<TodayItem[]> {
   // Every low item is counted (the list's own limit would cut an entity's count), and no supplier is looked up for a count.
-  const low = await lowStockItems(ctx, { leadDays: STOCK_LEAD_DAYS_DEFAULT, limit: Number.MAX_SAFE_INTEGER, suppliers: false });
+  const low = await lowStockItems(ctx, { leadDays: await readStockLeadDays(ctx), limit: Number.MAX_SAFE_INTEGER, suppliers: false });
   const byEntity = new Map<string, number>();
   for (const item of low) byEntity.set(item.legalEntityId, (byEntity.get(item.legalEntityId) ?? 0) + 1);
   return [...byEntity]

@@ -19,7 +19,9 @@ import { AccountRulesCard } from '../account-rules.tsx';
 import { ChartOfAccountsCard } from '../accounts.tsx';
 import { ApprovalPresetCard } from '../approval-preset.tsx';
 import { BankAccountNumbersCard } from '../bank-account-numbers.tsx';
+import { BankAccountRulesCard } from '../bank-account-rules.tsx';
 import { BankPartyRulesCard } from '../bank-party-rules.tsx';
+import { BooksRegimeCard } from '../books-regime.tsx';
 import { EventTypesCard } from '../event-types.tsx';
 import { IntegrationsSection } from '../integrations.tsx';
 import { MarketplaceVatRateCard } from '../marketplace-vat-rate.tsx';
@@ -203,6 +205,10 @@ export function SettingsAccountingPage() {
     <SettingsFrame>
       {({ org, canManage }) => (
         <>
+          {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
+          <Anchor id={SETTINGS_CARD.booksRegime}>
+            <BooksRegimeCard key={`books-regime:${org.slug}`} role={org.role} />
+          </Anchor>
           {/* The chart of accounts belongs to the finance module (#319). */}
           <Anchor id={SETTINGS_CARD.chartOfAccounts}>
             <ChartOfAccountsCard canManage={canManage} />
@@ -215,9 +221,15 @@ export function SettingsAccountingPage() {
           <Anchor id={SETTINGS_CARD.accountRules}>
             <AccountRulesCard key={`account-rules:${org.slug}`} canManage={canManage} />
           </Anchor>
-          <Anchor id={SETTINGS_CARD.bankPartyRules}>
-            <BankPartyRulesCard key={`bank-party-rules:${org.slug}`} canManage={canManage} />
-          </Anchor>
+          <Card className="block divide-y p-0">
+            <Anchor id={SETTINGS_CARD.bankPartyRules}>
+              <BankPartyRulesCard embedded key={`bank-party-rules:${org.slug}`} canManage={canManage} />
+            </Anchor>
+            {/* Learned bank-line account rules when no party is named (#5427). */}
+            <Anchor id={SETTINGS_CARD.bankAccountRules}>
+              <BankAccountRulesCard embedded key={`bank-account-rules:${org.slug}`} canManage={canManage} />
+            </Anchor>
+          </Card>
           {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
           <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />
         </>

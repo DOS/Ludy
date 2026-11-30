@@ -2,7 +2,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageProposalKind, vietnamToday, type CashVoucherProposal, type JournalVoucherProposal } from '@ludy/kernel-contract';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -26,6 +26,8 @@ import { CardSkeleton, DocumentSkeleton, ErrorText, ListSkeleton, PageHeader, Ph
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, fetchFile, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { AttachedOriginalsCard } from './attached-originals-card.tsx';
+import { OriginalDifference } from './original-difference.tsx';
+import { OriginalRemedy } from './original-remedy.tsx';
 import { PROPOSAL_STATUS_VARIANT } from '../lib/status.ts';
 import { isZeroAmount, linesBalance, previewPurchaseJournal, previewSalesJournal } from '../lib/decimal.ts';
 import { nextDay, postingDateAllowed } from '../lib/period-lock.ts';
@@ -113,12 +115,60 @@ function CardProposalHeader({
   return <CoworkerAttribution showIcon={false} badgeLabel={badgeLabel} source={source} />;
 }
 
-function FilePreview({ fileId, contentType, filename }: { fileId: string; contentType: string; filename: string }) {
+const FILE_URL_REVOKE_MS = 60_000;
+
+function FilePreview({
+  fileId,
+  contentType,
+  filename,
+  roleLabel,
+  testId,
+}: {
+  fileId: string;
+  contentType: string;
+  filename: string;
+  roleLabel?: string | undefined;
+  testId?: string | undefined;
+}) {
   const t = useTranslations('inboxDetail');
+  const root = useTranslations();
+  const isImage = contentType.startsWith('image/');
+  const isPdf = contentType === 'application/pdf';
   const [url, setUrl] = useState<string | null>(null);
   // The error itself, worded at render (issue #215).
-  const [error, setError] = useState<unknown>(null);
+  const [previewError, setPreviewError] = useState<unknown>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<unknown>(null);
+  const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadUrlRef = useRef<string | null>(null);
+  const downloadReqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const clearDownloadObjectUrl = () => {
+    if (revokeTimerRef.current !== null) {
+      clearTimeout(revokeTimerRef.current);
+      revokeTimerRef.current = null;
+    }
+    if (downloadUrlRef.current !== null) {
+      URL.revokeObjectURL(downloadUrlRef.current);
+      downloadUrlRef.current = null;
+    }
+  };
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      downloadReqRef.current += 1;
+      clearDownloadObjectUrl();
+    };
+  }, []);
+  useEffect(() => {
+    downloadReqRef.current += 1;
+    setDownloading(false);
+    setUrl(null);
+    setPreviewError(null);
+    setDownloadError(null);
+    clearDownloadObjectUrl();
+    if (!isImage && !isPdf) return;
     let revoked: string | null = null;
     let cancelled = false;
     fetchFile(fileId)
@@ -129,32 +179,112 @@ function FilePreview({ fileId, contentType, filename }: { fileId: string; conten
         setUrl(revoked);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(e ?? new Error());
+        if (!cancelled) setPreviewError(e ?? new Error());
       });
     return () => {
       cancelled = true;
       if (revoked) URL.revokeObjectURL(revoked);
     };
-  }, [fileId]);
-  if (error) return <ErrorText>{errorMessage(error)}</ErrorText>;
-  if (!url) return <DocumentSkeleton image={contentType.startsWith('image/')} />;
-  if (contentType.startsWith('image/')) return <img src={url} alt={filename} className="w-full rounded-lg border" />;
-  if (contentType === 'application/pdf')
+  }, [fileId, isImage, isPdf]);
+  const triggerDownload = (href: string) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  };
+  const download = async () => {
+    if (downloading) return;
+    setDownloadError(null);
+    if (url) {
+      triggerDownload(url);
+      return;
+    }
+    const reqId = downloadReqRef.current + 1;
+    downloadReqRef.current = reqId;
+    setDownloading(true);
+    try {
+      const blob = await fetchFile(fileId);
+      if (!mountedRef.current || downloadReqRef.current !== reqId) return;
+      clearDownloadObjectUrl();
+      const blobUrl = URL.createObjectURL(blob);
+      downloadUrlRef.current = blobUrl;
+      triggerDownload(blobUrl);
+      revokeTimerRef.current = setTimeout(() => {
+        if (downloadUrlRef.current === blobUrl) {
+          URL.revokeObjectURL(blobUrl);
+          downloadUrlRef.current = null;
+        }
+        revokeTimerRef.current = null;
+      }, FILE_URL_REVOKE_MS);
+    } catch (e) {
+      if (mountedRef.current && downloadReqRef.current === reqId) setDownloadError(e ?? new Error());
+    } finally {
+      if (mountedRef.current && downloadReqRef.current === reqId) setDownloading(false);
+    }
+  };
+  const downloadButton = (
+    <Button
+      type="button"
+      variant="outline"
+      className="min-h-11"
+      loading={downloading}
+      aria-label={`${t('downloadFile')}: ${filename}`}
+      onClick={() => void download()}
+    >
+      {t('downloadFile')}
+    </Button>
+  );
+  if (isImage) {
     return (
-      <div className="rounded-lg border bg-muted p-4 text-sm">
-        <p className="text-foreground">{filename}</p>
-        <a href={url} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block text-link hover:underline">
-          {t('openPdf')}
-        </a>
+      <div className={roleLabel ? 'space-y-2 rounded-lg border bg-muted p-4 text-sm' : 'space-y-3'} data-testid={testId}>
+        {roleLabel && <p className="text-xs font-medium text-muted-foreground">{roleLabel}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-medium break-all text-foreground">{filename}</p>
+          {downloadButton}
+        </div>
+        {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
+        {previewError ? <ErrorText>{errorMessage(previewError)}</ErrorText> : !url ? <DocumentSkeleton image /> : <img src={url} alt={filename} className="w-full rounded-lg border" />}
       </div>
     );
+  }
+  if (isPdf) {
+    return (
+      <div className="space-y-2 rounded-lg border bg-muted p-4 text-sm" data-testid={testId}>
+        {roleLabel && <p className="text-xs font-medium text-muted-foreground">{roleLabel}</p>}
+        <p className="font-medium break-all text-foreground">{filename}</p>
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          {downloadButton}
+          {url ? (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`${t('openPdf')}: ${filename}`}
+              className="inline-flex min-h-11 items-center text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('openPdf')}
+            </a>
+          ) : !previewError ? (
+            <span className="text-xs text-subtle-foreground" role="status">
+              {root('common.loading')}
+            </span>
+          ) : null}
+        </div>
+        {previewError !== null && <ErrorText>{errorMessage(previewError)}</ErrorText>}
+        {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
+      </div>
+    );
+  }
   return (
-    <div className="rounded-lg border bg-muted p-4 text-sm">
+    <div className="space-y-2 rounded-lg border bg-muted p-4 text-sm" data-testid={testId}>
+      {roleLabel && <p className="text-xs font-medium text-muted-foreground">{roleLabel}</p>}
       <p className="text-foreground">{t('xmlFile')}</p>
-      <p className="mt-1 text-xs text-subtle-foreground">{t('xmlHint')}</p>
-      <a href={url} download={filename} className="mt-3 inline-block text-link hover:underline">
-        {t('download', { filename })}
-      </a>
+      <p className="font-medium break-all text-foreground">{filename}</p>
+      <p className="text-xs text-subtle-foreground">{t('xmlHint')}</p>
+      <div className="pt-1">{downloadButton}</div>
+      {downloadError !== null && <ErrorText>{errorMessage(downloadError)}</ErrorText>}
     </div>
   );
 }
@@ -452,6 +582,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const org = useQuery(orpc.org.get.queryOptions());
   const canReadAudit = org.data?.role === 'owner' || org.data?.role === 'admin';
   const [lineAccounts, setLineAccounts] = useState<Record<number, string>>({});
+  const [dueDateDraft, setDueDateDraft] = useState<string | null>(null);
+  const dueDateInputId = useId();
+  const dueDateHintId = useId();
+  const dueDateErrorId = useId();
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   // The rate typed for a foreign-currency invoice read without one (#918).
   const [exchangeRate, setExchangeRate] = useState('');
@@ -563,11 +697,16 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     }
   }, [stepUp, approve.isPending]);
   const reject = useMutation(orpc.inbox.reject.mutationOptions({ onSuccess: () => done(ads || issue ? t(ads ? 'rejectedAdsToast' : 'rejectedIssueToast') : engage ? t('rejectedEngageToast') : t('rejectedToast', { name: partyName() })) }));
+  useEffect(() => {
+    setDueDateDraft(null);
+  }, [id]);
+
   // Saving an edit creates a new revision authored by this user; the page then reloads the server's decision.
   const edit = useMutation(
     orpc.inbox.edit.mutationOptions({
-      onSuccess: async () => {
-        setLineAccounts({});
+      onSuccess: async (_data, variables) => {
+        if (variables.lineAccounts || variables.exchangeRate) setLineAccounts({});
+        if (variables.dueDate !== undefined) setDueDateDraft(null);
         await queryClient.invalidateQueries();
       },
     }),
@@ -578,6 +717,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     orpc.files.reextract.mutationOptions({
       onSuccess: async () => {
         setLineAccounts({});
+        setDueDateDraft(null);
         await queryClient.invalidateQueries();
       },
     }),
@@ -595,7 +735,14 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       },
     }),
   );
-  const dirty = (payload?.lines ?? []).some((l) => (lineAccounts[l.lineNo] ?? l.debitAccount) !== l.debitAccount);
+  const accountsDirty = (payload?.lines ?? []).some((l) => (lineAccounts[l.lineNo] ?? l.debitAccount) !== l.debitAccount);
+  const isPurchase = payload !== null && payload.direction !== 'sale';
+  const savedDueDate = isPurchase ? (payload.invoice.dueDate ?? null) : null;
+  const dueDateValue = dueDateDraft ?? (savedDueDate ?? '');
+  const dueDateNormalized = dueDateValue.trim() === '' ? null : dueDateValue.trim();
+  const dueDateDirty = isPurchase && dueDateDraft !== null && dueDateNormalized !== savedDueDate;
+  const dueDateValid = !isPurchase || dueDateNormalized === null || (payload !== null && dueDateNormalized >= payload.invoice.issueDate);
+  const dirty = accountsDirty || dueDateDirty;
   const busy = approve.isPending || reject.isPending || edit.isPending || reextract.isPending || resubmit.isPending;
 
   const item = detail.data;
@@ -794,13 +941,14 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             loading={edit.isPending}
             variant="outline"
             size="lg"
-            disabled={busy}
+            disabled={busy || (dueDateDirty && !dueDateValid)}
             onClick={() =>
               edit.mutate({
                 id,
                 revision: item.revision,
                 idempotencyKey: crypto.randomUUID(),
-                lineAccounts: lines.map((l) => ({ lineNo: l.lineNo, debitAccount: l.debitAccount })),
+                ...(accountsDirty ? { lineAccounts: lines.map((l) => ({ lineNo: l.lineNo, debitAccount: l.debitAccount })) } : {}),
+                ...(dueDateDirty ? { dueDate: dueDateNormalized } : {}),
               })
             }
           >
@@ -1071,7 +1219,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         </p>
       )}
       {!reading && lastRunFailed && (
-        <div className="mb-4">
+        <div className="mb-4" data-testid="last-run-failed">
           <ErrorText>
             {t('lastRunFailed', { version: String(lastRun?.version ?? ''), error: lastRun?.error ?? t('lastRunUnknownError') })}
             {pending ? ` ${t('lastRunKept')}` : ''}
@@ -1112,6 +1260,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
       {/* The original XML that came after this invoice was posted (#2320): evidence beside the posting, which it never changes. */}
       {!plain && (detail.data?.originals?.length ?? 0) > 0 && <AttachedOriginalsCard originals={detail.data?.originals ?? []} />}
+      {/* What the original says differently, from the books and the original's own reading, and the coworker's words on it (#2376): a read, with no button. */}
+      {!plain && (detail.data?.originals?.length ?? 0) > 0 && <OriginalDifference proposalId={id} originals={detail.data?.originals ?? []} />}
+      {/* What a person may do about it (#2376 B2): reverse the posting, then read the original again; each step is an existing command a person presses. */}
+      {!plain && (detail.data?.originals?.length ?? 0) > 0 && <OriginalRemedy proposalId={id} slug={slug} role={org.data?.role} originals={detail.data?.originals ?? []} />}
       {!plain && unverified && (
         <Card className="mb-4 block space-y-2 border border-destructive/60 p-4 ring-0" data-testid="signature-unverified">
           <p className="text-sm font-medium text-foreground">{t('signatureUnverifiedTitle')}</p>
@@ -1255,6 +1407,64 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     <p className="w-full text-xs text-subtle-foreground">{t('exchangeRateHint')}</p>
                   </form>
                 )}
+                {!sale && pending && item?.canEdit && (
+                  <form
+                    className="flex flex-wrap items-end gap-2 border-t pt-3 sm:col-span-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!item || !dueDateDirty || !dueDateValid) return;
+                      edit.mutate({ id, revision: item.revision, idempotencyKey: crypto.randomUUID(), dueDate: dueDateNormalized });
+                    }}
+                  >
+                    <div className="space-y-1">
+                      <Label htmlFor={dueDateInputId} className="text-xs">
+                        {t('dueDate')}
+                      </Label>
+                      <DateInput
+                        id={dueDateInputId}
+                        className="w-44"
+                        inputClassName="min-h-11"
+                        min={payload.invoice.issueDate}
+                        disabled={busy}
+                        value={dueDateValue}
+                        onChange={setDueDateDraft}
+                        // The hint is read with the field, and the error too while there is one (#5257).
+                        aria-describedby={dueDateValid ? dueDateHintId : `${dueDateHintId} ${dueDateErrorId}`}
+                        aria-invalid={!dueDateValid || undefined}
+                      />
+                    </div>
+                    <Button type="submit" variant="outline" className="min-h-11" disabled={busy || !dueDateDirty || !dueDateValid}>
+                      {t('saveDueDate')}
+                    </Button>
+                    {savedDueDate !== null && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="min-h-11"
+                        disabled={busy}
+                        onClick={() => edit.mutate({ id, revision: item.revision, idempotencyKey: crypto.randomUUID(), dueDate: null })}
+                      >
+                        {t('clearDueDate')}
+                      </Button>
+                    )}
+                    {!dueDateValid && (
+                      <p id={dueDateErrorId} className="w-full text-xs text-destructive" aria-live="polite">
+                        {t('dueDateInvalid', { date: f.date(payload.invoice.issueDate) })}
+                      </p>
+                    )}
+                    <p id={dueDateHintId} className="w-full text-xs text-subtle-foreground">
+                      {t('dueDateHint')}
+                    </p>
+                  </form>
+                )}
+                {!sale && (!pending || !item?.canEdit) && (
+                  <div className="sm:col-span-3">
+                    <p className="text-xs text-subtle-foreground">{t('dueDateReadOnly')}</p>
+                    <p className="text-sm tabular-nums text-foreground">
+                      {payload.invoice.dueDate ? f.date(payload.invoice.dueDate) : t('dueDateNotSet')}
+                    </p>
+                  </div>
+                )}
               </div>
             </Card>
           )}
@@ -1361,9 +1571,40 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         {/* A reversal or a voucher has no source file; its card above shows what it posts. */}
         {!plain && (
           <div className={embedded ? 'min-w-0' : 'min-w-0 lg:col-span-2'}>
-            <Card className="block p-4">
+            <Card className="block p-4" data-testid="proposal-files-card">
               <p className="mb-3 text-sm font-medium text-muted-foreground">{t('original')}</p>
-              {item.file ? <FilePreview fileId={item.file.id} contentType={item.file.contentType} filename={item.file.filename} /> : <p className="text-sm text-subtle-foreground">{t('noFile')}</p>}
+              {item.readFromFile ? (
+                <div className={embedded ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-1'}>
+                  <FilePreview
+                    key={item.readFromFile.id}
+                    fileId={item.readFromFile.id}
+                    contentType={item.readFromFile.contentType}
+                    filename={item.readFromFile.filename}
+                    roleLabel={t('revisedFromFileRole')}
+                    testId="proposal-read-from-file"
+                  />
+                  {item.file && (
+                    <FilePreview
+                      key={item.file.id}
+                      fileId={item.file.id}
+                      contentType={item.file.contentType}
+                      filename={item.file.filename}
+                      roleLabel={t('firstReadingFileRole')}
+                      testId="proposal-source-file"
+                    />
+                  )}
+                </div>
+              ) : item.file ? (
+                <FilePreview
+                  key={item.file.id}
+                  fileId={item.file.id}
+                  contentType={item.file.contentType}
+                  filename={item.file.filename}
+                  testId="proposal-source-file"
+                />
+              ) : (
+                <p className="text-sm text-subtle-foreground">{t('noFile')}</p>
+              )}
             </Card>
           </div>
         )}

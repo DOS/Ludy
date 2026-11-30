@@ -1561,6 +1561,93 @@ suite('meetings module database integration tests (#2576)', () => {
     expect(await startImport('recorder', { recordingId })).toHaveProperty('meetingId');
   });
 
+  it('28b. #3289: a strict org accepts in_writing and in_invite on import with full server checks, rejects platform_notice and non-written methods, and enforces IMPORT_ONLY on the link row', async () => {
+    const baseBody = { language: 'vi', visibility: 'attendees', consentNoticeVersion: IMPORT_NOTICE_VERSION, consentConfirmed: true };
+    // Under standard policy, omitting consentMethod defaults to platform_notice, and in_writing / in_invite are also accepted.
+    const stdDefaultId = await suggest('recorder');
+    const stdDefault = await rpc('meetings/importStart', 'recorder', { recordingId: stdDefaultId, ...baseBody });
+    expect(stdDefault.status).toBe(200);
+    expect(
+      (await admin(async (c) => (await c.query<{ consent_method: string }>('SELECT consent_method FROM ludy_meetings.meeting WHERE id = $1', [String(stdDefault.body.meetingId)])).rows[0]))
+        ?.consent_method,
+    ).toBe('platform_notice');
+
+    expect((await rpc('meetings/consentPolicy/set', 'owner', { policy: 'strict' })).status).toBe(200);
+    try {
+      const refusedId = await suggest('recorder');
+      const before = await meetingCount();
+      // Omitted (defaults to platform_notice) and explicit platform_notice are refused with CONSENT_METHOD_NOT_ALLOWED.
+      const omitted = await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody });
+      expect(omitted.status).toBe(422);
+      expect(omitted.body.code).toBe('CONSENT_METHOD_NOT_ALLOWED');
+      const explicitNotice = await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'platform_notice' });
+      expect(explicitNotice.status).toBe(422);
+      expect(explicitNotice.body.code).toBe('CONSENT_METHOD_NOT_ALLOWED');
+      // Non-written / live-only consent methods, wrong notice version, unconfirmed consent, viewer role and invalid reader are refused.
+      for (const badMethod of ['told_at_start', 'in_call_chat']) {
+        expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: badMethod })).status).toBe(400);
+      }
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing', consentNoticeVersion: '2026-11-v1' })).status).toBe(400);
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_invite', consentConfirmed: false })).status).toBe(400);
+      expect((await rpc('meetings/importStart', 'viewer', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing' })).status).toBe(403);
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing', readerUserIds: [userIds.get('viewer')!] })).status).toBe(400);
+      expect(await meetingCount()).toBe(before);
+      expect((await recordingRow(refusedId)).status).toBe('suggested');
+
+      // Written methods (in_writing and in_invite) succeed under strict policy, store the consent record, and enforce IMPORT_ONLY.
+      for (const method of ['in_writing', 'in_invite'] as const) {
+        const recId = await suggest('recorder');
+        const started = await rpc('meetings/importStart', 'recorder', {
+          recordingId: recId,
+          ...baseBody,
+          consentMethod: method,
+          readerUserIds: [userIds.get('attendee')!],
+        });
+        expect(started.status, method).toBe(200);
+        const meetingId = String(started.body.meetingId);
+        const row = await admin(async (c) =>
+          (await c.query<{ consent_method: string; consent_notice_version: string; consent_confirmed_by: string }>(
+            'SELECT consent_method, consent_notice_version, consent_confirmed_by FROM ludy_meetings.meeting WHERE id = $1',
+            [meetingId],
+          )).rows[0],
+        );
+        expect(row).toEqual({ consent_method: method, consent_notice_version: IMPORT_NOTICE_VERSION, consent_confirmed_by: userIds.get('recorder') });
+        const audit = await admin(async (c) =>
+          (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.import.start' AND detail->>'meetingId' = $1`, [meetingId])).rows[0]?.detail,
+        );
+        expect(audit).toMatchObject({ recordingId: recId, meetingId, consentMethod: method });
+
+        // IMPORT_ONLY blocks manual uploads while importing, while staged, and after claiming.
+        const earlyUpload = await uploadRaw(meetingId, '?kind=audio');
+        expect(earlyUpload.status).toBe(403);
+        expect(((await earlyUpload.json()) as { code?: string }).code).toBe('IMPORT_ONLY');
+        await stage(recId);
+        const stagedUpload = await uploadRaw(meetingId, '?kind=audio');
+        expect(stagedUpload.status).toBe(403);
+        expect(((await stagedUpload.json()) as { code?: string }).code).toBe('IMPORT_ONLY');
+        expect((await claimImport('recorder', meetingId, { importId: recId, kind: 'audio' })).status).toBe(200);
+        expect(await recordingRow(recId)).toMatchObject({ status: 'imported', meeting_id: meetingId });
+        const postUpload = await uploadRaw(meetingId, '?kind=audio');
+        expect(postUpload.status).toBe(403);
+        expect(((await postUpload.json()) as { code?: string }).code).toBe('IMPORT_ONLY');
+      }
+
+      // Disconnecting the platform removes the recording link row, yet IMPORT_ONLY still holds for a written-consent imported meeting.
+      const discRecId = await suggest('recorder');
+      const discStarted = await rpc('meetings/importStart', 'recorder', { recordingId: discRecId, ...baseBody, consentMethod: 'in_writing' });
+      expect(discStarted.status).toBe(200);
+      const discMeetingId = String(discStarted.body.meetingId);
+      const connId = await admin(async (c) => (await c.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.meeting_platform_recording WHERE id = $1', [discRecId])).rows[0]!.connection_id);
+      await admin((c) => c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'failed', staging_key = NULL, error_code = 'timeout' WHERE id = $1`, [discRecId]));
+      await runtime.execute('kernel.meeting_platform.disconnect', { connectionId: connId }, { actor: asUser('recorder'), orgId });
+      const afterDisconnect = await uploadRaw(discMeetingId, '?kind=audio');
+      expect(afterDisconnect.status).toBe(403);
+      expect(((await afterDisconnect.json()) as { code?: string }).code).toBe('IMPORT_ONLY');
+    } finally {
+      expect((await rpc('meetings/consentPolicy/set', 'owner', { policy: 'standard' })).status).toBe(200);
+    }
+  });
+
   it('29. C1: the staged bytes are claimed by importId, sealed and recorded like an upload; the row becomes imported and the meeting is ended', async () => {
     const recordingId = await suggest('recorder');
     const { meetingId } = await startImport('recorder', { recordingId });

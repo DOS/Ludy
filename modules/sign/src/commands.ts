@@ -358,6 +358,27 @@ export const envelopeInspectComplete = defineCommand({
         resolvedDocumentId = materializedDoc.id;
       }
     }
+    const checkPendingDocxMerge = async (targetDoc?: { id: string; doc_index: number }): Promise<boolean> => {
+      if (row.inspect_status !== 'pending') return false;
+      const createdEvt = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('event_type', '=', 'envelope_created')
+        .orderBy('seq', 'asc')
+        .executeTakeFirst();
+      if (!createdEvt?.payload_json || typeof createdEvt.payload_json !== 'object') return false;
+      const payload = createdEvt.payload_json as {
+        pendingDocxMerge?: unknown;
+        pendingDocxMergeDocIds?: unknown;
+      };
+      if (payload.pendingDocxMerge !== true) return false;
+      if (targetDoc && Array.isArray(payload.pendingDocxMergeDocIds)) {
+        return payload.pendingDocxMergeDocIds.includes(targetDoc.id);
+      }
+      return targetDoc ? targetDoc.doc_index === 1 : true;
+    };
     if (resolvedDocumentId) {
       const doc = await ctx.trx
         .selectFrom('ludy_sign.envelope_document')
@@ -369,6 +390,17 @@ export const envelopeInspectComplete = defineCommand({
         .executeTakeFirst();
       if (!doc) {
         throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
+      }
+      if (await checkPendingDocxMerge(doc)) {
+        ctx.audit({
+          envelopeId: row.id,
+          documentId: doc.id,
+          status: row.status,
+          inspectStatus: doc.inspect_status,
+          alreadyHandled: true,
+          skippedForPendingDocxMerge: true,
+        });
+        return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
       }
       if (row.status !== 'draft' || doc.inspect_status !== 'pending') {
         ctx.audit({
@@ -488,6 +520,16 @@ export const envelopeInspectComplete = defineCommand({
         inspectStatus: row.inspect_status,
         alreadyHandled: true,
         idempotent: row.inspect_status !== 'pending',
+      });
+      return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
+    }
+    if (await checkPendingDocxMerge()) {
+      ctx.audit({
+        envelopeId: row.id,
+        status: row.status,
+        inspectStatus: row.inspect_status,
+        alreadyHandled: true,
+        skippedForPendingDocxMerge: true,
       });
       return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
     }

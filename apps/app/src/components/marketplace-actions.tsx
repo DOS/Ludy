@@ -5,7 +5,7 @@
 // three are disabled under one line that says so, instead of letting a request fail. Nothing is shown when nothing waits.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MarketplaceFeeAccrual, MarketplaceFeeAccrualReversal, MarketplaceInvoiceToClear, MarketplacePayoutAdjustment, MarketplacePayoutToMatch, MarketplaceReturnToConfirm, MarketplaceSettlementToPost } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -19,12 +19,44 @@ import { DataTable } from './ui.tsx';
 
 const NUM = 'text-right tabular-nums';
 
-// One request: the key is kept for the life of the row, so a retry returns the same proposal. After it, the row says so and links to the proposal.
-function AskButton({ label, disabled, ask, testId, pending }: { label: string; disabled: boolean; ask: (idempotencyKey: string) => Promise<{ proposalId: string }>; testId: string; pending: string | null }) {
+// One request: the key is kept across retries of the same input so a retry returns the same proposal,
+// and rotated whenever `inputKey` changes (for example picking another bank line after a failure). After it, the row says so and links to the proposal.
+function AskButton({
+  label,
+  disabled,
+  ask,
+  testId,
+  pending,
+  inputKey,
+  onSubmitted,
+  onPendingChange,
+}: {
+  label: string;
+  disabled: boolean;
+  ask: (idempotencyKey: string) => Promise<{ proposalId: string }>;
+  testId: string;
+  pending: string | null;
+  inputKey?: string;
+  onSubmitted?: () => void;
+  onPendingChange?: (pending: boolean) => void;
+}) {
   const t = useTranslations('marketplaceActions');
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
-  const request = useMutation({ mutationFn: () => ask(idempotencyKey) });
+  const [attempt, setAttempt] = useState(() => ({ inputKey, idempotencyKey: crypto.randomUUID() }));
+  const request = useMutation({
+    mutationFn: (key: string) => ask(key),
+    onSuccess: () => onSubmitted?.(),
+  });
+  useEffect(() => {
+    onPendingChange?.(request.isPending);
+    return () => {
+      if (request.isPending) onPendingChange?.(false);
+    };
+  }, [onPendingChange, request.isPending]);
+  if (attempt.inputKey !== inputKey && !request.data) {
+    setAttempt({ inputKey, idempotencyKey: crypto.randomUUID() });
+  }
+  const showError = Boolean(request.error) && request.variables === attempt.idempotencyKey;
   // A proposal for this item already waits in the Inbox (asked earlier, perhaps by someone else): link to it, never a second request.
   if (pending !== null && !request.data) {
     return (
@@ -48,11 +80,11 @@ function AskButton({ label, disabled, ask, testId, pending }: { label: string; d
   }
   return (
     <div className="flex flex-col items-end gap-1">
-      <Button size="sm" disabled={disabled || request.isPending} onClick={() => request.mutate()} data-testid={testId}>
+      <Button size="sm" className="max-md:min-h-11" disabled={disabled || request.isPending} onClick={() => request.mutate(attempt.idempotencyKey)} data-testid={testId}>
         {label}
       </Button>
-      {request.error && (
-        <span className="max-w-72 text-right text-xs text-destructive" data-testid={`${testId}-error`}>
+      {showError && (
+        <span role="alert" className="max-w-72 text-right text-xs text-destructive" data-testid={`${testId}-error`}>
           {errorMessage(request.error)}
         </span>
       )}
@@ -121,27 +153,56 @@ function parseCost(raw: string): string | null {
   return null;
 }
 
-function PayoutRow({ p, open }: { p: MarketplacePayoutToMatch; open: boolean }) {
-  const t = useTranslations('marketplaceActions');
-  const f = useFormat();
-  const [chosen, setChosen] = useState('');
-  // The kind and, for a compensation, the cost of the goods the person states, by line and source (a line can carry both an `other` amount and a withheld tax).
-  const [kinds, setKinds] = useState<Record<string, string>>({});
-  const [costs, setCosts] = useState<Record<string, string>>({});
-  const bankLineId = chosen !== '' && p.candidates.some((c) => c.id === chosen) ? chosen : (p.candidates[0]?.id ?? '');
-  const slot = (a: MarketplacePayoutToMatch['adjustable'][number]) => `${a.lineId}:${a.source}`;
+const adjustmentSlot = (a: MarketplacePayoutToMatch['adjustable'][number]) => `${a.lineId}:${a.source}`;
+
+// Computes the classified payout adjustments and whether every adjustable line has a valid classification.
+// For `carrier_compensation`, uses the person's entered cost when present (including an explicit empty clear) and falls back to the suggested stock cost until edited (#4337).
+export function buildPayoutAdjustments(
+  adjustable: MarketplacePayoutToMatch['adjustable'],
+  kinds: Readonly<Record<string, string>>,
+  costs: Readonly<Record<string, string>>,
+): { adjustments: MarketplacePayoutAdjustment[]; ready: boolean } {
   const adjustments: MarketplacePayoutAdjustment[] = [];
   let ready = true;
-  for (const a of p.adjustable) {
-    const kind = kinds[slot(a)] ?? '';
+  for (const a of adjustable) {
+    const key = adjustmentSlot(a);
+    const kind = kinds[key] ?? '';
     const allowed: readonly string[] = KINDS[a.source];
     if (!allowed.includes(kind)) ready = false;
     else if (kind === 'carrier_compensation') {
-      const costAmount = parseCost(costs[slot(a)] ?? '');
+      const costAmount = parseCost(costs[key] ?? a.suggestedCostAmount ?? '');
       if (costAmount !== null) adjustments.push({ kind: 'carrier_compensation', lineId: a.lineId, amount: a.amount.replace(/\.0+$/, ''), costAmount });
       else ready = false;
     } else adjustments.push({ kind: kind as 'incentive' | 'withheld_in_error', lineId: a.lineId, amount: a.amount.replace(/\.0+$/, '') });
   }
+  return { adjustments, ready };
+}
+
+export function PayoutRow({
+  p,
+  open,
+  initialBankLineId,
+  initialKinds,
+  initialCosts,
+}: {
+  p: MarketplacePayoutToMatch;
+  open: boolean;
+  initialBankLineId?: string;
+  initialKinds?: Record<string, string>;
+  initialCosts?: Record<string, string>;
+}) {
+  const t = useTranslations('marketplaceActions');
+  const f = useFormat();
+  const [chosen, setChosen] = useState(() => initialBankLineId ?? '');
+  const [sending, setSending] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const locked = sending || submitted;
+  // The kind and, for a compensation, the cost of the goods the person states, by line and source (a line can carry both an `other` amount and a withheld tax).
+  const [kinds, setKinds] = useState<Record<string, string>>(() => initialKinds ?? {});
+  const [costs, setCosts] = useState<Record<string, string>>(() => initialCosts ?? {});
+  const bankLineId = chosen !== '' && p.candidates.some((c) => c.id === chosen) ? chosen : '';
+  const { adjustments, ready } = buildPayoutAdjustments(p.adjustable, kinds, costs);
+  const inputKey = JSON.stringify({ settlementId: p.settlementId, bankLineId, adjustments });
   return (
     <>
       <TableRow data-testid="marketplace-action-payout">
@@ -154,7 +215,15 @@ function PayoutRow({ p, open }: { p: MarketplacePayoutToMatch; open: boolean }) 
               {t('noCandidates')}
             </span>
           ) : (
-            <NativeSelect value={bankLineId} onChange={(e) => setChosen(e.target.value)} aria-label={t('pickLine')} className="max-md:min-h-11" data-testid="marketplace-line-select">
+            <NativeSelect
+              value={bankLineId}
+              disabled={locked}
+              onChange={(e) => setChosen(e.target.value)}
+              aria-label={t('pickLine')}
+              className="max-md:min-h-11"
+              data-testid="marketplace-line-select"
+            >
+              <NativeSelectOption value="">{t('chooseLine')}</NativeSelectOption>
               {p.candidates.map((c) => (
                 <NativeSelectOption key={c.id} value={c.id}>
                   {[c.date, f.money(c.amount), c.reference].filter((x) => x !== null && x !== '').join(' - ')}
@@ -169,6 +238,9 @@ function PayoutRow({ p, open }: { p: MarketplacePayoutToMatch; open: boolean }) 
             disabled={!open || bankLineId === '' || !ready}
             testId="marketplace-record"
             pending={p.proposalId}
+            inputKey={inputKey}
+            onPendingChange={setSending}
+            onSubmitted={() => setSubmitted(true)}
             ask={(idempotencyKey) =>
               client.inbox.request({
                 command: 'finance.marketplace_payout.record',
@@ -191,13 +263,19 @@ function PayoutRow({ p, open }: { p: MarketplacePayoutToMatch; open: boolean }) 
             )}
             <ul className="flex flex-col gap-2">
               {p.adjustable.map((a) => {
-                const kind = kinds[slot(a)] ?? '';
+                const key = adjustmentSlot(a);
+                const kind = kinds[key] ?? '';
+                const rawCost = costs[key] ?? a.suggestedCostAmount ?? '';
+                const costInvalid = rawCost.trim() !== '' && parseCost(rawCost) === null;
+                const hintId = `${key}-cost-hint`;
+                const errorId = `${key}-cost-error`;
                 return (
-                  <li key={slot(a)} className="flex flex-wrap items-center gap-2" data-testid="marketplace-adjustment">
+                  <li key={key} className="flex flex-wrap items-center gap-2" data-testid="marketplace-adjustment">
                     <span className="min-w-40 tabular-nums">{t(a.source === 'other' ? 'adjustOther' : 'adjustWithheld', { amount: f.money(a.amount) })}</span>
                     <NativeSelect
                       value={kind}
-                      onChange={(e) => setKinds({ ...kinds, [slot(a)]: e.target.value })}
+                      disabled={locked}
+                      onChange={(e) => setKinds({ ...kinds, [key]: e.target.value })}
                       aria-label={t('adjustKindLabel', { amount: f.money(a.amount) })}
                       className="max-md:min-h-11"
                       data-testid="marketplace-adjustment-kind"
@@ -213,17 +291,27 @@ function PayoutRow({ p, open }: { p: MarketplacePayoutToMatch; open: boolean }) 
                       <>
                         <Input
                           inputMode="numeric"
-                          value={costs[slot(a)] ?? ''}
-                          onChange={(e) => setCosts({ ...costs, [slot(a)]: e.target.value })}
+                          disabled={locked}
+                          value={rawCost}
+                          onChange={(e) => setCosts({ ...costs, [key]: e.target.value })}
                           aria-label={t('adjustCostLabel', { amount: f.money(a.amount) })}
-                          aria-invalid={(costs[slot(a)] ?? '').trim() !== '' && parseCost(costs[slot(a)] ?? '') === null}
-                          aria-describedby={`${slot(a)}-cost-error`}
+                          aria-invalid={costInvalid}
+                          aria-describedby={costInvalid ? `${hintId} ${errorId}` : hintId}
                           placeholder={t('adjustCost')}
                           className="w-48 max-md:min-h-11"
                           data-testid="marketplace-adjustment-cost"
                         />
-                        {(costs[slot(a)] ?? '').trim() !== '' && parseCost(costs[slot(a)] ?? '') === null && (
-                          <span id={`${slot(a)}-cost-error`} role="alert" className="text-xs text-destructive" data-testid="marketplace-adjustment-cost-error">
+                        <span
+                          id={hintId}
+                          className="text-xs text-subtle-foreground"
+                          data-testid={a.suggestedCostAmount !== undefined ? 'marketplace-adjustment-cost-suggestion' : 'marketplace-adjustment-cost-no-suggestion'}
+                        >
+                          {a.suggestedCostAmount !== undefined
+                            ? t('adjustCostSuggested', { amount: f.money(a.suggestedCostAmount) })
+                            : t('adjustCostNoSuggestion')}
+                        </span>
+                        {costInvalid && (
+                          <span id={errorId} role="alert" className="text-xs text-destructive" data-testid="marketplace-adjustment-cost-error">
                             {t('adjustCostInvalid')}
                           </span>
                         )}

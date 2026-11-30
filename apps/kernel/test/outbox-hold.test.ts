@@ -17,6 +17,7 @@ const KERNEL_OWN = new Set([
   'kernel.agent.wakeup_requested',
   'kernel.channel.chat_queued',
   'kernel.channel.connected',
+  'kernel.channel.disconnected',
   'kernel.channel.expired',
   // The kernel's notifications and agent proposals (KERNEL_NOTIFYING_EVENTS and the proposal commands): the kernel's own consumers.
   'kernel.file.read_failed',

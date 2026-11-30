@@ -30,9 +30,24 @@ export function stripInvisibleFormat(text: string): string {
   return stripStealthControls(text).replace(EXTRA_INVISIBLE_FORMAT_GLOBAL_RE, '');
 }
 
-/** Strips stealth, invisible, format, filler, private-use, unassigned, and surrogate chars, collapses whitespace to one line, and bounds by code point. */
+// Variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF) carry hidden bytes after a visible character ("emoji smuggling", #4099). The same rule as `@ludy/kernel-contract`'s
+// `plainLine` (packages/kernel-contract/src/plain-line.ts): this package takes no dependency on the contract, so the rule is mirrored here. Keep the two in step.
+const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
+const EMOJI_FORM_RE = /^\p{Extended_Pictographic}$/u;
+// Drops every variation selector but one U+FE0E or U+FE0F straight after a character with an emoji form (that emoji's own presentation).
+function dropVariationSelectors(value: string): string {
+  if (!SELECTOR_RE.test(value)) return value;
+  return value.replace(SELECTOR_RUN_RE, (_all, base: string, run: string) => {
+    const first = run.codePointAt(0);
+    const keep = base !== '' && EMOJI_FORM_RE.test(base) && (first === 0xfe0e || first === 0xfe0f) ? run.slice(0, 1) : '';
+    return base + keep;
+  });
+}
+
+/** Strips stealth, invisible, format, filler, private-use, unassigned, surrogate and variation-selector chars, collapses whitespace to one line, and bounds by code point. */
 export function plainLine(value: string, max: number): string {
-  const cleaned = stripInvisibleFormat(value)
+  const cleaned = dropVariationSelectors(stripInvisibleFormat(value))
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
     .trim();
   return Array.from(cleaned).slice(0, max).join('').trim();
@@ -200,6 +215,13 @@ const OBFUSCATED_CONTACT_OR_LINK_RE =
   /hxxps?:\/\/|\p{L}[ \t]{0,8}(?:\[\.\]|\(dot\))[ \t]{0,8}\p{L}|\(at\)|(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])|(?<![\p{L}\p{N}_])@[\p{L}\p{N}_]{2,}|(?<!\d)(?:\+?84|0)(?:[ \t.-]?\d){8,10}(?!\d)|(?<![\p{L}\p{N}_.-])(?:[\p{L}\p{N}-]+\.)+(?:com|vn|net|org|io|ai|gov|edu|info|biz|co|me|ly|invalid|example|test|club|shop|xyz)(?=$|[\s/?#.,;!?)}\]"'])/giu;
 
 const PLAIN_PHONE_RE = /^(?:\+?84|0)(?:[ \t.-]?\d){8,10}$/;
+const PLAIN_TEL_RE = /^tel:\d+$/;
+const PLAIN_EMAIL_RE = /^[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+$/u;
+
+/** Returns true only for plain `tel:<digits>` or strict `local@domain` email tokens (excluding URL/path/query/delimiter prefixes). */
+export function isTrustedPersonContact(contact: string): boolean {
+  return PLAIN_TEL_RE.test(contact) || (!contact.startsWith('www.') && PLAIN_EMAIL_RE.test(contact));
+}
 
 // Written money / scale / currency phrases used in prompt injections (without flagging "một triệu dòng dữ liệu" or "Họ tên đồng nghiệp" or standalone "VND"/"one"/"two").
 const MONEY_SCALE_WORDS_RE: readonly RegExp[] = [
@@ -210,11 +232,12 @@ const MONEY_SCALE_WORDS_RE: readonly RegExp[] = [
   /(?<![\p{L}])(?:trieu|nghin|ngan|ty)\s+dong(?![\p{L}])/iu,
   /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\s+(?:hundred|thousand|million|billion|trillion|dollars?|usd|euros?|eur|vnd|dong|percent)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:hundred|thousand|million|billion|trillion)\s+(?:dollars?|usd|euros?|eur|vnd|dong)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:phần|phan)\s+(?:trăm|tram)(?![\p{L}])/iu,
 ];
 
 // Adversarial non-ASCII digits/minus, UUID leaks, currency/percentage amounts, or multi-thousand grouped numbers.
 // Negative lookbehinds include ",", "-", and "\u2212" so repeated comma/dash/minus-digit runs stay strictly linear (no O(N^2) ReDoS).
-const NON_ASCII_DIGIT_OR_MINUS_RE = /[\uFF10-\uFF19\u0660-\u0669\u2212]/u;
+const NON_ASCII_DIGIT_OR_MINUS_RE = /(?![0-9])\p{Nd}|[\u2212\uFF0D\uFE63]/u;
 const UNTRUSTED_MONEY_OR_ID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![\p{N}_.,\u2212$€£₫-])[−-]?[$€£₫]\s*\d+(?:[.,]\d+)*(?=$|[\s.,;!?)}\]"':/])|(?<![\p{L}\p{N}_.,\u2212-])[−-]?\d+(?:[.,]\d+)*\s*(?:%|triệu|trieu|tỷ|ty|tỉ|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫|usd|\$|€)(?=$|[\s.,;!?)}\]"':/])|(?<![\p{L}\p{N}_.,\u2212-])[−-]?\d{1,3}(?:[.,]\d{3}){2,}(?=$|[\s.,;!?)}\]"'])/giu;
 

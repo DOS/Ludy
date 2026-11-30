@@ -46,6 +46,11 @@ const REACHABLE = [
   'finance.mcp.open_balances:ludy.read',
   // Tool 3 of #3849 (`ludy_payment_reminder_draft`): one overdue customer's reminder draft with the fixed template words; pinned in test/invariant/mcp-payment-reminder-projection.db.test.ts.
   'finance.mcp.payment_reminder:ludy.read',
+  // The two finance reads of #5346 (`ludy_finance_cash_forecast`: the whole-org 90-day forecast figures and only a COUNT of the items the owner entered, never their label or category, and no `notIncluded`;
+  // `ludy_finance_month_close`: the month-close checklist of one month as counts). Step 2 of the two-step landing, now that their queries are registered (#5350): a company grant of an owner or admin only, refused a member-bound
+  // grant and, with SIGNAL_PARTIAL_VIEW, a partial view or more than one legal entity. Pinned in test/invariant/mcp-cash-forecast-projection.db.test.ts and test/invariant/mcp-month-close-projection.db.test.ts.
+  'finance.mcp.cash_forecast:ludy.read',
+  'finance.mcp.month_close:ludy.read',
   // The two Social reads (#3227, plan section 3.8: `ludy_social_posts_list` and `ludy_social_review_queue`). Their privacy review is the comment at the top of modules/social/src/mcp.ts; neither is
   // sensitive, and the checks below apply to them as to every query.
   'social.mcp.posts:ludy.read',
@@ -127,7 +132,7 @@ const SIGNALS = [
   'finance.signals.supplier_payments_waiting:ludy.read',
   'crm.signals.won_deals:ludy.read',
   'crm.signals.open_deals:ludy.read',
-  // Step 0 before v0.3.15 promotion (#4994 SG2 Home contact attention): IDs, enum kind, and timestamps only.
+  // Step 1 of 2 for #4994 (SG2 Home contact attention): IDs, enum kind, and timestamps only.
   'kernel.signals.contact_attention:ludy.read',
   'crm.signals.attention:ludy.read',
   'sign.signals.opened:ludy.read',
@@ -139,16 +144,14 @@ const SIGNALS = [
 // reminder draft. They may join the set one at a time, each when its line and the PO's security review have read what it returns (step 1 of the landing, like the signals above: this list lets a name in, it
 // does not require it). A name outside this list still fails, and so do the checks below on every query that carries `mcp`: never sensitive, streamed, role-less or open to member mode or an extension token.
 // Must never be returned by any of them (each tool PR pins it under test/invariant/): a customer's email or phone, the org's bank account numbers or holders (the reminder read leaves out `payTo`), the lines of an invoice, anything from a query that is `sensitive`.
-const FINANCE_READS: readonly string[] = [
-  // Step 0 before v0.3.15 promotion (#5346 / #5350): cash forecast and month-close MCP reads landing from dev.
-  'finance.mcp.cash_forecast:ludy.read',
-  'finance.mcp.month_close:ludy.read',
-];
+const FINANCE_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #4441 (Slice 5c).
 const SIGN_READS: readonly string[] = [];
 
-// Step 0 before v0.3.15 promotion (#3250): Social channel list MCP read landing from dev.
+// The Social channel list (#3250, follow-up of #3227, plan section 3.8): step 1 of the landing, so the query can be registered in the next PR without the base copy of this test rejecting it. The query
+// lists the org's active channels as an id, provider, display name and status for a company grant's owner or admin (a first draft names a channel by that id). Optional here like the lists above: a name
+// outside REACHABLE and these lists still fails, and so do all the checks below on every query that carries `mcp`. It graduates into REACHABLE in a later step, when a missing name starts to fail.
 const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read'];
 
 // The one command an MCP grant may run (#3227, step 3, owner decision 2026-11-14: one new write scope and exactly one command, "create a draft post for a person to review"). Exactly this one,

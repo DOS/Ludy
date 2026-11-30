@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109):
-// verifies Slices 1 through 6d coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583):
+// verifies Slices 1 through 7a coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109)', () => {
-  it('covers Slices 1 through 6d capabilities in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
+  it('covers Slices 1 through 7a capabilities in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 
@@ -31,13 +31,16 @@ describe('Ludy eSign landing page (#4605, #5109)', () => {
       '1-5 PDF',
       '25 MiB',
       '200 trang',
+      '{{var_key}}',
+      'sign.template_prefill',
+      'Ludy CRM',
       'sign.packet_consistency',
       'Zalo OA',
       'quét mã QR',
       'VietQR',
       'CK-',
       'zero escrow',
-      '10 tính năng',
+      '11 tính năng',
       'SHA-256',
       'PAdES-LTV',
       '337/2025/NĐ-CP',
@@ -68,13 +71,16 @@ describe('Ludy eSign landing page (#4605, #5109)', () => {
       '1-5 PDFs',
       '25 MiB',
       '200 pages',
+      '{{var_key}}',
+      'sign.template_prefill',
+      'Ludy CRM',
       'sign.packet_consistency',
       'Zalo OA',
       'QR scan-to-sign',
       'VietQR',
       'CK-',
       'zero escrow',
-      '10 metered',
+      '11 metered',
       'SHA-256',
       'PAdES-LTV',
       '337/2025/ND-CP',
@@ -114,6 +120,8 @@ describe('Ludy eSign landing page (#4605, #5109)', () => {
     ] as const) {
       const monoTokens = [
         copy.fragments.templatesAndDrafting.docxCode,
+        ...copy.fragments.templatesAndDrafting.mergeVarsKeys,
+        copy.fragments.templatesAndDrafting.mergeVarsCode,
         copy.fragments.templatesAndDrafting.packetCheckCode,
         ...copy.fragments.templatesAndDrafting.tagsDetected,
         ...copy.fragments.handoffs.cards.flatMap((card) => (card.code ? [card.code] : [])),
@@ -142,6 +150,7 @@ describe('Ludy eSign landing page (#4605, #5109)', () => {
         'f.apiKeyPrefix',
         'f.certCode',
         'f.docxCode',
+        'f.mergeVarsCode',
         'f.packetCheckCode',
         'f.sealedHash',
         'f.sourceHash',
@@ -152,6 +161,7 @@ describe('Ludy eSign landing page (#4605, #5109)', () => {
         'tag',
         'tool',
         'url',
+        'varKey',
       ].sort(),
     );
   });
@@ -184,10 +194,10 @@ describe('Ludy eSign landing page (#4605, #5109)', () => {
     expect(vi.modules.sign.body).toContain('quét mã QR');
     expect(vi.modules.sign.body).toContain('1-5');
 
-    const numbersSource = readFileSync(join(WEB_SRC, 'components', 'landing', 'numbers.tsx'), 'utf8');
-    expect(numbersSource).toContain('md:grid-cols-5');
-    expect(numbersSource).toContain('md:text-base');
-    expect(numbersSource).toContain('lg:text-2xl');
+    const trustSource = readFileSync(join(WEB_SRC, 'components', 'landing', 'trust.tsx'), 'utf8');
+    expect(trustSource).toContain('grid-cols-2');
+    expect(trustSource).toContain('md:grid-cols-4');
+    expect(trustSource).toContain('sm:text-3xl');
   });
 
   it('includes a bilingual 4-vendor x 8-row comparison section as a pure Server Component (#5209)', () => {

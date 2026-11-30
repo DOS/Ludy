@@ -17,13 +17,14 @@ import { JOURNAL_VOUCHER_KIND, MARKETPLACE_FEE_CLEARING_COMMAND, zMarketplaceFee
 import { money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
+import { refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { checkJournalVoucherLines, postJournalVoucher } from './journal-voucher.ts';
 import { feeClearingProposal, type FeeClearingProposal } from './marketplace-fee-clearing-posting.ts';
 import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 import { platformPartyName } from './marketplace-settlement-record.ts';
-import { booksOn } from './payroll-posting.ts';
+import { booksOn, lockBooks } from './books.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 
@@ -216,6 +217,8 @@ async function buildClearing(ctx: QueryContext, maps: Maps, documentId: string, 
   if (!link) throw notUsable('NOT_PLATFORM');
   if (lock) {
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`channel_settlement:${ctx.orgId}:${doc.legal_entity_id}:${link.platform}`}, 0))`.execute(ctx.trx);
+    // Posting: the entity's books are locked before the first read of them, so a switch of regime cannot commit between that read and the posting's commit.
+    await lockBooks(ctx, doc.legal_entity_id);
   }
   // The invoice's standing entry (its latest revision, not reversed) and its credit to 331 naming the platform: what it has to clear. An invoice paid another way credits no 331 and clears nothing.
   const entry = await standingInvoiceEntry(ctx, doc.id);
@@ -302,9 +305,9 @@ export function createMarketplaceFeeClearingCommands(options: { maps?: Maps; ret
       refuseRetired();
       // The lock is taken here too: the sums are read under the platform's lock at the request as at the approval (Accounting PO, 2026-11-14).
       const built = await buildClearing(ctx, maps, input.purchaseDocumentId, true);
-      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account));
+      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account), { legalEntityId: built.legalEntityId, date: built.date });
       const payload = proposalPayload(built);
-      return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_FEE_CLEARING_COMMAND, title: journalVoucherTitle(payload), payload };
+      return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_FEE_CLEARING_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
     },
   });
 
@@ -323,11 +326,13 @@ export function createMarketplaceFeeClearingCommands(options: { maps?: Maps; ret
       // the preparer (raw SQL) cannot clear more than the invoice and the waiting fees allow, nor into another entity.
       const built = await buildClearing(ctx, maps, payload.purchaseDocumentId, true);
       const rebuilt = proposalPayload(built);
+      // The books the proposal was prepared under (stamped when they are not TT133 2026.1) are held before anything is compared with them (#5320).
+      await refuseChangedBooksFirst(ctx, { date: rebuilt.date, legalEntityId: rebuilt.legalEntityId, regime: payload.regime, chartVersion: payload.chartVersion }, rebuilt.lines.map((l) => l.account));
       const wrong = feeClearingProposalMismatch(payload, rebuilt);
       if (wrong) throw mismatch(wrong);
-      const voucher: JournalVoucherProposal = { date: rebuilt.date, description: rebuilt.description, lines: rebuilt.lines, total: rebuilt.total, legalEntityId: rebuilt.legalEntityId };
+      const voucher: JournalVoucherProposal = { date: rebuilt.date, description: rebuilt.description, lines: rebuilt.lines, total: rebuilt.total, legalEntityId: rebuilt.legalEntityId, regime: payload.regime, chartVersion: payload.chartVersion };
       // The shape, the accounts and the parties checked as any voucher's, the parties read FOR SHARE so they stay as read until commit.
-      await checkJournalVoucherLines(ctx, voucher.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit })), true);
+      await checkJournalVoucherLines(ctx, voucher.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit })), true, { legalEntityId: voucher.legalEntityId, date: voucher.date });
       return postJournalVoucher(ctx, voucher, null, null, null, null, null, null, built.documentId);
     },
   });

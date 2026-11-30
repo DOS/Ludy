@@ -135,6 +135,8 @@ services:
     image: ludy:local
     command: ['all']
     restart: unless-stopped
+    # Worker drain needs ~15 s (boss.stop up to 10 s + 5 s alert flush), above Docker's 10 s default (#3981).
+    stop_grace_period: 20s
     environment:
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-only-jwt-secret-change-me-0123456789}
       AUTH_AUTOCONFIRM: ${AUTH_AUTOCONFIRM:-true}
@@ -205,6 +207,8 @@ services:
       SUPPORT_URL: ${SUPPORT_URL:-}
       # The browser extension ids that may sign in (#2740); empty keeps the Chrome Web Store build's id (#3010); a list replaces it.
       EXTENSION_IDS: ${EXTENSION_IDS:-}
+      # Ludy Desktop sign-in (#4586): on by default; set to off to refuse desktop sign-in codes and token exchanges.
+      DESKTOP_SIGN_IN: ${DESKTOP_SIGN_IN:-on}
       # The MCP endpoint and its OAuth 2.1 authorization server (ADR-0051, #2975): off unless OAUTH_SERVER=on, which needs OAUTH_JWKS and OAUTH_COOKIE_KEYS
       # (docs/runbooks/mcp-endpoint.md) and APP_URL, when set, to be PUBLIC_URL's own origin.
       OAUTH_SERVER: ${OAUTH_SERVER:-off}
@@ -216,6 +220,10 @@ services:
       # The public status page PUBLIC_URL/status (#678): the prober's last result, on the shared `status` volume.
       STATUS_FILE: ${STATUS_FILE:-}
       TAX_CODE_LOOKUP_URL: ${TAX_CODE_LOOKUP_URL:-}
+      # Pluggable enterprise tax-code lookup for CRM / parties (#4988, TC1): off by default (zero outbound network).
+      TAX_LOOKUP_PROVIDER: ${TAX_LOOKUP_PROVIDER:-off}
+      CASSO_CLIENT_ID: ${CASSO_CLIENT_ID:-}
+      CASSO_CLIENT_SECRET: ${CASSO_CLIENT_SECRET:-}
       # Stock photos from Pexels in the Social media library (#1106); empty turns them off.
       MEDIA_PEXELS_API_KEY: ${MEDIA_PEXELS_API_KEY:-}
       # Browser push for Social notifications (#1238): all three or none; empty turns push off.
@@ -360,9 +368,20 @@ services:
       MISA_ASP_PUSH: ${MISA_ASP_PUSH:-}
       MARKETPLACE_PROVIDERS: ${MARKETPLACE_PROVIDERS-sandbox}
       MARKETPLACE_INCOME_PROVIDERS: ${MARKETPLACE_INCOME_PROVIDERS:-}
+      # No colon: an unset variable passes `lazada` (the kernel's default, so nothing changes for Lazada), an empty one passes empty (none).
+      MARKETPLACE_APP_PUSH: ${MARKETPLACE_APP_PUSH-lazada}
+      MARKETPLACE_LAZADA_APP_KEY: ${MARKETPLACE_LAZADA_APP_KEY:-}
+      MARKETPLACE_LAZADA_APP_SECRET: ${MARKETPLACE_LAZADA_APP_SECRET:-}
+      MARKETPLACE_TIKTOK_APP_KEY: ${MARKETPLACE_TIKTOK_APP_KEY:-}
+      MARKETPLACE_TIKTOK_APP_SECRET: ${MARKETPLACE_TIKTOK_APP_SECRET:-}
+      MARKETPLACE_TIKTOK_SERVICE_ID: ${MARKETPLACE_TIKTOK_SERVICE_ID:-}
+      MARKETPLACE_SHOPEE_PARTNER_ID: ${MARKETPLACE_SHOPEE_PARTNER_ID:-}
+      MARKETPLACE_SHOPEE_PARTNER_KEY: ${MARKETPLACE_SHOPEE_PARTNER_KEY:-}
       BANK_FEED_SANDBOX: ${BANK_FEED_SANDBOX:-false}
       BANK_FEED_TINGEE: ${BANK_FEED_TINGEE:-false}
       BANK_FEED_TINGEE_UAT: ${BANK_FEED_TINGEE_UAT:-false}
+      BANK_FEED_SEPAY: ${BANK_FEED_SEPAY:-false}
+      BANK_FEED_SEPAY_SANDBOX: ${BANK_FEED_SEPAY_SANDBOX:-false}
       ADS_SANDBOX: ${ADS_SANDBOX:-}
       BANK_FEED_SANDBOX_WEBHOOK_SECRET: ${BANK_FEED_SANDBOX_WEBHOOK_SECRET:-}
       CHANNEL_BLUESKY: ${CHANNEL_BLUESKY:-true}

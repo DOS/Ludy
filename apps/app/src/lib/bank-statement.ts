@@ -2,27 +2,41 @@
 // headers, so any bank's file can be imported without a preset. Cells go to the kernel as text (number cells as
 // stored, amounts typed as text made plain by normalizeStatementAmount); the finance module decides every rule. The
 // header detection and the CSV reading are shared with the sandbox that reads a statement sent by email (#2142).
-import { BANK_IMPORT_MAX_ROWS, statementAmountText, type BankStatementRow } from '@ludy/kernel-contract';
-import { parseCsv, statementLines, type StatementMapping } from '@ludy/l10n-vn';
+import { BANK_IMPORT_MAX_ROWS, statementAmountText, type BankStatementRow, type SkippedStatementRow } from '@ludy/kernel-contract';
+import { parseCsv, readStatementSheet, type StatementMapping } from '@ludy/l10n-vn';
 import { readFirstSheet, type SheetRows } from './xlsx.ts';
 
 export { STATEMENT_COLUMNS, findColumns, headerKey, headerLabels, parseCsv, type StatementColumn, type StatementMapping } from '@ludy/l10n-vn';
 
-// The lines under the header: every row whose date cell holds a digit (a title, a blank or a "Tổng cộng" row below
-// the lines has none). At most BANK_IMPORT_MAX_ROWS; null when the file has more.
+export interface ParsedStatementRows {
+  rows: BankStatementRow[];
+  skipped: SkippedStatementRow[];
+  skippedCount: number;
+}
+
+// The lines under the header: every row whose date cell holds a digit, plus bounded samples and the full count of
+// dateless rows that hold an amount (#2188). At most BANK_IMPORT_MAX_ROWS; null when the file has more.
+export function readStatementRows(rows: SheetRows, mapping: StatementMapping): ParsedStatementRows | null {
+  const sheet = readStatementSheet(rows, mapping, BANK_IMPORT_MAX_ROWS);
+  if (sheet === null) return null;
+  return {
+    rows: sheet.lines.map((line) => ({
+      rowNo: line.rowNo,
+      date: line.date,
+      description: line.description,
+      moneyIn: statementAmountText(line.moneyIn).slice(0, 50),
+      moneyOut: statementAmountText(line.moneyOut).slice(0, 50),
+      balance: statementAmountText(line.balance).slice(0, 50),
+      reference: line.reference,
+      ...(line.counterpartyAccount === '' ? {} : { counterpartyAccount: line.counterpartyAccount }),
+    })),
+    skipped: sheet.skipped,
+    skippedCount: sheet.skippedCount,
+  };
+}
+
 export function statementRows(rows: SheetRows, mapping: StatementMapping): BankStatementRow[] | null {
-  const lines = statementLines(rows, mapping, BANK_IMPORT_MAX_ROWS);
-  if (lines === null) return null;
-  return lines.map((line) => ({
-    rowNo: line.rowNo,
-    date: line.date,
-    description: line.description,
-    moneyIn: statementAmountText(line.moneyIn).slice(0, 50),
-    moneyOut: statementAmountText(line.moneyOut).slice(0, 50),
-    balance: statementAmountText(line.balance).slice(0, 50),
-    reference: line.reference,
-    ...(line.counterpartyAccount === '' ? {} : { counterpartyAccount: line.counterpartyAccount }),
-  }));
+  return readStatementRows(rows, mapping)?.rows ?? null;
 }
 
 export const MAX_STATEMENT_BYTES = 5 * 1024 * 1024;

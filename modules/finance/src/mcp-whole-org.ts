@@ -7,6 +7,13 @@ import { SIGNAL_PARTIAL_VIEW_CODE } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveLegalEntity } from './legal-entity.ts';
 
+// The finance reads that are for a company grant only (#5346): a member-bound grant (kind 'member') of an owner or admin passes the role check and, in a one-entity org, the whole-org guard
+// below, so it is refused here, in the handler, as the design and docs say. A grant with no kind is a company grant.
+export function companyGrantOnly(ctx: QueryContext): void {
+  if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+  if (ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ kết nối của công ty mới đọc được số liệu này', { rule: 'mcp_company_grant_only' });
+}
+
 export async function wholeOrgEntity(ctx: QueryContext): Promise<string> {
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
   const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);

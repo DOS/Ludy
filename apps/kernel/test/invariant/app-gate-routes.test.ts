@@ -33,6 +33,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/bank-feed/:provider/webhook': { app: 'finance', gate: 'dropped', why: 'crove_finance.bank_feed_notice_claim drops the notice of an org whose Finance is off' },
   '/api/bank-feed/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: 'crove_finance.bank_feed_hook_lookup and bank_feed_hook_put_notice ask org_app_on for finance, so a notice of an org whose Finance is off is answered like an unknown key (404) and stored nowhere' },
   '/api/marketplace/:adapter/webhook/:hookKey': { app: 'finance', gate: 'sql', why: 'crove_finance.marketplace_hook_lookup and marketplace_hook_put_notice ask org_app_on for finance, so a push of an org whose Finance is off is answered like an unknown key (404) and stored nowhere' },
+  '/api/marketplace/:adapter/webhook': { app: 'finance', gate: 'sql', why: 'crove_finance.marketplace_app_push_put asks org_app_on for finance, so a push of an org whose Finance is off is not stored (#5491)' },
   '/api/webhooks/misa-amis': { app: 'finance', gate: 'dropped', why: 'the worker relay finds the org through crove_finance.misa_amis_callback_claim, which asks org_app_on for finance, so the result of an org whose Finance is off is acknowledged (200) and dropped' },
   '/api/ads/meta/data-deletion': { app: 'ads', gate: 'keeping', why: 'a platform erasure request is a duty that outlives the app switch' },
   '/api/channels/zalo/webhook': { app: 'kernel', gate: 'kernel', why: 'conversation core' },
@@ -101,8 +102,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #5158 Slice 1 (Projects GitHub Integration, ADR-0060): App webhook drops off/unentitled orgs in worker; PAT :hookKey gates via definer + entitlement -> opaque 404.
   '/api/projects/github/webhook': { app: 'projects', gate: 'dropped', why: 'GitHub App webhook verifies raw-byte HMAC first and drops off/unentitled orgs in the worker handler (#5158)' },
   '/api/projects/github/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#5158)' },
-  // #5491 (Finance marketplace partner app push): pending on main before v0.3.15 promotion (Step 1 moves to 'sql').
-  '/api/marketplace/:adapter/webhook': { app: 'finance', gate: 'pending', why: 'crove_finance.marketplace_app_push_put asks org_app_on for finance, pending on main before v0.3.15 promotion (#5491)' },
+  // #5383 (HR Stage 7F, opt-in public careers portal): the Step 1 feature PR moves each route from 'pending' to 'sql' (HR public careers definers gate org_app_on + entitlement -> opaque 404).
+  '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'pending', why: '#5383 Stage 7F (public careers opening list, gated in SQL via org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'pending', why: '#5383 Stage 7F (public careers application submit, gated in SQL via org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

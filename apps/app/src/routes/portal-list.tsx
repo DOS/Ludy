@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
@@ -13,6 +13,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
 import { getConfig } from '../lib/auth.ts';
+import { keepEntity } from '../lib/legal-entity-choice.ts';
 import { canSyncFromPortal } from '../lib/portal-sync.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
@@ -41,7 +42,8 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
   const invoice = item.portal ?? item.ludy;
   if (!invoice) return null;
   // A sale's other party is its customer; the seller is the company itself (#2141).
-  const partyName = direction === 'sale' ? (item.ludy?.buyerName ?? '') : item.portal?.sellerName || item.ludy?.sellerName || '';
+  // On a missing sale or before approval, the portal row carries the buyer's name (#2151).
+  const partyName = direction === 'sale' ? (item.portal?.buyerName?.trim() || item.ludy?.buyerName?.trim() || '') : item.portal?.sellerName || item.ludy?.sellerName || '';
   const partyTaxCode = direction === 'sale' ? (item.portal?.buyerTaxCode ?? item.ludy?.buyerTaxCode ?? null) : (item.portal?.sellerTaxCode ?? item.ludy?.sellerTaxCode ?? null);
   const notes: string[] = [];
   // A declared_late item is outside the period by definition; its section says so, and the note gives its posting date.
@@ -58,7 +60,7 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
       <TableCell className="text-muted-foreground tabular-nums">{f.date(invoice.issueDate)}</TableCell>
       <TableCell className="font-mono text-xs text-foreground">{invoiceLabel(invoice)}</TableCell>
       <TableCell className="text-foreground">
-        {partyName}
+        {partyName || (!partyTaxCode ? <span className="text-subtle-foreground">-</span> : null)}
         {partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{partyTaxCode}</span>}
       </TableCell>
       <TableCell className="text-right text-foreground tabular-nums">
@@ -128,14 +130,15 @@ const REMINDER_DAYS = Array.from({ length: 28 }, (_, i) => i + 1);
 // Asking the company for the invoices the portal lists and Ludy lacks (issue #669): one email for the period, to the
 // company's contact email (Settings), and an optional monthly reminder. Editors send and set the reminder; everyone
 // sees what was sent.
-function MissingInvoiceRequest({ period, missing, editor, canManage, slug }: { period: string; missing: number; editor: boolean; canManage: boolean; slug: string }) {
+function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legalEntityId }: { period: string; missing: number; editor: boolean; canManage: boolean; slug: string; legalEntityId?: string | undefined }) {
   const t = useTranslations('portalList.request');
   const f = useFormat();
   const status = useQuery({ ...orpc.missingInvoices.status.queryOptions(), refetchInterval: (q) => pollWhileSending(q.state.data) });
   const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.missingInvoices.status.key() });
   const send = useMutation(orpc.missingInvoices.request.mutationOptions({ onSettled: refresh }));
-  // The invoices missing from the books of the entity chosen in the shell (#1280).
+  // The invoices missing from the books of the entity chosen in the shell (#1280), or targeted via notification (#2157).
   const entity = useChosenEntity();
+  const activeEntityId = legalEntityId ?? entity.legalEntityId;
   const reminder = useMutation(orpc.missingInvoices.setReminder.mutationOptions({ onSettled: refresh }));
   const data = status.data;
   if (status.isLoading) return <CardSkeleton />;
@@ -170,9 +173,9 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug }: { p
               loading={send.isPending}
               onClick={() => {
                 send.reset();
-                send.mutate({ period, legalEntityId: entity.legalEntityId });
+                send.mutate({ period, legalEntityId: activeEntityId });
               }}
-              disabled={send.isPending || !entity.ready}
+              disabled={send.isPending || (!legalEntityId && !entity.ready)}
             >
               {t('send')}
             </Button>
@@ -244,15 +247,25 @@ export function PortalListPage() {
   const direction: PortalListDirection = search.direction === 'sale' ? 'sale' : 'purchase';
   const navigate = useNavigate();
   const fallback = defaultPeriod('month');
+  const fallbackKey = periodKey(fallback);
   const choice = (search.period ? periodChoiceOf(search.period) : null) ?? fallback;
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(periodKey(next), periodKey(fallback), direction) });
   const period = periodKey(choice);
-  // The portal's list against the books of the entity chosen in the shell (#1280); an imported list is for it too.
+  // The portal's list against the books of the entity chosen in the shell (#1280), or targeted by ?legalEntityId=
+  // from a notification link (#2157); once settled, keep the shell switcher aligned and drop the transient query param.
   const entity = useChosenEntity();
+  const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
+  const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
+  const searchEntityValid = Boolean(search.legalEntityId && entity.entities?.some((e) => e.id === search.legalEntityId));
+  const activeEntityId = searchEntityValid ? search.legalEntityId : entity.legalEntityId;
+  useEffect(() => {
+    if (!entity.ready || !search.legalEntityId) return;
+    if (searchEntityValid) keepEntity(slug, search.legalEntityId);
+    void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(period, fallbackKey, direction), replace: true });
+  }, [entity.ready, search.legalEntityId, searchEntityValid, slug, navigate, period, fallbackKey, direction]);
   const sales = direction === 'sale';
   const sx = sales ? 'sale.' : '';
   const report = useQuery({
-    ...orpc.portalList.reconcile.queryOptions({ input: { period, legalEntityId: entity.legalEntityId, direction } }),
+    ...orpc.portalList.reconcile.queryOptions({ input: { period, legalEntityId: activeEntityId, direction } }),
     enabled: entity.ready,
     refetchInterval: (q) => pollWhilePending(q.state.data),
   });
@@ -270,7 +283,7 @@ export function PortalListPage() {
       const uploaded = await uploadFiles([file], 'import');
       const fileId = uploaded.files[0]?.fileId;
       if (!fileId) throw new Error(t('uploadFailed'));
-      return client.portalList.import({ period, fileId, legalEntityId: entity.legalEntityId, direction });
+      return client.portalList.import({ period, fileId, legalEntityId: activeEntityId, direction });
     },
     onSettled: refresh,
   });
@@ -328,7 +341,7 @@ export function PortalListPage() {
               importList.reset();
               setProblem(null);
               setSyncOpen(false);
-              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(period, periodKey(fallback), d) });
+              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, d), ...pendingEntity } });
             }}
           >
             {t(`tabs.${d}`)}
@@ -491,17 +504,22 @@ export function PortalListPage() {
                   </Card>
                 ))}
               </section>
-              <p className="text-sm text-muted-foreground">
-                {t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}
-              </p>
+              <div className="space-y-1 text-sm text-muted-foreground">
+                <p>{t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</p>
+                {data.summary.unvaluedCount > 0 && (
+                  <p className="text-warning" data-testid="portal-unvalued-summary">
+                    {t(`${sx}unvaluedSummary`, { count: data.summary.unvaluedCount })}
+                  </p>
+                )}
+              </div>
               {!sales && (
-                <MissingInvoiceRequest key={`${period}:${entity.legalEntityId ?? ''}`} period={period} missing={data.summary.missing} editor={editor} canManage={org.data?.role === 'owner' || org.data?.role === 'admin'} slug={slug} />
+                <MissingInvoiceRequest key={`${period}:${activeEntityId ?? ''}`} period={period} missing={data.summary.missing} editor={editor} canManage={org.data?.role === 'owner' || org.data?.role === 'admin'} slug={slug} legalEntityId={activeEntityId} />
               )}
               {SECTIONS.map(({ outcome, folded }) => {
                 const items = grouped.get(outcome) ?? [];
                 return items.length > 0 ? <Section key={outcome} outcome={outcome} items={items} total={outcomeTotal(data.summary, outcome)} folded={folded} slug={slug} direction={direction} /> : null;
               })}
-              {data.items.length > 0 && data.summary.missing + data.summary.amountMismatch + data.summary.voidInLudy + data.summary.notOnPortal + data.summary.void === 0 && (
+              {data.items.length > 0 && data.summary.missing + data.summary.amountMismatch + data.summary.voidInLudy + data.summary.notOnPortal + data.summary.void + data.summary.unvaluedCount === 0 && (
                 <Empty title={t('allClear')} hint={t(`${sx}allClearHint`)} />
               )}
             </>

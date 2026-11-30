@@ -14,16 +14,20 @@ import {
   autoUpdater,
   BrowserWindow,
   clipboard,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
   net,
+  Notification,
+  powerMonitor,
   protocol,
   safeStorage,
   session,
   shell,
   Tray,
   type IpcMainEvent,
+  type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
 import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts';
@@ -31,11 +35,27 @@ import { createCaptureController, type CaptureDraft, type ConsentWindowViewState
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
-import { isExpectedUiOrigin, resolveUiBundleFile, UI_CSP } from './capture/ui-bundle.ts';
+import {
+  isActiveWorkerMainFrameSender,
+  isExpectedUiOrigin,
+  isWindowMainFrameSender,
+  resolveUiBundleFile,
+  UI_CSP,
+} from './capture/ui-bundle.ts';
+import type { QuickAddViewState } from './capture/ui/quick-add-ui.ts';
+import type { SettingsViewState } from './capture/ui/settings-ui.ts';
 import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
 import { deviceNameFor } from './connect-url.ts';
 import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
+import { createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import {
+  createDesktopPrefsController,
+  createPrefsStore,
+  DEFAULT_QUICK_ADD_ACCELERATOR,
+  formatAcceleratorLabel,
+} from './prefs.ts';
+import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
@@ -44,7 +64,7 @@ import { createSessionStore, type FileIO, type SecretBox } from './token-store.t
 import { describeTray, type TrayIcon, type TrayItem } from './tray-model.ts';
 import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsSignedManifest, verifyWindowsSignedPackage } from './authenticode.ts';
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
-import { createPinnedFetch } from './update-feed.ts';
+import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
@@ -104,7 +124,13 @@ async function main(): Promise<void> {
   });
 
   let activeWorkerWebContentsId: number | null = null;
+  let workerWindow: BrowserWindow | null = null;
   let systemFallbackArmed = false;
+
+  const clearActiveWorker = (win: BrowserWindow, workerId: number): void => {
+    if (activeWorkerWebContentsId === workerId) activeWorkerWebContentsId = null;
+    if (workerWindow === win) workerWindow = null;
+  };
 
   installCaptureSessionHandlers(session.defaultSession, CAPTURE_UI_SPECS.origin, {
     getActiveWorkerId: () => activeWorkerWebContentsId,
@@ -198,8 +224,20 @@ async function main(): Promise<void> {
     runningExecutableUnsigned = macStatus.kind === 'unsigned';
   }
   const updaterSupported = squirrelInstalled || (isDarwin && app.isPackaged && macAppBundlePath !== null);
+  const isLoopbackUpdateFeed = (() => {
+    if (config.updateUrl === null) return false;
+    try {
+      return isLiteralLoopbackHost(new URL(config.updateUrl).hostname);
+    } catch {
+      return false;
+    }
+  })();
   const allowUnsignedSmoke =
-    smokeDir !== null && !config.expectedPublisherThumbprint && !config.expectedTeamId && runningExecutableUnsigned;
+    smokeDir !== null &&
+    isLoopbackUpdateFeed &&
+    !config.expectedPublisherThumbprint &&
+    !config.expectedTeamId &&
+    runningExecutableUnsigned;
   const resolveHost = (targetHost: string) => lookup(targetHost, { all: true });
   let cachedRunningThumbprint: string | null = config.expectedPublisherThumbprint;
   const resolveTrustedThumbprint = async (): Promise<string | null> => {
@@ -238,18 +276,20 @@ async function main(): Promise<void> {
     log,
   });
 
+  const openExternalChecked = async (url: string): Promise<void> => {
+    const target = new URL(url);
+    const allowed = config.ludyUrl !== null && target.origin === config.ludyUrl && parseLudyUrl(config.ludyUrl).ok;
+    if (!allowed) throw new Error('address is not the configured Ludy address');
+    await shell.openExternal(target.toString());
+  };
+
   const desktop = createShell({
     config,
     store: createSessionStore({ file: sessionFile, box, io }),
     updater,
     fetch: globalThis.fetch,
-    openExternal: async (url) => {
-      const target = new URL(url);
-      const allowed = config.ludyUrl !== null && target.origin === config.ludyUrl && parseLudyUrl(config.ludyUrl).ok;
-      if (!allowed) throw new Error('address is not the configured Ludy address');
-      await shell.openExternal(target.toString());
-    },
-    deviceName: deviceNameFor(hostname()),
+    openExternal: openExternalChecked,
+    deviceName: deviceNameFor(hostname(), process.platform),
     log,
   });
 
@@ -325,6 +365,9 @@ async function main(): Promise<void> {
     void pillWindow.loadURL(`${CAPTURE_UI_SPECS.origin}/pill.html`);
   };
 
+  const isWorkerSender = (ev: IpcMainEvent): boolean =>
+    isActiveWorkerMainFrameSender(ev, workerWindow, activeWorkerWebContentsId, CAPTURE_UI_SPECS.origin);
+
   const workerBridge: ElectronWorkerBridge = {
     async openWorkerWindow() {
       const win = new BrowserWindow({
@@ -333,10 +376,17 @@ async function main(): Promise<void> {
       });
       const workerId = win.webContents.id;
       activeWorkerWebContentsId = workerId;
+      workerWindow = win;
       win.on('closed', () => {
-        if (activeWorkerWebContentsId === workerId) activeWorkerWebContentsId = null;
+        clearActiveWorker(win, workerId);
       });
-      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/worker.html`);
+      try {
+        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/worker.html`);
+      } catch (error) {
+        clearActiveWorker(win, workerId);
+        if (!win.isDestroyed()) win.destroy();
+        throw error;
+      }
       return {
         webContentsId: workerId,
         sendStart: (cfg) => {
@@ -349,7 +399,7 @@ async function main(): Promise<void> {
           if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-pcm', buf);
         },
         close: () => {
-          if (activeWorkerWebContentsId === workerId) activeWorkerWebContentsId = null;
+          clearActiveWorker(win, workerId);
           if (!win.isDestroyed()) win.destroy();
         },
       };
@@ -362,7 +412,7 @@ async function main(): Promise<void> {
     },
     onWorkerReady(cb) {
       const handler = (ev: IpcMainEvent, res: { ok: boolean; error?: string; micMissing?: boolean }) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(res);
       };
       ipcMain.on('desktop-capture:worker-ready', handler);
@@ -370,7 +420,7 @@ async function main(): Promise<void> {
     },
     onWorkerStopped(cb) {
       const handler = (ev: IpcMainEvent) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb();
       };
       ipcMain.on('desktop-capture:worker-stopped', handler);
@@ -378,7 +428,7 @@ async function main(): Promise<void> {
     },
     onWorkerChunk(cb) {
       const handler = (ev: IpcMainEvent, chunk: { kind: 'main' | 'live'; seq: number; bytes: ArrayBuffer; mimeType: string; offsetMs: number; durationMs: number }) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(chunk);
       };
       ipcMain.on('desktop-capture:worker-chunk', handler);
@@ -386,7 +436,7 @@ async function main(): Promise<void> {
     },
     onWorkerLevels(cb) {
       const handler = (ev: IpcMainEvent, levels: { loopbackRms: number; micRms: number }) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(levels);
       };
       ipcMain.on('desktop-capture:worker-levels', handler);
@@ -394,7 +444,7 @@ async function main(): Promise<void> {
     },
     onWorkerEnded(cb) {
       const handler = (ev: IpcMainEvent, reason: 'device_lost' | 'unknown') => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(reason);
       };
       ipcMain.on('desktop-capture:worker-ended', handler);
@@ -446,29 +496,274 @@ async function main(): Promise<void> {
     log,
   });
 
-  const isConsentSender = (senderId: number): boolean => Boolean(consentWindow && !consentWindow.isDestroyed() && senderId === consentWindow.webContents.id);
-  const isPillSender = (senderId: number): boolean => Boolean(pillWindow && !pillWindow.isDestroyed() && senderId === pillWindow.webContents.id);
+  const isConsentSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, consentWindow, CAPTURE_UI_SPECS.origin);
+  const isPillSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, pillWindow, CAPTURE_UI_SPECS.origin);
 
-  ipcMain.handle('desktop-capture:consent-init', (ev) => (isConsentSender(ev.sender.id) ? (lastConsentView ?? controller.openConsent()) : null));
-  ipcMain.handle('desktop-capture:refresh-windows', (ev) => (isConsentSender(ev.sender.id) ? controller.refreshWindows() : []));
-  ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev.sender.id) ? controller.refreshAgenda() : []));
+  ipcMain.handle('desktop-capture:consent-init', (ev) => (isConsentSender(ev) ? (lastConsentView ?? controller.openConsent()) : null));
+  ipcMain.handle('desktop-capture:refresh-windows', (ev) => (isConsentSender(ev) ? controller.refreshWindows() : []));
+  ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev) ? controller.refreshAgenda() : []));
   ipcMain.handle('desktop-capture:copy-notice', (ev, lang: RecordingNoticeLanguage) => {
-    if (!isConsentSender(ev.sender.id)) return;
+    if (!isConsentSender(ev)) return;
     clipboard.writeText(noticeToCopy(lang === 'en' ? 'en' : 'vi').text);
   });
   ipcMain.handle('desktop-capture:start', (ev, draft: CaptureDraft) => {
-    if (!isConsentSender(ev.sender.id)) return { ok: false, error: 'INVALID_SENDER' };
+    if (!isConsentSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
     if (draft.targetPid !== undefined && (!Number.isInteger(draft.targetPid) || draft.targetPid < 1 || draft.targetPid > 0x7fffffff)) {
       return { ok: false, error: 'Mã tiến trình ứng dụng không hợp lệ.' };
     }
     return controller.startCapture(draft);
   });
   ipcMain.handle('desktop-capture:cancel', (ev) => {
-    if (!isConsentSender(ev.sender.id)) return;
+    if (!isConsentSender(ev)) return;
     controller.cancelConsent();
   });
-  ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev.sender.id) ? lastPillView : null));
-  ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev.sender.id) ? controller.stopCapture('user') : undefined));
+  ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
+  ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
+
+  const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
+  let registeredAccelerator: string | null = null;
+  let shortcutError: string | null = null;
+  let quickAddWindow: BrowserWindow | null = null;
+  let settingsWindow: BrowserWindow | null = null;
+  let openingQuickAdd: Promise<void> | null = null;
+  let openingSettings: Promise<void> | null = null;
+  let lastDesktopTrayJson = '';
+
+  const prefsController = createDesktopPrefsController<SettingsViewState>({
+    store: prefsStore,
+    applyCapabilities: () => syncDesktopCapabilities(),
+    buildState: () => buildSettingsViewState(),
+    onSignedOut: () => {
+      if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+    },
+  });
+
+  const buildQuickAddViewState = (): QuickAddViewState => {
+    const sess = desktop.currentSession();
+    const prefs = prefsController.current();
+    return {
+      orgSlug: sess?.orgSlug ?? null,
+      notesEnabled: Boolean(sess?.notesEnabled),
+      acceleratorLabel: formatAcceleratorLabel(prefs.quickAddAccelerator, process.platform),
+    };
+  };
+
+  const buildSettingsViewState = (): SettingsViewState => {
+    const sess = desktop.currentSession();
+    const prefs = prefsController.current();
+    return {
+      orgSlug: sess?.orgSlug ?? null,
+      notificationsAvailable: Boolean(sess?.notificationsEnabled),
+      notesAvailable: Boolean(sess?.notesEnabled),
+      reconnectNeeded: Boolean(sess?.d3ReconnectNeeded),
+      notificationsEnabled: prefs.notificationsEnabled,
+      quickAddEnabled: prefs.quickAddEnabled,
+      quickAddAccelerator: prefs.quickAddAccelerator,
+      defaultAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+      platform: process.platform,
+      shortcutError,
+    };
+  };
+
+  const pushD3WindowStates = (): void => {
+    if (quickAddWindow && !quickAddWindow.isDestroyed()) {
+      quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+    }
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+    }
+  };
+
+  const ensureQuickAddWindow = (): Promise<void> => {
+    if (openingQuickAdd) return openingQuickAdd;
+    const run = (async () => {
+      if (quickAddWindow && !quickAddWindow.isDestroyed()) {
+        quickAddWindow.show();
+        quickAddWindow.focus();
+        quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+        return;
+      }
+      const win = new BrowserWindow({
+        width: 460,
+        height: 430,
+        resizable: true,
+        minimizable: false,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Lưu nhanh - Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      quickAddWindow = win;
+      win.on('closed', () => {
+        if (quickAddWindow === win) quickAddWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/quick-add.html`);
+    })();
+    openingQuickAdd = run;
+    void run.finally(() => {
+      if (openingQuickAdd === run) openingQuickAdd = null;
+    });
+    return run;
+  };
+
+  const ensureSettingsWindow = (): Promise<void> => {
+    if (openingSettings) return openingSettings;
+    const run = (async () => {
+      if (settingsWindow && !settingsWindow.isDestroyed()) {
+        settingsWindow.show();
+        settingsWindow.focus();
+        settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+        return;
+      }
+      const win = new BrowserWindow({
+        width: 480,
+        height: 490,
+        resizable: true,
+        minimizable: false,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Cài đặt - Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      settingsWindow = win;
+      win.on('closed', () => {
+        if (settingsWindow === win) settingsWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/settings.html`);
+    })();
+    openingSettings = run;
+    void run.finally(() => {
+      if (openingSettings === run) openingSettings = null;
+    });
+    return run;
+  };
+
+  const unregisterQuickAddShortcut = (): void => {
+    if (registeredAccelerator !== null) {
+      globalShortcut.unregister(registeredAccelerator);
+      registeredAccelerator = null;
+    }
+  };
+
+  const notificationPoller = createNotificationPoller({
+    fetch: globalThis.fetch,
+    getSession: () => desktop.currentSession(),
+    isOptedIn: () => prefsController.activeKey() !== null && prefsController.current().notificationsEnabled,
+    showNotification({ title, body, onClick }) {
+      if (!Notification.isSupported()) return;
+      const osNote = new Notification({ title, body });
+      osNote.on('click', () => {
+        try {
+          onClick();
+        } catch (error: unknown) {
+          log(`notification click failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
+      osNote.show();
+    },
+    openExternal: openExternalChecked,
+    onUnauthorized: async () => {
+      await desktop.checkSessionNow();
+    },
+    log,
+  });
+
+  const syncDesktopCapabilities = (): { shortcutError: string | null } => {
+    const sess = desktop.currentSession();
+    const prefs = prefsController.current();
+    const wantShortcut = Boolean(sess && sess.notesEnabled && prefs.quickAddEnabled);
+    if (!wantShortcut) {
+      unregisterQuickAddShortcut();
+      shortcutError = null;
+    } else if (registeredAccelerator !== prefs.quickAddAccelerator) {
+      unregisterQuickAddShortcut();
+      let ok = false;
+      try {
+        ok = globalShortcut.register(prefs.quickAddAccelerator, () => {
+          void ensureQuickAddWindow();
+        });
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        registeredAccelerator = prefs.quickAddAccelerator;
+        shortcutError = null;
+      } else {
+        registeredAccelerator = null;
+        shortcutError = 'Không đăng ký được phím tắt Lưu nhanh (đang bị ứng dụng khác dùng)';
+      }
+    }
+
+    notificationPoller.refreshConfig();
+
+    const nextDesktopState = sess
+      ? {
+          notificationsAvailable: sess.notificationsEnabled,
+          notificationsEnabled: prefs.notificationsEnabled,
+          quickAddAvailable: sess.notesEnabled,
+          quickAddEnabled: prefs.quickAddEnabled,
+          quickAddAccelerator: prefs.quickAddAccelerator,
+          reconnectNeeded: sess.d3ReconnectNeeded,
+          shortcutError,
+        }
+      : undefined;
+    const nextJson = JSON.stringify(nextDesktopState ?? null);
+    if (nextJson !== lastDesktopTrayJson) {
+      lastDesktopTrayJson = nextJson;
+      desktop.setDesktopState(nextDesktopState);
+    }
+    pushD3WindowStates();
+    return { shortcutError };
+  };
+
+  const syncAuthPrefs = (): void => {
+    void prefsController.syncSession(desktop.currentSession());
+  };
+
+  const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
+  const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
+
+  ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
+  ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
+    if (!isQuickAddSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
+    const result = await submitQuickAdd(globalThis.fetch, desktop.currentSession(), draft);
+    if (!result.ok && result.unauthorized) {
+      void desktop.checkSessionNow();
+    }
+    return result;
+  });
+  ipcMain.handle('desktop:quick-add-close', (ev) => {
+    if (!isQuickAddSender(ev)) return;
+    if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+  });
+  ipcMain.handle('desktop:quick-add-open-settings', (ev) => {
+    if (!isQuickAddSender(ev)) return;
+    void ensureSettingsWindow();
+  });
+
+  ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev) ? buildSettingsViewState() : null));
+  ipcMain.handle('desktop:settings-save', async (ev, patch: unknown) => {
+    if (!isSettingsSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
+    return prefsController.saveSettings(patch, desktop.currentSession());
+  });
+  ipcMain.handle('desktop:settings-open-web-notifications', (ev) => {
+    if (!isSettingsSender(ev)) return;
+    const sess = desktop.currentSession();
+    if (!sess) return;
+    const url = resolveNotificationUrl(sess.ludyUrl, `/o/${encodeURIComponent(sess.orgSlug)}/settings/notifications`);
+    if (url) void openExternalChecked(url).catch((error: unknown) => log(`open web notifications failed: ${error instanceof Error ? error.message : String(error)}`));
+  });
+  ipcMain.handle('desktop:settings-reconnect', (ev) => {
+    if (!isSettingsSender(ev)) return;
+    void desktop.reconnectForCapture();
+  });
+  ipcMain.handle('desktop:settings-close', (ev) => {
+    if (!isSettingsSender(ev)) return;
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+  });
+
+  powerMonitor.on('suspend', () => notificationPoller.suspend());
+  powerMonitor.on('resume', () => notificationPoller.resume());
 
   const icons = new Map<TrayIcon, Electron.NativeImage>();
   const iconFor = (kind: TrayIcon): Electron.NativeImage => {
@@ -489,6 +784,9 @@ async function main(): Promise<void> {
     record: () => void ensureConsentWindow(),
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
+    'quick-add': () => void ensureQuickAddWindow(),
+    settings: () => void ensureSettingsWindow(),
+    'reconnect-d3': () => void desktop.reconnectForCapture(),
     restart: () => void desktop.restartForUpdate(),
     quit: () => {
       void controller.stopCapture('user').finally(() => app.quit());
@@ -550,6 +848,7 @@ async function main(): Promise<void> {
           log,
         });
   const renderAndReport = (): void => {
+    syncAuthPrefs();
     lastSpec = describeTray(desktop.model());
     render();
     smoke?.report();
@@ -574,7 +873,12 @@ async function main(): Promise<void> {
   app.on('before-quit', () => {
     allowPillClose = true;
     if (pillWindow && !pillWindow.isDestroyed()) pillWindow.setClosable(true);
+    if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
     clearInterval(windowPoll);
+    notificationPoller.stop();
+    unregisterQuickAddShortcut();
+    globalShortcut.unregisterAll();
     smoke?.stop();
     desktop.stop();
   });

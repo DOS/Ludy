@@ -1043,6 +1043,9 @@ suite('org offboarding on PostgreSQL (#38)', () => {
       return parseLines(decode(sealer.open(await store.get(found.key), exportAad(org.orgId, found), 'aes-256-gcm')));
     };
 
+    const meetingRows = await rowsOf('meetings.meeting');
+    expect(meetingRows.map((r) => r.id).sort()).toEqual([orgSharedId, orgKeepForeverId].sort());
+
     const transcriptRows = await rowsOf('meetings.transcript_segment');
     expect(transcriptRows.map((r) => r.id).sort()).toEqual([ids.sharedSeg1, ids.sharedSeg2, ids.foreverSeg].sort());
     expect(transcriptRows.filter((r) => r.meeting_id === orgSharedId).map((r) => r.id)).toEqual([ids.sharedSeg1, ids.sharedSeg2]);
@@ -1186,5 +1189,33 @@ suite('org offboarding on PostgreSQL (#38)', () => {
         /MEETINGS_WORKER_ONLY/,
       );
     }
+
+    // Security & caller guards on ludy_kernel.meeting_export_rows() (#4601):
+    // search_path pinned, SECURITY DEFINER, zero PUBLIC execute, and MEETINGS_WORKER_ONLY enforced on non-worker / unsealed / agent callers.
+    const meetingExportSig = 'ludy_kernel.meeting_export_rows()';
+    await withAdmin(async (c) => {
+      const meta = (
+        await c.query<{ prosecdef: boolean; proconfig: string[] | null; pub: boolean }>(
+          `SELECT p.prosecdef, p.proconfig, pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub
+           FROM pg_catalog.pg_proc p WHERE p.oid = $1::regprocedure`,
+          [meetingExportSig],
+        )
+      ).rows[0]!;
+      expect(meta, meetingExportSig).toEqual({ prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'], pub: false });
+    });
+    await callRefused(appUrl, null, meetingExportSig, /MEETINGS_WORKER_ONLY/);
+    await callRefused(
+      appUrl,
+      (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(owner.id, org.orgId)]).then(() => undefined),
+      meetingExportSig,
+      /MEETINGS_WORKER_ONLY/,
+    );
+    await callRefused(workerConn, null, meetingExportSig, /MEETINGS_WORKER_ONLY/);
+    await callRefused(
+      workerConn,
+      (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [other.org.orgId, probeAgent.agentId, probeAgent.runId]).then(() => undefined),
+      meetingExportSig,
+      /MEETINGS_WORKER_ONLY/,
+    );
   });
 });

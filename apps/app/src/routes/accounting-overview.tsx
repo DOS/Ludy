@@ -16,6 +16,7 @@ import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
+import { YearEndCard } from '../components/year-end-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
 import { QuarterSummaryCard } from './quarter-summary-card.tsx';
@@ -213,6 +214,28 @@ function Explanation({ input, ready, version }: { input: { range: OverviewRange;
   );
 }
 
+export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: string }) {
+  const t = useTranslations('financeOverview');
+  if (data.empty) return null;
+  return (
+    <>
+      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {OVERVIEW_CARDS.map((card) => (
+          <li key={card}>
+            <FigureCard card={card} figure={data[card]} slug={slug} comparison={data.comparison} />
+          </li>
+        ))}
+      </ul>
+      {data.unmapped > 0 && <p className="mt-3 text-xs text-warning">{t('unmapped', { count: data.unmapped })}</p>}
+      {data.mixedCharts === true && (
+        <p className="mt-3 text-xs text-warning" role="status" data-testid="overview-mixed-charts">
+          {t('mixedCharts')}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function AccountingOverviewPage() {
   const t = useTranslations('financeOverview');
   const f = useFormat();
@@ -261,18 +284,7 @@ export function AccountingOverviewPage() {
         <>
           <p className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
-          {!data.empty && (
-            <>
-              <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {OVERVIEW_CARDS.map((card) => (
-                  <li key={card}>
-                    <FigureCard card={card} figure={data[card]} slug={slug} comparison={data.comparison} />
-                  </li>
-                ))}
-              </ul>
-              {data.unmapped > 0 && <p className="mt-3 text-xs text-warning">{t('unmapped', { count: data.unmapped })}</p>}
-            </>
-          )}
+          <OverviewCards data={data} slug={slug} />
           {data.empty ? (
             <div className="mt-8">
               <FirstSteps slug={slug} />
@@ -285,6 +297,7 @@ export function AccountingOverviewPage() {
               <ResultsChart months={data.months} />
               <ExpenseMix expenses={data.expenses} />
               <MonthCloseCard slug={slug} />
+              <YearEndCard slug={slug} />
               <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />

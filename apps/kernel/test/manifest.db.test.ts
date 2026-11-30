@@ -26,7 +26,7 @@ const CONTROL_PLANE: ModuleManifest = {
   tables: {
     ludy_kernel: {
       // The MCP endpoint's grants (#2975): a client's name and host as it declared them, never a secret.
-      agent_grant: columns(['org_id', 'id', 'user_id', 'client_id', 'client_name', 'client_host', 'scopes', 'max_risk', 'kind', 'member_id', 'oauth_grant_id', 'created_at', 'expires_at', 'revoked_at', 'last_used_at', 'created_by', 'rows_day', 'rows_used', 'engage_reads_due', 'engage_reads_told_at']),
+      agent_grant: columns(['org_id', 'id', 'user_id', 'client_id', 'client_name', 'client_host', 'scopes', 'max_risk', 'kind', 'member_id', 'oauth_grant_id', 'created_at', 'expires_at', 'revoked_at', 'last_used_at', 'created_by', 'rows_day', 'rows_used', 'drafts_day', 'drafts_used', 'engage_reads_due', 'engage_reads_told_at']),
       // The wake-up receiver of an MCP grant (#3024): the URL can carry a token in its path and the secrets are sealed; none of the three is ever returned to a member who is not an owner or admin.
       agent_grant_wake: columns(['org_id', 'id', 'grant_id', 'enabled', 'paused_reason', 'previous_until', 'secret_hint', 'schedule', 'schedule_minute', 'schedule_weekday', 'next_due_at', 'failing_since', 'consecutive_failures', 'last_delivery_at', 'last_status', 'signals_checked_at', 'created_at', 'updated_at', 'created_by'], { url: 'sensitive', secret_sealed: 'sensitive', previous_sealed: 'sensitive' }),
       // One wake-up to send (#3024): its body holds ids, dates and amounts of the org's records, no text; and the keys of the signals already sent for a grant.
@@ -50,6 +50,8 @@ const CONTROL_PLANE: ModuleManifest = {
       mcp_rate_limit: columns(['id', 'bucket', 'key_hash', 'created_at', 'expires_at']),
       // The embedded authorization server's records (#2975): the key is only a SHA-256, the payload holds the client's metadata and the consenting account id.
       oauth_record: columns(['model', 'grant_id', 'uid', 'created_at', 'expires_at', 'consumed_at'], { key_hash: 'sensitive', payload: 'sensitive' }),
+      // Resumable storage GC cursor for prefixes with permanent live sets such as org/ (#5009): prefix name, key cursor, timestamp.
+      storage_gc_cursor: columns(['prefix', 'after_key', 'updated_at']),
       stream_ticket: columns(['ticket_hash', 'user_id', 'stream_org_id', 'session_id', 'aal', 'mfa_at', 'token_expires_at', 'expires_at', 'created_at']),
       user_account: columns(['id', 'issuer', 'created_at', 'last_seen_at', 'disabled_at'], { subject: 'pii', email: 'contact', display_name: 'pii', status_reason: 'pii' }),
     },

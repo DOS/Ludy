@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What Ludy Desktop is pointed at (ADR-0055 slice 2, #4515/#4884/#4885). Nothing is baked in: no default server, no secret.
-//   - LUDY_URL (or `ludyUrl` in config.json in the user data folder): the Ludy deployment to sign in to and to open.
+// What Ludy Desktop is pointed at (ADR-0055 slice 2, #4515/#4567/#4884/#4885). Packaged builds default to Ludy Cloud
+// (https://app.ludy.vn, stamped at build time in dist/config.js) with no secret baked in; dev runs keep null unless configured.
+//   - LUDY_URL (or `ludyUrl` in config.json in the user data folder): overrides the built-in Ludy deployment address.
 //   - LUDY_DESKTOP_UPDATE_URL (or `updateUrl`): the folder that holds the update feed (RELEASES / release-manifest.json / packages).
 //   - LUDY_DESKTOP_UPDATE_ORIGIN (or `updateOrigin`): optional origin pin that the update feed URL must match.
 //   - LUDY_DESKTOP_UPDATE_PUBLISHER_SHA1 (or `updatePublisherThumbprint`): optional Windows 40-hex signing certificate thumbprint pin.
 //   - LUDY_DESKTOP_UPDATE_TEAM_ID (or `updateTeamId`): optional macOS 10-char Apple Developer Team ID pin.
-// An environment variable wins over the file. A value that is not a safe address is reported and ignored, never used: the shell
+// Precedence for Ludy address: explicit LUDY_URL env -> user config.json -> build-time packaged default.
+// A value that is not a safe address is reported and ignored (never silently falling back to the default): the shell
 // sends the member's token only to the configured Ludy origin, and loads no remote content at all.
 import { APPLE_TEAM_ID_PATTERN, normalizeAppleTeamId } from './codesign.ts';
 import { parseFeedOrigin, resolveFeedUrl, type FeedUrlOptions } from './update-feed.ts';
+
+export const PACKAGED_DEFAULT_LUDY_URL = 'https://app.ludy.vn';
+// Stamped into dist/config.js by scripts/build.mjs (and package.mjs / package-mac.mjs); null in source/unit tests.
+export const BUILD_DEFAULT_LUDY_URL: string | null = null;
 
 export interface DesktopConfig {
   // The origin of the Ludy deployment, or null when none (valid) is configured.
@@ -67,6 +73,8 @@ export interface ConfigSources {
   env: Readonly<Record<string, string | undefined>>;
   // The text of config.json in the user data folder, or null when there is none.
   configFile: string | null;
+  // Optional override for BUILD_DEFAULT_LUDY_URL (primarily for tests).
+  defaultLudyUrl?: string | null | undefined;
 }
 
 interface RawFileConfig {
@@ -75,6 +83,7 @@ interface RawFileConfig {
   updateOrigin?: string;
   updatePublisherThumbprint?: string;
   updateTeamId?: string;
+  parseFailed?: boolean;
   invalidLudyType?: boolean;
   invalidUpdateType?: boolean;
   invalidOriginType?: boolean;
@@ -127,7 +136,7 @@ function readFileConfig(text: string | null, problems: string[]): RawFileConfig 
     return out;
   } catch {
     problems.push('config.json không đọc được (phải là JSON dạng {"ludyUrl": "..."})');
-    return {};
+    return { parseFailed: true };
   }
 }
 
@@ -140,7 +149,10 @@ export function loadUpdateConfig(sources: ConfigSources): UpdatePolicyConfig {
   const envThumbprint = sources.env.LUDY_DESKTOP_UPDATE_PUBLISHER_SHA1?.trim();
   const envTeamId = sources.env.LUDY_DESKTOP_UPDATE_TEAM_ID?.trim();
 
-  const ludyRaw = envLudy || file.ludyUrl;
+  const fileLudySet = Boolean(file.parseFailed || file.invalidLudyType || (file.ludyUrl !== undefined && file.ludyUrl.trim() !== ''));
+  const configuredDefault = sources.defaultLudyUrl !== undefined ? sources.defaultLudyUrl : BUILD_DEFAULT_LUDY_URL;
+  const defaultLudy = configuredDefault?.trim() || undefined;
+  const ludyRaw = envLudy || (fileLudySet ? file.ludyUrl : defaultLudy);
   const updateRaw = envUpdate || file.updateUrl;
   const originRaw = envOrigin || file.updateOrigin?.trim() || '';
   const thumbprintRaw = envThumbprint || file.updatePublisherThumbprint?.trim() || '';

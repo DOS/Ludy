@@ -10,7 +10,8 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, buildLowStockItemsQuery } from '@ludy/mod-finance';
+import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -53,17 +54,19 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
   }
   const rows = <T extends pg.QueryResultRow = Record<string, unknown>>(text: string, values: unknown[] = []) => admin(async (c) => (await c.query<T>(text, values)).rows);
   const identity = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@low.test`, name: null });
-  type Org = { orgId: string; owner: string; member: string; viewer: string; entity: string };
+  type Org = { orgId: string; owner: string; admin: string; member: string; viewer: string; entity: string };
   async function org(): Promise<Org> {
     const owner = await identity('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Công ty Kho ${randomUUID().slice(0, 6)}`);
-    const [member, viewer] = await Promise.all([identity('member'), identity('viewer')]);
-    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')", [orgId, member, viewer]));
+    const [adminUser, member, viewer] = await Promise.all([identity('admin'), identity('member'), identity('viewer')]);
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, adminUser, member, viewer]));
     const [entity] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]);
-    return { orgId, owner, member, viewer, entity: entity?.id ?? '' };
+    return { orgId, owner, admin: adminUser, member, viewer, entity: entity?.id ?? '' };
   }
   const execute = <T>(o: Org, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
   const query = <T>(o: Org, name: string, input: unknown, user = o.owner) => rt.query<T>(name, input, { actor: asUser(user), orgId: o.orgId });
+  const auditOf = (o: Org, command: string) =>
+    rows<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' ORDER BY occurred_at", [o.orgId, command]).then((r) => r.map((x) => x.detail));
   const makeItem = (o: Org, code: string, extra: Record<string, unknown> = {}) =>
     execute<{ id: string }>(o, 'finance.stock_item.save', { itemId: null, legalEntityId: null, code, name: `Hàng ${code}`, unit: 'cái', stockAccount: '156', trade: 'goods', ...extra }).then((r) => r.id);
   const party = (o: Org, name: string, email: string | null = null) =>
@@ -317,6 +320,308 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
       await expect(ask([{ itemId: off, quantity: '1' }])).rejects.toMatchObject({ code: 'STOCK_ITEM_INACTIVE' });
       await expect(ask([{ itemId: a, quantity: '1' }], { supplierPartyId: randomUUID() })).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND' });
       await expect(ask([{ itemId: a, quantity: '1' }], {}, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+  });
+
+  describe('finance.stock_setting (#2685)', () => {
+    it('defaults to 14 days with no row made by reading, and is set by owner or admin with only leadDays audited', async () => {
+      const o = await org();
+      for (const user of [o.owner, o.admin, o.member, o.viewer]) {
+        expect(await query<{ leadDays: number }>(o, 'finance.stock_setting.get', {}, user)).toEqual({ leadDays: 14 });
+      }
+      expect(await rows('SELECT 1 FROM ludy_finance.collection_setting WHERE org_id = $1', [o.orgId])).toEqual([]);
+
+      expect(await execute<{ leadDays: number }>(o, 'finance.stock_setting.set', { leadDays: 7 })).toEqual({ leadDays: 7 });
+      expect(await execute<{ leadDays: number }>(o, 'finance.stock_setting.set', { leadDays: 21 }, o.admin)).toEqual({ leadDays: 21 });
+      for (const user of [o.owner, o.admin, o.member, o.viewer]) {
+        expect(await query<{ leadDays: number }>(o, 'finance.stock_setting.get', {}, user)).toEqual({ leadDays: 21 });
+      }
+      await expect(execute(o, 'finance.stock_setting.set', { leadDays: 10 }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(execute(o, 'finance.stock_setting.set', { leadDays: 10 }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      for (const leadDays of [0, 91, 1.5, -1]) {
+        await expect(execute(o, 'finance.stock_setting.set', { leadDays })).rejects.toMatchObject({ code: 'VALIDATION' });
+      }
+      expect(await query<{ leadDays: number }>(o, 'finance.stock_setting.get', {})).toEqual({ leadDays: 21 });
+
+      const audit = await auditOf(o, 'finance.stock_setting.set');
+      expect(audit).toEqual([{ leadDays: 7 }, { leadDays: 21 }]);
+    });
+
+    it('shortens finance.stock.low and Home when set to 7, while an explicit leadDays parameter overrides it', async () => {
+      const { o } = await stocked();
+      const flags = async (user = o.owner) => (await query<TodayItem[]>(o, 'finance.today', {}, user)).filter((i) => i.title.key === 'financeStockLow');
+
+      expect((await low(o)).map((i) => i.code)).toEqual(['E1', 'A1']);
+      expect(await flags()).toEqual([expect.objectContaining({ count: 2, title: { key: 'financeStockLow', params: { count: 2 } } })]);
+
+      await execute(o, 'finance.stock_setting.set', { leadDays: 7 });
+      // A1 (10 days of cover) drops out and E1 suggests 2 * 7 - 2 = 12 units, matching finance.stock.low({ leadDays: 7 }).
+      const shortened = await low(o);
+      expect(shortened).toEqual(await low(o, { leadDays: 7 }));
+      expect(shortened.map((i) => i.code)).toEqual(['E1']);
+      expect(shortened[0]).toMatchObject({ code: 'E1', coverDays: 2, suggestedQuantity: '12' });
+      expect(await flags()).toEqual([expect.objectContaining({ count: 1, title: { key: 'financeStockLow', params: { count: 1 } } })]);
+
+      // Passing leadDays explicitly overrides the org setting; setting leadDays to 1 clears E1 (coverDays: 2) from both.
+      expect((await low(o, { leadDays: 14 })).map((i) => i.code)).toEqual(['E1', 'A1']);
+      await execute(o, 'finance.stock_setting.set', { leadDays: 1 });
+      expect(await low(o)).toEqual([]);
+      expect(await flags()).toEqual([]);
+    });
+
+    it('holds SQL row policies, column grants, CHECK bounds, org isolation, and coexists with collection_setting', async () => {
+      const a = await org();
+      const b = await org();
+      await execute(a, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: true });
+      await execute(a, 'finance.stock_setting.set', { leadDays: 7 });
+      expect(await query<{ termsDays: number; weeklyItem: boolean }>(a, 'finance.collection_setting.get', {})).toEqual({ termsDays: 45, weeklyItem: true });
+      expect(await query<{ leadDays: number }>(b, 'finance.stock_setting.get', {})).toEqual({ leadDays: 14 });
+      // Updating collection_setting preserves stock_lead_days, and updating stock_setting preserves terms_days and weekly_item.
+      await execute(a, 'finance.collection_setting.set', { termsDays: 60, weeklyItem: false });
+      expect(await query<{ leadDays: number }>(a, 'finance.stock_setting.get', {})).toEqual({ leadDays: 7 });
+
+      async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+        const c = await pool.connect();
+        try {
+          await c.query('BEGIN');
+          await enterUser(c, who, a.orgId);
+          return await fn(c);
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+          c.release();
+        }
+      }
+      const refused = (who: string, sqlText: string, params: unknown[], code: string) =>
+        inContext(who, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code }));
+      const changed = (who: string, sqlText: string, params: unknown[]) =>
+        inContext(who, async (c) => (await c.query(sqlText, params)).rowCount);
+
+      for (const who of [a.owner, a.admin]) {
+        expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 10, set_by = $2 WHERE org_id = $1', [a.orgId, who]), who).toBe(1);
+      }
+      for (const who of [a.member, a.viewer]) {
+        expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 10 WHERE org_id = $1', [a.orgId]), who).toBe(0);
+        await refused(who, 'INSERT INTO ludy_finance.collection_setting (org_id, stock_lead_days) VALUES ($1, 10)', [a.orgId], '42501');
+      }
+      await refused(a.owner, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 0 WHERE org_id = $1', [a.orgId], '23514');
+      await refused(a.owner, 'UPDATE ludy_finance.collection_setting SET stock_lead_days = 91 WHERE org_id = $1', [a.orgId], '23514');
+      await refused(a.owner, 'UPDATE ludy_finance.collection_setting SET org_id = org_id WHERE org_id = $1', [a.orgId], '42501');
+      await refused(a.owner, 'DELETE FROM ludy_finance.collection_setting WHERE org_id = $1', [a.orgId], '42501');
+    });
+  });
+
+  describe('query plan and index usage with multi-year history (#2687)', () => {
+    interface ExplainNode {
+      'Node Type': string;
+      'Relation Name'?: string;
+      'Alias'?: string;
+      'Index Name'?: string;
+      'Actual Rows'?: number;
+      'Actual Loops'?: number;
+      'Shared Hit Blocks'?: number;
+      'Shared Read Blocks'?: number;
+      Plans?: ExplainNode[];
+    }
+
+    interface ExplainEntry {
+      Plan: ExplainNode;
+      'Planning Time'?: number;
+      'Execution Time'?: number;
+    }
+
+    it('uses partial and item-keyed indexes instead of sequential scanning historical moves while preserving exact sales, returns, reversals, and leadDays parity', async () => {
+      const o = await org();
+      const supplier = await party(o, 'Nhà cung cấp Phương Nam', 'ncc@phuongnam.example');
+      const customer = await party(o, 'Khách lẻ');
+      const [r1, m1, p1, z1] = await Promise.all(['R1', 'M1', 'P1', 'Z1'].map((code) => makeItem(o, code)));
+      const todayRow = (await rows<{ today: string }>("SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today"))[0];
+      if (!todayRow) throw new Error('expected database today row');
+      const { today } = todayRow;
+
+      // Seed 6,050 out-of-window historical moves across 50 dormant items plus 300 historical out-of-window moves on R1 and M1.
+      await admin(async (c) => {
+        await c.query('SET session_replication_role = replica');
+        await c.query(
+          `WITH items AS (
+             INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account, trade)
+             SELECT $1, $2, 'H' || pg_catalog.lpad(g::text, 3, '0'), 'Hàng lịch sử ' || g, 'cái', '156', 'goods'
+             FROM pg_catalog.generate_series(1, 50) AS g
+             RETURNING id
+           )
+           INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+           SELECT $1, $2, id, $3::date - 1100, 1000, 'manual' FROM items`,
+          [o.orgId, o.entity, today],
+        );
+        await c.query(
+          `WITH hist_items AS (
+             SELECT id, row_number() OVER (ORDER BY id) AS idx
+             FROM ludy_finance.stock_item
+             WHERE org_id = $1 AND code LIKE 'H%'
+           )
+           INSERT INTO ludy_finance.stock_move (
+             org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt
+           )
+           SELECT $1, $2, hi.id, $3::date - (90 + (g % 1000)), -1, 'document_line', ludy_kernel.uuid_v7(), 1, 1
+           FROM pg_catalog.generate_series(1, 3000) AS g
+           JOIN hist_items hi ON hi.idx = ((g - 1) % 50) + 1`,
+          [o.orgId, o.entity, today],
+        );
+        await c.query(
+          `WITH hist_items AS (
+             SELECT id, row_number() OVER (ORDER BY id) AS idx
+             FROM ludy_finance.stock_item
+             WHERE org_id = $1 AND code LIKE 'H%'
+           )
+           INSERT INTO ludy_finance.stock_move (
+             org_id, legal_entity_id, item_id, move_date, quantity, source_type, order_line_id, order_move, order_attempt
+           )
+           SELECT $1, $2, hi.id, $3::date - (90 + (g % 1000)), -1, 'order_line', ludy_kernel.uuid_v7(), 'ship', 1
+           FROM pg_catalog.generate_series(1, 3000) AS g
+           JOIN hist_items hi ON hi.idx = ((g - 1) % 50) + 1`,
+          [o.orgId, o.entity, today],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.stock_move (
+             org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt
+           )
+           SELECT $1, $2, $3, $4::date - (100 + (g * 2)), -1, 'document_line', ludy_kernel.uuid_v7(), 1, 1
+           FROM pg_catalog.generate_series(1, 200) AS g`,
+          [o.orgId, o.entity, r1, today],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.stock_move (
+             org_id, legal_entity_id, item_id, move_date, quantity, source_type, order_line_id, order_move, order_attempt
+           )
+           SELECT $1, $2, $3, $4::date - (100 + (g * 3)), -1, 'order_line', ludy_kernel.uuid_v7(), 'ship', 1
+           FROM pg_catalog.generate_series(1, 100) AS g`,
+          [o.orgId, o.entity, m1, today],
+        );
+      });
+
+      // R1: 200 opening + 122 purchase - 200 historical sales = 122 entering window; 112 net sold in window (56 + 56, plus a reversed 30-unit sale, a reversed 25-unit purchase, and a reversed 15-unit manual move) => 10 on hand, 2/day, 5 days cover.
+      await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 200, 'manual')", [o.orgId, r1, today]);
+      await line(o, r1 as string, supplier, 'purchase', 80, '122');
+      await line(o, r1 as string, customer, 'sale', 20, '-56');
+      await line(o, r1 as string, customer, 'sale', 10, '-56');
+      const r1Reversed = await line(o, r1 as string, customer, 'sale', 5, '-30');
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1Reversed.moveId });
+      // Reversals of non-sale moves (a purchase document_line with quantity > 0 and a manual stock_move) stay excluded from out_moves.
+      const r1PurchaseReversed = await line(o, r1 as string, supplier, 'purchase', 4, '25');
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1PurchaseReversed.moveId });
+      const [r1ManualReversed] = await rows<{ id: string }>(
+        "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 3, 15, 'manual') RETURNING id",
+        [o.orgId, r1, today],
+      );
+      if (!r1ManualReversed) throw new Error('expected manual stock_move row');
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1ManualReversed.id });
+
+      // M1: 162 opening - 100 historical ships = 62 entering window; old 70d ship + today return stay out of window; recent 15d ship (-80) + today return (+24) => 56 net sold, 6 on hand, 1/day, 6 days cover.
+      await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 162, 'manual')", [o.orgId, m1, today]);
+      const oldOrderLine = randomUUID();
+      await orderMove(o, m1 as string, 70, '-10', 'ship', oldOrderLine);
+      await orderMove(o, m1 as string, 0, '10', 'return', oldOrderLine);
+      const recentOrderLine = randomUUID();
+      await orderMove(o, m1 as string, 15, '-80', 'ship', recentOrderLine);
+      await orderMove(o, m1 as string, 0, '24', 'return', recentOrderLine);
+
+      // P1: plenty of stock on hand (500 - 56 = 444); Z1: only a sale from 80 days ago reversed today (effective_date stays out of window).
+      await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 500, 'manual')", [o.orgId, p1, today]);
+      await line(o, p1 as string, customer, 'sale', 10, '-56');
+      await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 50, 'manual')", [o.orgId, z1, today]);
+      const z1OldSale = await line(o, z1 as string, customer, 'sale', 80, '-40');
+      await execute(o, 'finance.stock_move.reverse', { moveId: z1OldSale.moveId });
+
+      await rows('ANALYZE ludy_finance.stock_move');
+      await rows('ANALYZE ludy_finance.stock_item');
+
+      // Functional parity across default leadDays (14), entity filter, and shorter leadDays (6 drops M1 at 6 days cover).
+      const found = await low(o);
+      expect(found.map((i) => i.code)).toEqual(['R1', 'M1']);
+      expect(found[0]).toMatchObject({ itemId: r1, onHand: '10', dailyOut: '2', coverDays: 5, suggestedQuantity: '46' });
+      expect(found[0]?.supplier).toEqual({ partyId: supplier, name: 'Nhà cung cấp Phương Nam', email: 'ncc@phuongnam.example' });
+      expect(found[1]).toMatchObject({ itemId: m1, onHand: '6', dailyOut: '1', coverDays: 6, suggestedQuantity: '22', supplier: null });
+      expect(await low(o, { legalEntityId: o.entity })).toEqual(found);
+      const shortened = await low(o, { leadDays: 6 });
+      expect(shortened.map((i) => i.code)).toEqual(['R1']);
+      expect(shortened[0]).toMatchObject({ itemId: r1, onHand: '10', dailyOut: '2', coverDays: 5, suggestedQuantity: '14' });
+
+      // Query plan verification under real ludy_app RLS context with natural cost-based planner (enable_seqscan left ON).
+      const compiled = buildLowStockItemsQuery(o.orgId, today, null).compile(db);
+      const c = await pool.connect();
+      let entry: ExplainEntry | undefined;
+      try {
+        await c.query('BEGIN');
+        await enterUser(c, o.owner, o.orgId);
+        const roleRow = (
+          await c.query<{ cur: string; sess: string; rls: string }>(
+            "SELECT current_user AS cur, session_user AS sess, pg_catalog.current_setting('row_security') AS rls",
+          )
+        ).rows[0];
+        expect(roleRow).toEqual({ cur: 'ludy_app', sess: 'ludy_app', rls: 'on' });
+        const explainRes = await c.query<{ 'QUERY PLAN': ExplainEntry[] }>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${compiled.sql}`,
+          [...compiled.parameters],
+        );
+        entry = explainRes.rows[0]?.['QUERY PLAN']?.[0];
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        c.release();
+      }
+
+      expect(entry).toBeDefined();
+      const rootPlan = entry!.Plan;
+      const nodes: ExplainNode[] = [];
+      const walk = (node: ExplainNode) => {
+        nodes.push(node);
+        for (const child of node.Plans ?? []) walk(child);
+      };
+      walk(rootPlan);
+
+      const stockMoveSeqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'stock_move');
+      const indexNodes = nodes.filter((n) => typeof n['Index Name'] === 'string');
+      const usedIndexes = new Set(indexNodes.map((n) => n['Index Name'] as string));
+      const rowsForIndex = (name: string) =>
+        indexNodes
+          .filter((n) => n['Index Name'] === name)
+          .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      const stockMoveBuffers = nodes
+        .filter((n) => n['Relation Name'] === 'stock_move')
+        .reduce((sum, n) => sum + (n['Shared Hit Blocks'] ?? 0) + (n['Shared Read Blocks'] ?? 0), 0);
+
+      console.log(
+        'stock.low EXPLAIN summary (#2687):',
+        JSON.stringify({
+          planningTimeMs: entry!['Planning Time'],
+          executionTimeMs: entry!['Execution Time'],
+          rootSharedBlocks: (rootPlan['Shared Hit Blocks'] ?? 0) + (rootPlan['Shared Read Blocks'] ?? 0),
+          stockMoveBuffers,
+          usedIndexes: [...usedIndexes].sort(),
+          partialRows: {
+            docSale: rowsForIndex('stock_move_low_doc_sale_idx'),
+            orderShip: rowsForIndex('stock_move_low_order_ship_idx'),
+            orderReturn: rowsForIndex('stock_move_low_order_return_idx'),
+            reversal: rowsForIndex('stock_move_low_reversal_idx'),
+            orgItemDate: rowsForIndex('stock_move_org_item_date_idx'),
+          },
+          plan: rootPlan,
+        }),
+      );
+
+      expect(stockMoveSeqScans).toEqual([]);
+      expect(usedIndexes).toContain('stock_move_low_doc_sale_idx');
+      expect(usedIndexes).toContain('stock_move_low_order_ship_idx');
+      expect(usedIndexes).toContain('stock_move_low_order_return_idx');
+      expect(usedIndexes).toContain('stock_move_low_reversal_idx');
+      expect(usedIndexes).toContain('stock_move_org_item_date_idx');
+
+      // Each partial index reads only the in-window / return / reversal rows, never the 6,300+ historical rows.
+      expect(rowsForIndex('stock_move_low_doc_sale_idx')).toBeLessThanOrEqual(10);
+      expect(rowsForIndex('stock_move_low_order_ship_idx')).toBeLessThanOrEqual(10);
+      expect(rowsForIndex('stock_move_low_order_return_idx')).toBeLessThanOrEqual(10);
+      expect(rowsForIndex('stock_move_low_reversal_idx')).toBeLessThanOrEqual(10);
+      // Item balance lookup reads only the sold items (R1, M1, P1), skipping the 6,050 historical rows of H001..H050.
+      expect(rowsForIndex('stock_move_org_item_date_idx')).toBeLessThanOrEqual(400);
+      expect(stockMoveBuffers).toBeLessThanOrEqual(400);
     });
   });
 });

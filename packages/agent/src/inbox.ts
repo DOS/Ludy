@@ -92,13 +92,40 @@ import {
   type HrOkrCheckinDraftOutcome,
   type SummarizeOkrCheckinOptions,
 } from './hr-okr.ts';
+import {
+  createShiftCoverageSuggestGenerator,
+  suggestShiftCoverage,
+  type ShiftCoverageGenerator,
+  type ShiftCoverageSuggestInput,
+  type ShiftCoverageSuggestResult,
+  type SuggestShiftCoverageOptions,
+} from './shift-coworker.ts';
+import {
+  createExecutiveDigestGenerator,
+  generateExecutiveDigest,
+  type ExecutiveDigestGenerator,
+  type ExecutiveDigestInput,
+  type ExecutiveDigestResult,
+  type GenerateExecutiveDigestOptions,
+} from './executive-digest.ts';
+import {
+  createAbsenceCoverageSummaryGenerator,
+  summarizeAbsenceCoverage,
+  type AbsenceCoverageGenerator,
+  type AbsenceCoverageSummaryInput,
+  type AbsenceCoverageSummaryResult,
+  type SummarizeAbsenceCoverageOptions,
+} from './absence-coworker.ts';
 import { ORDER_FIELDS } from '@ludy/l10n-vn';
 import { checkMarketplaceColumns, marketplaceColumnsHaveNews, marketplaceColumnsInstructions, marketplaceColumnsPrompt, type MarketplaceColumnFacts, type MarketplaceColumnsResult } from './marketplace-columns.ts';
+import { checkOriginalDifferenceNote, originalDifferenceNoteInstructions, originalDifferenceNotePrompt, type OriginalDifferenceNoteFacts, type OriginalDifferenceNoteResult } from './original-difference-note.ts';
 import { checkMarketplaceProposalNote, marketplaceProposalNoteInstructions, marketplaceProposalNotePrompt, type MarketplaceProposalNoteFacts, type MarketplaceProposalNoteResult } from './marketplace-proposal-note.ts';
 import { checkMarketplaceFeeNotes, marketplaceFeeNotesInstructions, marketplaceFeeNotesPrompt, type MarketplaceFeeNoteFacts, type MarketplaceFeeNotesResult } from './marketplace-fee-note.ts';
-import { checkMisaAmisBlockerNotes, MISA_AMIS_BLOCKER_KINDS, misaAmisBlockerNotesInstructions, misaAmisBlockerNotesPrompt, type MisaAmisBlockerNotesFacts, type MisaAmisBlockerNotesResult } from './misa-amis-blocker-notes.ts';
+import { MISA_AMIS_BLOCKER_KINDS } from './misa-amis-blocker-kinds.ts';
+import { checkMisaAmisBlockerNotes, misaAmisBlockerNotesInstructions, misaAmisBlockerNotesPrompt, type MisaAmisBlockerNotesFacts, type MisaAmisBlockerNotesResult } from './misa-amis-blocker-notes.ts';
 import { checkMisaCheckLineSentence, misaCheckLineInstructions, misaCheckLinePrompt, type MisaCheckLineFacts, type MisaCheckLineResult } from './misa-check-line.ts';
 import { checkEInvoiceReason, einvoiceReasonInstructions, einvoiceReasonPrompt, type EInvoiceReasonFacts, type EInvoiceReasonResult } from './einvoice-reason.ts';
+import { bankLineAccountInstructions, bankLineAccountPrompt, checkBankLineAccountChoice, type BankLineAccountFacts, type BankLineAccountResult } from './bank-line-account.ts';
 import { bankCandidatesLineInstructions, bankCandidatesLinePrompt, checkBankCandidatesLineSentence, type BankCandidatesLineFacts, type BankCandidatesLineResult } from './bank-candidates-line.ts';
 import { checkSupplierPayableLineSentence, supplierPayableLineInstructions, supplierPayableLinePrompt, type SupplierPayableLineFacts, type SupplierPayableLineResult } from './supplier-payable-line.ts';
 import { checkEInvoiceRate, einvoiceRateInstructions, einvoiceRatePrompt, type EInvoiceRateFacts, type EInvoiceRateResult } from './einvoice-rate.ts';
@@ -113,7 +140,16 @@ import {
   type SignDepositMatchResult,
 } from './sign-deposit-match.ts';
 import { checkVatLateSentence, vatLateInstructions, vatLatePrompt, vatLateQuiet, type VatLateFacts, type VatLateSentenceResult } from './vat-late.ts';
+import { checkVatWorkingNote, vatWorkingInstructions, vatWorkingPrompt, vatWorkingQuiet, type VatWorkingFacts, type VatWorkingNoteResult } from './vat-working.ts';
 import { checkMonthCloseNote, monthCloseInstructions, monthClosePrompt, monthCloseQuiet, type MonthCloseFacts, type MonthCloseNoteResult } from './month-close.ts';
+import { checkYearEndNote, yearEndInstructions, yearEndPrompt, yearEndQuiet, type YearEndFacts, type YearEndNoteResult } from './year-end.ts';
+import {
+  checkHouseholdQttNote,
+  householdQttInstructions,
+  householdQttPrompt,
+  type HouseholdQttFacts,
+  type HouseholdQttNoteResult,
+} from './household-qtt.ts';
 import { ExpenseVarianceCoworker } from './expense-variance-coworker.ts';
 import { UnusualEntriesCoworker } from './unusual-entries-coworker.ts';
 import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
@@ -126,6 +162,14 @@ import { checkCashForecastSentence, cashForecastInstructions, cashForecastPrompt
 import { checkOverviewSentence, overviewInstructions, overviewPrompt, overviewQuiet, type OverviewFacts, type OverviewSentenceResult } from './overview.ts';
 import { checkCrmFollowupWords, crmFollowupInstructions, crmFollowupPrompt, type CrmFollowupWordsRequest, type CrmFollowupWordsResult } from './crm-followup.ts';
 import { checkMeetingBrief, meetingBriefInstructions, meetingBriefPrompt, type MeetingBriefFacts, type MeetingBriefResult } from './meeting-brief.ts';
+import {
+  checkMeetingResearch,
+  meetingResearchInstructions,
+  meetingResearchPrompt,
+  zMeetingResearchOut,
+  type MeetingResearchFacts,
+  type MeetingResearchResult,
+} from './meeting-research.ts';
 import { checkFollowupWords, followupInstructions, followupPrompt, type FollowupWordsRequest, type FollowupWordsResult } from './followup.ts';
 import { checkReminderWords, reminderInstructions, reminderPrompt, type ReminderWordsRequest, type ReminderWordsResult } from './reminder.ts';
 import {
@@ -278,6 +322,7 @@ const zMeetingBriefOut = z.object({
   points: z.array(z.string()).describe('Two or three short points to raise in the meeting, each one plain sentence, using only the facts given'),
 });
 export type MeetingBriefGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMeetingBriefOut> | null; usage?: AiUsage }>;
+export type MeetingResearchGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMeetingResearchOut> | null; usage?: AiUsage }>;
 const zProjectWeeklyStatusOut = z.object({
   sentences: z.array(z.string()).describe('3 to 5 plain sentences summarizing the project week, citing only numbers and facts given'),
 });
@@ -293,6 +338,10 @@ const zOverviewOut = z.object({
 });
 const zMonthCloseOut = z.object({
   note: z.string().describe('One or two plain sentences on what to do first and why, with no number, date, link or promise'),
+  order: z.array(z.string()).describe('The keys of the open items, each exactly once, in the order to do them'),
+});
+const zYearEndOut = z.object({
+  note: z.string().describe('One or two plain sentences on what to look at first and why, with no number, date, link, promise or advice about money'),
   order: z.array(z.string()).describe('The keys of the open items, each exactly once, in the order to do them'),
 });
 const zCashForecastOut = z.object({
@@ -326,11 +375,15 @@ const zMarketplaceFeeNotesOut = z.object({
 const zMarketplaceProposalNoteOut = z.object({
   note: z.string().describe('At most three short sentences that put the figures given in plain words, each number exactly as given'),
 });
+const zOriginalDifferenceNoteOut = z.object({
+  note: z.string().describe('At most three short sentences that say in plain words what the difference between the original and the posted invoice means, with no digit and no figure'),
+});
 const zMarketplaceColumnsOut = z.object({
   columns: z.array(z.object({ column: z.number().int().min(0).describe('The number of the column, as given'), field: z.enum([...ORDER_FIELDS, 'none']).describe('The standard field this column is, or none') })).describe('One answer for each column given, at most one per column'),
 });
 export type MarketplaceColumnsGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMarketplaceColumnsOut> | null; usage?: AiUsage }>;
 export type MarketplaceFeeNotesGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMarketplaceFeeNotesOut> | null; usage?: AiUsage }>;
+export type OriginalDifferenceNoteGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zOriginalDifferenceNoteOut> | null; usage?: AiUsage }>;
 export type MarketplaceProposalNoteGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMarketplaceProposalNoteOut> | null; usage?: AiUsage }>;
 export type MisaAmisBlockerNotesGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMisaAmisBlockerNotesOut> | null; usage?: AiUsage }>;
 export type MisaCheckLineGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMisaCheckLineOut> | null; usage?: AiUsage }>;
@@ -338,6 +391,10 @@ const zBankCandidatesLineOut = z.object({
   sentence: z.string().describe('One plain sentence on why this bank line needs a person to choose between candidates, citing only the date, amount and count given, each written exactly as given'),
 });
 export type BankCandidatesLineGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zBankCandidatesLineOut> | null; usage?: AiUsage }>;
+const zBankLineAccountOut = z.object({
+  choice: z.enum(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'none']).describe('The key of the one option the bank line is most plausibly booked to, or none when no option fits or the text is unclear; nothing else'),
+});
+export type BankLineAccountGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zBankLineAccountOut> | null; usage?: AiUsage }>;
 export type SupplierPayableLineGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zSupplierPayableLineOut> | null; usage?: AiUsage }>;
 const zEInvoiceRateOut = z.object({
   sentence: z.string().describe('One or two plain Vietnamese sentences on why the correcting invoice keeps or changes the VAT rate, citing only the dates and rates given, each written exactly as given'),
@@ -356,6 +413,15 @@ export type MarketplaceLineGenerator = (args: { system: string; prompt: string }
 export type PayrollMatchGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zPayrollMatchOut> | null; usage?: AiUsage }>;
 export type SignDepositMatchGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zSignDepositMatchOut> | null; usage?: AiUsage }>;
 export type MonthCloseGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zMonthCloseOut> | null; usage?: AiUsage }>;
+export type YearEndGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zYearEndOut> | null; usage?: AiUsage }>;
+const zHouseholdQttOut = z.object({
+  note: z.string().describe('Two to six short plain sentences explaining where the worksheet figures come from and why anything is held or incomplete, citing only given facts'),
+});
+export type HouseholdQttGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zHouseholdQttOut> | null; usage?: AiUsage }>;
+const zVatWorkingOut = z.object({
+  note: z.string().describe('Three to five short plain sentences explaining where the lines of the VAT worksheet come from and why anything is flagged, citing only the given facts and no figure'),
+});
+export type VatWorkingGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zVatWorkingOut> | null; usage?: AiUsage }>;
 export type OverviewGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zOverviewOut> | null; usage?: AiUsage }>;
 export type CashForecastGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zCashForecastOut> | null; usage?: AiUsage }>;
 export type CompanyRankGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zCompanyRankOut> | null; usage?: AiUsage }>;
@@ -456,8 +522,12 @@ export class InboxReader {
   private readonly generateFollowup: FollowupGenerator;
   private readonly generateCrmFollowup: CrmFollowupGenerator;
   private readonly generateMeetingBrief: MeetingBriefGenerator;
+  private readonly generateMeetingResearch: MeetingResearchGenerator;
   private readonly generateOverview: OverviewGenerator;
   private readonly generateMonthClose: MonthCloseGenerator;
+  private readonly generateYearEnd: YearEndGenerator;
+  private readonly generateHouseholdQtt: HouseholdQttGenerator;
+  private readonly generateVatWorking: VatWorkingGenerator;
   private readonly generateCashForecast: CashForecastGenerator;
   private readonly generateVatLate: VatLateGenerator;
   private readonly generatePayrollMatch: PayrollMatchGenerator;
@@ -465,10 +535,12 @@ export class InboxReader {
   private readonly generateMarketplaceLine: MarketplaceLineGenerator;
   private readonly generateSupplierPayableLine: SupplierPayableLineGenerator;
   private readonly generateBankCandidatesLine: BankCandidatesLineGenerator;
+  private readonly generateBankLineAccount: BankLineAccountGenerator;
   private readonly generateMisaCheckLine: MisaCheckLineGenerator;
   private readonly generateMisaAmisBlockerNotes: MisaAmisBlockerNotesGenerator;
   private readonly generateMarketplaceFeeNotes: MarketplaceFeeNotesGenerator;
   private readonly generateMarketplaceProposalNote: MarketplaceProposalNoteGenerator;
+  private readonly generateOriginalDifferenceNote: OriginalDifferenceNoteGenerator;
   private readonly generateMarketplaceColumns: MarketplaceColumnsGenerator;
   private readonly generateEInvoiceRate: EInvoiceRateGenerator;
   private readonly generateStockSurplus: StockSurplusGenerator;
@@ -494,6 +566,9 @@ export class InboxReader {
   private readonly generateHrPolicyQa: HrSelfPolicyQaGenerator;
   private readonly generateHrAddendumCheck: HrAddendumCheckGenerator;
   private readonly generateHrOkrCheckinDraft: HrOkrCheckinDraftGenerator;
+  private readonly generateShiftCoverageSuggest: ShiftCoverageGenerator;
+  private readonly generateExecutiveDigest: ExecutiveDigestGenerator;
+  private readonly generateAbsenceCoverageSummary: AbsenceCoverageGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
   private readonly expenseVariance: ExpenseVarianceCoworker;
@@ -502,7 +577,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -517,6 +592,9 @@ export class InboxReader {
     this.generateHrPolicyQa = generators.hrPolicyQa ?? createHrPolicyQaGenerator(config);
     this.generateHrAddendumCheck = generators.hrAddendumCheck ?? createHrAddendumCheckGenerator(config);
     this.generateHrOkrCheckinDraft = generators.hrOkrCheckinDraft ?? createHrOkrCheckinDraftGenerator(config);
+    this.generateShiftCoverageSuggest = generators.shiftCoverageSuggest ?? createShiftCoverageSuggestGenerator(config);
+    this.generateExecutiveDigest = generators.hrExecutiveDigest ?? createExecutiveDigestGenerator(config);
+    this.generateAbsenceCoverageSummary = generators.absenceCoverageSummary ?? createAbsenceCoverageSummaryGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
     this.generateIntents =
@@ -575,6 +653,14 @@ export class InboxReader {
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
+    this.generateMeetingResearch =
+      generators.meetingResearch ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('crm.meeting_research', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zMeetingResearchOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
     this.generateOverview =
       generators.overview ??
       (async ({ system, prompt }) => {
@@ -588,6 +674,30 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('finance.month_close_explain', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zMonthCloseOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateYearEnd =
+      generators.yearEnd ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.year_end_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zYearEndOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateHouseholdQtt =
+      generators.householdQtt ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.household_qtt_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zHouseholdQttOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateVatWorking =
+      generators.vatWorking ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.vat_working_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zVatWorkingOut }), system, prompt, maxOutputTokens: 400, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -671,6 +781,14 @@ export class InboxReader {
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
+    this.generateOriginalDifferenceNote =
+      generators.originalDifferenceNote ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.original_difference_note', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zOriginalDifferenceNoteOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
     this.generateMarketplaceColumns =
       generators.marketplaceColumns ??
       (async ({ system, prompt }) => {
@@ -692,6 +810,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('finance.bank_match_explain', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zBankCandidatesLineOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateBankLineAccount =
+      generators.bankLineAccount ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.bank_line_account', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zBankLineAccountOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -894,6 +1020,15 @@ export class InboxReader {
     return checkMeetingBrief(facts, output);
   }
 
+  /** Dy's pre-meeting research brief (#4992, PM2): 1-3 summary sentences, 2-3 talking points, and up to 2 verbatim website quotes
+   * from PM1 contact facts and optionally trimmed, fenced public homepage text. Metered as crm.meeting_research; refused as a whole on
+   * taint or ungrounded figures/links/handles/names/quotes. Nothing is stored or sent. */
+  async meetingResearch(facts: MeetingResearchFacts, onUsage?: (usage: AiUsage) => void): Promise<MeetingResearchResult> {
+    const { output, usage } = await this.generateMeetingResearch({ system: meetingResearchInstructions(), prompt: meetingResearchPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkMeetingResearch(facts, output);
+  }
+
   /** The finance coworker on payroll (#2534): what probably changes this month, the anomalies code found in a sentence each, and one payslip explained, from the pseudonymized sheet only
    * (payroll-coworker.ts). Each is metered under its own feature; pass `forbidden` (the names and identifiers of the run) so a prompt that holds one is refused before the call. */
   payrollPrepare(sheet: PayrollSheet, options?: PayrollCallOptions): Promise<PayrollPrepareResult> {
@@ -950,6 +1085,24 @@ export class InboxReader {
   ): Promise<HrOkrCheckinDraftOutcome> {
     return summarizeOkrCheckin(input, { ...options, generate: this.generateHrOkrCheckinDraft });
   }
+  shiftCoverageSuggest(
+    input: ShiftCoverageSuggestInput,
+    options?: Omit<SuggestShiftCoverageOptions, 'generate'>,
+  ): Promise<ShiftCoverageSuggestResult> {
+    return suggestShiftCoverage(input, { ...options, generate: this.generateShiftCoverageSuggest });
+  }
+  hrExecutiveDigest(
+    input: ExecutiveDigestInput,
+    options?: Omit<GenerateExecutiveDigestOptions, 'generate'>,
+  ): Promise<ExecutiveDigestResult> {
+    return generateExecutiveDigest(input, { ...options, generate: this.generateExecutiveDigest });
+  }
+  absenceCoverageSummary(
+    input: AbsenceCoverageSummaryInput,
+    options?: Omit<SummarizeAbsenceCoverageOptions, 'generate'>,
+  ): Promise<AbsenceCoverageSummaryResult> {
+    return summarizeAbsenceCoverage(input, { ...options, generate: this.generateAbsenceCoverageSummary });
+  }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {
     return draftSignAcceptanceSummary(request, { generate: this.generateSignAcceptanceDraft, onUsage });
   }
@@ -996,6 +1149,33 @@ export class InboxReader {
     const { output, usage } = await this.generateMonthClose({ system: monthCloseInstructions(facts.language), prompt: monthClosePrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkMonthCloseNote(facts, output);
+  }
+
+  /** The finance coworker's note on the year-end checklist (#5283): the open items that can be done now in the order to do them and why, from which items are open (never a count or a date), or why
+   * there is none: with nothing open and ready the model is not asked, and its note is refused when it states a number, a date, a link, a promise or a certainty, a done step or advice about money, or when
+   * its order is not exactly the open items (year-end.ts). onUsage gets the tokens the call used, for the org's AI cost limit. */
+  async yearEndNote(facts: YearEndFacts, onUsage?: (usage: AiUsage) => void): Promise<YearEndNoteResult> {
+    if (yearEndQuiet(facts)) return { kind: 'none', code: 'QUIET' };
+    const { output, usage } = await this.generateYearEnd({ system: yearEndInstructions(facts.language), prompt: yearEndPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkYearEndNote(facts, output);
+  }
+
+  /** The finance coworker's plain-words explanation of the household annual PIT worksheet 02/CNKD-TNCN-QTT (#5293), built strictly from the deterministic query result (zero PII) and checked
+   * for grounded numbers, percentages, period dates, links, promises and tax/payment advice (household-qtt.ts). onUsage gets the tokens used for the org's AI cost limit. */
+  async householdQttNote(facts: HouseholdQttFacts, onUsage?: (usage: AiUsage) => void): Promise<HouseholdQttNoteResult> {
+    const { output, usage } = await this.generateHouseholdQtt({ system: householdQttInstructions(facts.language), prompt: householdQttPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkHouseholdQttNote(facts, output);
+  }
+
+  /** The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422), built strictly from the closed facts code derived from finance.vat.period (no amount, count, date, name or typed text)
+   * and checked for any figure, date, link, verdict, advice, promise, urgency, done-claim or claim the facts do not hold (vat-working.ts). With nothing to say the model is not asked. onUsage gets the tokens used for the org's AI cost limit. */
+  async vatWorkingNote(facts: VatWorkingFacts, onUsage?: (usage: AiUsage) => void): Promise<VatWorkingNoteResult> {
+    if (vatWorkingQuiet(facts)) return { kind: 'none', code: 'QUIET' };
+    const { output, usage } = await this.generateVatWorking({ system: vatWorkingInstructions(facts.language), prompt: vatWorkingPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkVatWorkingNote(facts, output);
   }
 
   /** The accounting coworker's note on the 30/60/90-day cash forecast (#4391) from its computed figures and dates, or why there is none: when nothing is expected in the 90 days the model is not
@@ -1080,6 +1260,15 @@ export class InboxReader {
     return checkMarketplaceProposalNote(facts, output);
   }
 
+  /** The finance coworker's note on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376), from closed codes only (which totals differ and which way, whether the lines
+   * line up, the signature state) and nothing of the original, or why there is none: the text is refused as a whole when it has a digit, a link, the future tense, a promise, a claim that something was done, advice or a
+   * verdict (original-difference-note.ts). onUsage gets the tokens the call used. */
+  async originalDifferenceNote(facts: OriginalDifferenceNoteFacts, onUsage?: (usage: AiUsage) => void): Promise<OriginalDifferenceNoteResult> {
+    const { output, usage } = await this.generateOriginalDifferenceNote({ system: originalDifferenceNoteInstructions(facts.language), prompt: originalDifferenceNotePrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkOriginalDifferenceNote(facts, output);
+  }
+
   /** The finance coworker's notes under the Sàn table (#3711 slice 7), from the fees waiting on each platform's 331 (amount, age, past the cycle) and nothing else, or why there is none: a note is dropped when it has
    * a number that is not its row's, a platform name, a link, says something was done or promises a result (marketplace-fee-note.ts). onUsage gets the tokens the call used. */
   async marketplaceFeeNotes(facts: MarketplaceFeeNoteFacts, onUsage?: (usage: AiUsage) => void): Promise<MarketplaceFeeNotesResult> {
@@ -1113,6 +1302,14 @@ export class InboxReader {
     const { output, usage } = await this.generateBankCandidatesLine({ system: bankCandidatesLineInstructions(facts.language), prompt: bankCandidatesLinePrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkBankCandidatesLineSentence(facts, output);
+  }
+
+  /** The finance coworker's pick of the account for a bank line that names no party (#5421): told the direction, the statement's text masked and the options code decided (A, B, C ...), it answers one key or none, and the
+   * answer is an account only when it is exactly an option's key (bank-line-account.ts). No prose reaches the screen. Metered under finance.bank_line_account. */
+  async bankLineAccount(facts: BankLineAccountFacts, onUsage?: (usage: AiUsage) => void): Promise<BankLineAccountResult> {
+    const { output, usage } = await this.generateBankLineAccount({ system: bankLineAccountInstructions(), prompt: bankLineAccountPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkBankLineAccountChoice(facts, output);
   }
 
   /** The finance coworker's one line on why a bank statement line may be a payroll payment (#2532), from the kind, month, amount and date of the payment only, or why there is none: the text is

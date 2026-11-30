@@ -505,4 +505,139 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     expect(result.problems).toEqual([]);
     expect(result.rows).toBeGreaterThanOrEqual(total);
   });
+
+  it('scopes idempotency_key.response to the caller actor while preserving same-actor replay and narrow cross-actor scrubs (#5245)', async () => {
+    const ownerKey = randomUUID();
+    const memberKey = randomUUID();
+    const ownerTitle = `Owner secret ${randomUUID().slice(0, 8)}`;
+    const memberTitle = `Member secret ${randomUUID().slice(0, 8)}`;
+
+    const ownerFirst = await keyed.execute<{ noteId: string }>(CREATE, { title: ownerTitle }, { actor: asUser(users.ownerA), orgId: orgs.a, idempotencyKey: ownerKey });
+    expect(await keyed.execute(CREATE, { title: ownerTitle }, { actor: asUser(users.ownerA), orgId: orgs.a, idempotencyKey: ownerKey })).toEqual(ownerFirst);
+
+    const memberFirst = await keyed.execute<{ noteId: string }>(CREATE, { title: memberTitle }, { actor: asUser(users.member), orgId: orgs.a, idempotencyKey: memberKey });
+    expect(await keyed.execute(CREATE, { title: memberTitle }, { actor: asUser(users.member), orgId: orgs.a, idempotencyKey: memberKey })).toEqual(memberFirst);
+
+    const sysKey = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response)
+         VALUES ($1, 'system:kernel.agent', $2, 'notes.note.create', 'x', '{"value": {"noteId": "sys-secret"}}'::jsonb)`,
+        [orgs.a, sysKey],
+      ),
+    );
+
+    const deletedSignalId = randomUUID();
+    const personalSignalId = randomUUID();
+    const triageId = randomUUID();
+    const supplierPartyId = randomUUID();
+    const ownerSignalKey = randomUUID();
+    const memberSignalKey = randomUUID();
+    const memberTriageKey = randomUUID();
+    const memberPaymentKey = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES
+         ($1, $2, $3, 'projects.roadmap.signal.create', 'x', $4::jsonb),
+         ($1, $5, $6, 'projects.roadmap.signal.create', 'x', $7::jsonb),
+         ($1, $5, $8, 'projects.triage.create', 'x', $9::jsonb),
+         ($1, $5, $10, 'finance.supplier_payment.prepare', 'x', $11::jsonb)`,
+        [
+          orgs.a,
+          `user:${users.ownerA}`,
+          ownerSignalKey,
+          JSON.stringify({ value: { signal: { id: deletedSignalId, sourceType: 'crm.deal', accountLabel: 'Secret Acct', quoteExcerpt: 'Secret Quote' } } }),
+          `user:${users.member}`,
+          memberSignalKey,
+          JSON.stringify({ value: { signal: { id: personalSignalId, sourceType: 'crm.deal', accountLabel: 'PII Acct', quoteExcerpt: 'PII Quote' } } }),
+          memberTriageKey,
+          JSON.stringify({ value: { item: { id: triageId, title: 'PII Title', description: 'PII Desc', declineReason: 'PII Decline' } } }),
+          memberPaymentKey,
+          JSON.stringify({ value: { payload: { partyId: supplierPartyId, last4: '9876' } } }),
+        ],
+      ),
+    );
+
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
+    await app.connect();
+    await workerClient.connect();
+    try {
+      // Member cannot SELECT, UPDATE, DELETE, or INSERT ownerA's or system's idempotency_key rows, while seeing its own.
+      await app.query('BEGIN');
+      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.member, orgs.a)]);
+      expect((await app.query('SELECT key, response FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.ownerA}`])).rows).toEqual([]);
+      expect((await app.query('SELECT key, response FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, sysKey])).rows).toEqual([]);
+      expect((await app.query(`UPDATE crove_kernel.idempotency_key SET response = '{"tampered":true}'::jsonb WHERE org_id = $1 AND actor_key = $2`, [orgs.a, `user:${users.ownerA}`])).rowCount).toBe(0);
+      expect((await app.query('DELETE FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.ownerA}`])).rowCount).toBe(0);
+      await app.query('SAVEPOINT insert_other');
+      await expect(
+        app.query(`INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, $3, 'notes.note.create', 'x')`, [
+          orgs.a,
+          `user:${users.ownerA}`,
+          randomUUID(),
+        ]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await app.query('ROLLBACK TO SAVEPOINT insert_other');
+      expect((await app.query('SELECT key FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, memberKey])).rows).toEqual([{ key: memberKey }]);
+
+      // Member is refused on owner-only scrub helpers, and permitted on WRITERS deleted-signal scrub.
+      for (const run of [
+        () => app.query('SELECT crove_kernel.idempotency_scrub_personal_data_roadmap_signals($1::text[], $2::text[], $3::text[], true)', [[personalSignalId], ['[REDACTED]'], ['[REDACTED]']]),
+        () => app.query('SELECT crove_kernel.idempotency_scrub_personal_data_triage($1::text[], $2::text[], $3::text[], $4::text[])', [[triageId], ['[REDACTED]'], [null], [null]]),
+        () => app.query('SELECT crove_kernel.idempotency_scrub_supplier_bank_last4($1::uuid)', [supplierPartyId]),
+      ]) {
+        await app.query('SAVEPOINT scrub_denied');
+        await expect(run()).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/IDEMPOTENCY_SCRUB_FORBIDDEN/) });
+        await app.query('ROLLBACK TO SAVEPOINT scrub_denied');
+      }
+      const deletedScrub = await app.query<{ n: number }>('SELECT crove_kernel.idempotency_scrub_deleted_roadmap_signals($1::text[]) AS n', [[deletedSignalId]]);
+      expect(deletedScrub.rows[0]?.n).toBe(1);
+      await app.query('COMMIT');
+
+      // Owner cannot read member's or system's rows directly, but can run owner-only cross-actor scrub helpers.
+      await app.query('BEGIN');
+      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.ownerA, orgs.a)]);
+      expect((await app.query('SELECT key FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.member}`])).rows).toEqual([]);
+      expect((await app.query('SELECT key FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, sysKey])).rows).toEqual([]);
+      expect(
+        (await app.query<{ n: number }>('SELECT crove_kernel.idempotency_scrub_personal_data_roadmap_signals($1::text[], $2::text[], $3::text[], true) AS n', [[personalSignalId], ['[REDACTED]'], ['[REDACTED]']])).rows[0]?.n,
+      ).toBe(1);
+      expect(
+        (await app.query<{ n: number }>('SELECT crove_kernel.idempotency_scrub_personal_data_triage($1::text[], $2::text[], $3::text[], $4::text[]) AS n', [[triageId], ['[REDACTED]'], [null], [null]])).rows[0]?.n,
+      ).toBe(1);
+      expect(
+        (await app.query<{ n: number }>('SELECT crove_kernel.idempotency_scrub_supplier_bank_last4($1::uuid) AS n', [supplierPartyId])).rows[0]?.n,
+      ).toBe(1);
+      await app.query('COMMIT');
+
+      // Worker role in system context cannot read user rows and has no EXECUTE privilege on the scrub helpers.
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgs.a]);
+      expect((await workerClient.query('SELECT key FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.ownerA}`])).rows).toEqual([]);
+      expect((await workerClient.query('SELECT key FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, sysKey])).rows).toEqual([{ key: sysKey }]);
+      await workerClient.query('SAVEPOINT worker_scrub');
+      await expect(workerClient.query('SELECT crove_kernel.idempotency_scrub_deleted_roadmap_signals($1::text[])', [[deletedSignalId]])).rejects.toMatchObject({ code: '42501' });
+      await workerClient.query('ROLLBACK TO SAVEPOINT worker_scrub');
+      await workerClient.query('COMMIT');
+    } finally {
+      await app.query('ROLLBACK').catch(() => {});
+      await workerClient.query('ROLLBACK').catch(() => {});
+      await app.end();
+      await workerClient.end();
+    }
+
+    // Verify all four cross-actor scrubs redacted the cached payloads and left ownerA's original note row intact.
+    const checked = await admin(async (c) => {
+      const r = await c.query<{ key: string; response: Record<string, unknown> }>(
+        'SELECT key, response FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = ANY($2::text[])',
+        [orgs.a, [ownerSignalKey, memberSignalKey, memberTriageKey, memberPaymentKey]],
+      );
+      return new Map(r.rows.map((row) => [row.key, row.response]));
+    });
+    expect(checked.get(ownerSignalKey)).toEqual({ value: { signal: { id: deletedSignalId, sourceType: 'crm.deal', accountLabel: null, quoteExcerpt: null } } });
+    expect(checked.get(memberSignalKey)).toEqual({ value: { signal: { id: personalSignalId, sourceType: 'crm.deal', accountLabel: '[REDACTED]', quoteExcerpt: '[REDACTED]' } } });
+    expect(checked.get(memberTriageKey)).toEqual({ value: { item: { id: triageId, title: '[REDACTED]', description: null, declineReason: null } } });
+    expect(checked.get(memberPaymentKey)).toEqual({ value: { payload: { partyId: supplierPartyId, last4: '****' } } });
+  });
 });

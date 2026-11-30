@@ -17,6 +17,7 @@
 import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  CASH_FORECAST_ITEM_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
   NOTE_BODY_MAX,
@@ -161,6 +162,23 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_kernel.tenant.tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The business's own tax code" },
   'ludy_kernel.tenant.address': { kind: 'address', handling: 'keep_org', reason: "The business's registered address, printed on its returns" },
   'ludy_kernel.tenant.contact_email': { kind: 'email', handling: 'erase', reason: 'A contact person of the business' },
+  // Org-scoped tax-code lookup cache (#4988, TC1): caches enterprise lookups only (household businesses are never cached),
+  // expires within 24h (hit) or 1h (not found), and deletes on matching erasure or org purge.
+  'ludy_kernel.tax_lookup_cache.tax_code': {
+    kind: 'tax_code',
+    handling: 'erase',
+    reason: 'Cached tax-code lookup entry; deleted when erasing matching tax code, name or address and by retention or org purge',
+  },
+  'ludy_kernel.tax_lookup_cache.name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Cached company name from tax-code lookup; deleted with the cache row on erasure and by retention or org purge',
+  },
+  'ludy_kernel.tax_lookup_cache.address': {
+    kind: 'address',
+    handling: 'erase',
+    reason: 'Cached business address from tax-code lookup; deleted with the cache row on erasure and by retention or org purge',
+  },
   // Legal entities (#1278): the companies, branches and household businesses the org keeps books for. In an accounting
   // firm's org they are its clients, and a household's name and 12-digit code are usually its owner's name and national
   // ID number, so only the default entity, the org itself, is the org's own identity (#1312).
@@ -182,6 +200,13 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'name',
     handling: 'keep_legal',
     reason: "The name of the household's representative, printed on its books of Circular 152 beside the signature; part of the accounting records, kept with them and removed with the org",
+  },
+  // An item the owner entered into the 90-day cash forecast (#5326): the owner's own words for it, which may name a person (a landlord, an employee). Unlike the books it is a plan the owner can change or delete,
+  // so an erasure edits the value out of the label and the item stays. It is never written to an audit row or sent to a model.
+  'ludy_finance.cash_forecast_item.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "The owner's own name for an expected cost or receipt in the cash forecast, which may name a person: mentions are replaced with a redaction marker",
   },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
@@ -233,12 +258,24 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.bank_feed_listed_account.display_name': {
     kind: 'name',
     handling: 'erase',
-    reason: "The name of a bank account a bank feed reaches, which may be its holder's; the next listing replaces it and disconnecting removes it",
+    reason: "A bank's account label for an account a bank feed reaches, which may hold the holder's name and embed the account number; the next listing replaces it and disconnecting removes it",
   },
   'ludy_finance.bank_feed_listed_account.external_account_id': {
     kind: 'other',
     handling: 'erase',
     reason: "The provider's id of a bank account a bank feed reaches, which may be its number; the next listing replaces it and disconnecting removes it",
+  },
+  // The number a provider that names its accounts by an opaque id (SePay) reported for an account a bank feed reaches (#5492, #2183): the digits of the account number, or '' when none was reported. The listing keeps the last one,
+  // the mapping the one it was made with. Both go with the connection (the listing when it is revoked, the mapping when it is removed) and with the org; the next listing replaces the listing's.
+  'ludy_finance.bank_feed_listed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed provider reported for an account it reaches (digits, or empty when none was reported); the next listing replaces it and disconnecting removes it",
+  },
+  'ludy_finance.bank_feed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed mapping was made with, copied from the provider's listing (digits, or empty when none was reported); an unmap removes the mapping and with it the number",
   },
   // Finance records.
   'ludy_finance.cash_voucher.person_name': {
@@ -250,6 +287,7 @@ export const PERSONAL_DATA_COLUMNS = {
   // An e-invoice provider connection (#2501): the tax code of the entity it issues for, which is a household's owner's national ID when the entity is a household. The row
   // is deleted when the connection is closed and with the org's working rows, so there is nothing to keep.
   'ludy_finance.einvoice_connection.seller_tax_code': { kind: 'tax_code', handling: 'erase', reason: "The tax code of the legal entity an e-invoice provider connection issues for; a household's is its owner's national ID number. Deleted when the connection is closed" },
+  'ludy_finance.einvoice_draft.pinned_seller_name': { kind: 'name', handling: 'keep_legal', reason: 'The seller legal entity name pinned at approval on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_name': { kind: 'name', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_address': { kind: 'address', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
@@ -278,6 +316,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.portal_invoice_row.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.seller_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.seller_name': { kind: 'name', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
+  'ludy_finance.portal_invoice_row.buyer_name': { kind: 'name', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   // Free text that can name a person (#1948): searched for the value anywhere inside it. Social's posts and comments
   // are left out while Social is paused (decision D5).
   'ludy_kernel.activity.summary': {
@@ -474,6 +513,15 @@ export const PERSONAL_DATA_COLUMNS = {
     privateRows: 'always',
     reason: 'Short-lived Vy daily briefing prep lines of each member (auto-expire within 36 hours): held privately for that member, deleted on meeting delete, member removal, retention purge, archive shred, org purge, or personal-data erasure',
   },
+  // Pre-meeting facts draft of a member for an event or booking tied to a contact (#4991 PM1): held privately for that member alone,
+  // erased via ludy_meetings.meeting_brief_draft_erase() when matching the probe text or a matched contact, and cascaded on contact delete,
+  // member removal, meeting deletion, and org purge.
+  'ludy_meetings.meeting_brief_draft.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    privateRows: 'always',
+    reason: 'Pre-meeting facts draft of each member tied to a contact and event: held privately for that member, deleted on contact deletion, member removal, meeting deletion, org purge, or personal-data erasure',
+  },
   // The machine translation of a meeting's summary (meetings integrations E1, issue #3184): a member's own Vy's translation of the summary, its decisions and its item titles, private to the
   // member who asked. No finder, owner or admin reads it; it goes with the meeting, with the summary it translated, and an erasure that touches the meeting DROPS it (never redacts it:
   // a name cannot be located reliably in another language), so a request is answered the way it is for the transcript.
@@ -540,6 +588,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "The title of an event of a member's own calendar, which may name or describe a person: a cache of the next 7 days and the last day, read by that member alone, deleted at once when they switch the read off or disconnect the calendar, a day after the event ended at the next sync (a row the member linked to a meeting stays until that meeting goes), and with the org",
+  },
+  'ludy_meetings.calendar_agenda.attendee_email_hashes': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed HMAC-SHA256 hashes (ludy_kernel.email_exact_hash) of synced calendar invitee emails used only to match CRM contacts (#4991 PM1); no raw email address is stored',
   },
   // The message of a post of approved minutes to a Slack or Teams channel waiting to be sent (meetings integrations B4, issue #3168): the title, day, summary, decisions, action items and link back, copied at
   // the recorder's click and kept only while the post is queued. The database DELETES the row the moment the post settles, and drops a queued post, deleting it, when the meeting's title, its published summary
@@ -627,6 +680,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.employee_asset_handover.notes': { kind: 'other', handling: 'erase', reason: "Free-text handover/return note on an employee asset checklist row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.okr_objective.title': { kind: 'other', handling: 'erase', reason: "Quarterly OKR objective title; hr.payroll.employee.erase redacts scope = 'individual' titles to '[erased]' once retention after the last day of work has passed (company and department objectives hold organizational goals)" },
   'ludy_hr.okr_key_result.last_checkin_note': { kind: 'other', handling: 'erase', reason: "Optional human check-in note on an employee's quarterly OKR key result; hr.payroll.employee.erase clears it once retention after the last day of work has passed" },
+  'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.shift_swap_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text reason on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.shift_swap_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payslip_receipt.dispute_reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text payslip dispute note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payslip_receipt.resolution_note': { kind: 'other', handling: 'erase', reason: "An HR or admin resolution note on a payslip dispute; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.candidate.display_name': { kind: 'name', handling: 'erase', reason: 'A job applicant name; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.email': { kind: 'email', handling: 'erase', reason: 'A job applicant email; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
@@ -1164,6 +1222,20 @@ function roadmapSignalRowExpr(alias: 't' | 's'): RawBuilder<Record<string, unkno
   END`;
 }
 
+// Maps roadmap_signal.source_type to its human-readable customer label prefix for party-matched personal-data findings.
+const PARTY_SIGNAL_SOURCE_LABEL: Readonly<Record<string, string>> = {
+  'crm.deal': 'CRM deal roadmap signal customer label',
+  'kernel.conversation': 'Conversation roadmap signal customer label',
+  'meetings.meeting': 'Meeting roadmap signal customer label',
+};
+
+function partySignalReason(sourceType: string, documented: boolean): string {
+  const prefix = PARTY_SIGNAL_SOURCE_LABEL[sourceType] ?? 'Roadmap signal customer label';
+  return documented
+    ? `${prefix} for a party named on accounting records`
+    : `${prefix} copied from a matched party`;
+}
+
 // Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
 // how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 async function findPersonalData(
@@ -1388,8 +1460,9 @@ async function findPersonalData(
     documentedPartyIds.length > 0
       ? sql<boolean>`(${partySignalMatch} OR p.id = ANY(${documentedPartyIds}::uuid[]))`
       : partySignalMatch;
-  const partyDealSignals = await sql<{ id: string; documented: boolean; row: Record<string, unknown> }>`
+  const partyDealSignals = await sql<{ id: string; source_type: string; documented: boolean; row: Record<string, unknown> }>`
     SELECT s.id,
+           s.source_type,
            pg_catalog.bool_or(
              EXISTS (SELECT 1 FROM ludy_finance.purchase_document pd WHERE pd.org_id = p.org_id AND pd.party_id = p.id)
              OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
@@ -1413,9 +1486,7 @@ async function findPersonalData(
     matches.push({
       column: 'ludy_projects.roadmap_signal.account_label',
       handling: r.documented ? 'keep_org' : 'erase',
-      reason: r.documented
-        ? 'CRM deal roadmap signal customer label for a party named on accounting records'
-        : 'CRM deal roadmap signal customer label copied from a matched party',
+      reason: partySignalReason(r.source_type, r.documented),
       rowId: r.id,
       row: r.row,
     });
@@ -1542,6 +1613,8 @@ export const MEMBER_LIVE_LINE_REASON =
   "Live preview lines of meetings being recorded or not yet transcribed (the row count is all of the organization's, not this person's) are held privately for the recorder and cannot be read here; they are replaced by the transcript, expire 30 days after they were made, go with their meeting, and go 30 days after their recorder is removed";
 export const MEMBER_BRIEF_LINES_REASON =
   "Short-lived Vy daily briefing prep lines (the row count is all of the organization's, not this person's) are held privately for the opted-in member and cannot be read here; matching lines were erased, and remaining lines auto-expire within 36 hours, go with their meeting, and go when that member is removed";
+export const MEMBER_BRIEF_DRAFT_REASON =
+  "Pre-meeting facts drafts (the row count is all of the organization's, not this person's) are held privately for each member and cannot be read here; drafts tied to matched contacts or mentioning the value were erased, and remaining drafts go when their contact or meeting is deleted or the member is removed";
 export function meetingMediaReason(kind: 'audio' | 'video', dates: readonly string[], hidden: number): string {
   const first = [...dates].sort()[0];
   const word = kind === 'audio' ? 'The audio' : 'The video';
@@ -1573,6 +1646,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
+  'ludy_finance.cash_forecast_item.label',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
   'ludy_projects.roadmap_item.public_title',
@@ -1745,6 +1819,25 @@ export const personalDataErase = defineCommand({
 
     // Parties the value identifies, and whether the books name them.
     const partyMatch = sql<boolean>`(${match('email', 'p.email') ?? never} OR ${match('phone', 'p.phone') ?? never} OR ${match('tax_code', 'p.tax_code') ?? never})`;
+    // Tax-code lookup cache (#4988, TC1): delete rows matching the probed tax code OR belonging to a party matched by this erasure (before party.tax_code is cleared below).
+    const taxLookupMatch = match('tax_code', 'c.tax_code');
+    const { rows: erasedTaxLookupCache } = await sql<{ name: boolean; address: boolean }>`
+      DELETE FROM ludy_kernel.tax_lookup_cache c
+       WHERE c.org_id = ${ctx.orgId}::uuid
+         AND (
+           ${taxLookupMatch ?? never}
+           OR c.tax_code IN (
+             SELECT p.tax_code
+               FROM ludy_kernel.party p
+              WHERE p.org_id = ${ctx.orgId}::uuid
+                AND ${partyMatch}
+                AND p.tax_code IS NOT NULL
+           )
+         )
+       RETURNING c.name IS NOT NULL AS name, c.address IS NOT NULL AS address`.execute(ctx.trx);
+    add('ludy_kernel.tax_lookup_cache.tax_code', erasedTaxLookupCache.length);
+    add('ludy_kernel.tax_lookup_cache.name', erasedTaxLookupCache.filter((r) => r.name).length);
+    add('ludy_kernel.tax_lookup_cache.address', erasedTaxLookupCache.filter((r) => r.address).length);
     const { rows: parties } = await sql<{ id: string; email: boolean; phone: boolean; address: boolean; tax_code: boolean; company: boolean; documented: boolean }>`
       SELECT p.id, p.email IS NOT NULL AS email, p.phone IS NOT NULL AS phone, p.address IS NOT NULL AS address,
              p.tax_code IS NOT NULL AS tax_code, p.company_id IS NOT NULL AS company,
@@ -1850,13 +1943,14 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_signal.account_label', clearedDealSignals.filter((r) => r.had_label).length);
       if (clearedDealSignals.length > 0) {
         const clearedIds = clearedDealSignals.map((r) => r.id);
+        const nullLabels = clearedDealSignals.map(() => null);
         await sql`
-          UPDATE ludy_kernel.idempotency_key
-             SET response = pg_catalog.jsonb_set(response, '{value,signal,accountLabel}', 'null'::jsonb, false)
-           WHERE org_id = ${ctx.orgId}::uuid
-             AND command = 'projects.roadmap.signal.create'
-             AND response IS NOT NULL
-             AND response -> 'value' -> 'signal' ->> 'id' = ANY(${clearedIds}::text[])`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(
+            ${clearedIds}::text[],
+            ${nullLabels}::text[],
+            ${nullLabels}::text[],
+            false
+          )`.execute(ctx.trx);
       }
     }
 
@@ -2207,6 +2301,20 @@ export const personalDataErase = defineCommand({
           ),
         );
     add('ludy_meetings.morning_brief_lines.lines', briefLinesErased ?? 0);
+    const matchedPartyIds = parties.map((p) => p.id);
+    const matchedPartySql = matchedPartyIds.length > 0 ? sql`${matchedPartyIds}::uuid[]` : sql`ARRAY[]::uuid[]`;
+    const briefDraftsErased =
+      shortNumber && matchedPartyIds.length === 0
+        ? 0
+        : await meetingScan(ctx.trx, async () =>
+            Number(
+              (
+                await sql<{ erased: string }>`
+                  SELECT ludy_meetings.meeting_brief_draft_erase(${probe.kind}, ${probeValue(probe)}, ${matchedPartySql}, ${!shortNumber})::text AS erased`.execute(ctx.trx)
+              ).rows[0]?.erased ?? 0,
+            ),
+          );
+    add('ludy_meetings.meeting_brief_draft.body', briefDraftsErased ?? 0);
     const redaction = shortNumber
       ? []
       : await meetingScan(ctx.trx, async () =>
@@ -2420,40 +2528,12 @@ export const personalDataErase = defineCommand({
         const nextDescriptions = triageRows.map((r) => r.next_description);
         const nextDeclines = triageRows.map((r) => r.next_decline_reason);
         await sql`
-          UPDATE ludy_kernel.idempotency_key k
-             SET response = pg_catalog.jsonb_set(
-                   pg_catalog.jsonb_set(
-                     pg_catalog.jsonb_set(
-                       k.response,
-                       '{value,item,title}',
-                       pg_catalog.to_jsonb(u.next_title),
-                       false
-                     ),
-                     '{value,item,description}',
-                     coalesce(pg_catalog.to_jsonb(u.next_description), 'null'::jsonb),
-                     false
-                   ),
-                   '{value,item,declineReason}',
-                   coalesce(pg_catalog.to_jsonb(u.next_decline_reason), 'null'::jsonb),
-                   false
-                 )
-            FROM ROWS FROM (
-                   pg_catalog.unnest(${ids}::text[]),
-                   pg_catalog.unnest(${nextTitles}::text[]),
-                   pg_catalog.unnest(${nextDescriptions}::text[]),
-                   pg_catalog.unnest(${nextDeclines}::text[])
-                 ) AS u(triage_id, next_title, next_description, next_decline_reason)
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.command IN (
-               'projects.triage.create',
-               'projects.triage.accept',
-               'projects.triage.merge',
-               'projects.triage.snooze',
-               'projects.triage.decline',
-               'projects.triage.reopen'
-             )
-             AND k.response IS NOT NULL
-             AND k.response -> 'value' -> 'item' ->> 'id' = u.triage_id`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_triage(
+            ${ids}::text[],
+            ${nextTitles}::text[],
+            ${nextDescriptions}::text[],
+            ${nextDeclines}::text[]
+          )`.execute(ctx.trx);
       }
 
       // Tasks that quote the person (#1961): the value is replaced in the title and the description, as the owner (an
@@ -2627,6 +2707,20 @@ export const personalDataErase = defineCommand({
          RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name`.execute(ctx.trx);
       add('ludy_projects.project_column.name', projectColumns.filter((c) => c.name).length);
 
+      // Cash forecast items whose label quotes the person (#5326): replace the mention, cut to the column's limit and trimmed, since the table checks a label has no edge spaces (a label is never emptied: the mark stands in).
+      const itemLabel = freeTextMatch(probe, sql.ref('i.label'));
+      const { rows: forecastItems } = await sql<{ label: boolean }>`
+        UPDATE ludy_finance.cash_forecast_item i
+           SET label = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('i.label'), REDACTED_MARK)}, ${CASH_FORECAST_ITEM_LABEL_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.cash_forecast_item o
+         WHERE o.org_id = i.org_id AND o.id = i.id AND i.org_id = ${ctx.orgId}::uuid AND ${itemLabel}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+      add('ludy_finance.cash_forecast_item.label', forecastItems.filter((r) => r.label).length);
+
       // Project cycles whose name or goal quotes the person (#4361): replace mentions bounded to column limits.
       const cycleName = freeTextMatch(probe, sql.ref('c.name'));
       const cycleGoal = freeTextMatch(probe, sql.ref('c.goal'));
@@ -2690,31 +2784,12 @@ export const personalDataErase = defineCommand({
         const nextAccounts = roadmapSignals.map((r) => r.next_account_label);
         const nextQuotes = roadmapSignals.map((r) => (r.source_type === 'meetings.meeting' ? null : r.next_quote_excerpt));
         await sql`
-          UPDATE ludy_kernel.idempotency_key k
-             SET response = pg_catalog.jsonb_set(
-                   pg_catalog.jsonb_set(
-                     k.response,
-                     '{value,signal,accountLabel}',
-                     coalesce(pg_catalog.to_jsonb(u.next_account_label), 'null'::jsonb),
-                     false
-                   ),
-                   '{value,signal,quoteExcerpt}',
-                   CASE
-                     WHEN k.response -> 'value' -> 'signal' ->> 'sourceType' = 'meetings.meeting'
-                       THEN 'null'::jsonb
-                     ELSE coalesce(pg_catalog.to_jsonb(u.next_quote_excerpt), 'null'::jsonb)
-                   END,
-                   false
-                 )
-            FROM ROWS FROM (
-                   pg_catalog.unnest(${ids}::text[]),
-                   pg_catalog.unnest(${nextAccounts}::text[]),
-                   pg_catalog.unnest(${nextQuotes}::text[])
-                 ) AS u(signal_id, next_account_label, next_quote_excerpt)
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.command = 'projects.roadmap.signal.create'
-             AND k.response IS NOT NULL
-             AND k.response -> 'value' -> 'signal' ->> 'id' = u.signal_id`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(
+            ${ids}::text[],
+            ${nextAccounts}::text[],
+            ${nextQuotes}::text[],
+            true
+          )`.execute(ctx.trx);
       }
 
       const annTitleMatch = freeTextMatch(probe, sql.ref('a.title'));
@@ -2909,6 +2984,10 @@ export const personalDataErase = defineCommand({
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(brief_lines), 0)::text AS n FROM ludy_meetings.morning_brief_lines_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );
     if (vyBriefLines > 0) kept.set('ludy_meetings.morning_brief_lines.lines', { column: 'ludy_meetings.morning_brief_lines.lines', rows: vyBriefLines, reason: MEMBER_BRIEF_LINES_REASON });
+    const memberBriefDrafts = Number(
+      (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(drafts), 0)::text AS n FROM ludy_meetings.meeting_brief_draft_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
+    );
+    if (memberBriefDrafts > 0) kept.set('ludy_meetings.meeting_brief_draft.body', { column: 'ludy_meetings.meeting_brief_draft.body', rows: memberBriefDrafts, reason: MEMBER_BRIEF_DRAFT_REASON });
     // Private items no notice named: counted, never listed (the finder's privateItems after the erasure).
     if (untold.notes > 0) kept.set('ludy_notes.note', { column: 'ludy_notes.note', rows: untold.notes, reason: UNTOLD_PRIVATE_REASON });
     if (untold.todos > 0) kept.set('ludy_notes.todo', { column: 'ludy_notes.todo', rows: untold.todos, reason: UNTOLD_PRIVATE_REASON });

@@ -15,14 +15,32 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, defineCommand, parseVaultKey, type CommandDef } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
-import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import {
+  auditRoleFunctionExecute,
+  auditRoleTablePrivileges,
+  createDbClient,
+  createDbPool,
+  rawQuery,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 const PLACE = 'crove_hr.payroll_employee.national_id_sealed';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
-const DEFINERS = ['subject_key_reseal_due(text,text[],integer,uuid,uuid)', 'subject_key_key_counts()', 'subject_key_reseal(uuid,text,bytea,text,bytea)'];
+const STACK_ROLES = [
+  'crove_app',
+  'crove_worker',
+  'crove_tenant',
+  'crove_prober',
+  'crove_reporter',
+  'crove_auth_reader',
+  'crove_definer_tenant',
+  'crove_definer_einvoice',
+] as const;
+const DEFINERS = ['subject_key_reseal_due(text,text[],integer,uuid,uuid)', 'subject_key_key_counts()', 'subject_key_reseal(uuid,text,bytea,text,bytea)'] as const;
 
 suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)', () => {
   const dbName = `crove_test_reseal_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -106,34 +124,131 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
     await rootDb.end();
   });
 
-  it('executes the three definers for the worker login alone, as SECURITY DEFINER with a pinned search_path, and gives no login role the table', async () => {
-    const rows = await withAdmin(async (c) =>
-      (
-        await c.query<{ sig: string; secdef: boolean; config: string[] | null; public_execute: boolean; roles: string[] }>(
-          `SELECT p.oid::regprocedure::text AS sig, p.prosecdef AS secdef, p.proconfig AS config,
-                  COALESCE(bool_or(a.grantee = 0), false) AS public_execute,
-                  ARRAY(SELECT r FROM unnest($2::text[]) AS r WHERE has_function_privilege(r, p.oid, 'EXECUTE') ORDER BY r) AS roles
-             FROM pg_proc p LEFT JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a ON true
-            WHERE p.pronamespace = 'crove_kernel'::regnamespace AND p.proname = ANY($1::text[])
+  it('executes the three definers for the worker login alone across all non-system roles and PUBLIC, as SECURITY DEFINER with a pinned search_path, and gives no role the table', async () => {
+    await withAdmin(async (c) => {
+      const expectedStackRoles = STACK_ROLES.map((r) => (dbIds ? dbIds.roleName(r) : r));
+      const expectedWorkerRole = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+      const kernelSchema = dbIds ? dbIds.schema('kernel') : 'crove_kernel';
+      const subjectKeyTable = dbIds ? dbIds.table('crove_kernel.subject_key') : 'crove_kernel.subject_key';
+
+      const rows = (
+        await rawQuery<{ sig: string; secdef: boolean; config: string[] | null; public_execute: boolean }>(
+          c,
+          `SELECT p.oid::pg_catalog.regprocedure::text AS sig, p.prosecdef AS secdef, p.proconfig AS config,
+                  COALESCE(bool_or(a.grantee = 0 AND a.privilege_type = 'EXECUTE'), false) AS public_execute
+             FROM pg_catalog.pg_proc p
+             LEFT JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a ON true
+            WHERE p.pronamespace = $1::regnamespace AND p.proname = ANY($2::text[])
             GROUP BY p.oid ORDER BY 1`,
-          [DEFINERS.map((d) => d.slice(0, d.indexOf('('))), ROLES],
+          [kernelSchema, DEFINERS.map((d) => d.slice(0, d.indexOf('(')))],
         )
-      ).rows,
-    );
-    expect(rows.map((r) => r.sig.replace('crove_kernel.', '')).sort()).toEqual([...DEFINERS].sort());
-    for (const row of rows) {
-      expect(row.secdef).toBe(true);
-      expect(row.config).toEqual(['search_path=pg_catalog, pg_temp']);
-      expect(row.public_execute).toBe(false);
-      expect(row.roles).toEqual(['crove_worker']);
-    }
-    const table = await withAdmin(async (c) =>
-      (await c.query<{ role: string; priv: string }>(
-        `SELECT r AS role, p AS priv FROM unnest($1::text[]) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p WHERE has_table_privilege(r, 'crove_kernel.subject_key', p)`,
-        [ROLES],
-      )).rows,
-    );
-    expect(table).toEqual([]);
+      ).rows;
+      const stripSchema = (qualified: string) =>
+        qualified.startsWith(`${kernelSchema}.`) ? qualified.slice(kernelSchema.length + 1) : qualified;
+      expect(rows.map((r) => stripSchema(r.sig)).sort()).toEqual([...DEFINERS].sort());
+
+      for (const row of rows) {
+        const sig = stripSchema(row.sig);
+        const activeFn = `${kernelSchema}.${sig}`;
+        expect(row.secdef, sig).toBe(true);
+        expect(row.config, sig).toEqual(['search_path=pg_catalog, pg_temp']);
+        expect(row.public_execute, sig).toBe(false);
+
+        const execAudit = await auditRoleFunctionExecute(c, dbIds, `crove_kernel.${sig}`, ['crove_worker'], 'non_system');
+        expect(execAudit.rows.length, sig).toBeGreaterThan(0);
+        const auditedExecRoles = new Set(execAudit.rows.map((r) => r.rolname));
+        for (const role of expectedStackRoles) {
+          expect(auditedExecRoles.has(role), `${sig} audit covers ${role}`).toBe(true);
+        }
+        expect(execAudit.activeAllowed, sig).toEqual([expectedWorkerRole]);
+        expect(execAudit.rows.some((r) => r.rolname === expectedWorkerRole && r.ok), `${sig} executable by ${expectedWorkerRole}`).toBe(true);
+        expect(execAudit.rows.filter((r) => r.ok !== r.expected), sig).toEqual([]);
+
+        const publicExec = (
+          await rawQuery<{ ok: boolean }>(
+            c,
+            `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`,
+            [activeFn],
+          )
+        ).rows[0]?.ok;
+        expect(publicExec, `${sig} PUBLIC EXECUTE`).toBe(false);
+
+        const acl = (
+          await rawQuery<{ grantee: string; grantable: boolean }>(
+            c,
+            `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee, a.is_grantable AS grantable
+               FROM pg_catalog.pg_proc p
+               CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+               LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+              WHERE p.oid = $1::regprocedure
+                AND a.privilege_type = 'EXECUTE'
+                AND a.grantee <> p.proowner
+              ORDER BY 1`,
+            [activeFn],
+          )
+        ).rows;
+        expect(acl, `${sig} ACL`).toEqual([{ grantee: expectedWorkerRole, grantable: false }]);
+      }
+
+      const tablePrivs = await auditRoleTablePrivileges(
+        c,
+        dbIds,
+        'crove_kernel.subject_key',
+        ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'],
+        'non_system',
+      );
+      expect(tablePrivs.length).toBeGreaterThan(0);
+      const auditedTableRoles = new Set(tablePrivs.map((r) => r.rolname));
+      for (const role of expectedStackRoles) {
+        expect(auditedTableRoles.has(role), `table audit covers ${role}`).toBe(true);
+      }
+      expect(tablePrivs.filter((r) => r.ok)).toEqual([]);
+
+      const colPrivs = (
+        await rawQuery<{ rolname: string; privilege: string }>(
+          c,
+          `SELECT r.rolname, p AS privilege
+             FROM pg_catalog.pg_roles r
+             CROSS JOIN pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p
+            WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper
+              AND pg_catalog.has_any_column_privilege(r.oid, $1::regclass, p)
+            ORDER BY 1, 2`,
+          [subjectKeyTable],
+        )
+      ).rows;
+      expect(colPrivs).toEqual([]);
+
+      const publicTablePrivs = (
+        await rawQuery<{ privilege: string }>(
+          c,
+          `SELECT p AS privilege
+             FROM pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS p
+            WHERE pg_catalog.has_table_privilege('public', $1::regclass, p)
+               OR CASE
+                    WHEN p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+                      THEN pg_catalog.has_any_column_privilege('public', $1::regclass, p)
+                    ELSE false
+                  END
+            ORDER BY 1`,
+          [subjectKeyTable],
+        )
+      ).rows;
+      expect(publicTablePrivs).toEqual([]);
+
+      const tableAcl = (
+        await rawQuery<{ grantee: string; privilege_type: string }>(
+          c,
+          `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee, a.privilege_type
+             FROM pg_catalog.pg_class cls
+             CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(cls.relacl, pg_catalog.acldefault('r', cls.relowner))) a
+             LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+            WHERE cls.oid = $1::regclass AND a.grantee <> cls.relowner
+            ORDER BY 1, 2`,
+          [subjectKeyTable],
+        )
+      ).rows;
+      expect(tableAcl).toEqual([]);
+    });
   });
 
   it('refuses the write to the API login, to a call outside a context, and to a user running the command', async () => {

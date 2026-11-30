@@ -21,7 +21,20 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
 import type { MemberRole } from '@ludy/db';
-import { BANK_IMPORT_MAX_ROWS, STAGED_STATEMENT_MAX_BYTES, STATEMENT_LINES_SHOWN, statementAmountText, zBankStatementRow, zId, zStatementSummary, type BankImportResult, type BankStatementRow, type StatementLines } from '@ludy/kernel-contract';
+import {
+  BANK_IMPORT_MAX_ROWS,
+  BANK_STATEMENT_SKIPPED_MAX,
+  STAGED_STATEMENT_MAX_BYTES,
+  STATEMENT_LINES_SHOWN,
+  statementAmountText,
+  zBankStatementRow,
+  zId,
+  zSkippedStatementRow,
+  zStatementSummary,
+  type BankImportResult,
+  type BankStatementRow,
+  type StatementLines,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { mappedAccounts, maskAccountNumber } from './account-number.ts';
@@ -42,6 +55,8 @@ const zStatementFile = z.strictObject({
   // The digits of the account number the file names, or null when it names none.
   accountNumber: z.string().regex(/^\d{6,20}$/).nullable(),
   rows: z.array(zBankStatementRow).min(1).max(BANK_IMPORT_MAX_ROWS),
+  skippedRows: z.array(zSkippedStatementRow).max(BANK_STATEMENT_SKIPPED_MAX).optional(),
+  skippedRowCount: z.number().int().nonnegative().optional(),
 });
 
 // What the stage keeps with the file's read, next to the summary the Inbox shows: where the lines go when a member
@@ -63,7 +78,7 @@ export type StatementStageOutcome =
 type Place = { kind: 'none' } | { kind: 'ambiguous' } | { kind: 'one'; bankAccount: string; legalEntityId: string };
 
 // The bank account and legal entity an account number is mapped to: by a bank feed mapping (#2099), whose account number is
-// the digits of its external account id (banks print it with spaces or dots), or by a number an owner or admin recorded on
+// the number it was made with (the digits of its external account id, or the number the provider reported when the id is opaque; banks print it with spaces or dots), or by a number an owner or admin recorded on
 // the bank account itself (#2183, the way without a bank feed). The same account named by both is one place; two
 // different accounts are ambiguous, and nothing is staged against a guess.
 async function mappedPlace(ctx: QueryContext, accountNumber: string): Promise<Place> {
@@ -103,6 +118,8 @@ export const bankStatementStage = defineQuery({
       // A total the summary cannot hold (zMoney has 16 integer digits) would drop the statement out of the Inbox: refused.
       if (totalIn.gte('1e16') || totalOut.gte('1e16')) return { outcome: 'refused', code: 'STATEMENT_TOTAL_TOO_LARGE', message: 'Tổng tiền của sao kê vượt giới hạn; hãy kiểm tra các số tiền trong tệp', rows: [] };
       const feedSkipped = preview.feed?.leftOut ?? 0;
+      const skippedRows = input.skippedRows ?? [];
+      const skippedRowCount = Math.max(input.skippedRowCount ?? 0, skippedRows.length);
       return {
         outcome: 'staged',
         summary: {
@@ -118,6 +135,8 @@ export const bankStatementStage = defineQuery({
           conflictLines: preview.counts.conflict,
           conflictRows: preview.rows.filter((r) => r.status === 'conflict').map((r) => r.rowNo),
           feed: preview.feed ?? null,
+          skippedRows,
+          skippedRowCount,
           from: preview.from,
           to: preview.to,
           totalIn: totalIn.toFixed(),
@@ -204,10 +223,10 @@ export const bankStatementReject = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới bỏ qua được sao kê');
     await lockStatement(ctx, input.fileId);
     if (!(await stagedRun(ctx, input.fileId, true))) throw notStaged();
-    // Nothing was stored in the account, and every dedupe key stays free. The rows themselves stay in the finished run's
-    // result, which nothing may change (extraction_guard) and no tenant role may delete, until the org is purged: they
-    // are bounded (STAGED_STATEMENT_MAX_BYTES) and read by no screen once the statement is skipped. Dropping them after a
-    // retention period needs a purge function in a migration; the rule proposed in #2191 is in its PR.
+    // Nothing was stored in the account, and every dedupe key stays free. The rows themselves stay in the staged run's
+    // result, which nothing may change (extraction_guard) and no tenant role may delete: they are bounded
+    // (STAGED_STATEMENT_MAX_BYTES) and read by no screen once the statement is skipped. The nightly worker deletes that
+    // staged version BANK_STATEMENT_ROWS_RETENTION_DAYS after the decision (bank-statement-rows-retention.ts, #2195).
     await ctx.run('kernel.extraction.statement_state', { fileId: input.fileId, state: 'rejected' });
     ctx.audit({ fileId: input.fileId });
     return { fileId: input.fileId };
@@ -266,10 +285,11 @@ const TOO_LARGE = 'Tệp sao kê quá lớn (tối đa 10 MB); hãy chia thành 
 const TOO_BIG = 'Sao kê có quá nhiều dữ liệu để chờ nhập (tối đa 4 MB nội dung các dòng); hãy chia thành nhiều tệp theo tháng';
 const TOO_MANY = `Sao kê có hơn ${vnNumber(EXTRACT_LIMITS.maxStatementRows)} dòng; hãy chia thành nhiều tệp theo tháng`;
 
+// The statement's own account number is shown masked (#2211): the text is kept in the file's read result and shown in the Inbox, and the last digits, the file name and the card's source line say which account is meant.
 export function unmappedMessage(accountNumber: string | null): string {
   return accountNumber === null
     ? 'Không tìm thấy số tài khoản trong sao kê (dòng "Số tài khoản" phía trên bảng); hãy nhập sao kê ở màn Ngân hàng và chọn tài khoản'
-    : `Số tài khoản ${accountNumber} chưa được liên kết với tài khoản ngân hàng nào của tổ chức; nếu đây đúng là số tài khoản của tổ chức, hãy ghi số vào tài khoản ngân hàng ở Cài đặt, mục Số tài khoản ngân hàng (hoặc liên kết nguồn giao dịch ngân hàng), rồi bấm Đọc lại ở tệp này; thư gửi đến không chứng minh người gửi là ai`;
+    : `Số tài khoản ${maskAccountNumber(accountNumber)} chưa được liên kết với tài khoản ngân hàng nào của tổ chức; nếu đây đúng là số tài khoản của tổ chức, hãy ghi số vào tài khoản ngân hàng ở Cài đặt, mục Số tài khoản ngân hàng (hoặc liên kết nguồn giao dịch ngân hàng), rồi bấm Đọc lại ở tệp này; thư gửi đến không chứng minh người gửi là ai`;
 }
 
 function failureMessage(outcome: Exclude<StatementStageOutcome, { outcome: 'staged' }>): string {
@@ -277,7 +297,7 @@ function failureMessage(outcome: Exclude<StatementStageOutcome, { outcome: 'stag
     case 'unmapped':
       return unmappedMessage(outcome.accountNumber);
     case 'ambiguous':
-      return `Số tài khoản ${outcome.accountNumber} được liên kết với nhiều tài khoản ngân hàng; hãy gỡ liên kết thừa trong Cài đặt rồi bấm Đọc lại ở tệp này`;
+      return `Số tài khoản ${maskAccountNumber(outcome.accountNumber)} được liên kết với nhiều tài khoản ngân hàng; hãy gỡ liên kết thừa trong Cài đặt rồi bấm Đọc lại ở tệp này`;
     case 'refused':
       return outcome.code === 'BANK_IMPORT_INVALID'
         ? `Sao kê có dòng không đọc được${outcome.rows.length > 0 ? ` (dòng ${outcome.rows.join(', ')} của tệp)` : ''}; hãy nhập sao kê ở màn Ngân hàng để xem từng dòng`
@@ -377,6 +397,23 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     await record('failed', { error: TOO_MANY });
     return { handled: true };
   }
+  if (statement.rows.length === 0) {
+    if (statement.skippedCount > 0) {
+      const sampleRows = statement.skipped
+        .slice(0, 10)
+        .map((r) => r.rowNo)
+        .join(', ');
+      const extra = statement.skippedCount > 10 ? ` và ${vnNumber(statement.skippedCount - 10)} dòng khác` : '';
+      const rowDetails = sampleRows ? ` (dòng ${sampleRows}${extra})` : '';
+      await record('failed', {
+        error: `Sao kê không có dòng nào có ngày giao dịch; có ${vnNumber(statement.skippedCount)} dòng có số tiền nhưng ô ngày không có ngày${rowDetails}; hãy điền đủ ngày rồi tải lại hoặc nhập ở màn Ngân hàng`.slice(0, 2000),
+      });
+      return { handled: true };
+    }
+    if (!asCsv) return { handled: false };
+    await record('failed', { error: NOT_A_STATEMENT });
+    return { handled: true };
+  }
   const rows = statementFileRows(statement.rows);
   if ('tooLongRow' in rows) {
     await record('failed', { error: `Dòng ${rows.tooLongRow} của tệp có số tiền quá dài (tối đa ${AMOUNT_TEXT_MAX} ký tự); hãy kiểm tra lại tệp` });
@@ -385,7 +422,13 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
   // A read-only question: nothing is stored whatever happens to this job.
   const outcome = await deps.runtime.query<StatementStageOutcome>(
     'finance.bank.statement_stage',
-    { fileId, filename: file.filename.slice(0, 255), accountNumber: statement.accountNumber, rows },
+    {
+      fileId,
+      filename: file.filename.slice(0, 255),
+      accountNumber: statement.accountNumber,
+      rows,
+      ...(statement.skippedCount > 0 ? { skippedRows: statement.skipped.slice(0, BANK_STATEMENT_SKIPPED_MAX), skippedRowCount: statement.skippedCount } : {}),
+    },
     { actor, orgId },
   );
   if (outcome.outcome !== 'staged') {
@@ -398,7 +441,7 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     result: { kind: 'bank_statement', summary, rows },
     // The run belongs to the entity the account is mapped to: only members who see it see the statement's account and totals.
     legalEntityId: summary.legalEntityId,
-    summary: `Sao kê tài khoản ${summary.bankAccount} chờ nhập: ${summary.lines} dòng, ${summary.newLines} dòng mới${summary.feed && summary.feed.leftOut > 0 ? `, ${summary.feed.leftOut} dòng bỏ qua (nguồn tự động từ ${summary.feed.from})` : ''}`,
+    summary: `Sao kê tài khoản ${summary.bankAccount} chờ nhập: ${summary.lines} dòng, ${summary.newLines} dòng mới${summary.feed && summary.feed.leftOut > 0 ? `, ${summary.feed.leftOut} dòng bỏ qua (nguồn tự động từ ${summary.feed.from})` : ''}${summary.skippedRowCount > 0 ? `, ${vnNumber(summary.skippedRowCount)} dòng thiếu ngày bị bỏ qua` : ''}`.slice(0, 500),
   });
   return { handled: true };
 }

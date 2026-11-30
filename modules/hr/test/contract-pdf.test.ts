@@ -352,12 +352,13 @@ describe('HR labor contract PDF renderer (#3548)', () => {
     expect(contractFilename(`a${'-'.repeat(50_000)}`, '2026-02-01')).toBe('hop-dong-lao-dong-a-2026-02-01.pdf');
   });
 
-  it('renders hourly and piece-rate wage units and computes probation percentage against the active basis rate (#4301)', () => {
+  it('renders hourly and piece-rate wage units, contractual scheduledHoursPerDay on hourly contracts, and computes probation percentage against the active basis rate (#4301, #4760)', () => {
     const hourlyPdf = extractRenderedTextFromPdf(
       renderLaborContractPdf(
         sampleContract({
           payBasis: 'hourly',
           hourlyRate: '50000',
+          scheduledHoursPerDay: '4.50',
           baseWage: '0',
           probationWage: '42500',
         }),
@@ -365,12 +366,27 @@ describe('HR labor contract PDF renderer (#3548)', () => {
     ).pages.join(' ');
     expect(hourlyPdf).toContain('50.000 VND/giờ');
     expect(hourlyPdf).toContain('42.500 VND/giờ (85% đơn giá giờ');
+    expect(hourlyPdf).toContain('4,5 giờ/ngày');
+
+    const hourlyNoSchedulePdf = extractRenderedTextFromPdf(
+      renderLaborContractPdf(
+        sampleContract({
+          payBasis: 'hourly',
+          hourlyRate: '50000',
+          scheduledHoursPerDay: null,
+          baseWage: '0',
+          probationWage: '42500',
+        }),
+      ),
+    ).pages.join(' ');
+    expect(hourlyNoSchedulePdf).not.toContain('giờ/ngày');
 
     const piecePdf = extractRenderedTextFromPdf(
       renderLaborContractPdf(
         sampleContract({
           payBasis: 'piece_rate',
           pieceRate: '25000',
+          scheduledHoursPerDay: '8',
           baseWage: '0',
           probationRoleTier: null,
           probationEndOn: null,
@@ -379,5 +395,6 @@ describe('HR labor contract PDF renderer (#3548)', () => {
       ),
     ).pages.join(' ');
     expect(piecePdf).toContain('25.000 VND/sản phẩm');
+    expect(piecePdf).not.toContain('giờ/ngày');
   });
 });

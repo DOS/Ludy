@@ -141,6 +141,13 @@ export const hrManifest = defineModule({
         note: 'sensitive',
       }),
       payroll_run: columns(['org_id', 'id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_by', 'approved_at', 'created_by', 'created_at', 'updated_at'], { approval: 'sensitive' }),
+      // Internal payslip publishing receipts (#5382 Stage 7E): zero money columns; dispute/resolution notes scrubbed on PDPL employee erase.
+      payslip_receipt: columns(
+        ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'status', 'viewed_at', 'confirmed_at', 'disputed_at', 'resolved_by', 'resolved_at', 'published_by', 'published_at', 'created_by', 'created_at', 'updated_at'],
+        { dispute_reason: 'pii', resolution_note: 'pii' },
+      ),
+      // Audited handbook/policy read acknowledgements (#5382 Stage 7E).
+      policy_acknowledgement: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'note_id', 'policy_title', 'policy_version', 'status', 'acknowledged_at', 'created_by', 'created_at', 'updated_at']),
       // End-of-probation reviews with Projects/attendance evidence snapshot and optional editable Ly draft (#4448 Stage 5B).
       probation_review: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'reviewer_user_id', 'probation_end_on', 'period_start', 'period_end', 'completed_tasks_count', 'projects_available', 'decision', 'extended_until', 'decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -151,6 +158,20 @@ export const hrManifest = defineModule({
       salary_advance_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'amount', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii' },
+      ),
+      // Weekly employee shift roster assignments (#5216 Stage 7A).
+      shift_assignment: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'shift_template_id', 'work_date', 'created_by', 'created_at', 'updated_at'],
+        { note: 'pii' },
+      ),
+      // 1-step shift swap requests approved by active L1 department manager or HR admin (#5216 Stage 7A).
+      shift_swap_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'requester_employee_id', 'target_employee_id', 'requester_assignment_id', 'target_assignment_id', 'department_id', 'work_date', 'status', 'decided_by', 'decided_at', 'created_by', 'created_at', 'updated_at'],
+        { reason: 'pii', decision_note: 'pii' },
+      ),
+      // SME configurable shift templates including overnight crosses_midnight support (#5216 Stage 7A).
+      shift_template: columns(
+        ['org_id', 'id', 'legal_entity_id', 'code', 'name', 'start_minute', 'end_minute', 'break_minutes', 'grace_late_minutes', 'grace_early_minutes', 'crosses_midnight', 'archived_at', 'created_by', 'created_at', 'updated_at'],
       ),
     },
   },
@@ -187,9 +208,15 @@ export const hrManifest = defineModule({
     { type: 'hr.payroll_leave_entry', table: 'payroll_leave_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_line', table: 'payroll_line', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_run', table: 'payroll_run', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.payslip_receipt', table: 'payslip_receipt', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },
+    // SME shift templates, weekly roster assignments, and 1-step shift swap requests (#5216 Stage 7A).
+    { type: 'hr.shift_assignment', table: 'shift_assignment', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.shift_swap_request', table: 'shift_swap_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.shift_template', table: 'shift_template', legalEntityScoped: true, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.hr,

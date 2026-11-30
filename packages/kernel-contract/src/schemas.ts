@@ -54,6 +54,8 @@ export const INVOICE_CHECK_CODES = [
   'seller_tax_code.unreadable',
   'seller_tax_code.checksum',
   'seller_tax_code.ok',
+  // Buyer tax code on a purchase invoice does not belong to this org/entity or its branches (#899): non-blocking warning.
+  'buyer_tax_code.other',
   'issue_date.invalid',
   'issue_date.future',
   'issue_date.ok',
@@ -144,11 +146,18 @@ export const zAccountRule = z.object({
 });
 export type AccountRule = z.infer<typeof zAccountRule>;
 
-// A learned account rule as Settings lists it (#1399): what it matches (matchText in normalized form, label as people
-// wrote it), for which vendor (null: every vendor), the account, and its provenance: who confirmed it (their name while
-// they are a member), when, and the invoice whose approval taught it (null for a rule added in Settings).
+// A purchase invoice (the org is the buyer) or a sales invoice (the org is the seller, issue #313).
+export const DOCUMENT_DIRECTIONS = ['purchase', 'sale'] as const;
+export const zDocumentDirection = z.enum(DOCUMENT_DIRECTIONS);
+export type DocumentDirection = z.infer<typeof zDocumentDirection>;
+
+// A learned account rule as Settings lists it (#1399, #1452): what it matches (matchText in normalized form, label as
+// people wrote it), whether it is for purchases or sales, for which vendor or customer (null: every vendor/customer),
+// the account, and its provenance: who confirmed it (their name while they are a member), when, and the invoice whose
+// approval taught it (null for a rule added in Settings).
 export const zCategorizationRule = z.object({
   id: zId,
+  direction: zDocumentDirection,
   vendor: z.object({ partyId: zId, name: z.string() }).nullable(),
   matchKind: zRuleMatchKind,
   matchText: z.string(),
@@ -176,15 +185,10 @@ export const zProposedLine = z.object({
   debitAccount: zAccountCode,
   reason: z.string().max(500),
   // What chose debitAccount (#1399): a learned rule (ludy_finance.categorization_rule, with its id and whether it is
-  // the vendor's own or every vendor's), the vendor's default account, the built-in keyword list, or a user who picked
-  // it on a revision. Absent on proposals made before #1399.
+  // the vendor's/customer's own or every vendor's/customer's), the vendor's default account, the built-in keyword list,
+  // or a user who picked it on a revision. Absent on proposals made before #1399.
   accountRule: zAccountRule.optional(),
 });
-
-// A purchase invoice (the org is the buyer) or a sales invoice (the org is the seller, issue #313).
-export const DOCUMENT_DIRECTIONS = ['purchase', 'sale'] as const;
-export const zDocumentDirection = z.enum(DOCUMENT_DIRECTIONS);
-export type DocumentDirection = z.infer<typeof zDocumentDirection>;
 
 export const zJournalLineDraft = z.object({
   lineNo: z.number().int().positive(),
@@ -243,6 +247,9 @@ export const zPurchaseProposal = z.object({
   // The books regime a sale is posted under on its issue date ('tt133', 'tt99'), for the Inbox preview of the journal (#3712 slice 4: a Circular 99 sale debits its revenue deductions to 521). Display
   // only: the posting reads the books again. Absent on purchases and on proposals raised before it existed (read as Circular 133).
   regime: z.string().max(20).optional(),
+  // The version of the chart of accounts the regime was in on that date ('2026.1'), carried with the regime so an approval refuses a proposal when the books moved to another version
+  // of the same regime. Absent where the regime is absent, and on proposals raised before it existed (those are held to the regime alone).
+  chartVersion: z.string().max(20).optional(),
   seller: zPartyRef,
   buyer: zPartyRef,
   invoice: z.object({
@@ -250,6 +257,9 @@ export const zPurchaseProposal = z.object({
     series: z.string().max(50),
     number: z.string().max(50),
     issueDate: zLocalDate,
+    // Payment due date (YYYY-MM-DD, #4395), read from e-invoice XML or set/cleared by a revision; null or absent means
+    // the forecast falls back to +30 days from issueDate as an estimate.
+    dueDate: zLocalDate.nullable().optional(),
     currency: z.string().max(10),
     paymentMethod: z.string().max(100).nullable(),
     taxAuthorityCode: z.string().max(100).nullable(),
@@ -655,6 +665,19 @@ export const zBankPartyRule = z.object({
 });
 export type BankPartyRule = z.infer<typeof zBankPartyRule>;
 
+// A learned bank-line account rule as Settings lists it (#5427): the chart account its key points at, who confirmed it
+// (their name while they are a member), when, and the voucher whose approval taught it. Only the keyed hash is stored,
+// so no statement text is kept or returned.
+export const zBankAccountRule = z.object({
+  id: zId,
+  accountCode: zAccountCode,
+  accountName: z.string().nullable(),
+  confirmedBy: z.string().nullable(),
+  confirmedAt: z.string(),
+  voucher: z.object({ voucherId: zId, code: z.string() }),
+});
+export type BankAccountRule = z.infer<typeof zBankAccountRule>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({
@@ -677,6 +700,10 @@ export const zCashVoucherProposal = z.object({
   // The legal entity whose books the voucher is posted in (#1280), resolved when it was asked for. Absent on proposals
   // made before #1280: the entity resolved for the approver.
   legalEntityId: zId.optional(),
+  // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
+  // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
+  regime: z.string().max(20).optional(),
+  chartVersion: z.string().max(20).optional(),
 });
 export type CashVoucherProposal = z.infer<typeof zCashVoucherProposal>;
 
@@ -711,6 +738,10 @@ export const zJournalVoucherProposal = z.object({
   // The confirmed count of stock whose surplus (3381) this voucher resolves (#3712 slice 2a): written only by finance's own preparer, never by a requester, and
   // checked again at approval (modules/finance/src/stock-surplus.ts).
   surplusCountId: zId.optional(),
+  // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
+  // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
+  regime: z.string().max(20).optional(),
+  chartVersion: z.string().max(20).optional(),
 });
 export type JournalVoucherProposal = z.infer<typeof zJournalVoucherProposal>;
 
@@ -775,6 +806,23 @@ export const zEngageProposalAbout = z.object({
 export const zEngageProposalView = z.object({ command: z.string(), fields: z.array(zEngageProposalField).max(40), about: z.array(zEngageProposalAbout).max(10) });
 export type EngageProposalView = z.infer<typeof zEngageProposalView>;
 
+export const zInboxFile = z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() });
+export type InboxFile = z.infer<typeof zInboxFile>;
+
+// Safe bank preview for a supplier payment proposal (kind finance.supplier_payment, #3113 S2, #5121):
+// only the bank name, last 4 digits, account added date, and invoice reference, never the full account number or holder.
+export const zInboxSupplierPaymentPreview = z.object({
+  purchaseDocumentId: zId,
+  partyId: zId,
+  partyName: z.string().nullable(),
+  bankName: z.string().min(1).max(100),
+  last4: z.string().regex(/^[0-9]{4}$/),
+  accountAddedOn: zLocalDate,
+  amount: zMoney,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+export type InboxSupplierPaymentPreview = z.infer<typeof zInboxSupplierPaymentPreview>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -784,10 +832,15 @@ export const zInboxDetail = zInboxItem.extend({
   voucher: zCashVoucherProposal.nullable(),
   // A general journal voucher (kind finance.journal_voucher, #888).
   journalVoucher: zInboxJournalVoucherProposal.nullable(),
+  // A supplier payment approval (kind finance.supplier_payment, #3113 S2, #5121); null for any other kind.
+  supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),
-  file: z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() }).nullable(),
+  file: zInboxFile.nullable(),
+  // When an original XML revised a proposal first read from a PDF or photo (#2269, #2326), `file` stays the initial
+  // source file and `readFromFile` is the file the current revision was read from; null when both are the same file.
+  readFromFile: zInboxFile.nullable(),
   decidedAt: z.string().nullable(),
   decisionNote: z.string().nullable(),
   // A purchase returns its document, and the posting date when its invoice month was locked and the approver posted
@@ -818,8 +871,10 @@ export const zInboxDetail = zInboxItem.extend({
   canResubmit: z.boolean(),
   resubmittedAs: zId.nullable(),
   resubmittedFrom: zId.nullable(),
-  // The source file's newest extraction run (issue #40). inFlight: a re-extraction is running, so approve, edit and
-  // reject wait for it. proposalVersion: the run this revision was read from; a newer failed run left it unchanged.
+  // The newest extraction run of the file the current revision was read from (the original XML after a PDF->XML
+  // upgrade #2269/#2326, otherwise `file`; issue #40). inFlight: a re-extraction of either file is running, so approve,
+  // edit and reject wait for it. proposalVersion: the run on that same file this revision was read from; a newer failed
+  // run left it unchanged.
   extraction: z
     .object({
       version: z.number().int(),
@@ -836,6 +891,16 @@ export const zInboxDetail = zInboxItem.extend({
   // are never changed by it). signature: the result of checking the original's seal, null when it carries none.
   originals: z.array(zInboxOriginal),
 });
+
+// Rows below the header whose date cell held no digit yet carried an amount (#2188): kept bounded on the summary
+// so the Inbox card and file list stay small while `skippedRowCount` gives the full count.
+export const BANK_STATEMENT_SKIPPED_MAX = 20;
+export const zSkippedStatementRow = z.object({
+  rowNo: z.number().int().positive(),
+  // Signed decimal string (money in positive, money out negative), or null when both sides carry an amount or the value exceeds zMoney.
+  amount: zMoney.nullable(),
+});
+export type SkippedStatementRow = z.infer<typeof zSkippedStatementRow>;
 
 // What the Inbox shows of a bank statement read from a file (#2142): the bank account its account number is mapped to, the
 // lines it holds (newLines and duplicateLines as checked against the account when it was read, then as stored when a member
@@ -857,6 +922,10 @@ export const zStatementSummary = z.object({
   // Set when the account is fed from a cut-over day on (#4218, #4223): the file's lines on or after `from` are
   // skipped (not booked twice), `leftOut` of them, kept apart from `duplicateLines` already in the books.
   feed: z.object({ from: zLocalDate, leftOut: z.number().int().nonnegative() }).nullable().default(null),
+  // Rows with an amount and no date left out when reading the file (#2188): never filled down because totals rows also
+  // lack a date; dated lines are still staged and imported.
+  skippedRows: z.array(zSkippedStatementRow).max(BANK_STATEMENT_SKIPPED_MAX).default([]),
+  skippedRowCount: z.number().int().nonnegative().default(0),
   from: zLocalDate.nullable(),
   to: zLocalDate.nullable(),
   totalIn: zMoney,
@@ -903,6 +972,39 @@ export const zFileStatus = z.object({
   createdAt: z.string(),
 });
 export type FileStatus = z.infer<typeof zFileStatus>;
+
+// Maximum number of staged bank statements returned in one page (#2142, #2187).
+export const STAGED_STATEMENTS_LIMIT = 100;
+
+// PostgreSQL timestamptz rejects year 0000 and UTC offsets beyond +/-15:59, while Zod's iso.datetime accepts them.
+const PG_STAGED_TIMESTAMPTZ_RANGE = /^(?!0000-)\d{4}-.+(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/i;
+
+export const zStagedStatementCursor = z.strictObject({
+  createdAt: z.iso
+    .datetime({ offset: true })
+    .max(64)
+    .refine((v) => PG_STAGED_TIMESTAMPTZ_RANGE.test(v), 'Timestamp must be within PostgreSQL timestamptz range (year >= 0001, offset within +/-15:59)'),
+  id: zId,
+});
+export type StagedStatementCursor = z.infer<typeof zStagedStatementCursor>;
+
+export const zFilesStagedInput = z
+  .strictObject({
+    cursor: zStagedStatementCursor.optional(),
+    limit: z.number().int().min(1).max(STAGED_STATEMENTS_LIMIT).optional(),
+    countOnly: z.boolean().optional(),
+  })
+  .refine((v) => !(v.countOnly === true && (v.cursor !== undefined || v.limit !== undefined)), {
+    message: 'countOnly cannot be combined with cursor or limit',
+  });
+export type FilesStagedInput = z.infer<typeof zFilesStagedInput>;
+
+export const zStagedStatementsPage = z.strictObject({
+  items: z.array(zFileStatus),
+  nextCursor: zStagedStatementCursor.nullable(),
+  totalCount: z.number().int().nonnegative(),
+});
+export type StagedStatementsPage = z.infer<typeof zStagedStatementsPage>;
 
 // Why an entry of a ZIP archive was not filed (#314): what the sandbox refused (encrypted, a compression other than
 // stored or deflate, an archive inside the archive, larger than a document may be, bytes that do not match the
@@ -1005,6 +1107,7 @@ export const zPurchaseDocument = z.object({
   series: z.string(),
   number: z.string(),
   issueDate: zLocalDate,
+  dueDate: zLocalDate.nullable().optional(),
   subtotal: zMoney,
   vatAmount: zMoney,
   total: zMoney,
@@ -1068,6 +1171,8 @@ export const zNotifications = z.object({
       kind: zNotificationKind,
       subjectType: z.string().nullable(),
       subjectId: zId.nullable(),
+      // The legal entity this notification belongs to (#1280, #2157), so links open the right entity's books.
+      legalEntityId: zId.optional(),
       detail: z.record(z.string(), z.string()),
       // True when the title in `detail` is a task title an AI coworker wrote (a person approved the ask): the screen marks its invisible characters (#4421). Absent for any other notice.
       tainted: z.boolean().optional(),
@@ -1082,6 +1187,32 @@ export const zNotifications = z.object({
   muted: z.array(zNotificationKind),
 });
 export type Notifications = z.infer<typeof zNotifications>;
+
+// Content-free desktop notification feed (#4886, ADR-0059): only opaque metadata matching web-push privacy parity
+// (never titles, filenames, customer names, message text, amounts, or free-text details).
+export const DESKTOP_FEED_KINDS = [
+  'kernel.conversation_new',
+  'kernel.approval_waiting',
+  'meetings.summary_ready',
+  'meetings.tracker_alert',
+  'meetings.morning',
+  'meetings.weekly',
+] as const;
+export type DesktopFeedKind = (typeof DESKTOP_FEED_KINDS)[number];
+export const zDesktopNotificationKind = z.enum(DESKTOP_FEED_KINDS);
+export const zDesktopNotificationItem = z.strictObject({
+  id: zId,
+  kind: zDesktopNotificationKind,
+  subjectType: z.string().nullable(),
+  subjectId: zId.nullable(),
+  createdAt: z.string(),
+  read: z.literal(false),
+});
+export type DesktopNotificationItem = z.infer<typeof zDesktopNotificationItem>;
+export const zDesktopNotifications = z.strictObject({
+  items: z.array(zDesktopNotificationItem),
+});
+export type DesktopNotifications = z.infer<typeof zDesktopNotifications>;
 
 // Inbox items the system raised (#1720), open ones only: work of the org that failed its last retry, named by the
 // queue it ran on, one item per queue and day (#1747). failures counts that day's failed jobs since the item was
@@ -1374,6 +1505,47 @@ export const zPeriodLockState = z.object({
   unlockable: z.boolean().default(false),
 });
 export type PeriodLockState = z.infer<typeof zPeriodLockState>;
+
+// The regime of an entity's books (issue #1403, slice B1). An owner chooses Circular 99 from the first day of a fiscal year (R3, fresh MFA) after saying the tax authority has been told; Ludy sends nothing to it,
+// the acknowledgement is kept in the audit row. An owner or an admin takes back a choice for a year nobody has posted in yet. Both name the entity as in zLegalEntityChoice.
+export const zBooksRegimeSetInput = z.object({ legalEntityId: zId.optional(), effectiveFrom: zLocalDate, taxAuthorityNotified: z.literal(true) });
+export const zBooksRegimeCancelInput = z.object({ legalEntityId: zId.optional(), effectiveFrom: zLocalDate });
+export const zBooksRegimeResult = z.object({ legalEntityId: zId, regime: z.string(), chartVersion: z.string(), effectiveFrom: zLocalDate });
+export type BooksRegimeResult = z.infer<typeof zBooksRegimeResult>;
+// Why a switch is not offered, or only from a later year. FISCAL_YEAR_UNSUPPORTED: the org's fiscal year does not end in December. ALREADY_TT99: a Circular 99 row exists (in force or for a year to
+// come); effectiveFrom is its date. ENTRIES_ON_OR_AFTER: the entity has entries up to lastEntryDate, so only a year starting after it can be chosen (nextSwitchDate). OPENING_ENTRY_BLOCKS: an opening entry dated
+// the day before a 1 January (reversed or not) keeps that year on the old chart; entryId, entryDate and reversed name it, nextSwitchDate is the earliest 1 January that can be chosen.
+export const BOOKS_SWITCH_BLOCKERS = ['FISCAL_YEAR_UNSUPPORTED', 'ALREADY_TT99', 'ENTRIES_ON_OR_AFTER', 'OPENING_ENTRY_BLOCKS', 'PENDING_PROPOSALS'] as const;
+export const zBooksBlocker = z.object({
+  code: z.enum(BOOKS_SWITCH_BLOCKERS),
+  fiscalYearEndMonth: z.number().int().min(1).max(12).optional(),
+  effectiveFrom: zLocalDate.optional(),
+  lastEntryDate: zLocalDate.optional(),
+  entryId: zId.optional(),
+  entryDate: zLocalDate.optional(),
+  reversed: z.boolean().optional(),
+  // PENDING_PROPOSALS: the posting proposals (as many as the caller may see, up to 20) that wait for approval dated from nextSwitchDate (or a scheduled choice's effectiveFrom) on, or with no date; they are approved or rejected before switching or taking a scheduled choice back.
+  proposalIds: z.array(zId).max(20).optional(),
+  nextSwitchDate: zLocalDate.nullable().optional(),
+});
+export type BooksBlocker = z.infer<typeof zBooksBlocker>;
+export const zBooksRegimeEntity = z.object({
+  legalEntityId: zId,
+  name: z.string(),
+  isDefault: z.boolean(),
+  // The books in force today and since when (null: no row, TT133 as before the rows existed).
+  regime: z.string(),
+  chartVersion: z.string(),
+  since: zLocalDate.nullable(),
+  // A Circular 99 row for a year to come, and whether it can still be taken back (no entry falls under it yet).
+  scheduled: z.object({ effectiveFrom: zLocalDate, cancellable: z.boolean() }).nullable(),
+  // The first 1 January a switch can start from, null when none is offered (see the blockers).
+  nextSwitchDate: zLocalDate.nullable(),
+  blockers: z.array(zBooksBlocker),
+});
+export type BooksRegimeEntity = z.infer<typeof zBooksRegimeEntity>;
+export const zBooksRegimeState = z.object({ entities: z.array(zBooksRegimeEntity) });
+export type BooksRegimeState = z.infer<typeof zBooksRegimeState>;
 
 // A fiscal year's archive package (issue #922, plan §7.9). The fiscal year is the calendar year. Owners ask for it once
 // every month of the year is locked; the worker builds it once, and it is kept for the legal retention period.
@@ -2429,6 +2601,15 @@ export const zSocialReviewPlanLink = z.object({
   answered: z.number().int().min(0),
   gone: z.number().int().min(0),
 });
+// Keeping read (ADR-0053, #3361): live review links (ids and state only, owner/admin) for revocation while Social is off.
+export const zSocialReviewLinkLive = z.object({
+  id: zId,
+  kind: z.enum(['post', 'plan']),
+  postId: zId.nullable(),
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
 
 // A suggested edit (#1236): the words [start, end) of the post's own text ('post') or of the comment's channel's own
 // text ('channel'), as the member selected them (offsets in UTF-16 code units, as the browser counts them), and the
@@ -2647,6 +2828,14 @@ export const zSocialReportLink = z.object({
   // The sections it shows (#1259), or null for every section; how many best posts, null for 10.
   sections: z.array(z.enum(SOCIAL_REPORT_SECTIONS)).nullable(),
   topCount: z.number().int().nullable(),
+});
+// Keeping read (ADR-0053, #3361): live report links (ids and state only, owner/admin) for revocation while Social is off.
+export const zSocialReportLinkLive = z.object({
+  id: zId,
+  scheduled: z.boolean(),
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
 });
 export const zSocialReportLinkCreate = z.strictObject({
   periodStart: z.iso.datetime({ offset: true }),

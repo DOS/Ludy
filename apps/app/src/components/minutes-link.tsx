@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The link to the published minutes for people outside the org (Meetings, #4822). Two parts:
 //   MinutesLinkSwitchCard  in the Meetings settings, for every member to read and an owner or admin to change: "Chia sẻ biên bản ra ngoài", off by default. While it is off no link can be made or opened.
+//                          For an owner or admin (#4952), also lists the org's live minutes links with safe title hiding for unreadable attendees-only meetings and a Revoke action.
 //   MinutesLinkPanel       on the recorder's meeting page (and, for an owner or admin who is not the recorder, a manager view: the same list and "Thu hồi", no create button; #4947), under the published minutes: "Tạo liên kết" makes a read-only link and shows the full address ONCE with a Copy button (the server keeps only a hash of
 //                          the token and cannot show it again); the list says which links are live, expired or revoked and how often each was opened, never a token; "Thu hồi" ends a live link after a confirm.
 // No money and no AI part here: a person decides what to share and with whom, and the core works with AI off.
@@ -21,15 +22,31 @@ import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 
+// True when focus dropped to body/null/disconnected (or optionally remained inside a closing dialog), so focus recovery never steals focus the user moved elsewhere.
+function shouldRecoverFocus(allowInsideDialog = false): boolean {
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  if (active === null || active === document.body || !active.isConnected) return true;
+  return allowInsideDialog && typeof Element !== 'undefined' && active instanceof Element && active.closest('[data-slot="dialog-content"]') !== null;
+}
+
 // ---------------------------------------------------------------------------
 // The org setting (Meetings settings)
 // ---------------------------------------------------------------------------
-export function MinutesLinkSwitchCard() {
+export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = {}) {
   const t = useTranslations('meetings.minutesLinkSwitch');
+  const tLink = useTranslations('meetings.minutesLink');
+  const f = useFormat();
   const query = useQuery(orpc.meetings.minutesLink.switch.get.queryOptions({ input: {} }));
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canEdit = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
+  const orgListQuery = useQuery({ ...orpc.meetings.minutesLink.orgList.queryOptions({ input: {} }), enabled: canEdit, refetchOnWindowFocus: false });
   const enabled = query.data?.enabled === true;
+  const orgHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRevokeIdRef = useRef<string | null>(null);
+  const pendingRestoreIdRef = useRef<string | null>(null);
+  const getOrgFocusTarget = () => orgHeadingRef.current ?? toggleRef.current;
   const flip = useMutation({
     mutationFn: (next: boolean) => orpc.meetings.minutesLink.switch.set.call({ enabled: next }),
     onSuccess: async () => {
@@ -38,6 +55,27 @@ export function MinutesLinkSwitchCard() {
       toast(t('saved'), 'success');
     },
   });
+  const revoke = useMutation({
+    mutationFn: (args: { meetingId: string; linkId: string }) => orpc.meetings.minutesLink.revoke.call(args),
+    onError: () => void queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() }),
+    onSuccess: async () => {
+      toast(tLink('revoked'), 'success');
+      await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() });
+    },
+  });
+  const orgItems = orgListQuery.data?.items ?? [];
+  useEffect(() => {
+    const id = pendingRestoreIdRef.current;
+    if (!id || revoke.isPending) return;
+    if (revoke.isError) {
+      pendingRestoreIdRef.current = null;
+      return;
+    }
+    if (!orgItems.some((item) => item.id === id)) {
+      pendingRestoreIdRef.current = null;
+      if (shouldRecoverFocus()) getOrgFocusTarget()?.focus();
+    }
+  }, [orgItems, revoke.isPending, revoke.isError]);
 
   if (query.isPending) return null;
   return (
@@ -47,19 +85,127 @@ export function MinutesLinkSwitchCard() {
         <CardDescription>{t('hint', { days: MINUTES_LINK_DAYS })}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={enabled ? 'default' : 'outline'} data-testid="minutes-link-switch-state">
-            {enabled ? t('stateOn') : t('stateOff')}
-          </Badge>
-          {canEdit ? (
-            <Button size="sm" variant="outline" className="min-h-11 sm:min-h-0" loading={flip.isPending} onClick={() => flip.mutate(!enabled)} data-testid="minutes-link-switch-toggle">
-              {enabled ? t('turnOff') : t('turnOn')}
-            </Button>
-          ) : (
-            <p className="text-xs text-muted-foreground">{t('adminOnly')}</p>
-          )}
-        </div>
-        {flip.error ? <ErrorText>{errorMessage(flip.error)}</ErrorText> : null}
+        {query.data ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={enabled ? 'default' : 'outline'} data-testid="minutes-link-switch-state">
+                {enabled ? t('stateOn') : t('stateOff')}
+              </Badge>
+              {canEdit ? (
+                <Button
+                  ref={toggleRef}
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-0"
+                  loading={flip.isPending}
+                  onClick={() => flip.mutate(!enabled)}
+                  data-testid="minutes-link-switch-toggle"
+                >
+                  {enabled ? t('turnOff') : t('turnOn')}
+                </Button>
+              ) : (
+                <p className="text-xs text-muted-foreground">{t('adminOnly')}</p>
+              )}
+            </div>
+            {query.error ? <ErrorText>{errorMessage(query.error)}</ErrorText> : null}
+            {flip.error ? <ErrorText>{errorMessage(flip.error)}</ErrorText> : null}
+          </>
+        ) : query.error ? (
+          <ErrorText>{errorMessage(query.error)}</ErrorText>
+        ) : null}
+        {canEdit && (orgListQuery.data !== undefined || orgListQuery.error) ? (
+          <div className="space-y-2 border-t pt-3" data-testid="org-minutes-links">
+            <h3 ref={orgHeadingRef} tabIndex={-1} className="text-xs font-medium text-muted-foreground outline-none">
+              {t('orgListTitle')}
+            </h3>
+            {orgListQuery.error ? (
+              <ErrorText>{errorMessage(orgListQuery.error)}</ErrorText>
+            ) : orgItems.length === 0 ? (
+              <p className="text-xs text-muted-foreground" data-testid="org-minutes-links-empty">
+                {t('orgListEmpty')}
+              </p>
+            ) : (
+              <ul className="divide-y rounded-lg border text-sm" data-testid="org-minutes-links-list">
+                {orgItems.map((l) => {
+                  const meetingLabel = l.canOpenMeeting && l.meetingTitle !== null ? l.meetingTitle : t('orgListPrivate');
+                  return (
+                    <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2" data-testid="org-minutes-link-item">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="min-w-0">
+                          {l.canOpenMeeting && l.meetingTitle !== null ? (
+                            slug ? (
+                              <Link
+                                to="/o/$slug/meetings/$id"
+                                params={{ slug, id: l.meetingId }}
+                                className="inline-flex min-h-11 items-center font-medium text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-0"
+                                data-testid="org-minutes-link-meeting"
+                              >
+                                <span className="min-w-0 break-words">{l.meetingTitle}</span>
+                              </Link>
+                            ) : (
+                              <span className="font-medium text-foreground break-words" data-testid="org-minutes-link-meeting">
+                                {l.meetingTitle}
+                              </span>
+                            )
+                          ) : (
+                            <span className="italic text-muted-foreground" data-testid="org-minutes-link-private">
+                              {t('orgListPrivate')}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {[
+                            l.createdByName ? t('orgListCreatedBy', { name: l.createdByName }) : null,
+                            tLink('views', { count: l.views }),
+                            tLink('created', { at: f.dateTime(l.createdAt) }),
+                            tLink('expires', { at: f.dateTime(l.expiresAt) }),
+                            l.firstViewedAt ? tLink('firstViewed', { at: f.dateTime(l.firstViewedAt) }) : tLink('neverViewed'),
+                          ]
+                            .filter((part): part is string => part !== null)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <ConfirmDialog
+                        disabled={revoke.isPending}
+                        onOpenChange={(nextOpen) => {
+                          if (nextOpen) confirmedRevokeIdRef.current = null;
+                        }}
+                        finalFocus={() => {
+                          if (confirmedRevokeIdRef.current !== l.id) return true;
+                          if (!shouldRecoverFocus(true)) return false;
+                          return getOrgFocusTarget() ?? true;
+                        }}
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11 shrink-0"
+                            loading={revoke.isPending && revoke.variables?.linkId === l.id}
+                            disabled={revoke.isPending}
+                            aria-label={t('orgListRevokeFor', { meeting: meetingLabel, at: f.dateTime(l.createdAt) })}
+                            data-testid="org-minutes-link-revoke"
+                          />
+                        }
+                        destructive
+                        title={tLink('revokeTitle')}
+                        description={tLink('revokeConfirmManager')}
+                        confirm={tLink('revoke')}
+                        onConfirm={() => {
+                          confirmedRevokeIdRef.current = l.id;
+                          pendingRestoreIdRef.current = l.id;
+                          revoke.mutate({ meetingId: l.meetingId, linkId: l.id });
+                        }}
+                      >
+                        {tLink('revoke')}
+                      </ConfirmDialog>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {revoke.error ? <ErrorText>{errorMessage(revoke.error)}</ErrorText> : null}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -94,12 +240,37 @@ export interface MinutesLinkViewProps {
 export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = true, made, copy, creating, revokingId, error, urlRef, onCreate, onRevoke, onCopy, onDismiss }: MinutesLinkViewProps) {
   const t = useTranslations('meetings.minutesLink');
   const f = useFormat();
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const createRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRevokeIdRef = useRef<string | null>(null);
+  const pendingRestoreIdRef = useRef<string | null>(null);
+  const pendingDismissFocusRef = useRef(false);
+  const getPanelFocusTarget = () => (createRef.current && !createRef.current.disabled ? createRef.current : headingRef.current);
   const live = items.filter((i) => i.state === 'live').length;
   const full = live >= MINUTES_LINKS_MAX;
+
+  useEffect(() => {
+    const id = pendingRestoreIdRef.current;
+    if (!id || revokingId === id) return;
+    const item = items.find((entry) => entry.id === id);
+    if (!item || item.state !== 'live') {
+      pendingRestoreIdRef.current = null;
+      if (shouldRecoverFocus()) getPanelFocusTarget()?.focus();
+    } else if (revokingId === null) {
+      pendingRestoreIdRef.current = null;
+    }
+  }, [items, revokingId]);
+
+  useEffect(() => {
+    if (!pendingDismissFocusRef.current || made !== null) return;
+    pendingDismissFocusRef.current = false;
+    if (shouldRecoverFocus()) getPanelFocusTarget()?.focus();
+  }, [made]);
+
   return (
     <section className="space-y-3 rounded-lg border p-3" aria-labelledby="minutes-link-title" data-testid="minutes-link">
       <div className="space-y-1">
-        <h3 id="minutes-link-title" className="text-sm font-medium text-foreground">
+        <h3 id="minutes-link-title" ref={headingRef} tabIndex={-1} className="text-sm font-medium text-foreground outline-none">
           {t('title')}
         </h3>
         <p className="text-xs text-muted-foreground">{canCreate ? t('hint') : t('managerHint')}</p>
@@ -124,7 +295,7 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" className="min-h-11 sm:min-h-0" loading={creating} disabled={full} onClick={onCreate} data-testid="minutes-link-create">
+            <Button ref={createRef} size="sm" className="min-h-11 sm:min-h-0" loading={creating} disabled={full} onClick={onCreate} data-testid="minutes-link-create">
               {t('create')}
             </Button>
           </div>
@@ -158,7 +329,16 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
               {copy === 'copied' ? t('copied') : copy === 'failed' ? t('copyFailed') : ''}
             </p>
           </div>
-          <Button size="sm" variant="ghost" className="min-h-11 sm:min-h-0" onClick={onDismiss} data-testid="minutes-link-dismiss">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="min-h-11 sm:min-h-0"
+            onClick={() => {
+              pendingDismissFocusRef.current = true;
+              onDismiss();
+            }}
+            data-testid="minutes-link-dismiss"
+          >
             {t('dismiss')}
           </Button>
         </div>
@@ -187,12 +367,24 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
                 </span>
                 {l.state === 'live' && (
                   <ConfirmDialog
-                    render={<Button variant="ghost" size="sm" className="min-h-11 sm:min-h-0" loading={revokingId === l.id} aria-label={t('revokeFor', { at: f.dateTime(l.createdAt) })} />}
+                    onOpenChange={(nextOpen) => {
+                      if (nextOpen) confirmedRevokeIdRef.current = null;
+                    }}
+                    finalFocus={() => {
+                      if (confirmedRevokeIdRef.current !== l.id) return true;
+                      if (!shouldRecoverFocus(true)) return false;
+                      return getPanelFocusTarget() ?? true;
+                    }}
+                    render={<Button variant="ghost" size="sm" className="min-h-11 sm:min-h-0" loading={revokingId === l.id} aria-label={t('revokeFor', { at: f.dateTime(l.createdAt) })} data-testid="minutes-link-revoke" />}
                     destructive
                     title={t('revokeTitle')}
                     description={canCreate ? t('revokeConfirm') : t('revokeConfirmManager')}
                     confirm={t('revoke')}
-                    onConfirm={() => onRevoke(l.id)}
+                    onConfirm={() => {
+                      confirmedRevokeIdRef.current = l.id;
+                      pendingRestoreIdRef.current = l.id;
+                      onRevoke(l.id);
+                    }}
                   >
                     {t('revoke')}
                   </ConfirmDialog>
@@ -218,7 +410,11 @@ export function MinutesLinkPanel({ meetingId, slug, manager = false }: { meeting
   const [copy, setCopy] = useState<CopyOutcome>('idle');
   const urlRef = useRef<HTMLInputElement | null>(null);
   const t = useTranslations('meetings.minutesLink');
-  const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.list.key() });
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.list.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.orgList.key() }),
+    ]);
   const create = useMutation({
     // The answer holds the one-time address: the cache keeps nothing of it once nobody observes the mutation.
     gcTime: 0,

@@ -41,6 +41,78 @@ export const SIGN_DEPOSIT_PROOF_CONTENT_TYPES = ['image/png', 'image/jpeg'] as c
 export type SignDepositProofContentType = (typeof SIGN_DEPOSIT_PROOF_CONTENT_TYPES)[number];
 export const SIGN_DEPOSIT_DUE_DAYS_MAX = 365;
 export const SIGN_DEPOSIT_NOTE_MAX = 300;
+export const SIGN_DOCX_VAR_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
+export const SIGN_DOCX_MAX_MERGE_VARS = 40;
+export const SIGN_DOCX_MAX_VAR_VALUE_CHARS = 500;
+export const SIGN_DOCX_MAX_VAR_TOTAL_CHARS = 500_000;
+export const SIGN_DOCX_RESERVED_TAG_PREFIXES = [
+  'signature',
+  'sig',
+  'initial',
+  'initials',
+  'stamp',
+  'date',
+  'text',
+  'checkbox',
+  'check',
+  'dropdown',
+  'select',
+  'radio',
+  'attachment',
+  'file',
+] as const;
+
+const SIGN_DOCX_RESERVED_TAG_SET: ReadonlySet<string> = new Set(SIGN_DOCX_RESERVED_TAG_PREFIXES);
+const SIGN_DOCX_RESERVED_ROLE_TAG_PATTERN =
+  /^(?:signature|sig|initial|initials|stamp|date|text|checkbox|check|dropdown|select|radio|attachment|file)_r\d+$/;
+
+export function isReservedSignDocxTagKey(key: string): boolean {
+  return SIGN_DOCX_RESERVED_TAG_SET.has(key) || SIGN_DOCX_RESERVED_ROLE_TAG_PATTERN.test(key);
+}
+
+function hasLoneSurrogateInText(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const zSignDocxVarKey = z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN, 'Invalid merge variable key');
+export const zSignDocxMergeValues = z
+  .record(
+    zSignDocxVarKey,
+    z
+      .string()
+      .max(SIGN_DOCX_MAX_VAR_VALUE_CHARS)
+      .refine((s) => !hasLoneSurrogateInText(s), 'Merge value must be valid UTF-8 text'),
+  )
+  .superRefine((vars, ctx) => {
+    const entries = Object.entries(vars);
+    if (entries.length > SIGN_DOCX_MAX_MERGE_VARS) {
+      ctx.addIssue({ code: 'custom', message: `At most ${SIGN_DOCX_MAX_MERGE_VARS} merge variables allowed` });
+    }
+    let total = 0;
+    for (const [key, val] of entries) {
+      if (isReservedSignDocxTagKey(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Merge variable key ${key} collides with a reserved signing tag prefix`,
+        });
+      }
+      total += val.length;
+    }
+    if (total > SIGN_DOCX_MAX_VAR_TOTAL_CHARS) {
+      ctx.addIssue({ code: 'custom', message: `Merge values exceed ${SIGN_DOCX_MAX_VAR_TOTAL_CHARS} characters` });
+    }
+  });
 
 export const zSignToken = z.string().regex(SIGN_TOKEN_PATTERN, 'Invalid signing token');
 export const zSignTemplateRoleKey = z.string().regex(SIGN_TEMPLATE_ROLE_KEY_PATTERN, 'Invalid template role key');
@@ -1311,6 +1383,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   id: zId,
   templateRoleId: zId,
   roleKey: zSignTemplateRoleKey,
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
   fieldType: zSignFieldType,
   pageNumber: z.number().int(),
   xNorm: z.number(),
@@ -1322,6 +1395,26 @@ export const zSignTemplateFieldRecord = z.strictObject({
   fontSizePt: z.number().int().nullable(),
   options: z.array(z.string()).nullable().optional(),
 });
+
+export const zSignTemplateDocumentSummary = z.strictObject({
+  id: zId.nullable(),
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS),
+  title: z.string(),
+  fileId: zId,
+  sourceSha256: z.string(),
+  sourceDocxFileId: zId.nullable().default(null),
+  sourceDocxSha256: z.string().nullable().default(null),
+  mergeVariables: z.array(zSignDocxVarKey).max(SIGN_DOCX_MAX_MERGE_VARS).default([]),
+  inspectStatus: zSignInspectStatus,
+  inspectError: z.string().nullable(),
+  pageCount: z.number().int().nullable(),
+  pageDimensions: z.array(zSignEnvelopePageDimension).nullable(),
+  detectedTags: z.array(zSignDetectedTag),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignTemplateDocumentSummary = z.infer<typeof zSignTemplateDocumentSummary>;
 
 export const zSignTemplateSummary = z.strictObject({
   id: zId,
@@ -1335,9 +1428,12 @@ export const zSignTemplateSummary = z.strictObject({
   inspectStatus: zSignInspectStatus,
   inspectError: z.string().nullable(),
   pageCount: z.number().int().nullable(),
+  documentCount: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
   roleCount: z.number().int(),
   nonCcRoleCount: z.number().int(),
   fieldCount: z.number().int(),
+  hasSourceDocx: z.boolean().default(false),
+  mergeVariables: z.array(zSignDocxVarKey).max(SIGN_DOCX_MAX_MERGE_VARS).default([]),
   directLink: zSignTemplateDirectLinkSummary.nullable(),
   version: z.number().int(),
   archivedAt: z.string().nullable(),
@@ -1370,6 +1466,9 @@ export const zSignTemplateDetail = z.strictObject({
     inspectError: z.string().nullable(),
     sourceFileId: zId,
     sourceSha256: z.string(),
+    sourceDocxFileId: zId.nullable().default(null),
+    sourceDocxSha256: z.string().nullable().default(null),
+    mergeVariables: z.array(zSignDocxVarKey).max(SIGN_DOCX_MAX_MERGE_VARS).default([]),
     pageCount: z.number().int().nullable(),
     pageDimensions: z.array(zSignEnvelopePageDimension).nullable(),
     detectedTags: z.array(zSignDetectedTag).default([]),
@@ -1381,6 +1480,7 @@ export const zSignTemplateDetail = z.strictObject({
     createdAt: z.string(),
     updatedAt: z.string(),
   }),
+  documents: z.array(zSignTemplateDocumentSummary).optional(),
   roles: z.array(zSignTemplateRoleRecord),
   fields: z.array(zSignTemplateFieldRecord),
   directLink: zSignTemplateDirectLinkDetail.nullable(),
@@ -1397,6 +1497,7 @@ export const zSignTemplateCreateInput = z
     expiresInHours: z.number().int().min(1).max(8760).nullable().optional(),
     sourceFileId: zId.optional(),
     sourceEnvelopeId: zId.optional(),
+    sourceDocxFileId: zId.optional(),
     sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
     copyRolesAndFields: z.boolean().default(true),
     status: z.enum(['draft', 'active']).optional(),
@@ -1434,6 +1535,8 @@ export interface SignDocxConvertCompletedResult {
   filename: string;
   pageCount: number;
   sourceDocxSha256: string;
+  sourceDocxFileId: string | null;
+  detectedVariables: string[];
   warnings: SignDocxToPdfWarning[];
 }
 
@@ -1453,6 +1556,9 @@ export const zSignTemplateUpdateInput = z.strictObject({
   subject: z.string().trim().max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   expiresInHours: z.number().int().min(1).max(8760).nullable().optional(),
+  sourceFileId: zId.optional(),
+  sourceDocxFileId: zId.optional(),
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
   status: z.enum(['draft', 'active']).optional(),
   idempotencyKey: zId.optional(),
 });
@@ -1489,6 +1595,7 @@ export const zSignTemplateFieldItemInput = z
   .strictObject({
     templateRoleId: zId.optional(),
     roleKey: zSignTemplateRoleKey.optional(),
+    docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).default(1),
     fieldType: zSignFieldType,
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
     xNorm: z.number().finite().min(0).lt(1),
@@ -1552,7 +1659,31 @@ export const zSignTemplateInstantiateInput = z.strictObject({
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   autoSend: z.boolean().default(false),
   recipients: z.array(zSignTemplateRecipientInput).max(SIGN_MAX_SIGNERS),
+  mergeValues: zSignDocxMergeValues.optional(),
 });
+
+export const SIGN_TEMPLATE_PREFILL_STATUSES = ['used', 'off', 'budget', 'busy', 'no_vars', 'failed'] as const;
+export const zSignTemplatePrefillStatus = z.enum(SIGN_TEMPLATE_PREFILL_STATUSES);
+export type SignTemplatePrefillStatus = z.infer<typeof zSignTemplatePrefillStatus>;
+
+export const zSignTemplatePrefillInput = z.strictObject({
+  templateId: zId,
+  crmContactId: zId.optional(),
+  crmSalesOrderId: zId.optional(),
+  notes: z.string().trim().max(2000).optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignTemplatePrefillInput = z.infer<typeof zSignTemplatePrefillInput>;
+
+export const zSignTemplatePrefillResult = z.strictObject({
+  status: zSignTemplatePrefillStatus,
+  values: zSignDocxMergeValues,
+  proposedByAi: z.boolean(),
+  summary: z.string().nullable(),
+  warning: z.string().nullable(),
+  costDisplay: z.string().nullable(),
+});
+export type SignTemplatePrefillResult = z.infer<typeof zSignTemplatePrefillResult>;
 
 export const zSignTemplateInstantiateResult = z.strictObject({
   envelopeId: zId,
@@ -3187,6 +3318,58 @@ export const zSignEnvelopeDocumentReorderResult = z.strictObject({
   version: z.number().int(),
 });
 export type SignEnvelopeDocumentReorderResult = z.infer<typeof zSignEnvelopeDocumentReorderResult>;
+
+export const zSignTemplateDocumentAddInput = z.strictObject({
+  templateId: zId,
+  sourceFileId: zId,
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .refine(hasNoNul, 'NUL characters are not permitted')
+    .optional(),
+  sourceDocxFileId: zId.optional(),
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignTemplateDocumentAddInput = z.infer<typeof zSignTemplateDocumentAddInput>;
+
+export const zSignTemplateDocumentAddResult = z.strictObject({
+  templateId: zId,
+  documentId: zId,
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS),
+  version: z.number().int(),
+});
+export type SignTemplateDocumentAddResult = z.infer<typeof zSignTemplateDocumentAddResult>;
+
+export const zSignTemplateDocumentRemoveInput = z.strictObject({
+  templateId: zId,
+  documentId: zId,
+  idempotencyKey: zId.optional(),
+});
+export type SignTemplateDocumentRemoveInput = z.infer<typeof zSignTemplateDocumentRemoveInput>;
+
+export const zSignTemplateDocumentRemoveResult = z.strictObject({
+  templateId: zId,
+  removedDocumentId: zId,
+  version: z.number().int(),
+});
+export type SignTemplateDocumentRemoveResult = z.infer<typeof zSignTemplateDocumentRemoveResult>;
+
+export const zSignTemplateDocumentReorderInput = z.strictObject({
+  templateId: zId,
+  documentIds: z.array(zId).min(1).max(SIGN_MAX_PACKET_DOCS),
+  idempotencyKey: zId.optional(),
+});
+export type SignTemplateDocumentReorderInput = z.infer<typeof zSignTemplateDocumentReorderInput>;
+
+export const zSignTemplateDocumentReorderResult = z.strictObject({
+  templateId: zId,
+  documentIds: z.array(zId).min(1).max(SIGN_MAX_PACKET_DOCS),
+  version: z.number().int(),
+});
+export type SignTemplateDocumentReorderResult = z.infer<typeof zSignTemplateDocumentReorderResult>;
 
 export const SIGN_PACKET_CONSISTENCY_SEVERITIES = ['info', 'warn', 'critical'] as const;
 export const zSignPacketConsistencySeverity = z.enum(SIGN_PACKET_CONSISTENCY_SEVERITIES);

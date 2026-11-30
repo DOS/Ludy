@@ -42,7 +42,9 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, type PayrollRegime } from '@ludy/l10n-vn';
+import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
@@ -58,7 +60,7 @@ import { HISTORY_WINDOW, amountCheck, payrollLiabilityCheck } from './domain/ano
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { booksOn } from './payroll-posting.ts';
+import { booksOn, lockBooks } from './books.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 import type { CashVoucher } from './misa.ts';
 import { JOURNAL_EXPORT_LIMIT } from './queries.ts';
@@ -90,11 +92,14 @@ async function findParty(ctx: QueryContext, partyId: string, lock: boolean) {
   return party;
 }
 
-// Every check of a voucher, when it is asked for and again when it is posted: its shape, its accounts (in the org's
-// chart and in use) and its party.
-async function checkVoucher(ctx: QueryContext, voucher: { type: VoucherType; cashAccount: string; partyId: string | null; lines: CashVoucherProposal['lines'] }) {
+// The checks of a voucher that need no entity: its shape. Its accounts follow the books of the entity the voucher goes to, which is known only once that entity is resolved (checkVoucherAccounts).
+function checkVoucher(voucher: { type: VoucherType; cashAccount: string; partyId: string | null; lines: CashVoucherProposal['lines'] }) {
   refuseProblems(voucher.type, voucherProblems(voucher));
-  await assertUsableAccounts(ctx, [voucher.cashAccount, ...voucher.lines.map((l) => l.account)]);
+}
+
+// The accounts of a voucher, when it is asked for and again when it is posted: in the chart of the entity's books on the voucher's date (the org's TT133 chart and in use, or the regime's own chart, #1403).
+async function checkVoucherAccounts(ctx: QueryContext, voucher: { cashAccount: string; lines: CashVoucherProposal['lines'] }, books: { legalEntityId: string; date: string }) {
+  await assertUsableAccounts(ctx, [voucher.cashAccount, ...voucher.lines.map((l) => l.account)], books);
 }
 
 // The match recorded on a voucher made from a bank line: `suggested` only when the matcher, run now on the line, suggests this very
@@ -219,7 +224,7 @@ export async function buildVoucherProposal(
   options: { plainVoucher?: boolean } = {},
 ) {
   const partyId = input.partyId ?? null;
-  await checkVoucher(ctx, { type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines });
+  checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines });
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
   // It is stored with the proposal, so the approver posts it there.
   let legalEntityId: string;
@@ -238,6 +243,8 @@ export async function buildVoucherProposal(
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   }
+  // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
+  await checkVoucherAccounts(ctx, input, { legalEntityId, date: input.date });
   const party = partyId ? await findParty(ctx, partyId, false) : null;
   const total = voucherTotal(input.lines);
   const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
@@ -267,7 +274,7 @@ export async function buildVoucherProposal(
     });
   }
   const payload = parsed.data;
-  return { kind: VOUCHER_KIND, command: VOUCHER_COMMAND, title: voucherTitle(payload), payload };
+  return { kind: VOUCHER_KIND, command: VOUCHER_COMMAND, title: voucherTitle(payload), payload: await stampBooks(ctx, payload) };
 }
 
 export const prepareVoucher = defineCommand({
@@ -291,7 +298,7 @@ export async function recordVoucherPayload(
   const partyId = payload.party?.id ?? null;
   // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
   // refused here. The total is the lines' sum, never taken from the payload as is.
-  await checkVoucher(ctx, { type: payload.type, cashAccount: payload.cashAccount, partyId, lines: payload.lines });
+  checkVoucher({ type: payload.type, cashAccount: payload.cashAccount, partyId, lines: payload.lines });
   const total = voucherTotal(payload.lines);
   if (total !== payload.total) throw new DomainError('VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của chứng từ', { problems: ['TOTAL_MISMATCH'] });
   // The line it settles is checked again: another voucher may have settled it since the proposal was made. The
@@ -300,6 +307,8 @@ export async function recordVoucherPayload(
   let legalEntityId: string;
   // The text of the bank line a person's own choice of party was made from (#2402), kept to teach a rule below.
   let taughtBy: { description: string; counterpartyAccount: string | null } | null = null;
+  // Original bank statement description when settling an open bank line (#5427), used to learn no-party account rules.
+  let bankLineDescription: string | null = null;
   if (payload.bankLineId) {
     // Under the line's lock, like the payout's record (#2516): a payout that holds the line commits first, and the check below then sees it; the database's own check sees only bank vouchers.
     await lockBankLine(ctx, payload.bankLineId);
@@ -312,10 +321,15 @@ export async function recordVoucherPayload(
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
+    bankLineDescription = line.description;
     if (payload.matchedBy?.kind === 'manual') taughtBy = { description: line.description, counterpartyAccount: line.counterpartyAccount };
   } else {
     legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
   }
+  // Posting: the entity's books are locked before the first read of them (the accounts below, the pay checks after): a switch of regime cannot commit in between.
+  await lockBooks(ctx, legalEntityId);
+  await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account)]);
+  await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
   const party = partyId ? await findParty(ctx, partyId, true) : null;
   const journal = buildVoucherJournal(payload);
   if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
@@ -376,7 +390,30 @@ export async function recordVoucherPayload(
   });
   // The person chose the party themselves for a bank line: the line's words now point at it (#2402).
   const learned = taughtBy !== null && party ? await learnFromVoucher(ctx, { voucherId: voucher.id, partyId: party.id, legalEntityId, ...taughtBy }) : null;
-  ctx.audit({ voucher_type: payload.type, number: voucher.number, amount: total, lines: payload.lines.length, legal_entity_id: legalEntityId, ...(learned?.text ? { learned_bank_rule: learned.text } : {}), ...(learned?.account ? { learned_bank_account_rule: learned.account } : {}) });
+  // A user approved a single-line bank voucher with no party: teach bank_account_rule for that chart account (#5427).
+  const onlyLine = payload.lines.length === 1 ? payload.lines[0] : undefined;
+  const learnedAccount =
+    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && onlyLine
+      ? await learnAccountFromVoucher(ctx, {
+          voucherId: voucher.id,
+          voucherType: payload.type,
+          date: payload.date,
+          legalEntityId,
+          lineDescription: bankLineDescription,
+          amount: onlyLine.amount,
+          accountCode: onlyLine.account,
+        })
+      : null;
+  ctx.audit({
+    voucher_type: payload.type,
+    number: voucher.number,
+    amount: total,
+    lines: payload.lines.length,
+    legal_entity_id: legalEntityId,
+    ...(learned?.text ? { learned_bank_rule: learned.text } : {}),
+    ...(learned?.account ? { learned_bank_account_rule: learned.account } : {}),
+    ...(learnedAccount ? { learned_bank_line_account_rule: learnedAccount.id } : {}),
+  });
   await ctx.activity('finance.cash_voucher', voucher.id, 'voucher.recorded', `Ghi sổ ${VOUCHER_LABELS[payload.type].toLowerCase()} ${code}`);
   await ctx.emit('finance.voucher.recorded', { voucherId: voucher.id, journalEntryId, type: payload.type, number: voucher.number });
   return { voucherId: voucher.id, journalEntryId, code };

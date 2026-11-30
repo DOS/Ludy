@@ -9,15 +9,16 @@
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import * as kernelContract from '@ludy/kernel-contract';
 import {
   zConversationUnansweredSignal,
+  zCrmAttentionSignal,
   zCrmOpenDealSignal,
   zCrmWonDealSignal,
   zFinanceOverdueReceivableSignal,
   zFinanceSalesSignal,
   zFinanceSupplierBankChangeSignal,
   zFinanceSupplierPaymentsWaitingSignal,
+  zSignOpenedSignal,
 } from '@ludy/kernel-contract';
 import { crmQueries } from '@ludy/mod-crm';
 import { financeQueries } from '@ludy/mod-finance';
@@ -33,24 +34,14 @@ const ROWS = {
   'finance.signals.sales': zFinanceSalesSignal,
   'crm.signals.won_deals': zCrmWonDealSignal,
   'crm.signals.open_deals': zCrmOpenDealSignal,
+  'crm.signals.attention': zCrmAttentionSignal,
   'finance.signals.overdue_receivables': zFinanceOverdueReceivableSignal,
   'finance.signals.supplier_bank_changes': zFinanceSupplierBankChangeSignal,
   'finance.signals.supplier_payments_waiting': zFinanceSupplierPaymentsWaitingSignal,
+  'sign.signals.opened': zSignOpenedSignal,
   // The inbox's side of the fourth rule (#3124): ids and an instant, never a word of a message.
   'kernel.conversation.signals_unanswered': zConversationUnansweredSignal,
 } as const;
-// Step 0 before v0.3.15 promotion (#4994 SG2): validate the two dev signal schemas once exported by @ludy/kernel-contract.
-const PENDING_ROWS: Readonly<Record<string, z.ZodObject<z.ZodRawShape>>> = Object.fromEntries(
-  (
-    [
-      ['crm.signals.attention', 'zCrmAttentionSignal'],
-      ['sign.signals.opened', 'zSignOpenedSignal'],
-    ] as const
-  )
-    .map(([read, exportName]) => [read, (kernelContract as Record<string, unknown>)[exportName]])
-    .filter((entry): entry is [string, z.ZodObject<z.ZodRawShape>] => entry[1] !== undefined),
-);
-const ALL_ROWS: Readonly<Record<string, z.ZodObject<z.ZodRawShape>>> = { ...ROWS, ...PENDING_ROWS };
 // A value the schema refuses: it fails to parse or throws (a date check that throws on a malformed day still refuses the row; a follow-up makes it fail cleanly).
 const refuses = (run: () => { success: boolean }): boolean => {
   try {
@@ -61,7 +52,7 @@ const refuses = (run: () => { success: boolean }): boolean => {
 };
 
 describe('the signals contract carries ids, dates, counts and amounts only', () => {
-  for (const [read, schema] of Object.entries(ALL_ROWS)) {
+  for (const [read, schema] of Object.entries(ROWS)) {
     it(`${read}: only pinned keys, and one extra key voids a row`, () => {
       const keys = Object.keys(schema.shape).sort();
       expect(keys.filter((k) => !ROW_KEYS.includes(k)), `${read} has a key outside the pinned list`).toEqual([]);
@@ -107,7 +98,7 @@ describe('a registered signals read is a plain, role-listed, scope-limited query
   const signals = all.filter((q) => /^((finance|crm|sign)\.signals\.|kernel\.conversation\.signals_)/.test(q.name));
 
   it('has no read outside the names of the contract', () => {
-    expect(signals.map((q) => q.name).filter((n) => !(n in ALL_ROWS))).toEqual([]);
+    expect(signals.map((q) => q.name).filter((n) => !(n in ROWS))).toEqual([]);
   });
 
   it('lists roles, is not sensitive, streamed or open to member mode or an extension token, and declares at most the AI-app scope', () => {

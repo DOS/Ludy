@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
+import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -23,6 +23,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
 import { applyPrevious } from '../lib/invoice-copy.ts';
+import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
 import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../lib/invoice-crm-source.ts';
 import { ClientError, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient, uploadAgreement } from '../lib/api.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -601,7 +602,7 @@ export function CorrectionBanner({ correction, originalNumber }: { correction: E
 }
 
 // "Điều chỉnh" and "Thay thế" on an issued invoice (#2504). The method of an earlier correction is kept, the reason is one of Appendix XVII's (the list is empty until it is entered, and the
-// panel says so), a business buyer needs the signed agreement attached and an individual none. It makes a draft: issuing it is the same request and approval as any invoice. There is no cancel.
+// panel says so), the signed agreement is attached when the buyer is a business or may be one (the shared rule, kernel-contract einvoice-agreement.ts, #5266). It makes a draft: issuing it is the same request and approval as any invoice. There is no cancel.
 export function CorrectionAction({ draft, onStarted, openWith = null }: { draft: EInvoiceDraftSummary; onStarted: (draftId: string) => void; openWith?: EInvoiceCorrectionKind | null }) {
   const t = useTranslations('salesInvoices');
   const id = useId();
@@ -633,7 +634,15 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
   const [rateConfirmed, setRateConfirmed] = useState(false);
   const rate = useQuery({ ...orpc.einvoice.drafts.correctionRate.queryOptions({ input: { originalDraftId: draft.id, nature: nature === '' ? 'no_amount_change' : nature } }), enabled: kind !== null && nature !== '' });
   const proposal = nature !== '' && rate.data?.nature === nature ? rate.data : null;
-  const business = draft.buyerKind === 'business';
+  // Whether the buyer's signed agreement is required (Circular 91 Art. 10(1)(b), #5266): the one rule of the contract, fed by the invoice and by two answers of the person. An individual with a tax code
+  // may be a business household or a sole trader, so the screen asks for the agreement until the person says the buyer is not a business; a platform sale is attested, never guessed.
+  const [notBusiness, setNotBusiness] = useState(false);
+  const [platformSale, setPlatformSale] = useState(false);
+  const personWithTaxCode = draft.buyerKind === 'individual' && draft.buyerHasTaxCode;
+  const buyerIsBusiness = personWithTaxCode && notBusiness ? false : null;
+  const needsAgreement = agreementRequirement({ buyerKind: draft.buyerKind, buyerHasTaxCode: draft.buyerHasTaxCode, buyerIsBusiness, platformSale }).needed;
+  // The attestation is offered only where the agreement would otherwise be asked.
+  const platformOffered = agreementRequirement({ buyerKind: draft.buyerKind, buyerHasTaxCode: draft.buyerHasTaxCode, buyerIsBusiness, platformSale: false }).needed;
   const reasons = options.data?.reasonCodes ?? [];
   const start = useMutation({
     mutationFn: async (method: EInvoiceCorrectionKind) => {
@@ -641,14 +650,17 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
       // The invoice belongs to the organization on screen when the person pressed the button: if it changed while the agreement was uploading, nothing is started (the file is the first
       // organization's, the draft would be made in the second).
       const org = getCurrentOrg();
-      const agreementFileId = file ? await uploadAgreement(file) : null;
+      // A file picked and then hidden (the person attested a platform sale, or said the buyer is no business) is not uploaded.
+      const agreementFileId = needsAgreement && file ? await uploadAgreement(file) : null;
       if (getCurrentOrg() !== org) throw new ClientError('salesInvoices.correction.orgChanged', (tr) => tr('salesInvoices.correction.orgChanged'));
-      return client.einvoice.drafts.startCorrection({ originalDraftId: draft.id, kind: method, reasonCode: reason, agreementFileId, rateNature: nature, rateBasis: proposal.basis });
+      return client.einvoice.drafts.startCorrection({ originalDraftId: draft.id, kind: method, reasonCode: reason, agreementFileId, buyerIsBusiness, platformSale: platformSale && platformOffered, rateNature: nature, rateBasis: proposal.basis });
     },
     onSuccess: async (made) => {
       await refresh();
       setKind(null);
       setFile(null);
+      setNotBusiness(false);
+      setPlatformSale(false);
       setNature('');
       setRateConfirmed(false);
       ticket.current += 1;
@@ -746,12 +758,26 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
             </div>
           )}
           <div className="mt-2">
-            {business ? (
+            {personWithTaxCode && (
+              <label className="mb-2 flex min-h-11 items-center gap-2 text-xs" data-testid="invoice-correction-not-business-row">
+                <input type="checkbox" checked={notBusiness} onChange={(e) => setNotBusiness(e.target.checked)} data-testid="invoice-correction-not-business" />
+                <span>{t('correction.buyerNotBusiness')}</span>
+              </label>
+            )}
+            {platformOffered && (
+              <label className="mb-2 flex min-h-11 items-center gap-2 text-xs" data-testid="invoice-correction-platform-row">
+                <input type="checkbox" checked={platformSale} onChange={(e) => setPlatformSale(e.target.checked)} data-testid="invoice-correction-platform" />
+                <span>{t('correction.platformSale')}</span>
+              </label>
+            )}
+            {needsAgreement ? (
               <>
                 <Label htmlFor={`${id}-file`}>{t('correction.agreement')}</Label>
                 <Input id={`${id}-file`} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(e) => setFile(e.target.files?.[0] ?? null)} data-testid="invoice-correction-file" />
-                <p className="mt-1 text-xs text-subtle-foreground">{t('correction.agreementHint')}</p>
+                <p className="mt-1 text-xs text-subtle-foreground">{personWithTaxCode ? t('correction.agreementHintUnclear') : t('correction.agreementHint')}</p>
               </>
+            ) : platformSale ? (
+              <p className="text-xs text-subtle-foreground" data-testid="invoice-correction-platform-none">{t('correction.agreementNonePlatform')}</p>
             ) : (
               <p className="text-xs text-subtle-foreground">{t('correction.agreementNone')}</p>
             )}
@@ -799,7 +825,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
           </div>
           {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" loading={start.isPending} disabled={reason === '' || (business && file === null) || proposal === null || !rateConfirmed} onClick={() => start.mutate(kind)} data-testid="invoice-correction-start">
+            <Button size="sm" loading={start.isPending} disabled={reason === '' || (needsAgreement && file === null) || proposal === null || !rateConfirmed} onClick={() => start.mutate(kind)} data-testid="invoice-correction-start">
               {t('correction.start')}
             </Button>
             <Button
@@ -809,6 +835,8 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                 // Closing forgets the agreement picked: a reopened panel shows an empty picker, so nothing hidden is uploaded.
                 setKind(null);
                 setFile(null);
+                setNotBusiness(false);
+                setPlatformSale(false);
                 setNature('');
                 setRateConfirmed(false);
                 ticket.current += 1;
@@ -830,15 +858,62 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
 
 const NOTICE_FIELD_KEY = { buyer_name: 'notice.fieldBuyerName', buyer_address: 'notice.fieldBuyerAddress', amount_in_words: 'notice.fieldAmountInWords' } as const;
 
-// One recorded error: the text of the notice to the buyer (built by code, read and sent by the person) and the two steps, each ticked once (#2504).
+function noticeMailStatusKey(status: EInvoiceNoticeMailStatus | null) {
+  switch (status) {
+    case 'queued':
+    case 'sending':
+      return 'notice.mailQueued' as const;
+    case 'sent':
+    case 'delivered':
+      return 'notice.mailSent' as const;
+    case 'suppressed':
+      return 'notice.mailSuppressed' as const;
+    case 'ambiguous':
+      return 'notice.mailAmbiguous' as const;
+    case 'failed':
+    case 'bounced':
+    case 'complained':
+      return 'notice.mailFailed' as const;
+    case null:
+      return null;
+  }
+}
+
+// One recorded error: the text of the notice to the buyer (built by code, reviewed by the person, queued through Ludy's mail queue on approval or ticked manually) and the two steps (#2504, #3697).
 function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; reference: EInvoiceNoticeList['reference']; draftId: string }) {
   const t = useTranslations('salesInvoices');
   const [copied, setCopied] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const sendOpenRef = useRef<HTMLButtonElement>(null);
+  const confirmPanelRef = useRef<HTMLDivElement>(null);
+  const confirmHeadingId = useId();
   const text = einvoiceNoticeText({ ...reference, field: notice.field, correctText: notice.correctText });
+  const buyerEmail = reference.buyerEmail?.trim() ?? '';
+  const subject = einvoiceNoticeSubject({ number: reference.number, symbol: reference.symbol });
+  const mailStatusKey = noticeMailStatusKey(notice.buyerNoticeMailStatus);
+  const mailInFlight = notice.buyerNoticeMailStatus === 'queued' || notice.buyerNoticeMailStatus === 'sending';
+  const mailDelivered = notice.buyerNoticeMailStatus === 'sent' || notice.buyerNoticeMailStatus === 'delivered';
+  const canSendEmail = notice.buyerNoticeState === 'todo' && buyerEmail !== '' && !mailInFlight && !mailDelivered;
   const tick = useMutation({
     mutationFn: (step: EInvoiceNoticeStep) => client.einvoice.drafts.noticeStep({ noticeId: notice.id, step }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.noticeList.key({ input: { draftId } }) }),
   });
+  const sendMail = useMutation({
+    mutationFn: () => client.einvoice.drafts.noticeSend({ noticeId: notice.id, approved: true, expectedHash: notice.reviewHash }),
+    onSuccess: async () => {
+      setConfirmOpen(false);
+      await queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.noticeList.key({ input: { draftId } }) });
+    },
+  });
+  const openConfirm = () => {
+    sendMail.reset();
+    setConfirmOpen(true);
+    requestAnimationFrame(() => confirmPanelRef.current?.focus());
+  };
+  const closeConfirm = () => {
+    setConfirmOpen(false);
+    requestAnimationFrame(() => sendOpenRef.current?.focus());
+  };
   const copy = () => {
     // The clipboard can be refused (an older app view); the text stays selectable in the box.
     void navigator.clipboard.writeText(text).then(
@@ -855,13 +930,52 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
         {t('notice.textLabel')}
       </Label>
       <Textarea id={`notice-${notice.id}`} readOnly rows={7} value={text} data-testid="invoice-notice-text" />
-      <p className="mt-1 text-xs text-subtle-foreground">{reference.buyerEmail ? t('notice.buyerEmail', { email: reference.buyerEmail }) : t('notice.noEmail')}</p>
+      <p className="mt-1 text-xs text-subtle-foreground">{buyerEmail ? t('notice.buyerEmail', { email: buyerEmail }) : t('notice.noEmail')}</p>
       <div className="mt-1 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={copy}>
           {copied ? t('notice.copied') : t('notice.copy')}
         </Button>
-        <span className="text-xs text-subtle-foreground">{t('notice.notSent')}</span>
+        {canSendEmail && !confirmOpen && (
+          <Button ref={sendOpenRef} size="sm" onClick={openConfirm} data-testid="invoice-notice-send-open">
+            {notice.buyerNoticeMailStatus ? t('notice.sendRetry') : t('notice.sendOpen')}
+          </Button>
+        )}
+        {notice.buyerNoticeState === 'todo' && !mailStatusKey && !canSendEmail && (
+          <span className="text-xs text-subtle-foreground">{t('notice.notSent')}</span>
+        )}
       </div>
+      {canSendEmail && confirmOpen && (
+        <div
+          ref={confirmPanelRef}
+          tabIndex={-1}
+          role="group"
+          aria-labelledby={confirmHeadingId}
+          // Escape closes it as the Close button does (#5257), and the key goes no further once it has.
+          onKeyDown={(e) => {
+            if (!closesNoticeConfirm(e.key, sendMail.isPending)) return;
+            e.stopPropagation();
+            closeConfirm();
+          }}
+          className="mt-2 space-y-2 rounded-md border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-testid="invoice-notice-send-confirm">
+          <p id={confirmHeadingId} className="text-sm font-medium">{t('notice.sendConfirmTitle')}</p>
+          <p className="text-xs text-subtle-foreground">{t('notice.sendSubject', { subject })}</p>
+          <p className="text-xs text-subtle-foreground">{t('notice.sendConfirmNote', { email: buyerEmail })}</p>
+          {sendMail.error && <ErrorText>{errorMessage(sendMail.error)}</ErrorText>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" loading={sendMail.isPending} onClick={() => sendMail.mutate()} data-testid="invoice-notice-send-confirm-button">
+              {t('notice.sendConfirm')}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={sendMail.isPending} onClick={closeConfirm}>
+              {t('notice.close')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {mailStatusKey && (
+        <p className="mt-2 text-xs text-subtle-foreground" role="status" data-testid="invoice-notice-mail-status">
+          {t(mailStatusKey)}
+        </p>
+      )}
       <ul className="mt-3 space-y-2">
         <li className="flex flex-wrap items-center gap-2" data-testid="invoice-notice-step-buyer">
           {notice.buyerNoticeState === 'sent' ? (
@@ -902,7 +1016,11 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
   const [open, setOpen] = useState(openWith);
   const [field, setField] = useState<EInvoiceNoticeField>('buyer_name');
   const [correctText, setCorrectText] = useState('');
-  const list = useQuery({ ...orpc.einvoice.drafts.noticeList.queryOptions({ input: { draftId: draft.id } }), enabled: open });
+  const list = useQuery({
+    ...orpc.einvoice.drafts.noticeList.queryOptions({ input: { draftId: draft.id } }),
+    enabled: open,
+    refetchInterval: (query) => (query.state.data?.notices.some((n) => n.buyerNoticeMailStatus === 'queued' || n.buyerNoticeMailStatus === 'sending') ? 3000 : false),
+  });
   const record = useMutation({
     mutationFn: (sent: string) => client.einvoice.drafts.noticeOpen({ draftId: draft.id, field, correctText: sent }),
     onSuccess: async (_data, sent) => {
@@ -960,6 +1078,7 @@ const DRAFT_ERRORS = [
   'PROVIDER_NOT_READY',
   'TAX_CODE_NEEDED',
   'SELLER_TAX_CODE_CHANGED',
+  'SELLER_NAME_CHANGED',
   'DRAFT_MISMATCH',
   'CREDENTIALS',
   'PROVIDER_UNAVAILABLE',

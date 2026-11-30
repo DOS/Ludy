@@ -14,10 +14,10 @@
 // and turn kinds off (kernel.notification.mute); a restrictive policy keeps each member to their own rows.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isAdProviderId, zId, zNotificationKind } from '@ludy/kernel-contract';
+import { DESKTOP_FEED_KINDS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { eligibleApprovers } from './approval.ts';
+import { decideApproval, eligibleApprovers } from './approval.ts';
 import { uploaderEntity } from './extraction.ts';
 import { offAppsOf } from './org-apps.ts';
 import { PERSONAL_DATA_NOTICE_ITEMS } from './personal-data.ts';
@@ -424,6 +424,7 @@ export interface NotificationItem {
   kind: string;
   subjectType: string | null;
   subjectId: string | null;
+  legalEntityId?: string;
   detail: Record<string, string>;
   // True when the title in `detail` is a task title an AI coworker wrote (#4421); left out for any other notice.
   tainted?: boolean;
@@ -455,6 +456,7 @@ export const notificationList = defineQuery({
       kind: string;
       subject_type: string | null;
       subject_id: string | null;
+      legal_entity_id: string;
       detail: Record<string, unknown>;
       subject_title: string | null;
       subject_tainted: boolean | null;
@@ -462,7 +464,7 @@ export const notificationList = defineQuery({
       created_at: Date;
       read: boolean;
     }>`
-      SELECT n.id, n.kind, n.subject_type, n.subject_id, n.detail, n.created_at, (n.read_at IS NOT NULL OR ${settled}) AS read,
+      SELECT n.id, n.kind, n.subject_type, n.subject_id, n.legal_entity_id, n.detail, n.created_at, (n.read_at IS NOT NULL OR ${settled}) AS read,
              CASE n.subject_type
                WHEN 'kernel.proposal' THEN (SELECT p.title FROM ludy_kernel.proposal p WHERE p.org_id = n.org_id AND p.id = n.subject_id)
                WHEN 'kernel.task' THEN (SELECT t.title FROM ludy_kernel.task t WHERE t.org_id = n.org_id AND t.id = n.subject_id)
@@ -519,6 +521,7 @@ export const notificationList = defineQuery({
           kind: r.kind,
           subjectType: r.subject_type,
           subjectId: r.subject_id,
+          legalEntityId: r.legal_entity_id,
           detail: {
             ...Object.fromEntries(Object.entries(r.detail ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string')),
             ...(resolvedTitle !== null ? { title: resolvedTitle.slice(0, 200) } : {}),
@@ -574,5 +577,133 @@ export const notificationMute = defineCommand({
   },
 });
 
+// Maximum age of unread notifications surfaced to the desktop tray feed (matches web/native push TTL).
+export const DESKTOP_FEED_MAX_AGE_HOURS = 24;
+
+// Content-free desktop notification feed (#4886, ADR-0059): reads only unread, unmuted, recent notifications
+// of allowlisted desktop-pushable kinds and verifies live access per subject (pending approval eligibility,
+// conversation read access, meeting reader + retention + module enablement). Returns opaque metadata only:
+// never titles, filenames, customer names, message bodies, amounts, or free-text details.
+export const notificationDesktopFeed = defineQuery({
+  name: 'kernel.notification.desktop_feed',
+  input: z.strictObject({}),
+  access: ALL,
+  extension: { scope: 'notifications' },
+  handler: async (ctx): Promise<{ items: DesktopNotificationItem[] }> => {
+    const me = requireUser(ctx);
+    const kinds = [...DESKTOP_FEED_KINDS];
+    const { rows } = await sql<{
+      id: string;
+      kind: string;
+      subject_type: string | null;
+      subject_id: string | null;
+      created_at: Date;
+    }>`
+      SELECT n.id, n.kind, n.subject_type, n.subject_id, n.created_at
+      FROM ludy_kernel.notification n
+      WHERE n.org_id = ${ctx.orgId}
+        AND n.user_id = ${me}
+        AND n.read_at IS NULL
+        AND n.kind = ANY(${kinds}::text[])
+        AND n.created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${DESKTOP_FEED_MAX_AGE_HOURS}::int)
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_kernel.notification_mute x
+          WHERE x.org_id = n.org_id AND x.user_id = n.user_id AND x.kind = n.kind
+        )
+        AND (
+          n.kind <> ${APPROVAL_WAITING}
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.proposal p
+            WHERE p.org_id = n.org_id AND p.id = n.subject_id AND p.status = 'pending'
+          )
+        )
+      ORDER BY n.created_at DESC, n.id DESC
+      LIMIT ${NOTIFICATION_LIST_LIMIT}`.execute(ctx.trx);
+
+    if (rows.length === 0) return { items: [] };
+
+    const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
+
+    const proposalIds = [...new Set(
+      rows.filter((r) => r.kind === APPROVAL_WAITING && r.subject_type === 'kernel.proposal' && r.subject_id !== null).map((r) => r.subject_id as string),
+    )];
+    const readableProposals = new Map<
+      string,
+      { command: string; status: string; eligible_approvers: string[] | null; authors: unknown; co_authors: string[] | null }
+    >();
+    if (proposalIds.length > 0) {
+      const proposals = await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', proposalIds)
+        .execute();
+      for (const p of proposals) readableProposals.set(p.id, p);
+    }
+
+    const conversationIds = [...new Set(
+      rows.filter((r) => r.kind === 'kernel.conversation_new' && r.subject_type === 'kernel.conversation' && r.subject_id !== null).map((r) => r.subject_id as string),
+    )];
+    const readableConversations = new Set<string>();
+    if (conversationIds.length > 0) {
+      const { rows: convRows } = await sql<{ id: string }>`
+        SELECT c.id FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ANY(${conversationIds}::uuid[])`.execute(ctx.trx);
+      for (const c of convRows) readableConversations.add(c.id);
+    }
+
+    const meetingsAllowed = ctx.installed('meetings') && !offApps.has('meetings');
+    const meetingIds = meetingsAllowed
+      ? [...new Set(
+          rows
+            .filter((r) => (r.kind === 'meetings.summary_ready' || r.kind === 'meetings.tracker_alert') && r.subject_type === 'meetings.meeting' && r.subject_id !== null)
+            .map((r) => r.subject_id as string),
+        )]
+      : [];
+    const readableMeetings = new Set<string>();
+    if (meetingIds.length > 0) {
+      const { rows: meetingRows } = await sql<{ id: string }>`
+        SELECT mt.id FROM ludy_meetings.meeting mt
+        WHERE mt.org_id = ${ctx.orgId}::uuid
+          AND mt.id = ANY(${meetingIds}::uuid[])
+          AND ludy_meetings.is_meeting_reader(${ctx.orgId}::uuid, mt.id, ${me}::uuid)
+          AND (mt.text_retention_date IS NULL OR mt.text_retention_date > ((pg_catalog.now() AT TIME ZONE 'UTC') + interval '7 hours')::date)`.execute(ctx.trx);
+      for (const m of meetingRows) readableMeetings.add(m.id);
+    }
+
+    const items: DesktopNotificationItem[] = [];
+    for (const r of rows) {
+      if (r.kind === APPROVAL_WAITING) {
+        if (r.subject_type !== 'kernel.proposal' || r.subject_id === null) continue;
+        const proposal = readableProposals.get(r.subject_id);
+        if (!proposal || proposal.status !== 'pending') continue;
+        const app = proposal.command.split('.', 1)[0] ?? '';
+        if (!app || (app !== 'kernel' && (!ctx.installed(app) || offApps.has(app)))) continue;
+        const decision = await decideApproval(ctx.trx, ctx.orgId, ctx.actor, proposal, { lock: false });
+        if (decision.reason !== 'ok') continue;
+      } else if (r.kind === 'kernel.conversation_new') {
+        if (r.subject_type !== 'kernel.conversation' || r.subject_id === null || !readableConversations.has(r.subject_id)) continue;
+      } else if (r.kind === 'meetings.summary_ready' || r.kind === 'meetings.tracker_alert') {
+        if (!meetingsAllowed || r.subject_type !== 'meetings.meeting' || r.subject_id === null || !readableMeetings.has(r.subject_id)) continue;
+      } else if (r.kind === 'meetings.morning' || r.kind === 'meetings.weekly') {
+        if (!meetingsAllowed) continue;
+      } else {
+        continue;
+      }
+
+      items.push({
+        id: r.id,
+        kind: r.kind as DesktopFeedKind,
+        subjectType: r.subject_type,
+        subjectId: r.subject_id,
+        createdAt: r.created_at.toISOString(),
+        read: false,
+      });
+    }
+
+    return { items };
+  },
+});
+
 export const notificationCommands = [notificationDispatch, notificationRead, notificationMute];
-export const notificationQueries = [notificationList];
+export const notificationQueries = [notificationList, notificationDesktopFeed];

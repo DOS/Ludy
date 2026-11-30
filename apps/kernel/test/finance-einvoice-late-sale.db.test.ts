@@ -231,6 +231,23 @@ suite('a late sales invoice is declared in the period of its sale (#3535)', () =
     expect((await vat(o, quarter(prevMonth))).output.documents.some((d) => d.number === sale.number)).toBe(true);
   });
 
+  // #5314: the report reads the sales documents dated from the period on through an index, and the older ones only when their draft was sold inside the period. A document dated before the period whose
+  // draft (the same symbol and number) has its sale date inside it is in that period's figures, as it always was: nothing in the database ties the two dates.
+  it('keeps a document dated before the period in the period of the sale date of its draft, once', async () => {
+    const o = await org();
+    const sale = await lateSale(o);
+    const before = await vat(o, prevMonth);
+    expect(before.output.documents.map((d) => d.number)).toEqual([sale.number]);
+    // The document dated forty days before the first day of the sale month, while its draft keeps the sale date in that month.
+    // The table is append-only for every role, so this is a fixture written with the triggers off.
+    await fixture(`UPDATE ludy_finance.purchase_document SET invoice_date = ($3::text || '-01')::date - 40 WHERE org_id = $1 AND id = $2`, [o.orgId, sale.documentId, prevMonth]);
+    const dated = await rows<{ before_period: boolean }>(`SELECT invoice_date < ($2::text || '-01')::date AS before_period FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $3`, [o.orgId, prevMonth, sale.documentId]);
+    expect(dated).toEqual([{ before_period: true }]);
+    const after = await vat(o, prevMonth);
+    expect(after.output.documents.map((d) => d.number)).toEqual([sale.number]);
+    expect(after.output.totals.documents).toBe(1);
+  });
+
   // Whether the period was declared before the invoice was recorded decides everything (#3535): an invoice in the figures that were filed or locked stays in them; one recorded after
   // is a supplementary item. `declare` closes the period of the sale the way the test names.
   const closers = {

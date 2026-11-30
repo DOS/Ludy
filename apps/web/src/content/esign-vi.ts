@@ -11,26 +11,26 @@ type Tone = 'ok' | 'warn' | 'accent' | 'neutral';
 export const esignVi = {
   appName: 'Ludy eSign',
   meta: {
-    title: 'Ludy eSign: ký PDF từ tệp PDF hoặc Word (.docx) qua Zalo, QR, bộ 1-5 tài liệu, VietQR sau ký và API',
+    title: 'Ludy eSign: ký PDF và bộ mẫu .docx điền biến CRM qua Zalo, QR, gói 1-5 tài liệu, VietQR và API',
     description:
-      'Ludy eSign chuyển .docx sang PDF A4 để ký, kiểm tra bộ 1-5 tài liệu trong hộp cát, soạn mẫu dùng lại, gửi link Zalo hoặc quét mã QR, nhận đặt cọc VietQR sau ký từ xa gợi ý khớp Ludy Tài chính, niêm phong SHA-256, rà sổ tay SME và nối Webhook, MCP, REST API.',
+      'Ludy eSign chuyển .docx sang PDF A4, tự điền biến từ Ludy CRM hay đơn bán hàng cho từng hồ sơ, ghép bộ mẫu dùng lại 1-5 tài liệu, gửi link Zalo hoặc QR, đặt cọc VietQR sau ký, niêm phong SHA-256, rà sổ tay SME và nối Webhook, MCP, REST API.',
   },
-  ogTitle: 'Ký PDF từ tệp PDF hoặc .docx qua Zalo hay quét mã QR, từ soạn mẫu đến đặt cọc VietQR và gia hạn.',
+  ogTitle: 'Ký bộ mẫu PDF hoặc .docx điền sẵn biến từ CRM qua Zalo hay mã QR, từ soạn mẫu đến đặt cọc VietQR và gia hạn.',
   crumbLabel: 'Đường dẫn',
   hero: {
-    title: 'Ký PDF từ tệp PDF hoặc .docx qua Zalo hay quét mã QR, niêm phong SHA-256.',
-    lead: `Tải PDF hay tệp Word (.docx), ghép bộ 1-5 tài liệu, lưu mẫu dùng lại hoặc chuyển từ Engage, Cuộc họp, Dự án và Nhân sự, với 10 tính năng gợi ý từ ${N.gm} theo ngân sách AI. Gửi link Zalo OA, quét mã QR chuyển sang điện thoại, gắn đặt cọc VietQR sau ký, kiểm tra sổ tay SME và tự xác minh ngoại tuyến.`,
-    primary: 'Tự cài đặt miễn phí',
-    secondary: 'Đăng nhập',
-    note: 'Mã nguồn mở AGPL. Ludy eSign có trong bản tự cài đặt. Trên Ludy Cloud: sắp ra mắt.',
+    title: 'Ký PDF và bộ mẫu Word (.docx) điền biến CRM qua Zalo, mã QR, niêm phong SHA-256.',
+    lead: `Tải PDF hay tệp Word (.docx), lưu bộ mẫu dùng lại 1-5 tài liệu kèm biến {{var_key}} điền sẵn từng hồ sơ từ Ludy CRM và đơn bán hàng hoặc chuyển từ Engage, Cuộc họp, Dự án, Nhân sự, với 11 gợi ý tuỳ chọn từ ${N.gm}. Gửi link Zalo OA, quét mã QR, nhận đặt cọc VietQR sau ký và tự xác minh ngoại tuyến.`,
+    primary: 'Dùng thử miễn phí',
+    secondary: 'Tự host miễn phí',
+    note: 'Dùng thử miễn phí trên Ludy Cloud không cần cài đặt, hoặc tự host mã nguồn mở AGPL-3.0.',
   },
   how: {
-    title: 'Bốn bước từ soạn mẫu đến bản niêm phong, đặt cọc và theo dõi',
-    lead: 'Chạy trọn vẹn khi tự cài đặt với docker compose, không cần khoá trả phí hay tài khoản bên thứ ba.',
+    title: 'Bốn bước từ bộ mẫu điền biến CRM đến bản niêm phong, đặt cọc và theo dõi',
+    lead: 'Chạy ngay trên Ludy Cloud hoặc tự cài đặt bằng Docker Compose, không cần khoá trả phí từ bên thứ ba.',
     steps: [
       {
-        name: 'Chuẩn bị & kiểm tra',
-        body: 'Tải PDF hay tệp Word (.docx tối đa 10 MB, tự chuyển sang PDF A4 bằng phông Be Vietnam Pro và chặn Track Changes chưa duyệt), ghép bộ 1-5 PDF (tối đa 25 MB, 200 trang), soạn từ 5 mẫu VN hay chuyển từ Engage, Cuộc họp, Dự án, Nhân sự.',
+        name: 'Chuẩn bị & điền biến mẫu',
+        body: `Tải PDF hay tệp Word (.docx tối đa 10 MB, tự chuyển sang PDF A4 dùng phông Be Vietnam Pro và chặn Track Changes chưa duyệt), lưu bộ mẫu dùng lại 1-5 tài liệu (tối đa 25 MB, 200 trang), điền biến {{var_key}} từng hồ sơ từ Ludy CRM/đơn bán hàng hoặc nhờ ${N.gm} gợi ý, soạn từ 5 mẫu VN hay chuyển từ Engage, Cuộc họp, Dự án, Nhân sự.`,
         outcome: 'Hồ sơ đạt chuẩn',
         tone: 'neutral',
       },
@@ -56,19 +56,19 @@ export const esignVi = {
   },
   groups: {
     title: 'Việc Ludy eSign làm hôm nay',
-    lead: 'Đủ quy trình cho hợp đồng dịch vụ, phụ lục báo giá, biên bản nghiệm thu và hợp đồng cộng tác viên: nhận PDF hoặc .docx, ghép bộ 1-5 tài liệu, gửi qua Zalo OA và QR, đặt cọc VietQR sau ký, rà sổ tay SME, niêm phong SHA-256 và tự động hoá.',
+    lead: 'Đủ quy trình cho hợp đồng dịch vụ, phụ lục báo giá, biên bản nghiệm thu và hợp đồng cộng tác viên: nhận PDF hoặc .docx điền biến từ Ludy CRM, lưu bộ mẫu dùng lại 1-5 tài liệu, gửi qua Zalo OA và QR, đặt cọc VietQR sau ký, rà sổ tay SME, niêm phong SHA-256 và tự động hoá.',
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
-        title: 'Chuyển Word (.docx), bộ 1-5 PDF, hợp đồng mẫu, thẻ và đối chiếu sửa đổi',
-        lead: 'Bắt đầu từ PDF, tệp Word (.docx), bộ nhiều tài liệu gắn kèm phụ lục, 5 mẫu hợp đồng doanh nghiệp Việt Nam hoặc thư viện mẫu dùng lại, luôn qua hộp cát không ra mạng.',
+        title: 'Biến Word (.docx) từ CRM, bộ mẫu 1-5 tài liệu, thẻ và đối chiếu sửa đổi',
+        lead: 'Bắt đầu từ PDF, tệp Word (.docx) chứa biến trộn điền sẵn từ Ludy CRM/đơn bán hàng, bộ mẫu dùng lại 1-5 tệp gắn kèm phụ lục hoặc 5 mẫu hợp đồng Việt Nam, luôn qua hộp cát không ra mạng.',
         points: [
           'Hộp cát thuần JS không ra mạng chuyển tệp Word (.docx tối đa 10 MB) thành PDF A4 chuẩn dấu tiếng Việt với bộ phông Be Vietnam Pro nhúng sẵn để xem trước và ký (không dùng LibreOffice hay phần mềm ngoài; bản niêm phong luôn là PDF, nên kiểm tra bản xem trước PDF trước khi gửi nếu tệp gốc có ảnh, đầu trang hoặc bảng phức tạp), từ chối tệp còn Track Changes chưa chấp nhận, văn bản ẩn, tệp .doc cũ hay PDF mã hoá/script, đồng thời tách lưu trữ khỏi luồng OCR hoá đơn Ludy Tài chính',
-          'Bộ hồ sơ nhiều tài liệu (1-5 PDF trong giới hạn tổng 25 MiB và 200 trang): thêm, gỡ, sắp xếp thứ tự tài liệu khi soạn nháp, đặt ô theo từng tệp, người ký chỉ xác nhận đồng ý 1 lần cho cả bộ; với bộ từ 2-5 PDF, hệ thống xuất một PDF niêm phong kèm mục lục, chứng chỉ SHA-256 liệt kê phạm vi trang từng tệp và kiểm tra phụ lục thiếu ô ký, còn đồng nghiệp AI đề xuất rà lệch tổng tiền, ngày hay tên pháp nhân kèm trích dẫn trang (sign.packet_consistency) để người gửi tự đối chiếu',
+          `Biến trộn trên mẫu Word (.docx) & điền sẵn từ Ludy CRM (1-by-1 SME): tự tách tối đa 40 biến {{var_key}} ngay cả khi Word chia thẻ qua nhiều đoạn XML, điền sẵn từng hồ sơ từ khách hàng, công ty hoặc đơn bán hàng trong Ludy CRM (hoặc nhập tay hoàn toàn khi tắt CRM/AI), tuỳ chọn nhờ ${N.gm} gợi ý (sign.template_prefill), vô hiệu hoá ký tự {{ / }} chống chèn thẻ giả, khoá link trực tiếp công khai với mẫu có biến và yêu cầu người gửi xem lại bản nháp PDF trước khi bấm Gửi (không dùng để gửi trộn CSV hàng loạt)`,
+          'Bộ mẫu và hồ sơ ký nhiều tài liệu (1-5 PDF hoặc .docx trong giới hạn tổng 25 MiB và 200 trang): lưu sẵn bộ tài liệu dùng lại (ví dụ Hợp đồng chính + Phụ lục báo giá + NDA), thêm, gỡ, sắp xếp thứ tự và đặt ô theo từng tệp một lần rồi khởi tạo đồng bộ thành hồ sơ ký; người ký chỉ xác nhận đồng ý 1 lần cho cả bộ; với bộ từ 2-5 PDF, hệ thống xuất một PDF niêm phong kèm mục lục, chứng chỉ SHA-256 liệt kê phạm vi trang từng tệp và kiểm tra phụ lục thiếu ô ký, còn đồng nghiệp AI đề xuất rà lệch tổng tiền, ngày hay tên pháp nhân kèm trích dẫn trang (sign.packet_consistency) để người gửi tự đối chiếu',
           'Soạn hợp đồng mẫu tiếng Việt và song ngữ ngoại tuyến (NDA 2 chiều, Hợp đồng dịch vụ, Biên bản nghiệm thu, Biên bản thanh lý, Hợp đồng cộng tác viên) xuất PDF khổ A4 kèm sẵn thẻ {{signature, r1}}, {{date, r1}}, tuỳ chọn nhờ đồng nghiệp AI soạn thêm điều khoản ở dạng Đề xuất',
-          'Thư viện mẫu tài liệu dùng lại với ba vai trò Người ký, Người duyệt và Nhận bản sao (CC), tự động nhận diện thẻ văn bản {{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}} trong hộp cát ngay cả khi tắt AI',
-          'Trình xem PDF thuần JavaScript (không dùng tệp .wasm) hỗ trợ 9 loại ô (Chữ ký, Chữ ký tắt, Con dấu công ty hoặc chức danh, Ngày ký, Họ tên / Chức danh, Ô tích, Danh sách chọn, Lựa chọn đơn tối đa 50 phương án, Tệp đính kèm), chữ ký và con dấu lưu sẵn cùng nút Ký nháy tất cả các trang một chạm',
-          'So sánh bản sửa đổi giữa bản nháp v1 và bản đối tác chỉnh v2 theo từng trang và từng điều khoản hoàn toàn ngoại tuyến, kèm tóm tắt biến động rủi ro thương mại tuỳ chọn từ đồng nghiệp AI',
+          'Thư viện mẫu tài liệu dùng lại với ba vai trò Người ký, Người duyệt và Nhận bản sao (CC), tự động nhận diện thẻ văn bản {{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}} trong hộp cát ngay cả khi tắt AI (liên kết trực tiếp 1 người dùng lại cho mẫu 1 tài liệu không chứa biến trộn)',
+          'Trình xem PDF thuần JavaScript (không dùng tệp .wasm) hỗ trợ 9 loại ô (Chữ ký, Chữ ký tắt, Con dấu công ty hoặc chức danh, Ngày ký, Họ tên / Chức danh, Ô tích, Danh sách chọn, Lựa chọn đơn tối đa 50 phương án, Tệp đính kèm), chữ ký và con dấu lưu sẵn cùng nút Ký nháy tất cả các trang một chạm, kèm so sánh bản sửa đổi v1 và v2 theo từng trang ngoại tuyến hoặc qua gợi ý rủi ro tuỳ chọn từ đồng nghiệp AI',
         ],
       },
       {
@@ -148,19 +148,19 @@ export const esignVi = {
   },
   coworker: {
     title: `${N.gm} làm gì trong Ludy eSign`,
-    lead: `${N.gm} là tổng quản AI điều phối xuyên suốt mọi ứng dụng của Ludy. Trong Ludy eSign, ${N.gm} có 10 tính năng đo qua đồng hồ ngân sách AI của Ludy AI khi bạn bấm yêu cầu; mọi chức năng chuyển .docx, bộ 1-5 PDF, QR, Zalo OA, VietQR, sổ tay, kiểm tra KYC, kho hợp đồng và API đều hoạt động đầy đủ khi tắt AI.`,
+    lead: `${N.gm} là tổng quản AI điều phối xuyên suốt mọi ứng dụng của Ludy. Trong Ludy eSign, ${N.gm} có 11 tính năng đo qua đồng hồ ngân sách AI của Ludy AI khi bạn bấm yêu cầu; mọi chức năng chuyển .docx, điền biến từ CRM/đơn bán hàng, bộ mẫu dùng lại 1-5 tài liệu, QR, Zalo OA, VietQR, sổ tay, kiểm tra KYC, kho hợp đồng và API đều hoạt động đầy đủ khi tắt AI.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Đọc văn bản PDF đã tách để đề xuất vị trí ô chữ ký, ký nháy, ngày ký và họ tên cho từng người nhận',
+      'Đọc văn bản PDF đã tách để đề xuất vị trí ô chữ ký, ký nháy, ngày ký và họ tên cho từng người nhận, và đề xuất điền sẵn biến mẫu Word (.docx) (sign.template_prefill) từ thông tin khách hàng/đơn hàng CRM và ghi chú ngữ cảnh',
       'Tóm tắt điều khoản chính, gắn cờ điều khoản rủi ro, so sánh biến động rủi ro giữa bản v1 và v2, và gợi ý điều khoản bổ sung khi soạn hợp đồng mẫu',
       'Với bộ 2-5 PDF (sign.packet_consistency), đề xuất cảnh báo lệch tổng tiền, ngày hiệu lực hay tên pháp nhân kèm tài liệu, số trang và trích dẫn nguyên văn (cùng kiểm tra hệ thống phát hiện phụ lục thiếu ô ký)',
       'Chấm đối chiếu theo Sổ tay quy tắc SME kèm câu trích nguyên văn theo trang và gợi ý sửa đổi chép một chạm; tóm tắt đầu việc hoàn thành cho biên bản nghiệm thu dự án',
       'Trích xuất đề xuất ngày hiệu lực, gia hạn, giá trị, khoản cọc và nghĩa vụ sau ký; so sánh chứng từ KYC đính kèm với thông tin pháp nhân; và trả lời Hỏi đáp kho hợp đồng kèm trích dẫn trang trong phạm vi quyền đọc của bạn',
-      'Tuân thủ ngân sách tháng, công tắc từng tính năng và nút Dừng AI trong Ludy AI; tự động chuyển về quy tắc tất định và thao tác thủ công khi AI tắt',
+      'Tuân thủ ngân sách tháng, công tắc từng tính năng và nút Dừng AI trong Ludy AI; tự động chuyển về ánh xạ CRM tất định, quy tắc kiểm tra cố định và thao tác thủ công khi AI tắt',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [
-      'Không tự áp dụng ô ký, không tự ghi nhận kết quả rà soát bộ tài liệu, sổ tay, nghĩa vụ gia hạn hay xác nhận khớp KYC khi chưa có người bấm duyệt',
+      'Không tự áp dụng ô ký, không tự trộn và gửi mẫu .docx có biến, không tự ghi nhận kết quả rà soát bộ tài liệu, sổ tay, nghĩa vụ gia hạn hay xác nhận khớp KYC khi chưa có người kiểm tra và bấm duyệt',
       'Không tự gửi tin nhắn Zalo OA (hội thoại Zalo OA dùng mẫu tiếng Việt tất định do con người kiểm tra rồi bấm Gửi) và không tự tạo, sửa tài khoản thụ hưởng VietQR hay tự ghi sổ khớp tiền sao kê ngân hàng',
       'Không bao giờ tạo token ký, gửi email mời ký, sửa nội dung PDF đã ký, từ chối thay người ký hay gọi AI trên các trang ký công khai (/-/sign, /-/sign/d, /-/sign/p)',
       'Không làm lộ hợp đồng lao động hay biên bản cuộc họp mật ra ngoài phạm vi quyền đọc, và không thay thế luật sư hoặc chữ ký số công cộng khi pháp luật bắt buộc',
@@ -172,7 +172,7 @@ export const esignVi = {
     items: [
       {
         title: 'Chủ doanh nghiệp nhỏ và hộ kinh doanh Việt Nam',
-        body: 'Tải file Word (.docx) hoặc soạn 5 mẫu hợp đồng phổ biến, ghép phụ lục thành bộ 1-5 PDF, rà trần phạt 8% Điều 301, đóng con dấu đỏ, gửi link Zalo OA hay mã QR và thu đặt cọc VietQR sau ký không mất phí trung gian.',
+        body: 'Lưu bộ mẫu Word (.docx) kèm phụ lục 1-5 tệp, điền sẵn tên khách hàng, MST và giá trị từng đơn hàng, rà trần phạt 8% Điều 301, đóng con dấu đỏ, gửi link Zalo OA hay mã QR và thu đặt cọc VietQR sau ký không mất phí trung gian.',
       },
       {
         title: 'Đội bán hàng, dự án, họp nhóm, kế toán và nhân sự dùng Ludy',
@@ -197,7 +197,7 @@ export const esignVi = {
       },
       {
         q: 'Nếu tắt AI hoặc hết ngân sách tháng thì các tính năng mới có hoạt động không?',
-        a: `Có. Toàn bộ luồng chuyển Word (.docx tối đa 10 MB) sang PDF A4, ghép và ký bộ 1-5 PDF cùng kiểm tra hệ thống phát hiện phụ lục thiếu ô ký (người gửi tự đối chiếu nội dung chênh lệch giữa các tệp khi tắt AI), quét mã QR, chèn link vào Zalo OA Engage (khi đã nối kênh), đặt cọc VietQR sau ký từ xa và gợi ý khớp mã CK-... trên sao kê để kế toán duyệt trong Ludy Tài chính, đặt 9 loại ô, 5 mẫu hợp đồng A4, so sánh v1/v2, kiểm tra từ khoá Sổ tay SME, tách MST/CCCD, tìm kiếm kho hợp đồng, Webhook HMAC, REST API, ký di động và xác minh ngoại tuyến đều chạy đầy đủ không cần AI. 10 tính năng của ${N.gm} chỉ là lớp đề xuất tuỳ chọn.`,
+        a: `Có. Toàn bộ luồng chuyển Word (.docx tối đa 10 MB) sang PDF A4, điền biến mẫu {{var_key}} từ danh bạ hoặc đơn bán hàng Ludy CRM và nhập tay, lưu bộ mẫu dùng lại 1-5 tệp (PDF hoặc .docx) cùng kiểm tra hệ thống phát hiện phụ lục thiếu ô ký (người gửi tự đối chiếu nội dung chênh lệch giữa các tệp khi tắt AI), quét mã QR, chèn link vào Zalo OA Engage (khi đã nối kênh), đặt cọc VietQR sau ký từ xa và gợi ý khớp mã CK-... trên sao kê để kế toán duyệt trong Ludy Tài chính, đặt 9 loại ô, 5 mẫu hợp đồng A4, so sánh v1/v2, kiểm tra từ khoá Sổ tay SME, tách MST/CCCD, tìm kiếm kho hợp đồng, Webhook HMAC, REST API, ký di động và xác minh ngoại tuyến đều chạy đầy đủ không cần AI. 11 tính năng của ${N.gm} chỉ là lớp đề xuất tuỳ chọn.`,
       },
       {
         q: 'Hợp đồng lao động và biên bản cuộc họp mật được bảo vệ như thế nào?',
@@ -214,10 +214,10 @@ export const esignVi = {
     ],
   },
   cta: {
-    title: 'Thử Ludy eSign cho trọn vòng đời hợp đồng của bạn',
-    body: 'Tự cài đặt miễn phí chỉ với một lệnh docker compose. Đã có tài khoản thì đăng nhập.',
-    primary: 'Xem cách tự cài đặt',
-    secondary: 'Đăng nhập',
+    title: 'Ký kết hợp đồng nhanh và minh bạch hơn với Ludy eSign',
+    body: 'Tạo tài khoản Ludy Cloud dùng thử miễn phí trong 1 phút, hoặc tự cài đặt toàn bộ mã nguồn trên máy chủ của bạn bằng Docker Compose.',
+    primary: 'Dùng thử miễn phí',
+    secondary: 'Xem cách tự host',
   },
   // What the page draws of the product, as example data (the home page's sample company, Gạo Sạch Mekong).
   fragments: {
@@ -250,16 +250,21 @@ export const esignVi = {
       sendNote: 'Chỉ con người khoá bố cục, chốt tài khoản nhận và bấm gửi',
     },
     templatesAndDrafting: {
-      title: 'Chuyển Word (.docx), bộ 1-5 PDF, soạn mẫu A4, thẻ văn bản & so sánh sửa đổi',
-      sub: 'Chuyển đổi, thẻ, kiểm ô ký & so sánh chạy khi tắt AI · Rà chéo PDF tuỳ chọn bật AI',
-      docxTitle: 'Chuyển Word (.docx <= 10 MB) sang PDF A4 chuẩn dấu',
+      title: 'Biến Word (.docx) từ CRM, bộ mẫu 1-5 tệp, thẻ văn bản & so sánh sửa đổi',
+      sub: `Chuyển đổi, ánh xạ CRM, bộ mẫu, kiểm ô ký & so sánh chạy khi tắt AI · ${N.gm} điền biến & rà chéo tuỳ chọn`,
+      docxTitle: 'Chuyển Word (.docx <= 10 MB) sang PDF A4 & tách biến trộn',
       docxCode: '.docx -> PDF A4',
       docxNote: 'Phông Be Vietnam Pro · Không LibreOffice · Giữ thẻ {{signature, r1}} · Chặn Track Changes & chữ ẩn',
-      packetTitle: 'Bộ hồ sơ nhiều tài liệu (1-5 PDF · 1 lần đồng ý)',
-      packetStats: '2/5 PDF · 8/200 trang · 3.4/25 MiB',
+      mergeVarsTitle: 'Điền biến mẫu .docx từ Ludy CRM / đơn hàng (1-by-1)',
+      mergeVarsBadge: 'Tắt AI vẫn ánh xạ CRM',
+      mergeVarsKeys: ['{{customer_name}}', '{{tax_code}}', '{{total}}'],
+      mergeVarsCode: 'sign.template_prefill',
+      mergeVarsNote: 'Đơn hàng ĐH-2026-042 -> Công ty CP Bao Bì Phú Thịnh (MST 0312345678, 30.000.000 VND). Người gửi xem bản nháp PDF trước khi bấm Gửi.',
+      packetTitle: 'Bộ mẫu & hồ sơ nhiều tài liệu (1-5 PDF / .docx · 1 lần đồng ý)',
+      packetStats: '2/5 tệp · 8/200 trang · 3.4/25 MiB',
       packetDocs: [
-        { index: '#1', title: 'Hop-dong-chinh.pdf', meta: 'Từ .docx · 5 trang · 4 ô' },
-        { index: '#2', title: 'Phu-luc-bao-gia.pdf', meta: 'PDF · 3 trang · 2 ô' },
+        { index: '#1', title: 'Hop-dong-chinh.pdf', meta: 'Mẫu .docx (3 biến CRM) · 5 trang · 4 ô' },
+        { index: '#2', title: 'Phu-luc-bao-gia.pdf', meta: 'PDF đính kèm bộ mẫu · 3 trang · 2 ô' },
       ],
       packetCheckCode: 'sign.packet_consistency',
       packetCheckBadge: `Đề xuất (${N.gm} · cần bật AI)`,
@@ -429,12 +434,12 @@ export const esignVi = {
       },
       {
         id: 'docx-multi-doc',
-        label: 'Word (.docx) & bộ nhiều tài liệu',
+        label: 'Word (.docx), biến CRM & bộ mẫu nhiều tệp',
         values: [
-          'Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4 dùng phông Be Vietnam Pro, ghép bộ 1-5 PDF tối đa 200 trang kèm mục lục và chứng chỉ SHA-256.',
-          'Chuyển .docx phía máy chủ qua LibreOffice, hỗ trợ hồ sơ nhiều tài liệu.',
-          'Hỗ trợ tải tệp Word .docx trực tiếp và ghép hồ sơ nhiều tài liệu.',
-          'Chuyển đổi Word .docx sang PDF và hỗ trợ ký theo lô hoặc bộ nhiều tài liệu.',
+          `Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4 dùng phông Be Vietnam Pro, tách biến {{var_key}} điền sẵn từng hồ sơ từ Ludy CRM/đơn hàng (kèm gợi ý ${N.gm}) và lưu bộ mẫu dùng lại 1-5 PDF/.docx (tối đa 200 trang) kèm mục lục SHA-256.`,
+          'Chuyển .docx phía máy chủ qua LibreOffice, hỗ trợ mẫu và hồ sơ nhiều tài liệu (không có bảng biến trộn CRM tích hợp sẵn).',
+          'Hỗ trợ tải tệp Word .docx, trộn dữ liệu mẫu (Document Generation) và ghép hồ sơ nhiều tài liệu theo gói cao.',
+          'Chuyển đổi Word .docx sang PDF, hỗ trợ mẫu nhiều tài liệu và ký theo lô.',
         ],
       },
       {
@@ -471,7 +476,7 @@ export const esignVi = {
         id: 'ai-coworker-parity',
         label: 'Đồng nghiệp AI theo hạn mức & chế độ tắt AI',
         values: [
-          `10 tính năng từ ${N.gm} đo theo ngân sách AI (ô ký, điều khoản, sổ tay 6 quy tắc SME, nghĩa vụ, Hỏi đáp kho và rà chéo 2-5 PDF); khi tắt AI vẫn thao tác thủ công đầy đủ 100%.`,
+          `11 tính năng từ ${N.gm} đo theo ngân sách AI (ô ký, điền biến mẫu, điều khoản, sổ tay 6 quy tắc SME, nghĩa vụ, Hỏi đáp kho và rà chéo 2-5 PDF); khi tắt AI vẫn ánh xạ CRM và thao tác thủ công đầy đủ 100%.`,
           'Có công cụ hỏi đáp tài liệu AI giới hạn lượt và máy chủ MCP, chưa có sổ tay hợp đồng Việt Nam.',
           'Bán kèm phần mở rộng Iris AI và Agent Studio trên các mức IAM cao, không có chế độ tắt AI vẫn đủ công cụ nội bộ.',
           'Tập trung định tuyến phê duyệt và mẫu sẵn, chưa kèm đồng nghiệp AI rà điều khoản hay tóm tắt sửa đổi.',

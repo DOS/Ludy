@@ -263,5 +263,11 @@ describe('HrOkrPanel SSR, i18n, and helpers (#4529 Stage 6D)', () => {
     const html = renderPanel('manager');
     expect(html).not.toContain(viMessages.hrOkr.reopenBtn);
     expect(html).toContain(viMessages.hrOkr.archiveBtn);
+
+    // #4844: project search enforces maxLength={120} and debounces query input.
+    const searchInputMatch = /<Input[\s\S]*?id=\{`hr-okr-kr-project-search-\$\{obj\.id\}`\}[\s\S]*?\/>/.exec(panelSrc);
+    expect(searchInputMatch?.[0]).toContain('maxLength={120}');
+    expect(searchInputMatch?.[0]).toContain('data-testid="hr-okr-project-search"');
+    expect(panelSrc).toContain('debouncedProjectSearch');
   });
 });

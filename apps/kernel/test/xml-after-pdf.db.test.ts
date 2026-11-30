@@ -346,4 +346,131 @@ suite('the original XML after the PDF on PostgreSQL (#2269)', () => {
     expect(again.duplicate).toBe(true);
     expect(((await proposals('5007')) as Row[])[0]).toMatchObject({ revision: 2 });
   });
+
+  it('returns both files in kernel.inbox.get and keeps extraction version numbers on the XML run (#2326)', async () => {
+    const pdf = await readPdf('5014');
+    const before = await rt.query<{
+      file: { id: string; filename: string; contentType: string; sizeBytes: string } | null;
+      readFromFile: { id: string } | null;
+      extraction: { version: number; status: string; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(before.file).toMatchObject({ id: pdf.fileId, filename: 'hd-5014.pdf', contentType: 'application/pdf' });
+    expect(before.readFromFile).toBeNull();
+    expect(before.extraction).toMatchObject({ version: 1, status: 'done', proposalVersion: 1, inFlight: false });
+
+    // Start a PDF re-read, then upgrade via the original XML, then let the PDF re-read fail.
+    const pdfRe = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const xml = await readXml('5014');
+    expect(xml.proposalId).toBe(pdf.proposalId);
+    const failExtractor = { fromText: async () => null, fromImage: async () => null };
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, pdfRe.version);
+
+    const afterPdfFail = await rt.query<{
+      file: { id: string; filename: string; contentType: string; sizeBytes: string } | null;
+      readFromFile: { id: string; filename: string; contentType: string; sizeBytes: string } | null;
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(afterPdfFail.file).toMatchObject({ id: pdf.fileId, filename: 'hd-5014.pdf', contentType: 'application/pdf', sizeBytes: expect.any(String) });
+    expect(afterPdfFail.readFromFile).toMatchObject({ id: xml.fileId, filename: 'hd-5014.xml', contentType: 'application/xml', sizeBytes: expect.any(String) });
+    // Version and status follow the XML run, never comparing XML proposalVersion (1) with PDF's failed run (2).
+    expect(afterPdfFail.extraction).toEqual({ version: 1, status: 'done', error: null, inFlight: false, proposalVersion: 1 });
+
+    // A failed re-read of the XML itself surfaces on the XML run's versions (version 2 vs proposalVersion 1).
+    const xmlRe = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: xml.fileId }, { actor: asUser(users.owner), orgId });
+    const badXmlExtract: ExtractClient = {
+      extract: async () => ({ ok: false, kind: 'einvoice_xml', code: 'invalid_xml', message: 'XML không đọc được' }) as never,
+    };
+    await extractAndPropose({ runtime: worker, store, extractor: null, extract: badXmlExtract, today: () => '2026-10-13' }, orgId, xml.fileId, xmlRe.version);
+    const afterXmlFail = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(afterXmlFail.extraction).toEqual({
+      version: 2,
+      status: 'failed',
+      error: 'XML không đọc được',
+      inFlight: false,
+      proposalVersion: 1,
+    });
+
+    // Once decided (rejected), re-reading the initial PDF shows that in-flight PDF run with proposalVersion: null.
+    await rt.execute('kernel.proposal.reject', { id: pdf.proposalId, reason: 'x' }, { actor: asUser(users.approver), orgId });
+    const pdfAfterReject = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const duringPdfAfterReject = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect(duringPdfAfterReject.extraction).toEqual({
+      version: pdfAfterReject.version,
+      status: 'pending',
+      error: null,
+      inFlight: true,
+      proposalVersion: null,
+    });
+  });
+
+  it('includes both PDF and XML file histories in kernel.proposal.timeline and enforces org_id + le_scope (#2326)', async () => {
+    const defaultEntity = await admin(
+      async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string,
+    );
+    const accountantDefault = await upsertIdentity(db, { issuer: 'test', subject: 'acc-default', email: 'acc-default@xml-after-pdf.test', name: null });
+    const accountantBranch = await upsertIdentity(db, { issuer: 'test', subject: 'acc-branch', email: 'acc-branch@xml-after-pdf.test', name: null });
+    const outsider = await upsertIdentity(db, { issuer: 'test', subject: 'outsider', email: 'outsider@xml-after-pdf.test', name: null });
+    const otherOrg = (await createOrg(rt, asUser(outsider), 'Tổ chức khác')).orgId;
+    await admin(async (c) => {
+      for (const [user, entity] of [
+        [accountantDefault, defaultEntity],
+        [accountantBranch, branch],
+      ] as const) {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+          orgId,
+          user,
+          entity,
+          users.owner,
+        ]);
+      }
+    });
+
+    const pdf = await readPdf('5015', users.owner, branch);
+    await rt.execute('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const xml = await readXml('5015', users.admin, branch);
+    expect(xml.proposalId).toBe(pdf.proposalId);
+    const xmlRe = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: xml.fileId }, { actor: asUser(users.owner), orgId });
+    await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => '2026-10-13' }, orgId, xml.fileId, xmlRe.version);
+
+    const fileActivityIds = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string; record_id: string; kind: string }>(
+            `SELECT id, record_id, kind FROM ludy_kernel.activity WHERE org_id = $1 AND record_type = 'kernel.file' AND record_id = ANY($2::uuid[])`,
+            [orgId, [pdf.fileId, xml.fileId]],
+          )
+        ).rows,
+    );
+    expect(fileActivityIds.some((r) => r.record_id === pdf.fileId && r.kind === 'file.received')).toBe(true);
+    expect(fileActivityIds.some((r) => r.record_id === pdf.fileId && r.kind === 'extraction.requested')).toBe(true);
+    expect(fileActivityIds.some((r) => r.record_id === xml.fileId && r.kind === 'file.received')).toBe(true);
+    expect(fileActivityIds.some((r) => r.record_id === xml.fileId && r.kind === 'extraction.requested')).toBe(true);
+
+    const branchTimeline = await rt.query<{ items: Array<{ id: string; kind: string; recordType: string }> }>(
+      'kernel.proposal.timeline',
+      { id: pdf.proposalId },
+      { actor: asUser(accountantBranch), orgId },
+    );
+    const timelineIds = branchTimeline.items.map((item) => item.id);
+    for (const row of fileActivityIds) expect(timelineIds).toContain(row.id);
+    expect(branchTimeline.items.map((i) => i.kind)).toEqual(expect.arrayContaining(['proposal.created', 'proposal.original_received', 'proposal.reextracted']));
+
+    const branchDetail = await rt.query<{ file: { id: string } | null; readFromFile: { id: string } | null }>(
+      'kernel.inbox.get',
+      { id: pdf.proposalId },
+      { actor: asUser(accountantBranch), orgId },
+    );
+    expect(branchDetail.file?.id).toBe(pdf.fileId);
+    expect(branchDetail.readFromFile?.id).toBe(xml.fileId);
+
+    // An accountant scoped only to the default entity cannot read the branch proposal, its files, or its timeline; another org cannot either.
+    await expect(rt.query('kernel.proposal.timeline', { id: pdf.proposalId }, { actor: asUser(accountantDefault), orgId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(rt.query('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(accountantDefault), orgId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(rt.query('kernel.proposal.timeline', { id: pdf.proposalId }, { actor: asUser(outsider), orgId: otherOrg })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
 });

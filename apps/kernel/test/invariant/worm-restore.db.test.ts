@@ -21,7 +21,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { RESTORE_REPORT_EXIT, numberReseedCommand, runRestoreReport } from '../../src/restore-report.ts';
-import { LocalArchiveStore, RESTORE_ACK_PREFIX, archiveKey, verifyArchive, writeArchive, type RestoreAck } from '../../src/worm.ts';
+import { LocalArchiveStore, RESTORE_ACK_PREFIX, archiveKey, planVerification, runNightlyVerification, verifyArchive, writeArchive, type ArchiveBatch, type RestoreAck } from '../../src/worm.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -208,6 +208,90 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
       return rows.map((r) => r.role);
     });
     expect(allowed).toEqual(['crove_worker']);
+  });
+
+  it('bounds the restore acknowledgement after a passing post-restore full pass so nightly verification returns to incremental mode while still catching post-ack tampering (#2169)', async () => {
+    const worker = dbFor(copyName, WORKER);
+    const totalNow = await batchesInStore();
+    const firstBatch = JSON.parse(new TextDecoder().decode((await store.get(archiveKey(1))) as Uint8Array)) as ArchiveBatch;
+    const lastBatch = JSON.parse(new TextDecoder().decode((await store.get(archiveKey(totalNow))) as Uint8Array)) as ArchiveBatch;
+    const checkpoint = { seq: totalNow, chainSha256: lastBatch.chainSha256 };
+
+    // Before any full pass has passed with the acknowledgement: verifyArchive refuses incremental mode even when given a checkpoint.
+    const forcedFull = await verifyArchive(worker, store, { from: checkpoint });
+    expect(forcedFull).toMatchObject({ ok: true, mode: 'full', batches: totalNow, batchesRead: totalNow, restoreAck: 1 });
+    expect(forcedFull.excused).toBeGreaterThan(0);
+
+    // Run the nightly verification job: plans full, passes over all batches, writes the full-pass marker with restoreAck: 1.
+    const ackWritten = await store.writtenAt(`${RESTORE_ACK_PREFIX}000000000001.json`);
+    const night1 = new Date(Math.max(Date.now(), (ackWritten?.getTime() ?? 0) + 1000));
+    const night1Logs: string[] = [];
+    await runNightlyVerification({
+      db: worker,
+      store,
+      opsAlert: () => {},
+      log: (l) => night1Logs.push(l),
+      logFailure: () => {},
+      now: () => night1,
+    });
+    expect(night1Logs[0]).toMatch(/^\[archive\] full verification:/);
+    expect(night1Logs[1]).toMatch(/^\[archive\] verified \(full\)/);
+
+    // Night 2: planner returns incremental mode from the post-restore full pass's checkpoint.
+    const night2 = new Date(night1.getTime() + 86_400_000);
+    const plan2 = await planVerification(store, night2);
+    expect(plan2).toMatchObject({ mode: 'incremental', checkpoint });
+
+    // Night 2 runs incrementally (does not re-read all batches).
+    const night2Logs: string[] = [];
+    await runNightlyVerification({
+      db: worker,
+      store,
+      opsAlert: () => {},
+      log: (l) => night2Logs.push(l),
+      logFailure: () => {},
+      now: () => night2,
+    });
+    expect(night2Logs).toEqual([expect.stringMatching(new RegExp(`^\\[archive\\] verified \\(incremental\\) 0 of ${totalNow} batch\\(es\\)`))]);
+
+    // A checkpoint earlier than batchesAtRestore still forces a full pass.
+    const earlierCheckpoint = await verifyArchive(worker, store, { from: { seq: 1, chainSha256: firstBatch.chainSha256 }, now: () => night2 });
+    expect(earlierCheckpoint).toMatchObject({ ok: true, mode: 'full', batchesRead: totalNow });
+
+    // A lost row restamped into the restored DB's unarchived tail still fails incremental verification loudly.
+    const ack = JSON.parse(new TextDecoder().decode((await store.get(`${RESTORE_ACK_PREFIX}000000000001.json`)) as Uint8Array)) as RestoreAck;
+    const lostJournal = ack.refs.find(([, ref]) => ref.startsWith('journal:'));
+    expect(lostJournal).toBeDefined();
+    const lostEntryId = lostJournal![1].split(':')[2]!;
+    const futureStamp = new Date(Date.parse(lastBatch.window.to) + 60_000).toISOString();
+    await client(urlOf(copyName), async (c) => {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      const { rows } = await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1', [orgId]);
+      await c.query(
+        `INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, created_at)
+         VALUES ($1::uuid, $2::uuid, '2026-10-01', 'restamped', 'finance.journal_voucher', gen_random_uuid(), $3::uuid, $4::timestamptz)`,
+        [orgId, lostEntryId, rows[0]!.id, futureStamp],
+      );
+      await c.query('COMMIT');
+    });
+    try {
+      const tampered = await verifyArchive(worker, store, { from: checkpoint, now: () => night2 });
+      expect(tampered.ok).toBe(false);
+      expect(tampered.mode).toBe('incremental');
+      expect(tampered.problems).toContainEqual({
+        code: 'restore_ack_mismatch',
+        seq: lostJournal![0],
+        ref: expect.stringContaining(lostEntryId),
+      });
+    } finally {
+      await client(urlOf(copyName), async (c) => {
+        await c.query('BEGIN');
+        await c.query(`SET LOCAL session_replication_role = replica`);
+        await c.query('DELETE FROM crove_finance.journal_entry WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, lostEntryId]);
+        await c.query('COMMIT');
+      });
+    }
   });
 
   it('still fails on a row the restore kept and that was deleted since', async () => {

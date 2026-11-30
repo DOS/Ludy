@@ -35,7 +35,7 @@ export const marketplaceFacts = defineQuery({
     const ids = standing.map((s) => s.id);
     const months = await settlementMonthsFor(ctx, standing.map((s) => ({ id: s.id, periodEnd: s.period_end })));
     const postings = await postingsOf(ctx, ids);
-    // Waiting to be posted: no voucher yet and either a month to post or sales that wait for their delivery day (a settlement of zero net has nothing to post). Waiting for the platform's transfer to be
+    // Waiting to be posted: no live voucher (either never posted or reversed in full, #3106) and either a month to post or sales that wait for their delivery day (a settlement of zero net has nothing to post). Waiting for the platform's transfer to be
     // recorded: the posting stands and there is no payout voucher yet (a reversed payout counts as a payout voucher: it is not posted again).
     let toPost = 0;
     let toMatch = 0;
@@ -43,9 +43,10 @@ export const marketplaceFacts = defineQuery({
     for (const s of standing) {
       const m = months.get(s.id) ?? { months: [], waiting: 0 };
       const p = postings.get(s.id) ?? [];
-      // A settlement with no voucher waits to be posted when a month has something to post (known with the VAT rates: #4303 S3b) or its sales wait for a delivery day.
-      const offered = p.length === 0 && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnOn(ctx, s.legal_entity_id, s.period_end), vatMemo) : { months: m.months };
-      if (p.length === 0 && (offered.months.length > 0 || m.waiting > 0)) toPost += 1;
+      const hasLivePosting = p.some((x) => !x.reversed);
+      // A settlement with no live voucher waits to be posted when a month has something to post (known with the VAT rates: #4303 S3b) or its sales wait for a delivery day.
+      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnOn(ctx, s.legal_entity_id, s.period_end), vatMemo) : { months: m.months };
+      if (!hasLivePosting && (offered.months.length > 0 || m.waiting > 0)) toPost += 1;
       if (settlementPosted(p)) toMatch += 1;
     }
     return {

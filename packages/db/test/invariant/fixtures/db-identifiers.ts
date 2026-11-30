@@ -20,6 +20,7 @@ export const DB_SCHEMA_DOMAINS = [
   'projects',
   'meetings',
   'sign',
+  'email',
 ] as const;
 export type DbSchemaDomain = (typeof DB_SCHEMA_DOMAINS)[number];
 

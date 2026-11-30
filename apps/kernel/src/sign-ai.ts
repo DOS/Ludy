@@ -13,6 +13,7 @@ import {
   AiMeterMissingError,
   SIGN_AI_PROMPT_VERSION,
   SIGN_PLAYBOOK_CHECK_PROMPT_VERSION,
+  deterministicPrefillTemplateVariables,
   withAiScope,
   type AiMeter,
   type SignAiPageInput,
@@ -20,9 +21,13 @@ import {
   type SignClauseSummaryResult,
   type SignFieldProposeResult,
   type SignPacketConsistencyDocumentInput,
+  type SignTemplatePrefillContactContext,
+  type SignTemplatePrefillSalesOrderContext,
 } from '@ludy/agent';
 import {
   SIGN_PLAYBOOK_MAX_TOTAL_CHARS,
+  type Contact,
+  type SalesOrder,
   type SignDiffCompareInput,
   type SignDiffCompareResult,
   type SignDrafterProposeInput,
@@ -39,10 +44,14 @@ import {
   type SignPacketConsistencyFinding,
   type SignPlaybookAiOutcome,
   type SignPlaybookEvaluateResult,
+  type SignTemplatePrefillInput,
+  type SignTemplatePrefillResult,
   type SignVaultAskInput,
   type SignVaultAskResult,
   type SignVaultSearchResult,
+  type zSignTemplateDetail,
 } from '@ludy/kernel-contract';
+import type { z } from 'zod';
 import {
   DomainError,
   type Actor,
@@ -78,6 +87,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkPlaybook'
       | 'checkKycAttachment'
       | 'checkPacketConsistency'
+      | 'prefillTemplateVariables'
     >
   >;
 
@@ -1532,6 +1542,233 @@ export async function analyzeSignPacketConsistency(
     }
     console.error('[sign-ai] packet consistency failed', error instanceof Error ? error.name : typeof error);
     return outcome('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface PrefillSignTemplateVariablesParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'> & Partial<Pick<Runtime, 'installed' | 'appOn'>>;
+  orgId: string;
+  actor: UserActor;
+  input: SignTemplatePrefillInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions;
+}
+
+export async function prefillSignTemplateVariables(
+  params: PrefillSignTemplateVariablesParams,
+): Promise<SignTemplatePrefillResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  // Check SIGN_WRITERS authorization via sign.drafter.ai_source BEFORE reading the template so viewers
+  // always receive 403 and cannot probe whether a template has no_vars vs active merge variables.
+  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+
+  type TemplateDetail = z.infer<typeof zSignTemplateDetail>;
+  const detail = await runtime.query<TemplateDetail>(
+    'sign.template.get',
+    { templateId: input.templateId },
+    { actor, orgId },
+  );
+  const mergeVariables = detail.template.mergeVariables ?? [];
+  if (mergeVariables.length === 0) {
+    return {
+      status: 'no_vars',
+      values: {},
+      proposedByAi: false,
+      summary: null,
+      warning: null,
+      costDisplay: null,
+    };
+  }
+
+  let crmContact: SignTemplatePrefillContactContext | null = null;
+  let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;
+
+  const hasCrmSelection = Boolean(input.crmContactId || input.crmSalesOrderId);
+  const crmAvailable =
+    hasCrmSelection &&
+    (runtime.installed ? runtime.installed('crm') : true) &&
+    (runtime.appOn ? await runtime.appOn(orgId, 'crm') : true);
+
+  if (crmAvailable) {
+    if (input.crmContactId) {
+      const contact = await runtime.query<Contact>(
+        'crm.contact.get',
+        { partyId: input.crmContactId },
+        { actor, orgId },
+      );
+      crmContact = {
+        id: contact.id,
+        kind: contact.kind,
+        name: contact.name,
+        companyName: contact.company?.name ?? null,
+        taxCode: contact.taxCode,
+        address: contact.address,
+        email: contact.email,
+        phone: contact.phone,
+      };
+    }
+    if (input.crmSalesOrderId) {
+      const order = await runtime.query<SalesOrder>(
+        'crm.sales_order.get',
+        { orderId: input.crmSalesOrderId },
+        { actor, orgId },
+      );
+      crmSalesOrder = {
+        id: order.id,
+        number: order.number,
+        orderDate: order.orderDate,
+        dealTitle: order.dealTitle,
+        buyerName: order.buyer.name,
+        buyerTaxCode: order.buyer.taxCode,
+        buyerAddress: order.buyer.address,
+        buyerEmail: order.buyer.email,
+        subtotal: order.subtotal,
+        vatAmount: order.vatAmount,
+        total: order.total,
+        lines: order.lines.map((l) => ({
+          description: l.description,
+          quantity: l.quantity,
+          unit: l.unit ?? null,
+          amount: l.amount,
+        })),
+      };
+    }
+  }
+
+  const deterministicValues = deterministicPrefillTemplateVariables({
+    mergeVariables,
+    crmContact,
+    crmSalesOrder,
+  });
+
+  if (!ai.reader?.prefillTemplateVariables || aiSource.aiStopped) {
+    return {
+      status: 'off',
+      values: deterministicValues,
+      proposedByAi: false,
+      summary: null,
+      warning: null,
+      costDisplay: null,
+    };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return {
+      status: 'busy',
+      values: deterministicValues,
+      proposedByAi: false,
+      summary: null,
+      warning: null,
+      costDisplay: null,
+    };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const prefill = ai.reader.prefillTemplateVariables.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      prefill({
+        templateTitle: detail.template.title,
+        mergeVariables,
+        crmContact,
+        crmSalesOrder,
+        ...(input.notes ? { notes: input.notes } : {}),
+        ...(input.language ? { language: input.language } : {}),
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return {
+        status: 'off',
+        values: deterministicValues,
+        proposedByAi: false,
+        summary: null,
+        warning: null,
+        costDisplay: null,
+      };
+    }
+
+    if (aiRes.kind === 'none') {
+      return {
+        status: aiRes.code === 'REFUSED' ? 'failed' : 'used',
+        values: deterministicValues,
+        proposedByAi: false,
+        summary: null,
+        warning:
+          aiRes.code === 'REFUSED'
+            ? 'Vy đã bỏ qua đề xuất chưa đủ căn cứ; các trường CRM chuẩn xác vẫn được điền sẵn.'
+            : null,
+        costDisplay: null,
+      };
+    }
+
+    // Keep exact deterministic CRM values authoritative where mapped; allow Vy to propose remaining variables.
+    const mergedValues = {
+      ...aiRes.values,
+      ...deterministicValues,
+    };
+    const usedAiForAnyKey = Object.keys(aiRes.values).some((k) => !Object.hasOwn(deterministicValues, k));
+    return {
+      status: 'used',
+      values: mergedValues,
+      proposedByAi: usedAiForAnyKey,
+      summary: aiRes.summary,
+      warning: aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
+      costDisplay: null,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError || (error instanceof DomainError && error.code === 'SIGN_AI_DISABLED')) {
+      return {
+        status: 'off',
+        values: deterministicValues,
+        proposedByAi: false,
+        summary: null,
+        warning: null,
+        costDisplay: null,
+      };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return {
+        status: 'budget',
+        values: deterministicValues,
+        proposedByAi: false,
+        summary: null,
+        warning: null,
+        costDisplay: null,
+      };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] template prefill failed', error instanceof Error ? error.name : typeof error);
+    return {
+      status: 'failed',
+      values: deterministicValues,
+      proposedByAi: false,
+      summary: null,
+      warning: null,
+      costDisplay: null,
+    };
   } finally {
     ticket.release();
   }

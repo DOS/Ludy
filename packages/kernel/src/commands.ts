@@ -65,17 +65,18 @@ import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
 import { pushCommands } from './push.ts';
 import { nativePushCommands } from './native-push.ts';
-import { inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
+import { INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
 import { savedViewCommands } from './saved-views.ts';
 import { todayMailCommands } from './today-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
 import { memberProfiles } from './profiles.ts';
 import { setAddress, setContactEmail } from './org-address.ts';
 import { partyCommands } from './parties.ts';
+import { taxLookupCommands } from './tax-lookup.ts';
 import { setTaxCode, setVatFilingPeriod } from './tax-code.ts';
 import { setApprovalPreset } from './approval-preset.ts';
-import { setAppCommand, type AppBusyProbe, type OrgAppsOptions } from './org-apps.ts';
-import { homeLayoutCommands } from './home-layout.ts';
+import { setAppCommand, type AppBusyProbe } from './org-apps.ts';
+import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts';
 import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
 import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
@@ -500,6 +501,7 @@ export const receiveInbound = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
+  writes: INBOUND_RECEIVE_WRITES,
   handler: async (ctx, input) => {
     const message = await ctx.trx
       .insertInto('ludy_kernel.inbound_message')
@@ -531,7 +533,8 @@ export const receiveInbound = defineCommand({
     }
     // A mail with no invoice attachment but with the seller's lookup link or code (#2286): an Inbox item for each hint, so
     // the mail is not lost. A mail with an attachment is read through its file; the hash is the item's key, so the
-    // Message-ID itself is not kept in it.
+    // Message-ID itself is not kept in it. raiseOriginalNeeded re-checks URL hosts against the provider table and skips
+    // any 23514 CHECK violation inside a per-hint savepoint so bad hints never dead-letter the mail or leak row detail.
     const hints = (input.lookupHints ?? []).filter((hint) => hint.url !== null || hint.code !== null);
     if (input.files.length === 0 && hints.length > 0) {
       // Counts only in the audit row: never a code or a link.
@@ -744,7 +747,7 @@ export const editProposal = defineCommand({
   name: 'kernel.proposal.edit',
   proposalEditor: true,
   // lineAccounts, an exchangeRate for a foreign-currency invoice read without one (#918), the legal entity whose books
-  // the invoice goes to (#1280, only the proposal's own since #1764), or several of them.
+  // the invoice goes to (#1280, only the proposal's own since #1764), a purchase invoice dueDate (#4395), or several of them.
   input: z
     .object({
       id: zId,
@@ -752,8 +755,12 @@ export const editProposal = defineCommand({
       lineAccounts: zLineAccounts.min(1).optional(),
       exchangeRate: zExchangeRate.optional(),
       legalEntityId: zId.optional(),
+      dueDate: zLocalDate.nullable().optional(),
     })
-    .refine((v) => v.lineAccounts !== undefined || v.exchangeRate !== undefined || v.legalEntityId !== undefined, 'lineAccounts, exchangeRate or legalEntityId'),
+    .refine(
+      (v) => v.lineAccounts !== undefined || v.exchangeRate !== undefined || v.legalEntityId !== undefined || v.dueDate !== undefined,
+      'lineAccounts, exchangeRate, legalEntityId or dueDate',
+    ),
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
@@ -777,6 +784,7 @@ export const editProposal = defineCommand({
         lineAccounts: input.lineAccounts ?? [],
         ...(input.exchangeRate ? { exchangeRate: input.exchangeRate } : {}),
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
       },
       { proposalId: proposal.id },
     );
@@ -1302,7 +1310,7 @@ export function buildKernelCommands(
     // What each app is busy with, so switching it off can be refused while that work is open (ADR-0053, kernel.org.set_app).
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
-    apps?: Pick<OrgAppsOptions, 'deployment' | 'entitlements'>;
+    apps?: HomeLayoutAppsOptions;
   } = {},
 ) {
   return [
@@ -1313,6 +1321,7 @@ export function buildKernelCommands(
       ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
       : createInvite,
     ...otherKernelCommands,
+    ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
     options.uploadBeginLimits ? beginUploadCommand(options.uploadBeginLimits) : beginUpload,

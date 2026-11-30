@@ -60,13 +60,13 @@ interface Seed {
   entities?: LegalEntity[];
   locale?: 'en' | 'vi';
 }
-const connection = (status: 'active' | 'expired' | 'error' = 'active') => ({ id: 'c1', provider: 'bank_sandbox', displayName: 'Ngân hàng thử', status, connectedAt: at });
+const connection = (status: 'active' | 'expired' | 'revoked' | 'error' = 'active') => ({ id: 'c1', provider: 'bank_sandbox', displayName: 'Ngân hàng thử', status, connectedAt: at });
 const listedAccounts = [
   { externalAccountId: 'SBX-001', displayName: 'Tài khoản thanh toán', listedAt: at },
   { externalAccountId: 'SBX-002', displayName: 'Tài khoản tiết kiệm', listedAt: at },
 ];
 
-const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;');
+const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;').replace(/"/g, '&quot;');
 const rx = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function controlByLabel(html: string, label: string): string {
   const id = new RegExp(`<label[^>]*\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html)?.[1];
@@ -74,7 +74,7 @@ function controlByLabel(html: string, label: string): string {
   return html.match(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${rx(id ?? '')}"[^>]*>`))?.[0] ?? '';
 }
 
-function card(role: Role, seed: Seed = {}, offers?: { sandbox: boolean; tingee: boolean }): string {
+function card(role: Role, seed: Seed = {}, offers?: { sandbox: boolean; tingee: boolean; sepay?: boolean }): string {
   const qc = client.current;
   qc.setQueryData(['bankFeeds', 'accounts'], seed.mapped ?? []);
   qc.setQueryData(['bankFeeds', 'connections'], seed.connections ?? [connection()]);
@@ -97,6 +97,7 @@ describe('BankFeedsCard for an owner or admin', () => {
 
   it.each<Role>(['owner', 'admin'])('as %s: lists the connection with its status, the connect form and the accounts to map', (role) => {
     const html = card(role);
+    expect(html).toContain(`role="region"`);
     expect(html).toContain(`aria-label="${en.bankFeeds.title}"`);
     expect(html).toContain('Ngân hàng thử');
     expect(html).toContain(`>${en.bankFeeds.status.active}<`);
@@ -159,11 +160,42 @@ describe('BankFeedsCard for an owner or admin', () => {
     expect(html).not.toContain(`aria-label="${en.bankFeeds.mapForm.replace('{name}', 'SBX-001')}"`);
   });
 
+  function expectEnabledUnmapButton(html: string, accountName: string, messages: { unmapOf: string; unmap: string }) {
+    const tag = new RegExp(`<button\\b[^>]*aria-label="${rx(messages.unmapOf.replace('{name}', accountName))}"[^>]*>${rx(messages.unmap)}<`).exec(html)?.[0] ?? '';
+    expect(tag).toContain('min-h-11');
+    expect(tag).not.toContain('disabled=');
+  }
+
   it('asks an expired connection to be connected again, and cannot map to it', () => {
-    const html = card('owner', { connections: [connection('expired')] });
+    const html = card('owner', { connections: [connection('expired')], mapped: [account('m1', 'SBX-001', { connectionStatus: 'expired' })] });
     expect(html).toContain(`>${en.bankFeeds.status.expired}<`);
     expect(html).toContain(en.bankFeeds.expiredHint);
     expect(html).toContain('disabled=""');
+    expectEnabledUnmapButton(html, 'Tài khoản thanh toán', en.bankFeeds);
+
+    const emptyExpired = card('owner', { connections: [connection('expired')], listed: [], mapped: [] });
+    expect(emptyExpired).not.toContain(en.bankFeeds.waiting);
+    expect(emptyExpired).not.toContain(`>${en.bankFeeds.refresh}<`);
+  });
+
+  it('shows a mapped revoked connection with its hint, only mapped accounts, and a 44 px unmap control (#2127)', () => {
+    for (const [locale, msgs] of [
+      ['en', en],
+      ['vi', viMessages],
+    ] as const) {
+      const html = card('owner', {
+        locale,
+        connections: [connection('revoked')],
+        mapped: [account('m1', 'SBX-001', { connectionStatus: 'revoked' })],
+      });
+      expect(html).toContain(`>${msgs.bankFeeds.status.revoked}<`);
+      expect(html).toContain(msgs.bankFeeds.revokedHint);
+      expect(html).toContain('Tài khoản thanh toán');
+      expect(html).not.toContain('Tài khoản tiết kiệm');
+      expect(html).not.toContain(`aria-label="${msgs.bankFeeds.mapForm.replace('{name}', 'Tài khoản thanh toán')}"`);
+      expect(html).not.toContain(msgs.bankFeeds.gone);
+      expectEnabledUnmapButton(html, 'Tài khoản thanh toán', msgs.bankFeeds);
+    }
   });
 
   it('offers the legal entity choice only to an org with several, and locks it on a mapped account', () => {
@@ -175,11 +207,35 @@ describe('BankFeedsCard for an owner or admin', () => {
   });
 
   it('has words for the whole card in both languages and offers nothing to pay', () => {
+    expect(Object.keys(viMessages.bankFeeds).sort()).toEqual(Object.keys(en.bankFeeds).sort());
     const inVi = card('owner', { locale: 'vi', mapped: [account('m1', 'SBX-001')] });
     expect(inVi).toContain(viMessages.bankFeeds.title);
     expect(inVi).toContain(`>${viMessages.bankFeeds.status.active}<`);
     expect(inVi).toContain(`>${viMessages.bankFeeds.unmap}<`);
+    expect(inVi).toContain(`>${viMessages.bankFeeds.disconnect}<`);
     for (const html of [card('owner'), inVi]) expect(html).not.toMatch(/chuyển tiền<|Pay<|Transfer</);
+  });
+
+  it('offers a 44 px disconnect button without opening confirmation for active, expired, and error connections, never on revoked or read-only cards (#4382)', () => {
+    const tingeeConn = (status: 'active' | 'expired' | 'revoked' | 'error') => [
+      { id: 'c1', provider: 'bank_tingee', displayName: 'Tingee chính', status, connectedAt: at },
+    ];
+    for (const status of ['active', 'expired', 'error'] as const) {
+      const html = card('owner', { connections: tingeeConn(status), mapped: status === 'active' ? [] : [account('m1', 'T-1', { provider: 'bank_tingee', connectionStatus: status })] });
+      const btn = new RegExp(`<button\\b[^>]*aria-label="${rx(en.bankFeeds.disconnectOf.replace('{name}', 'Tingee chính'))}"[^>]*>${rx(en.bankFeeds.disconnect)}<`).exec(html)?.[0] ?? '';
+      expect(btn, status).toContain('min-h-11');
+      expect(html).not.toContain('role="alertdialog"');
+      expect(html).not.toContain(en.bankFeeds.disconnectYes);
+    }
+    const revokedHtml = card('owner', {
+      connections: tingeeConn('revoked'),
+      mapped: [account('m1', 'T-1', { provider: 'bank_tingee', connectionStatus: 'revoked' })],
+    });
+    expect(revokedHtml).not.toContain(`>${en.bankFeeds.disconnect}<`);
+    for (const role of ['member', 'viewer'] as const) {
+      const ro = card(role, { mapped: [account('m1', 'T-1', { provider: 'bank_tingee' })] });
+      expect(ro).not.toContain(en.bankFeeds.disconnect);
+    }
   });
 });
 
@@ -188,6 +244,8 @@ describe('BankFeedsCard for a member or viewer', () => {
 
   it.each<Role>(['member', 'viewer'])('as %s: only reads which accounts are mapped, with nothing to change, and sees the cut-over day when set (#4223)', (role) => {
     const html = card(role, { mapped: [account('m1', 'SBX-001', { lastSyncedAt: '2026-10-30T08:00:00.000Z', feedFrom: '2026-10-15' })] });
+    expect(html).toContain(`role="region"`);
+    expect(html).toContain(`aria-label="${en.bankFeeds.title}"`);
     expect(html).toContain(en.bankFeeds.readOnlyIntro);
     expect(html).toContain('Ngân hàng thử');
     // The provider's account number is for those who map it.
@@ -305,11 +363,13 @@ describe('BankFeedsCard Tingee webhook block (#4204)', () => {
   const tingee = (status: 'active' | 'expired' = 'active') => [{ id: 'c1', provider: 'bank_tingee', displayName: 'Tingee của tôi', status, connectedAt: at }];
   const fresh = { exists: true, createdAt: at, rotatedAt: null, lastSeenAt: null, rejectedCount: 0, stopped: false };
   const hookLabel = `aria-label="${en.bankFeeds.hook.title}"`;
+  // The webhook strings name the provider; a Tingee connection says Tingee.
+  const named = (text: string, provider = 'Tingee'): string => esc(text.replaceAll('{provider}', provider));
 
   it.each<Role>(['owner', 'admin'])('as %s: shows the block for an active Tingee connection', (role) => {
     const html = card(role, { connections: tingee(), hook: fresh });
     expect(html).toContain(hookLabel);
-    expect(html).toContain(en.bankFeeds.hook.intro);
+    expect(html).toContain(named(en.bankFeeds.hook.intro));
   });
 
   it('is not shown for the test feed, for an inactive Tingee connection, or to a member or viewer', () => {
@@ -329,26 +389,26 @@ describe('BankFeedsCard Tingee webhook block (#4204)', () => {
     expect(has).toContain(`>${en.bankFeeds.hook.rotate}<`);
     expect(has).not.toContain(`>${en.bankFeeds.hook.create}<`);
     // Replacing asks a second click first, so the warning and the confirm button are not drawn yet.
-    expect(has).not.toContain(en.bankFeeds.hook.warnRotate);
+    expect(has).not.toContain(named(en.bankFeeds.hook.warnRotate));
     expect(has).not.toContain(en.bankFeeds.hook.confirmRotate);
   });
 
   it('says when the last notice came, how many were refused and when the last pull was', () => {
     const quiet = card('owner', { connections: tingee(), hook: fresh });
-    expect(quiet).toContain(en.bankFeeds.hook.noNotice);
+    expect(quiet).toContain(named(en.bankFeeds.hook.noNotice));
     expect(quiet).toContain('Notices refused this hour: 0');
     expect(quiet).toContain(en.bankFeeds.hook.noPull);
     const seen = card('owner', { connections: tingee(), hook: { ...fresh, lastSeenAt: '2026-10-31T01:00:00.000Z', rejectedCount: 3 }, mapped: [account('m1', 'T-1', { provider: 'bank_tingee', lastSyncedAt: '2026-10-30T08:00:00.000Z' })] });
     expect(seen).toContain('Last notice from Tingee: ');
-    expect(seen).not.toContain(en.bankFeeds.hook.noNotice);
+    expect(seen).not.toContain(named(en.bankFeeds.hook.noNotice));
     expect(seen).toContain('Notices refused this hour: 3');
     expect(seen).toContain('Last pull of transactions: ');
-    expect(seen).not.toContain(en.bankFeeds.hook.stopped);
+    expect(seen).not.toContain(named(en.bankFeeds.hook.stopped));
   });
 
   it('warns when the address stopped, and asks for a replacement', () => {
     const html = card('owner', { connections: tingee(), hook: { ...fresh, rejectedCount: 10, stopped: true } });
-    expect(html).toContain(en.bankFeeds.hook.stopped);
+    expect(html).toContain(named(en.bankFeeds.hook.stopped));
     expect(html).toContain('role="alert"');
   });
 
@@ -365,7 +425,7 @@ describe('BankFeedsCard Tingee webhook block (#4204)', () => {
     const statuses = html.match(/<p[^>]*role="status"[^>]*><\/p>/g) ?? [];
     expect(statuses.length).toBeGreaterThanOrEqual(2);
     expect(html).not.toContain(en.bankFeeds.hook.copied);
-    expect(html).not.toContain(en.bankFeeds.hook.replacedExisting);
+    expect(html).not.toContain(named(en.bankFeeds.hook.replacedExisting));
   });
 
   it('has the words in both languages', () => {
@@ -375,8 +435,54 @@ describe('BankFeedsCard Tingee webhook block (#4204)', () => {
     }
     const html = card('owner', { locale: 'vi', connections: tingee(), hook: { ...fresh, stopped: true } });
     expect(html).toContain(viMessages.bankFeeds.hook.title);
-    expect(html).toContain(viMessages.bankFeeds.hook.stopped);
+    expect(html).toContain(named(viMessages.bankFeeds.hook.stopped));
     expect(html).toContain(`>${viMessages.bankFeeds.hook.rotate}<`);
     expect(Object.keys(viMessages.bankFeeds.hook).sort()).toEqual(Object.keys(en.bankFeeds.hook).sort());
+  });
+});
+
+describe('BankFeedsCard SePay connect form and webhook block (#5492)', () => {
+  beforeEach(() => client.current.clear());
+  const sepayConn = (status: 'active' | 'expired' = 'active') => [{ id: 'c1', provider: 'bank_sepay', displayName: 'SePay của tôi', status, connectedAt: at }];
+  const fresh = { exists: true, createdAt: at, rotatedAt: null, lastSeenAt: null, rejectedCount: 0, stopped: false };
+  const named = (text: string): string => esc(text.replaceAll('{provider}', 'SePay'));
+
+  it('shows the SePay form with its guidance (a token has no permission levels, own token, no API on the SHOP plan), hidden secrets and 44 px controls, only when offered', () => {
+    const html = card('owner', {}, { sandbox: false, tingee: false, sepay: true });
+    expect(html).toContain(`aria-label="${en.bankFeeds.sepay.title}"`);
+    for (const key of ['guideCreate', 'guideFull', 'guideSecret', 'guideKey', 'guidePlan', 'guideRotate'] as const) expect(html).toContain(esc(en.bankFeeds.sepay[key]));
+    const token = controlByLabel(html, en.bankFeeds.sepay.tokenLabel);
+    expect(token).toContain('type="password"');
+    expect(token).toContain('autoComplete="new-password"');
+    expect(token).toContain('min-h-11');
+    const key = controlByLabel(html, en.bankFeeds.sepay.keyLabel);
+    expect(key).toContain('type="password"');
+    expect(key).toContain('min-h-11');
+    const connectionName = controlByLabel(html, en.bankFeeds.sepay.nameLabel);
+    expect(connectionName).not.toContain('type="password"');
+    expect(connectionName).toContain('min-h-11');
+    // Not drawn when the deployment does not offer it (or an older server sends no flag), and not to a member or viewer.
+    expect(card('owner', {}, { sandbox: true, tingee: true })).not.toContain(`aria-label="${en.bankFeeds.sepay.title}"`);
+    expect(card('owner', {}, { sandbox: true, tingee: false, sepay: false })).not.toContain(`aria-label="${en.bankFeeds.sepay.title}"`);
+    for (const role of ['member', 'viewer'] as const) expect(card(role, { mapped: [account('m1', 'SBX-001')] }, { sandbox: false, tingee: false, sepay: true })).not.toContain(en.bankFeeds.sepay.title);
+  });
+
+  it('says the same things in Vietnamese: the token has no permission levels, and the guidance names no money-moving permission to grant', () => {
+    const html = card('owner', { locale: 'vi' }, { sandbox: false, tingee: false, sepay: true });
+    for (const key of ['guideFull', 'guideKey', 'guidePlan', 'guideRotate'] as const) expect(html).toContain(esc(viMessages.bankFeeds.sepay[key]));
+    expect(viMessages.bankFeeds.sepay.guideFull).toMatch(/không chia quyền/);
+    expect(en.bankFeeds.sepay.guideFull).toMatch(/no permission levels/);
+  });
+
+  it.each<Role>(['owner', 'admin'])('as %s: shows the webhook block for an active SePay connection, naming SePay and the Secret Key', (role) => {
+    const html = card(role, { connections: sepayConn(), hook: fresh });
+    expect(html).toContain(`aria-label="${en.bankFeeds.hook.title}"`);
+    expect(html).toContain(named(en.bankFeeds.hook.intro));
+    expect(html).toContain(esc(en.bankFeeds.hook.sepayKey));
+    expect(html).toContain('Last notice from SePay: none yet');
+    expect(html).not.toContain('Tingee');
+    // No Secret Key note on a Tingee connection, and no block on an inactive SePay connection.
+    expect(card(role, { connections: [{ id: 'c1', provider: 'bank_tingee', displayName: 'T', status: 'active', connectedAt: at }], hook: fresh })).not.toContain(esc(en.bankFeeds.hook.sepayKey));
+    expect(card(role, { connections: sepayConn('expired'), hook: fresh })).not.toContain(`aria-label="${en.bankFeeds.hook.title}"`);
   });
 });

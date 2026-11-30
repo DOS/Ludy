@@ -46,7 +46,7 @@ export const zDuplicateGuard = z.object({
   // invoice already posted from a PDF or a photo (`duplicateProposalAttachable`, #2320) is attached to the posted proposal
   // as evidence instead, and creates no proposal of its own.
   upgrades: z.boolean().optional(),
-  // The input of the lookup query, without the file (the command adds it).
+  // The input of the lookup query, without the file or withHistory (the command adds fileId and sets withHistory: false).
   lookup: z.record(z.string(), z.unknown()),
   check: zCheck,
 });
@@ -138,7 +138,7 @@ export async function refuseWhileReextracting(ctx: CommandContext, fileId: strin
 // is limited to legal entities (its only one; with several, the org's default entity when it is one of them, else the
 // first), so the member sees what it uploaded; otherwise (owners, admins, members with an org-wide role, an emailed
 // file) null, which the fill trigger turns into the org's default entity. The same rule as enter_context's le_scope.
-export async function uploaderEntity(ctx: CommandContext, uploader: string | null): Promise<string | null> {
+export async function uploaderEntity(ctx: QueryContext, uploader: string | null): Promise<string | null> {
   if (!uploader) return null;
   const { rows } = await sql<{ entity: string | null }>`
     SELECT CASE
@@ -376,7 +376,8 @@ interface DuplicateAnswer {
 const UPGRADABLE_METHODS: readonly unknown[] = ['pdf_text_ai', 'image_ai'];
 
 // The input of kernel.extraction.record with its duplicate guard applied (#2137, zDuplicateGuard): the lock on the
-// document's identity taken first, the lookup asked again, and a copy found now flagged. The lock is held until the
+// document's identity taken first, the lookup asked again with `withHistory: false` (#2427; the guard checks duplicates
+// only and ignores anomaly history), and a copy found now flagged. The lock is held until the
 // command commits, so a reader that recorded the same document a moment earlier has committed (or not started) by the
 // time this one looks. Without a guard, or without a proposal, the input is returned as it is.
 // `flagged` is the input with a copy found now flagged; `input` is the input as it came, and `upgrade` the id of a pending
@@ -391,7 +392,7 @@ async function withDuplicateGuard<T extends { fileId: string; checks: Array<z.in
   const guard = input.proposal?.duplicateGuard;
   if (!input.proposal || !guard) return { input, flagged: input, upgrade: null, attach: null };
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_kernel.extraction_duplicate:${ctx.orgId}:${guard.key}`}, 0))`.execute(ctx.trx);
-  const answer = await ctx.query<DuplicateAnswer>(DUPLICATE_LOOKUP_QUERY, { ...guard.lookup, fileId: input.fileId });
+  const answer = await ctx.query<DuplicateAnswer>(DUPLICATE_LOOKUP_QUERY, { ...guard.lookup, fileId: input.fileId, withHistory: false });
   if (answer.status !== 'ok' || (!answer.value.duplicateDocumentId && !answer.value.duplicateProposalId)) return { input, flagged: input, upgrade: null, attach: null };
   const upgrade =
     guard.upgrades === true && answer.value.duplicateProposalUpgradable === true && !answer.value.duplicateDocumentId ? (answer.value.duplicateProposalId ?? null) : null;
@@ -753,9 +754,10 @@ export const recordExtraction = defineCommand({
 // rejected (skipped, nothing stored). A finished run never changes (extraction_guard), so the decision is a NEW run of the
 // file, with the staged summary in its new state and no rows: it is the file's newest run, the one the Inbox shows and the
 // one a second decision finds, so a statement is decided once; its audit row names the member who decided (a run inserted
-// already finished has no requester). The staged run keeps its rows, like any run keeps its
-// result. Run by finance.bank.statement_confirm and .statement_reject, as the member who decided; the finance module takes
-// a lock on the file first, so two members cannot both decide it.
+// already finished has no requester). The staged run keeps its rows, like any run keeps its result, until the system
+// command finance.bank.statement_rows_purge deletes it 90 days after the decision (#2195). Run by
+// finance.bank.statement_confirm and .statement_reject, as the member who decided; the finance module takes a lock on
+// the file first, so two members cannot both decide it.
 export const statementState = defineCommand({
   name: 'kernel.extraction.statement_state',
   input: z.object({

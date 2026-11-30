@@ -7,6 +7,7 @@ import { useTranslations } from 'use-intl';
 import type { MisaAmisDefaultItem } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { MisaAmisItemPicker } from './misa-amis-item-picker.tsx';
 import { ErrorText } from './ui.tsx';
 
 /** What the buttons offer for the code in the field: keep it (it is not the kept one), clear the kept one. */
@@ -15,7 +16,22 @@ export function defaultItemOffer(typed: string, saved: string | null): { canSave
   return { canSave: code.length > 0 && code !== saved, canClear: saved !== null };
 }
 
-export function MisaAmisDefaultItem({ connectionId, role, typed, saved, canManage }: { connectionId: string; role: MisaAmisDefaultItem['role']; typed: string; saved: string | null; canManage: boolean }) {
+// `onPick` (the item roles only, not the warehouse): a code chosen from the catalogue's items fills the typed field (#4153); it is kept only by "Keep as default".
+export function MisaAmisDefaultItem({
+  connectionId,
+  role,
+  typed,
+  saved,
+  canManage,
+  onPick,
+}: {
+  connectionId: string;
+  role: MisaAmisDefaultItem['role'];
+  typed: string;
+  saved: string | null;
+  canManage: boolean;
+  onPick?: (code: string) => void;
+}) {
   const t = useTranslations('misaAmisPreview');
   const keep = useMutation<unknown, Error, string | null>({
     mutationFn: (code) => client.misaAmis.connections.setDefaultItem({ id: connectionId, role, code }),
@@ -39,6 +55,7 @@ export function MisaAmisDefaultItem({ connectionId, role, typed, saved, canManag
           {t('defaultClear')}
         </Button>
       )}
+      {canManage && onPick && <MisaAmisItemPicker connectionId={connectionId} onPick={onPick} />}
       {keep.error && <ErrorText>{errorMessage(keep.error)}</ErrorText>}
     </div>
   );

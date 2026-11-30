@@ -62,16 +62,21 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'crm.import.expire',
       'crm.quote.revoke_link',
       'finance.marketplace_retention.apply',
+      // Empties a list of catalogue item names a person asked for within 10 minutes (#4153), so it runs while Finance is off.
+      'finance.misa_amis_item_lookup.expire',
       'finance.supplier_bank_account.erase',
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
       'meetings.chat.reseal',
+      'meetings.live.stop',
       'meetings.media.discard',
       'meetings.media_key.reseal',
       'meetings.meeting.delete',
       'meetings.meeting.owner_delete',
+      'meetings.meeting.owner_list',
       'meetings.retention.shred',
       'meetings.shred.replay',
+      'meetings.translation.transcript_stop',
       'notes.member_items.purge',
       'notes.trash.empty',
       'social.calendar_feed.revoke',
@@ -80,34 +85,24 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    const required = [...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort();
-    // Step 0 before v0.3.15 promotion: keeping commands landing from dev (#4153, meetings stop/owner_list).
-    const pending = [
-      'finance.misa_amis_item_lookup.expire',
-      'meetings.live.stop',
-      'meetings.meeting.owner_list',
-      'meetings.translation.transcript_stop',
-    ];
-    const allowed = new Set([...required, ...pending]);
-    const found = named(commands);
-    expect(found.filter((name) => !allowed.has(name))).toEqual([]);
-    expect(required.filter((name) => !found.includes(name))).toEqual([]);
+    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {
-    const required = ['ads.pause.pending', 'finance.marketplace_retention.key', 'meetings.chat.target', 'meetings.media.orphan_keys', 'social.chat_alert.target'];
-    // Step 0 before v0.3.15 promotion: keeping queries landing from dev.
-    const pending = [
-      'ads.account.live',
-      'ads.launch.live',
-      'crm.quote.live_links',
-      'social.report_link.live',
-      'social.review_link.live',
-    ];
-    const allowed = new Set([...required, ...pending]);
-    const found = named(queries);
-    expect(found.filter((name) => !allowed.has(name))).toEqual([]);
-    expect(required.filter((name) => !found.includes(name))).toEqual([]);
+    expect(named(queries)).toEqual(
+      [
+        'ads.account.live',
+        'ads.launch.live',
+        'ads.pause.pending',
+        'crm.quote.live_links',
+        'finance.marketplace_retention.key',
+        'meetings.chat.target',
+        'meetings.media.orphan_keys',
+        'social.chat_alert.target',
+        'social.report_link.live',
+        'social.review_link.live',
+      ].sort(),
+    );
   });
 
   it('each give a one-line reason, and none is a kernel definition', () => {

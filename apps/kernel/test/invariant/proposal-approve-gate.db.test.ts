@@ -454,4 +454,430 @@ suite('the approval gate in the database (#1793)', () => {
     });
     expect(await statusOf(agentProposal)).toBe('executed');
   });
+
+  it('inherits authors from resubmitted_from only for an unresubmitted, expired proposal of the same org and command (#2746)', async () => {
+    const GUARD_REFUSED = { ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' };
+    const OTHER_COMMAND = 'finance.journal.reverse';
+    const seed = async (
+      command: string,
+      status: 'pending' | 'approved' | 'executed' | 'rejected' | 'failed' | 'expired',
+      authors: unknown,
+      org = orgId,
+      decidedAt: Date | null = status === 'pending' ? null : new Date(),
+    ): Promise<string> =>
+      admin(async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors,
+                                                decided_by, decided_at, executed_command_id, result)
+             VALUES ($1, 't1793', $2, $3, 'T2746', '{}', ARRAY[$4::uuid, $5::uuid, $6::uuid], $7::jsonb, $8, $9, $10, $11)
+             RETURNING id`,
+            [
+              org,
+              command,
+              status,
+              owner,
+              second,
+              chief,
+              authors === null ? null : JSON.stringify(authors),
+              status === 'pending' || status === 'expired' ? null : owner,
+              decidedAt,
+              status === 'approved' || status === 'executed' ? randomUUID() : null,
+              status === 'executed' ? JSON.stringify({ ok: true }) : null,
+            ],
+          )
+        ).rows[0]?.id as string,
+      );
+
+    const resubmitInsert =
+      (command: string, authors: unknown[], resubmittedFrom: string | null, status = 'pending') =>
+      (c: pg.Client) =>
+        c.query<{ id: string }>(
+          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+           VALUES ($1, 't1793', $2, $3, 'T2746', '{}', ARRAY[$4::uuid], $5::jsonb, $6::uuid) RETURNING id`,
+          [orgId, command, status, owner, JSON.stringify(authors), resubmittedFrom],
+        );
+
+    // 1. Cross-command forge is refused: an owner cannot inherit another approver's authorship from an expired
+    // proposal of another command (neither with all eligible approvers to unlock owner_override nor with self alone).
+    const crossCmdExpired = await seed(OTHER_COMMAND, 'expired', [user(owner), user(second), user(chief)]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], crossCmdExpired)),
+      'cross-command inherit all',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], crossCmdExpired)),
+      'cross-command single author',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    // Cross-org source, unknown source, and isolated same-command self-referencing source are refused.
+    const otherOrgExpired = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second)], otherOrg);
+    await expect(asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], otherOrgExpired)), 'cross-org source').resolves.toMatchObject(GUARD_REFUSED);
+    await expect(asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], randomUUID())), 'unknown source').resolves.toMatchObject(GUARD_REFUSED);
+    const sameCmdExpired = await seed(LEDGER_COMMAND, 'expired', [user(owner)]);
+    await expect(
+      asMember(owner, (c) =>
+        c.query(
+          `INSERT INTO crove_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+           VALUES ($1, $2::uuid, 't1793', $3, 'pending', 'T2746', '{}', ARRAY[$4::uuid], $5::jsonb, $2::uuid)`,
+          [orgId, sameCmdExpired, LEDGER_COMMAND, owner, JSON.stringify([user(owner)])],
+        ),
+      ),
+      'isolated same-command self-referencing source',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    // 2. Non-resubmittable source statuses (pending, approved, executed, rejected, failed) and expired sources without
+    // decided_at are refused; non-staff INSERT with status = 'expired' is also refused (blocks forging an expired row
+    // and resubmitting it to inherit forged authors).
+    for (const status of ['pending', 'approved', 'executed', 'rejected', 'failed'] as const) {
+      const src = await seed(LEDGER_COMMAND, status, [user(owner), user(second), user(chief)]);
+      await expect(
+        asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], src)),
+        `non-expired status ${status} inherit`,
+      ).resolves.toMatchObject(GUARD_REFUSED);
+      await expect(
+        asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], src)),
+        `non-expired status ${status} self`,
+      ).resolves.toMatchObject(GUARD_REFUSED);
+    }
+
+    const nullDecidedExpired = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second)], orgId, null);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second)], nullDecidedExpired)),
+      'expired source without decided_at refused on inherit',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nullDecidedExpired)),
+      'expired source without decided_at refused on self',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], null, 'expired')),
+      'user insert with status = expired refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      inContext(
+        workerUrl,
+        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+        resubmitInsert(LEDGER_COMMAND, [{ type: 'system', component: 'test' }], null, 'expired'),
+      ),
+      'system insert with status = expired refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    // 2b. Caller eligibility (mayResubmit) and requested_by_agent IS NULL in SQL:
+    // an owner cannot point resubmitted_from at a same-command expired proposal authored solely by other users
+    // (to inherit their authorship and reach owner_override or forge resubmission), nor at one with non-array or
+    // malformed user-typed authors, nor at an expired proposal created by an agent.
+    const soleSecondExpired = await seed(LEDGER_COMMAND, 'expired', [user(second)]);
+    const otherUsersExpired = await seed(LEDGER_COMMAND, 'expired', [user(second), user(chief)]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second)], soleSecondExpired)),
+      'owner cannot inherit sole second author',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], soleSecondExpired)),
+      'owner cannot resubmit sole second proposal even with self authors',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], otherUsersExpired)),
+      'owner cannot hijack other users expired proposal for owner_override',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(second, resubmitInsert(LEDGER_COMMAND, [user(second)], soleSecondExpired)),
+      'original user author can still resubmit their expired proposal',
+    ).resolves.toMatchObject({ ok: true });
+
+    await expect(seed(LEDGER_COMMAND, 'expired', {}), 'non-array source authors rejected by proposal_authors_array').rejects.toMatchObject({
+      code: '23514',
+      constraint: 'proposal_authors_array',
+    });
+    const nullAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', null);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nullAuthorsExpired)),
+      'NULL source authors refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    const malformedUserAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', [{ type: 'user' }]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], malformedUserAuthorsExpired)),
+      'malformed user entry without id in source authors refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    const nullUserIdAuthorsExpired = await seed(LEDGER_COMMAND, 'expired', [{ type: 'user', id: null }]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner)], nullUserIdAuthorsExpired)),
+      'malformed user entry with null id in source authors refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    const { agentId, positionId } = await app.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: TEMPLATE }, { actor: asMfa(owner), orgId });
+    const { taskId } = await app.execute<{ taskId: string }>('kernel.task.create', { title: 'Agent resubmit #2746', assigneePositionId: positionId }, { actor: asUser(owner), orgId });
+    const started = await worker.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId }, { actor: SYSTEM, orgId });
+    const agentActor: AgentActor = { type: 'agent', agentId, runId: started.runId as string };
+    const agentLease = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: taskId }, { actor: agentActor, orgId });
+    await worker.execute('kernel.task.propose', { id: taskId, fence: agentLease.fence, preparer: 't1793.prepare', input: {} }, { actor: agentActor, orgId });
+    const agentEvId = await admin(async (c) =>
+      (await c.query<{ id: string }>("SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.agent.proposal_requested' ORDER BY id DESC LIMIT 1", [orgId])).rows[0]?.id as string,
+    );
+    const createdAgentProp = await worker.execute<{ proposalId: string | null }>('kernel.agent.proposal.create', { eventId: agentEvId }, { actor: SYSTEM, orgId });
+    const expiredAgentSrc = createdAgentProp.proposalId as string;
+    await admin((c) => c.query(`UPDATE crove_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [orgId, expiredAgentSrc]));
+    await expect(
+      asMember(owner, resubmitInsert('t1793.prop', [user(owner)], expiredAgentSrc)),
+      'agent-requested expired proposal refused even with zero user entries in authors',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await admin((c) =>
+      c.query(`UPDATE crove_kernel.proposal SET authors = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        expiredAgentSrc,
+        JSON.stringify([user(owner), { type: 'agent', id: agentId, run: agentActor.runId }]),
+      ]),
+    );
+    await expect(
+      asMember(owner, resubmitInsert('t1793.prop', [user(owner)], expiredAgentSrc)),
+      'agent-requested expired proposal refused even when caller is named as a user author',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      app.execute('kernel.proposal.resubmit', { id: expiredAgentSrc }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'NOT_RESUBMITTABLE', status: 422 });
+
+    // 3. Non-pending insert and system-context insert naming resubmitted_from are refused, even on an expired source.
+    const expiredForShape = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second)]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second)], expiredForShape, 'rejected')),
+      'non-pending insert with resubmitted_from',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      inContext(
+        workerUrl,
+        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+        resubmitInsert(LEDGER_COMMAND, [{ type: 'system', component: 'test' }], expiredForShape),
+      ),
+      'system insert with resubmitted_from',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    // 4. Legitimate resubmit of an expired same-command proposal inherits exact author elements cleanly (while refusing
+    // extra unauthored users or subset-matched objects such as {}), and a second resubmit of the same source is refused
+    // in both the trigger and unique index.
+    const expiredTwo = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second)]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], expiredTwo)),
+      'extra non-source author refused',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [user(owner), {}], expiredTwo)),
+      'empty object author refused by exact JSONB equality',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+
+    const sameTx = await asMember(owner, async (c) => {
+      const first = await resubmitInsert(LEDGER_COMMAND, [user(owner), user(second)], expiredTwo)(c);
+      const createdId = first.rows[0]?.id as string;
+      const runSavepoint = async (sp: string, fn: () => Promise<unknown>) => {
+        await c.query(`SAVEPOINT ${sp}`);
+        try {
+          return { ok: true as const, value: await fn() };
+        } catch (err) {
+          const e = err as { code?: string; message: string };
+          return { ok: false as const, code: e.code, message: e.message };
+        } finally {
+          await c.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+        }
+      };
+      const gateOutcome = await runSavepoint('sp_gate', () => gate(createdId)(c));
+      const dupOutcome = await runSavepoint('sp_dup', () => resubmitInsert(LEDGER_COMMAND, [user(owner), user(second)], expiredTwo)(c));
+      return { createdId, gateOutcome, dupOutcome };
+    });
+    expect(sameTx).toMatchObject({
+      ok: true,
+      value: {
+        createdId: expect.any(String),
+        gateOutcome: REFUSED('FOUR_EYES_REQUIRED'),
+        dupOutcome: GUARD_REFUSED,
+      },
+    });
+
+    // A single-statement multi-row INSERT referencing the same source is blocked by proposal_status_guard (23514) for
+    // non-staff writers (PL/pgSQL sees Row 1 on Row 2's BEFORE INSERT check) and by proposal_resubmitted_from_uq (23505)
+    // when the trigger yields (staff multi-row insert or concurrent transactions).
+    const multiRowSql = `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+       VALUES ($1, 't1793', $2, 'pending', 'T2746 multi A', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid),
+              ($1, 't1793', $2, 'pending', 'T2746 multi B', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid)`;
+    const multiRowMember = await asMember(owner, async (c) => {
+      try {
+        await c.query(multiRowSql, [orgId, LEDGER_COMMAND, owner, JSON.stringify([user(owner)]), sameCmdExpired]);
+        return { inserted: true };
+      } catch (err) {
+        const e = err as { code?: string; message?: string };
+        return { inserted: false, code: e.code, message: e.message };
+      }
+    });
+    expect(multiRowMember).toEqual({
+      ok: true,
+      value: { inserted: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' },
+    });
+
+    const multiRowUq = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(multiRowSql, [orgId, LEDGER_COMMAND, owner, JSON.stringify([user(owner)]), sameCmdExpired]);
+        return { inserted: true };
+      } catch (err) {
+        const e = err as { code?: string; constraint?: string };
+        return { inserted: false, code: e.code, constraint: e.constraint };
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+      }
+    });
+    expect(multiRowUq).toEqual({ inserted: false, code: '23505', constraint: 'proposal_resubmitted_from_uq' });
+
+    // When every eligible approver genuinely authored the expired same-command proposal, resubmit keeps owner_override;
+    // a system-authored expired file proposal (requested_by_agent IS NULL, zero user entries in r.authors) also passes
+    // both in raw SQL and via kernel.proposal.resubmit.
+    const expiredAll = await seed(LEDGER_COMMAND, 'expired', [user(owner), user(second), user(chief)]);
+    await expect(
+      asMember(owner, async (c) => {
+        const res = await resubmitInsert(LEDGER_COMMAND, [user(owner), user(second), user(chief)], expiredAll)(c);
+        return gate(res.rows[0]?.id as string)(c);
+      }),
+      'legitimate expired same-command all-authors override',
+    ).resolves.toMatchObject({ ok: true, value: { fourEyes: 'owner_override', selfApproved: true } });
+
+    const expiredSystem = await seed(LEDGER_COMMAND, 'expired', [{ type: 'system', component: 'finance.extract' }]);
+    await expect(
+      asMember(owner, resubmitInsert(LEDGER_COMMAND, [{ type: 'system', component: 'finance.extract' }, user(owner)], expiredSystem)),
+      'legitimate expired same-command system author inheritance',
+    ).resolves.toMatchObject({ ok: true });
+
+    const fileSha = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    const fileId = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `INSERT INTO crove_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
+           VALUES ($1, $2, $3, $4, 'email-invoice.xml', 'application/xml', 128, 'email')
+           RETURNING id`,
+          [orgId, fileSha, `org/${orgId}/${fileSha}`, `content:${fileSha}`],
+        )
+      ).rows[0]?.id as string,
+    );
+    const extractionId = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `INSERT INTO crove_kernel.extraction (org_id, file_id, version, method, status, completed_at, tainted)
+           VALUES ($1, $2, 1, 'einvoice_xml', 'done', now(), true)
+           RETURNING id`,
+          [orgId, fileId],
+        )
+      ).rows[0]?.id as string,
+    );
+    const expiredFileProp = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id, extraction_id, tainted, decided_at, eligible_approvers, authors)
+           VALUES ($1, 'purchase', 'finance.purchase.record', 'expired', 'Email file #2746', '{}', $2, $3, true, now(), ARRAY[$4::uuid, $5::uuid], $6::jsonb)
+           RETURNING id`,
+          [orgId, fileId, extractionId, owner, second, JSON.stringify([{ type: 'system', component: 'finance.extract' }])],
+        )
+      ).rows[0]?.id as string,
+    );
+    const { proposalId: fileResubmittedId } = await app.execute<{ proposalId: string }>(
+      'kernel.proposal.resubmit',
+      { id: expiredFileProp },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const storedFileResubmit = await admin(async (c) =>
+      (
+        await c.query<{ status: string; command: string; resubmitted_from: string | null; source_file_id: string | null; extraction_id: string | null; authors: unknown }>(
+          'SELECT status, command, resubmitted_from, source_file_id, extraction_id, authors FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2',
+          [orgId, fileResubmittedId],
+        )
+      ).rows[0],
+    );
+    expect(storedFileResubmit).toEqual({
+      status: 'pending',
+      command: 'finance.purchase.record',
+      resubmitted_from: expiredFileProp,
+      source_file_id: fileId,
+      extraction_id: extractionId,
+      authors: [{ type: 'system', component: 'finance.extract' }, user(owner)],
+    });
+
+    // Committed runtime resubmit: inherits source authors, enforces four-eyes, blocks second resubmit, and freezes
+    // resubmitted_from on UPDATE outside staff.
+    const reqCommand = 'finance.journal_voucher.record';
+    const { proposalId: srcReq } = await app.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: reqCommand,
+        input: {
+          date: '2026-10-06',
+          description: 'Resubmit guard test (#2746)',
+          lines: [
+            { account: '6422', debit: '200000', credit: '0' },
+            { account: '3388', debit: '0', credit: '200000' },
+          ],
+        },
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE crove_kernel.proposal SET authors = $2::jsonb, status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $3`,
+        [orgId, JSON.stringify([user(owner), user(second)]), srcReq],
+      ),
+    );
+    const { proposalId: resubmittedId } = await app.execute<{ proposalId: string }>(
+      'kernel.proposal.resubmit',
+      { id: srcReq },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const stored = await admin(async (c) =>
+      (
+        await c.query<{ status: string; command: string; resubmitted_from: string | null; authors: unknown }>(
+          'SELECT status, command, resubmitted_from, authors FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2',
+          [orgId, resubmittedId],
+        )
+      ).rows[0],
+    );
+    expect(stored).toEqual({
+      status: 'pending',
+      command: reqCommand,
+      resubmitted_from: srcReq,
+      authors: [user(owner), user(second)],
+    });
+    await expect(asMember(owner, gate(resubmittedId))).resolves.toMatchObject(REFUSED('FOUR_EYES_REQUIRED'));
+    await expect(asMember(second, gate(resubmittedId))).resolves.toMatchObject(REFUSED('FOUR_EYES_REQUIRED'));
+    await expect(asMember(chief, gate(resubmittedId))).resolves.toMatchObject({ ok: true, value: { fourEyes: 'pass', selfApproved: false } });
+
+    await expect(
+      app.execute('kernel.proposal.resubmit', { id: srcReq }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'PROPOSAL_RESUBMITTED', status: 409 });
+    await expect(
+      asMember(owner, resubmitInsert(reqCommand, [user(owner), user(second)], srcReq)),
+      'second raw resubmit of committed source',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, resubmitted_from)
+           VALUES ($1, 't1793', $2, 'pending', 'T2746', '{}', ARRAY[$3::uuid], $4::jsonb, $5::uuid)`,
+          [orgId, reqCommand, owner, JSON.stringify([user(owner)]), srcReq],
+        ),
+      ),
+      'unique index enforces single resubmission even for staff',
+    ).rejects.toMatchObject({ code: '23505', constraint: 'proposal_resubmitted_from_uq' });
+
+    // resubmitted_from is immutable on UPDATE outside staff (both user and system contexts).
+    const plainPending = await proposal([owner, second, chief], [owner]);
+    for (const [label, fn] of [
+      ['user clears resubmitted_from', (c: pg.Client) => c.query('UPDATE crove_kernel.proposal SET resubmitted_from = NULL WHERE id = $1', [resubmittedId])],
+      ['user sets resubmitted_from', (c: pg.Client) => c.query('UPDATE crove_kernel.proposal SET resubmitted_from = $2 WHERE id = $1', [plainPending, expiredForShape])],
+    ] as const) {
+      await expect(asMember(owner, fn), label).resolves.toMatchObject(GUARD_REFUSED);
+    }
+    await expect(
+      inContext(
+        workerUrl,
+        (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+        (c) => c.query('UPDATE crove_kernel.proposal SET resubmitted_from = NULL WHERE id = $1', [resubmittedId]),
+      ),
+      'system clears resubmitted_from',
+    ).resolves.toMatchObject(GUARD_REFUSED);
+  });
 });

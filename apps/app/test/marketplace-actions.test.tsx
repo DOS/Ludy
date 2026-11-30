@@ -34,7 +34,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { MarketplaceActions } = await import('../src/components/marketplace-actions.tsx');
+const { MarketplaceActions, PayoutRow, buildPayoutAdjustments } = await import('../src/components/marketplace-actions.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -163,13 +163,30 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(cache.calls).toEqual([]);
   });
 
-  it('once the map is confirmed shows no gate line and the three actions enabled', () => {
+  it('once the map is confirmed shows no gate line, enables settlement and clearing actions, and keeps payout disabled until a bank line is chosen (#3214 note 13)', () => {
     const html = render(FULL());
     expect(html).not.toContain('marketplace-gate');
-    for (const id of ['marketplace-post', 'marketplace-record', 'marketplace-clear']) expect(disabled(html, id)).toBe(false);
+    for (const id of ['marketplace-post', 'marketplace-clear']) expect(disabled(html, id)).toBe(false);
+    expect(disabled(html, 'marketplace-record')).toBe(true);
+    setActiveLocale('en');
+    const chosenHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <table>
+            <tbody>
+              <PayoutRow p={FULL().payouts[0]!} open initialBankLineId={lineA} />
+            </tbody>
+          </table>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(disabled(chosenHtml, 'marketplace-record')).toBe(false);
     expect(html).toContain('Post');
     expect(html).toContain('Record the money');
     expect(html).toContain('Clear the fees');
+    for (const id of ['marketplace-post', 'marketplace-record', 'marketplace-clear']) {
+      expect(html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0]).toContain('max-md:min-h-11');
+    }
     // Nothing was asked of the server by reading the screen: the buttons only ask when pressed.
     expect(cache.calls).toEqual([]);
   });
@@ -206,12 +223,115 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(html).toContain('Choose a kind for every line');
     expect(html).toContain('Uncertain (#2520)');
     expect(html.match(/max-md:min-h-11/g)!.length).toBeGreaterThanOrEqual(3);
-    // A payout with nothing to classify has no such row and its request stays enabled.
+    // A payout with nothing to classify keeps its request disabled before choosing a bank line, and enabled once a bank line is chosen.
     const plain = render(FULL());
     expect(plain).not.toContain('marketplace-payout-adjustments');
-    expect(disabled(plain, 'marketplace-record')).toBe(false);
+    expect(disabled(plain, 'marketplace-record')).toBe(true);
+    setActiveLocale('en');
+    const plainChosen = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <table>
+            <tbody>
+              <PayoutRow p={payout} open initialBankLineId={lineA} />
+            </tbody>
+          </table>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(disabled(plainChosen, 'marketplace-record')).toBe(false);
     // Vietnamese too.
     expect(render({ ...base, payouts: [{ ...payout, adjustable: [{ lineId: lineA, source: 'other', amount: '6000' }] }] }, 'vi')).toContain('Bồi thường hàng bị mất hoặc hỏng');
+  });
+
+  it('prefills costAmount from suggestedCostAmount when carrier compensation is chosen, allows editing/clearing, and shows EN/VI labels (#4337)', () => {
+    const base = FULL();
+    const payout = base.payouts[0]!;
+    const renderPayout = (
+      adjustable: MarketplaceWorklist['payouts'][number]['adjustable'],
+      locale: 'vi' | 'en' = 'en',
+      initialKinds?: Record<string, string>,
+      initialCosts?: Record<string, string>,
+      initialBankLineId = lineA,
+    ) => {
+      setActiveLocale(locale);
+      return renderToStaticMarkup(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <table>
+              <tbody>
+                <PayoutRow
+                  p={{ ...payout, adjustable }}
+                  open
+                  {...(initialBankLineId !== '' ? { initialBankLineId } : {})}
+                  {...(initialKinds ? { initialKinds } : {})}
+                  {...(initialCosts ? { initialCosts } : {})}
+                />
+              </tbody>
+            </table>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    const withSuggestion = [{ lineId: lineA, source: 'other' as const, amount: '250000', suggestedCostAmount: '150000' }];
+    const unchosenLine = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' }, undefined, '');
+    expect(disabled(unchosenLine, 'marketplace-record')).toBe(true);
+    const prefilledEn = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' });
+    expect(prefilledEn).toContain('data-testid="marketplace-adjustment-cost"');
+    expect(prefilledEn).toContain('value="150000"');
+    expect(prefilledEn).toContain('data-testid="marketplace-adjustment-cost-suggestion"');
+    expect(prefilledEn).toContain('Suggested from stock at shipment');
+    expect(prefilledEn).toContain('confirm or edit');
+    expect(prefilledEn).toContain(`aria-describedby="${lineA}:other-cost-hint"`);
+    expect(disabled(prefilledEn, 'marketplace-record')).toBe(false);
+
+    const prefilledVi = renderPayout(withSuggestion, 'vi', { [`${lineA}:other`]: 'carrier_compensation' });
+    expect(prefilledVi).toContain('Gợi ý từ giá vốn kho lúc giao');
+    expect(prefilledVi).toContain('xác nhận hoặc sửa lại');
+
+    // Without a suggestion, the input starts empty, explains why, and keeps the submit button disabled until the person types whole dong.
+    const withoutSuggestion = [{ lineId: lineA, source: 'other' as const, amount: '250000' }];
+    const missingEn = renderPayout(withoutSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' });
+    expect(missingEn).toContain('value=""');
+    expect(missingEn).toContain('data-testid="marketplace-adjustment-cost-no-suggestion"');
+    expect(missingEn).toContain('No stock cost at shipment yet: enter the cost yourself.');
+    expect(disabled(missingEn, 'marketplace-record')).toBe(true);
+    const missingVi = renderPayout(withoutSuggestion, 'vi', { [`${lineA}:other`]: 'carrier_compensation' });
+    expect(missingVi).toContain('Chưa có giá vốn kho lúc giao: bạn tự nhập giá vốn.');
+
+    // Editing overrides the suggestion; clearing to '' leaves the field empty and disables submit; invalid decimals show the alert error.
+    const edited = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' }, { [`${lineA}:other`]: '90000' });
+    expect(edited).toContain('value="90000"');
+    expect(disabled(edited, 'marketplace-record')).toBe(false);
+
+    const cleared = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' }, { [`${lineA}:other`]: '' });
+    expect(cleared).toContain('value=""');
+    expect(disabled(cleared, 'marketplace-record')).toBe(true);
+
+    const invalid = renderPayout(withSuggestion, 'en', { [`${lineA}:other`]: 'carrier_compensation' }, { [`${lineA}:other`]: '12.5' });
+    expect(invalid).toContain('aria-invalid="true"');
+    expect(invalid).toContain('data-testid="marketplace-adjustment-cost-error"');
+    expect(invalid).toContain(`aria-describedby="${lineA}:other-cost-hint ${lineA}:other-cost-error"`);
+    expect(disabled(invalid, 'marketplace-record')).toBe(true);
+
+    // Pure adjustment builder checks: confirmed prefill, zero suggestion, explicit edit, and explicit clear.
+    expect(buildPayoutAdjustments(withSuggestion, { [`${lineA}:other`]: 'carrier_compensation' }, {})).toEqual({
+      adjustments: [{ kind: 'carrier_compensation', lineId: lineA, amount: '250000', costAmount: '150000' }],
+      ready: true,
+    });
+    expect(buildPayoutAdjustments([{ lineId: lineA, source: 'other', amount: '250000', suggestedCostAmount: '0' }], { [`${lineA}:other`]: 'carrier_compensation' }, {})).toEqual({
+      adjustments: [{ kind: 'carrier_compensation', lineId: lineA, amount: '250000', costAmount: '0' }],
+      ready: true,
+    });
+    expect(buildPayoutAdjustments(withSuggestion, { [`${lineA}:other`]: 'carrier_compensation' }, { [`${lineA}:other`]: '1.200.000' })).toEqual({
+      adjustments: [{ kind: 'carrier_compensation', lineId: lineA, amount: '250000', costAmount: '1200000' }],
+      ready: true,
+    });
+    expect(buildPayoutAdjustments(withSuggestion, { [`${lineA}:other`]: 'carrier_compensation' }, { [`${lineA}:other`]: '' })).toEqual({
+      adjustments: [],
+      ready: false,
+    });
   });
 
   it('shows the months of delivery of a settlement in one row, and a settlement that waits for a delivery day with no button', () => {
@@ -281,6 +401,9 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(open).toContain('2026-11-01');
     expect(open).toContain('data-testid="marketplace-accrue"');
     expect(open).toContain('data-testid="marketplace-reverse-accrual"');
+    for (const id of ['marketplace-accrue', 'marketplace-reverse-accrual']) {
+      expect(open.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0]).toContain('max-md:min-h-11');
+    }
     // While the account map is not confirmed the two buttons are disabled, like the others.
     const locked = render({ ...EMPTY, postingConfirmed: false, accruals: [accrual], accrualReversals: [reversal] }, 'en');
     expect(locked).toMatch(/<button[^>]*disabled[^>]*data-testid="marketplace-accrue"|<button[^>]*data-testid="marketplace-accrue"[^>]*disabled/);
@@ -289,14 +412,21 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(render({ ...EMPTY, accruals: [accrual] }, 'vi')).toContain('Trích trước phí sàn chưa có hóa đơn');
   });
 
-  it('offers the bank lines by date, amount and reference, never a free-text id', () => {
+  it('offers the bank lines by date, amount and reference behind an empty choose placeholder, never a free-text id (#3214 note 13)', () => {
     const html = render(FULL());
     expect(html).toContain('data-testid="marketplace-line-select"');
+    expect(html).toContain('aria-label="Bank line"');
+    expect(html).toContain('max-md:min-h-11');
+    expect(html).toMatch(/<option[^>]*value=""[^>]*>Choose a bank statement line<\/option>/);
     expect(html).toContain('2026-10-20');
     expect(html).toContain('FT2610200001');
     expect(html).toContain('2026-10-22');
-    expect(html.match(/<option/g)).toHaveLength(2);
+    expect(html.match(/<option/g)).toHaveLength(3);
     expect(html).not.toContain('<input');
+    expect(disabled(html, 'marketplace-record')).toBe(true);
+    const viHtml = render(FULL(), 'vi');
+    expect(viHtml).toContain('aria-label="Dòng sao kê"');
+    expect(viHtml).toContain('Chọn dòng sao kê ngân hàng');
   });
 
   it('says there is no matching bank line yet, and keeps the payout button disabled', () => {

@@ -2,7 +2,7 @@
 // Invariant suite (Decision 7): security, CHECK validation, RLS, ownership column locks, non-user actor denial,
 // and recipient-scoped SSE stream invalidation for ludy_kernel.member_home_layout (#4925).
 // Keep this file self-contained: import package code under test, never helpers from outside test/invariant/.
-// Set CROVE_TEST_ADMIN_URL (or LUDY_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
@@ -31,7 +31,7 @@ import {
 } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
-const ADMIN = process.env.CROVE_TEST_ADMIN_URL ?? process.env.LUDY_TEST_ADMIN_URL;
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const SECRET = 'home-layout-invariant-secret-0123456789-abcdefghij';
 const ISSUER = 'http://localhost:9999';
@@ -357,7 +357,10 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     ).rejects.toThrow(/row-level security/);
     expect(await asApp(orgA.orgId, orgA.viewer, async (c) => (await c.query('DELETE FROM crove_kernel.member_home_layout')).rowCount)).toBe(0);
 
-    // Ownership columns cannot be updated by tenant role.
+    // Identity and ownership columns cannot be updated by tenant role.
+    await expect(
+      asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE crove_kernel.member_home_layout SET id = $1', [randomUUID()])),
+    ).rejects.toThrow(/permission denied/);
     await expect(
       asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE crove_kernel.member_home_layout SET user_id = $1', [orgA.viewer])),
     ).rejects.toThrow(/permission denied/);

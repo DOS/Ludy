@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { PORTAL_LIST_SKIP_REASONS as EXTRACT_SKIP_REASONS, type ExtractedPortalList } from '@ludy/extract-contract';
 import { PORTAL_LIST_SKIP_REASONS } from '@ludy/kernel-contract';
-import { checkPortalList, firstPerOutcome, invoiceSymbol, portalStatus, reconcilePortalList, type LudyInvoice, type PortalRow } from '../src/index.ts';
+import { checkPortalList, firstPerOutcome, invoiceSymbol, portalLookupWindows, portalStatus, reconcilePortalList, shiftCalendarDate, type LudyInvoice, type OwnTaxCodes, type PortalRow } from '../src/index.ts';
 
 const LIST = '00000000-0000-7000-8000-000000000001';
 const SELLER = '0100109107';
@@ -18,6 +18,7 @@ const portal = (number: string, extra: Partial<PortalRow> = {}): PortalRow => ({
   sellerTaxCode: SELLER,
   sellerName: 'Nhà cung cấp',
   buyerTaxCode: null,
+  buyerName: null,
   template: '1',
   series: 'C26TAA',
   number,
@@ -71,7 +72,7 @@ describe('reconcilePortalList', () => {
       ['3', 'in_inbox'],
       ['1', 'matched'],
     ]);
-    expect(result.summary).toEqual({ portalInvoices: 3, matched: 1, inInbox: 1, amountMismatch: 0, missing: 1, voidInLudy: 0, void: 0, notOnPortal: 1, declaredLate: 0, duplicateRows: 0 });
+    expect(result.summary).toEqual({ portalInvoices: 3, matched: 1, unvaluedCount: 0, inInbox: 1, amountMismatch: 0, missing: 1, voidInLudy: 0, void: 0, notOnPortal: 1, declaredLate: 0, duplicateRows: 0 });
   });
 
   it('does not match another seller, series or template, and normalizes numbers and series', () => {
@@ -94,20 +95,70 @@ describe('reconcilePortalList', () => {
     expect(twoSellers.map((o) => o[1])).toEqual(['missing', 'missing', 'not_on_portal']);
   });
 
-  it('checks the total, the VAT and the currency, allowing one dong of rounding', () => {
-    const items = reconcilePortalList(
+  it('checks the total, the VAT and the currency, allowing one dong of rounding, and keeps blank-VAT/blank-total rows apart from matched (#2157)', () => {
+    const result = reconcilePortalList(
       [portal('1', { total: '1100001' }), portal('2', { total: '1100002' }), portal('3', { vatAmount: '99000' }), portal('4', { currency: 'USD' }), portal('5', { total: null, vatAmount: null })],
       [ludy('1'), ludy('2'), ludy('3'), ludy('4'), ludy('5', { total: '1' })],
       PERIOD,
-    ).items;
-    const byNumber = Object.fromEntries(items.map((i) => [i.portal?.number, [i.outcome, i.differences]]));
+    );
+    const byNumber = Object.fromEntries(result.items.map((i) => [i.portal?.number, [i.outcome, i.differences]]));
     expect(byNumber).toEqual({
       '1': ['matched', []],
       '2': ['amount_mismatch', ['total']],
       '3': ['amount_mismatch', ['vat']],
       '4': ['amount_mismatch', ['currency']],
-      // Without the portal's amounts there is nothing to check.
-      '5': ['matched', []],
+      // Without VAT and total on the portal, amounts cannot be verified and must not count as matched (#2157).
+      '5': ['unvalued', []],
+    });
+    expect(result.summary).toMatchObject({ portalInvoices: 5, matched: 1, unvaluedCount: 1, amountMismatch: 3 });
+  });
+
+  it('classifies blank VAT and blank total portal rows accurately across outcomes (#2157)', () => {
+    const blank = { subtotal: '1000000', vatAmount: null, total: null };
+    const result = reconcilePortalList(
+      [
+        portal('1', blank),
+        portal('2', { ...blank, currency: 'USD' }),
+        portal('3', blank),
+        portal('4', { ...blank, status: 'cancelled' }),
+        portal('5', { ...blank, status: 'replaced' }),
+        portal('6', blank),
+        portal('7', { vatAmount: null, total: '1100000' }),
+        portal('8', { vatAmount: '100000', total: null }),
+        portal('9', { subtotal: '0', vatAmount: '0', total: '0' }),
+      ],
+      [
+        ludy('1'),
+        ludy('2'),
+        ludy('4'),
+        ludy('6', { kind: 'proposal' }),
+        ludy('7'),
+        ludy('8', { vatAmount: '90000' }),
+        ludy('9', { vatAmount: '0', total: '0' }),
+      ],
+      PERIOD,
+    );
+    const byNumber = Object.fromEntries(result.items.map((i) => [i.portal?.number, [i.outcome, i.differences]]));
+    expect(byNumber).toEqual({
+      '1': ['unvalued', []],
+      '2': ['amount_mismatch', ['currency']],
+      '3': ['missing', []],
+      '4': ['void_in_ludy', []],
+      '5': ['void', []],
+      '6': ['in_inbox', []],
+      '7': ['matched', []],
+      '8': ['amount_mismatch', ['vat']],
+      '9': ['matched', []],
+    });
+    expect(result.summary).toMatchObject({
+      portalInvoices: 9,
+      matched: 2,
+      unvaluedCount: 1,
+      inInbox: 1,
+      amountMismatch: 2,
+      missing: 1,
+      voidInLudy: 1,
+      void: 1,
     });
   });
 
@@ -221,6 +272,20 @@ describe('reconciliation size', () => {
     const result = reconcilePortalList(rows, [ludy('1', { template: 'T7' })], PERIOD);
     expect(performance.now() - started).toBeLessThan(2000);
     expect(result.summary).toMatchObject({ portalInvoices: 50_000, matched: 1, missing: 49_999, duplicateRows: 0 });
+  });
+  it('keeps bounded lookup windows around out-of-period rows instead of spanning years (#2157)', () => {
+    expect(portalLookupWindows([portal('1')], PERIOD)).toEqual([{ from: '2026-08-01', to: '2026-10-31' }]);
+    expect(
+      portalLookupWindows(
+        [portal('1'), portal('2', { issueDate: '2020-01-05' }), portal('3', { issueDate: '2026-08-30' })],
+        PERIOD,
+      ),
+    ).toEqual([
+      { from: '2019-12-05', to: '2020-02-05' },
+      { from: '2026-07-30', to: '2026-10-31' },
+    ]);
+    expect(shiftCalendarDate('0001-01-05', -31)).toBe('0001-01-01');
+    expect(shiftCalendarDate('9999-12-20', 31)).toBe('9999-12-31');
   });
 });
 
@@ -393,6 +458,16 @@ describe('sales list', () => {
       ['2', 'void'],
     ]);
   });
+
+  it('carries portal buyerName on a missing sale without a buyer tax code', () => {
+    const result = reconcilePortalList([sale('10', { buyerTaxCode: null, buyerName: 'Nguyễn Văn An' })], [], PERIOD);
+    expect(result.items).toEqual([
+      expect.objectContaining({
+        outcome: 'missing',
+        portal: expect.objectContaining({ number: '10', buyerTaxCode: null, buyerName: 'Nguyễn Văn An' }),
+      }),
+    ]);
+  });
 });
 
 describe('checkPortalList for a sales list', () => {
@@ -401,6 +476,7 @@ describe('checkPortalList for a sales list', () => {
     sellerTaxCode: OTHER,
     sellerName: 'Công ty',
     buyerTaxCode: SELLER,
+    buyerName: 'CÔNG TY NGƯỜI MUA',
     template: '1',
     series: 'C26TAA',
     number: '1',
@@ -428,15 +504,25 @@ describe('checkPortalList for a sales list', () => {
 
   it('keeps the org as the seller with the customer on the row, and counts what it leaves out', () => {
     const checked = checkPortalList(
-      list([row(), row({ rowNo: 5, buyerTaxCode: null }), row({ rowNo: 6, sellerTaxCode: SELLER, buyerTaxCode: OTHER }), row({ rowNo: 7, sellerTaxCode: SELLER, buyerTaxCode: '0100109107' })]),
+      list([
+        row(),
+        row({ rowNo: 5, buyerTaxCode: null, buyerName: '  Nguyễn Văn An  ' }),
+        row({ rowNo: 6, buyerTaxCode: null, buyerName: '   ' }),
+        row({ rowNo: 7, sellerTaxCode: SELLER, buyerTaxCode: OTHER }),
+        row({ rowNo: 8, sellerTaxCode: SELLER, buyerTaxCode: '0100109107' }),
+      ]),
       OTHER,
       'sale',
     );
     expect(checked).toMatchObject({ ok: true, ownSales: 1, otherBuyers: 1 });
-    expect(checked.ok && checked.rows.map((r) => [r.rowNo, r.sellerTaxCode, r.buyerTaxCode])).toEqual([
-      [4, OTHER, SELLER],
-      [5, OTHER, null],
+    expect(checked.ok && checked.rows.map((r) => [r.rowNo, r.sellerTaxCode, r.buyerTaxCode, r.buyerName])).toEqual([
+      [4, OTHER, SELLER, 'CÔNG TY NGƯỜI MUA'],
+      [5, OTHER, null, 'Nguyễn Văn An'],
+      [6, OTHER, null, null],
     ]);
+    // A purchase list leaves buyerName and buyerTaxCode null on the row (the org itself is the buyer).
+    const purchase = checkPortalList(list([row({ sellerTaxCode: SELLER, buyerTaxCode: OTHER, buyerName: 'Org' })]), OTHER, 'purchase');
+    expect(purchase.ok && purchase.rows[0]).toMatchObject({ buyerTaxCode: null, buyerName: null });
   });
 
   it("accepts an invoice of the org's branch and refuses the other direction and another company's list", () => {
@@ -448,5 +534,207 @@ describe('checkPortalList for a sales list', () => {
     // A purchase list stays as it was, and a sales list is no longer told apart by the line above the header.
     expect(checkPortalList(list([row()], { buyerTaxCode: SELLER }), OTHER, 'sale')).toMatchObject({ ok: true });
     expect(checkPortalList(list([row()]), OTHER)).toEqual({ ok: false, error: expect.stringContaining('bán ra') });
+  });
+
+  it("checks both sales and purchase lists against the legal entity's own tax code (#2158)", () => {
+    const BRANCH = `${OTHER}-001`;
+    const SIBLING = `${OTHER}-002`;
+    // A branch entity (13-digit sub-tax-code) matches only itself: default/parent and sibling entities are refused.
+    expect(checkPortalList(list([row({ sellerTaxCode: BRANCH })]), BRANCH, 'sale')).toMatchObject({ ok: true, rows: [expect.objectContaining({ sellerTaxCode: BRANCH })] });
+    expect(checkPortalList(list([row({ sellerTaxCode: OTHER })]), BRANCH, 'sale')).toEqual({ ok: false, error: expect.stringContaining(`mã số thuế ${OTHER}`) });
+    expect(checkPortalList(list([row({ sellerTaxCode: SIBLING })]), BRANCH, 'sale')).toEqual({ ok: false, error: expect.stringContaining(`mã số thuế ${SIBLING}`) });
+    expect(checkPortalList(list([row({ sellerTaxCode: SELLER, buyerTaxCode: BRANCH })]), BRANCH, 'sale')).toEqual({ ok: false, error: expect.stringContaining('hóa đơn mua vào') });
+
+    const purchaseRow = (extra: Partial<ExtractedPortalList['rows'][number]> = {}) => row({ sellerTaxCode: SELLER, buyerTaxCode: BRANCH, ...extra });
+    expect(checkPortalList(list([purchaseRow()], { buyerTaxCode: BRANCH }), BRANCH, 'purchase')).toMatchObject({ ok: true });
+    expect(checkPortalList(list([purchaseRow({ buyerTaxCode: OTHER })]), BRANCH, 'purchase')).toEqual({ ok: false, error: expect.stringContaining(`mã số thuế ${OTHER}`) });
+    expect(checkPortalList(list([purchaseRow()], { buyerTaxCode: OTHER }), BRANCH, 'purchase')).toEqual({ ok: false, error: expect.stringContaining(`mã số thuế ${OTHER}`) });
+    expect(checkPortalList(list([purchaseRow({ buyerTaxCode: SIBLING })]), BRANCH, 'purchase')).toEqual({ ok: false, error: expect.stringContaining(`mã số thuế ${SIBLING}`) });
+    expect(checkPortalList(list([row({ sellerTaxCode: BRANCH })]), BRANCH, 'purchase')).toEqual({ ok: false, error: expect.stringContaining('bán ra') });
+    // Inter-entity purchase: head office sells to the branch.
+    expect(checkPortalList(list([purchaseRow({ sellerTaxCode: OTHER, buyerTaxCode: BRANCH })]), BRANCH, 'purchase')).toMatchObject({ ok: true });
+
+    // A parent 10-digit enterprise code accepts its branch sub-code on purchases as well as sales, while refusing another 10-digit entity.
+    expect(checkPortalList(list([purchaseRow({ buyerTaxCode: BRANCH })], { buyerTaxCode: BRANCH }), OTHER, 'purchase')).toMatchObject({ ok: true });
+    expect(checkPortalList(list([row({ sellerTaxCode: BRANCH })]), OTHER, 'purchase')).toEqual({ ok: false, error: expect.stringContaining('bán ra') });
+    expect(checkPortalList(list([purchaseRow({ buyerTaxCode: '0109998887' })]), OTHER, 'purchase')).toEqual({ ok: false, error: expect.stringContaining('0109998887') });
+    expect(checkPortalList(list([row({ sellerTaxCode: '0109998887' })]), OTHER, 'sale')).toEqual({ ok: false, error: expect.stringContaining('0109998887') });
+
+    // A bare entity without a tax code (null) is refused for both directions.
+    expect(checkPortalList(list([row()]), null, 'sale')).toEqual({ ok: false, error: expect.stringContaining('mã số thuế của công ty trong Cài đặt') });
+  });
+
+  it('decides sales and purchases by the reading entity with OwnTaxCodes and separates branch entities from head office (#2568)', () => {
+    const HEAD = OTHER;
+    const BRANCH = `${OTHER}-001`;
+    const UNLISTED_BRANCH = `${OTHER}-002`;
+    const SUB = '0109998887';
+
+    // Single-entity org: 10-digit head office owns itself and any branch sub-code without its own entity row.
+    const single: OwnTaxCodes = { tenant: HEAD, entities: [{ id: 'head', taxCode: HEAD }] };
+    const singleChecked = checkPortalList(
+      list([
+        row({ rowNo: 4, sellerTaxCode: HEAD }),
+        row({ rowNo: 5, sellerTaxCode: ' 0302712572001 ' }),
+        row({ rowNo: 6, sellerTaxCode: SELLER, buyerTaxCode: HEAD }),
+        row({ rowNo: 7, sellerTaxCode: SELLER, buyerTaxCode: BRANCH }),
+        row({ rowNo: 8, sellerTaxCode: SELLER, buyerTaxCode: '0100109107' }),
+      ]),
+      { entityId: 'head', own: single },
+      'sale',
+    );
+    expect(singleChecked).toMatchObject({ ok: true, ownSales: 2, otherBuyers: 1 });
+    expect(singleChecked.ok && singleChecked.rows.map((r) => r.sellerTaxCode)).toEqual([HEAD, BRANCH]);
+
+    // Multi-entity org: head office, a branch with its own entity row, a separate 10-digit company, and a bare entity.
+    const own: OwnTaxCodes = {
+      tenant: HEAD,
+      entities: [
+        { id: 'head', taxCode: HEAD },
+        { id: 'branch', taxCode: BRANCH },
+        { id: 'sub', taxCode: SUB },
+        { id: 'bare', taxCode: null },
+      ],
+    };
+
+    // 1. Non-default 10-digit entity accepts its own sales (and sub-branches), counts head/branch sales apart, and counts
+    // inter-entity purchases (head -> sub) in ownSales.
+    const subChecked = checkPortalList(
+      list([
+        row({ rowNo: 4, sellerTaxCode: SUB }),
+        row({ rowNo: 5, sellerTaxCode: `${SUB}-001` }),
+        row({ rowNo: 6, sellerTaxCode: HEAD, buyerTaxCode: SELLER }),
+        row({ rowNo: 7, sellerTaxCode: HEAD, buyerTaxCode: null }),
+        row({ rowNo: 8, sellerTaxCode: BRANCH, buyerTaxCode: SELLER }),
+        row({ rowNo: 9, sellerTaxCode: HEAD, buyerTaxCode: SUB }),
+        row({ rowNo: 10, sellerTaxCode: SELLER, buyerTaxCode: SUB }),
+      ]),
+      { entityId: 'sub', own },
+      'sale',
+    );
+    expect(subChecked).toMatchObject({ ok: true, ownSales: 2, otherBuyers: 3 });
+    expect(subChecked.ok && subChecked.rows.map((r) => r.sellerTaxCode)).toEqual([SUB, `${SUB}-001`]);
+    expect(checkPortalList(list([row({ sellerTaxCode: HEAD })]), { entityId: 'sub', own }, 'sale')).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${HEAD}, không phải của công ty này (${SUB})`),
+    });
+
+    // 2. Non-default branch entity accepts only its own sales and counts head office and sibling branch sales apart.
+    const branchChecked = checkPortalList(
+      list([
+        row({ rowNo: 4, sellerTaxCode: BRANCH }),
+        row({ rowNo: 5, sellerTaxCode: HEAD, buyerTaxCode: SELLER }),
+        row({ rowNo: 6, sellerTaxCode: UNLISTED_BRANCH, buyerTaxCode: SELLER }),
+        row({ rowNo: 7, sellerTaxCode: SUB, buyerTaxCode: SELLER }),
+        row({ rowNo: 8, sellerTaxCode: HEAD, buyerTaxCode: BRANCH }),
+      ]),
+      { entityId: 'branch', own },
+      'sale',
+    );
+    expect(branchChecked).toMatchObject({ ok: true, ownSales: 1, otherBuyers: 3 });
+    expect(branchChecked.ok && branchChecked.rows.map((r) => r.sellerTaxCode)).toEqual([BRANCH]);
+    expect(checkPortalList(list([row({ sellerTaxCode: HEAD })]), { entityId: 'branch', own }, 'sale')).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${HEAD}, không phải của công ty này (${BRANCH})`),
+    });
+    expect(checkPortalList(list([row({ sellerTaxCode: UNLISTED_BRANCH })]), { entityId: 'branch', own }, 'sale')).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${UNLISTED_BRANCH}, không phải của công ty này (${BRANCH})`),
+    });
+
+    // 3. Head office keeps its own sales and branches without entity rows, while counting a branch that has its own
+    // entity row apart (never mixing head office with that branch).
+    const headChecked = checkPortalList(
+      list([
+        row({ rowNo: 4, sellerTaxCode: HEAD }),
+        row({ rowNo: 5, sellerTaxCode: UNLISTED_BRANCH }),
+        row({ rowNo: 6, sellerTaxCode: BRANCH, buyerTaxCode: SELLER }),
+        row({ rowNo: 7, sellerTaxCode: BRANCH, buyerTaxCode: null }),
+        row({ rowNo: 8, sellerTaxCode: SUB, buyerTaxCode: SELLER }),
+        row({ rowNo: 9, sellerTaxCode: SUB, buyerTaxCode: BRANCH }),
+        row({ rowNo: 10, sellerTaxCode: SELLER, buyerTaxCode: BRANCH }),
+        row({ rowNo: 11, sellerTaxCode: BRANCH, buyerTaxCode: HEAD }),
+        row({ rowNo: 12, sellerTaxCode: SUB, buyerTaxCode: HEAD }),
+      ]),
+      { entityId: 'head', own },
+      'sale',
+    );
+    expect(headChecked).toMatchObject({ ok: true, ownSales: 2, otherBuyers: 5 });
+    expect(headChecked.ok && headChecked.rows.map((r) => r.sellerTaxCode)).toEqual([HEAD, UNLISTED_BRANCH]);
+    expect(checkPortalList(list([row({ sellerTaxCode: BRANCH })]), { entityId: 'head', own }, 'sale')).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${BRANCH}, không phải của công ty này (${HEAD})`),
+    });
+
+    // 4. Purchase lists also respect readSeller and entity separation (inter-entity purchase kept, another entity's sale
+    // with null buyer dropped, branch entity's preamble and purchases kept apart from head office).
+    const purchaseRow = (extra: Partial<ExtractedPortalList['rows'][number]> = {}) => row({ sellerTaxCode: SELLER, buyerTaxCode: HEAD, ...extra });
+    const headPurchases = checkPortalList(
+      list([
+        purchaseRow({ rowNo: 4 }),
+        purchaseRow({ rowNo: 5, buyerTaxCode: UNLISTED_BRANCH }),
+        purchaseRow({ rowNo: 6, sellerTaxCode: BRANCH, buyerTaxCode: HEAD }),
+        purchaseRow({ rowNo: 7, sellerTaxCode: SUB, buyerTaxCode: null }),
+        purchaseRow({ rowNo: 8, sellerTaxCode: SELLER, buyerTaxCode: BRANCH }),
+        purchaseRow({ rowNo: 9, sellerTaxCode: HEAD, buyerTaxCode: SELLER }),
+      ]),
+      { entityId: 'head', own },
+      'purchase',
+    );
+    expect(headPurchases).toMatchObject({ ok: true, ownSales: 1, otherBuyers: 2 });
+    expect(headPurchases.ok && headPurchases.rows.map((r) => r.rowNo)).toEqual([4, 5, 6]);
+    expect(checkPortalList(list([purchaseRow({ sellerTaxCode: SUB, buyerTaxCode: null })]), { entityId: 'head', own }, 'purchase')).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${SUB}, không phải của công ty này (${HEAD})`),
+    });
+    expect(checkPortalList(list([purchaseRow({ buyerTaxCode: BRANCH })], { buyerTaxCode: BRANCH }), { entityId: 'head', own }, 'purchase')).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${BRANCH}, không phải của công ty này (${HEAD})`),
+    });
+
+    // 5. Scoped OwnTaxCodes (head entity omitted from entities), bare entity, and org without tenant tax code.
+    const scoped: OwnTaxCodes = { tenant: HEAD, entities: [{ id: 'sub', taxCode: SUB }] };
+    expect(
+      checkPortalList(
+        list([row({ rowNo: 4, sellerTaxCode: SUB }), row({ rowNo: 5, sellerTaxCode: HEAD }), row({ rowNo: 6, sellerTaxCode: HEAD, buyerTaxCode: SUB })]),
+        { entityId: 'sub', own: scoped },
+        'sale',
+      ),
+    ).toMatchObject({ ok: true, ownSales: 1, otherBuyers: 1, rows: [expect.objectContaining({ sellerTaxCode: SUB })] });
+    expect(checkPortalList(list([row({ sellerTaxCode: HEAD })]), { entityId: 'bare', own }, 'sale')).toEqual({
+      ok: false,
+      error: expect.stringContaining('mã số thuế của công ty trong Cài đặt'),
+    });
+    expect(
+      checkPortalList(list([row({ sellerTaxCode: SUB })]), { entityId: 'sub', own: { tenant: null, entities: [{ id: 'sub', taxCode: SUB }] } }, 'sale'),
+    ).toMatchObject({ ok: true, rows: [expect.objectContaining({ sellerTaxCode: SUB })] });
+
+    // 6. Pre-parsed OwnTaxCodes normalizes unformatted/whitespace entity and preamble codes identically.
+    const unformattedOwn: OwnTaxCodes = {
+      tenant: ` ${HEAD} `,
+      entities: [
+        { id: 'head', taxCode: ` ${HEAD} ` },
+        { id: 'branch', taxCode: `${HEAD}001` },
+      ],
+    };
+    const normalizedHeadPurchases = checkPortalList(
+      list([
+        purchaseRow({ rowNo: 4, buyerTaxCode: ` ${HEAD} ` }),
+        purchaseRow({ rowNo: 5, buyerTaxCode: `${HEAD}002` }),
+        purchaseRow({ rowNo: 6, sellerTaxCode: `${HEAD}001`, buyerTaxCode: HEAD }),
+        purchaseRow({ rowNo: 7, sellerTaxCode: `${HEAD}001`, buyerTaxCode: null }),
+        purchaseRow({ rowNo: 8, sellerTaxCode: SELLER, buyerTaxCode: `${HEAD}001` }),
+      ]),
+      { entityId: 'head', own: unformattedOwn },
+      'purchase',
+    );
+    expect(normalizedHeadPurchases).toMatchObject({ ok: true, ownSales: 0, otherBuyers: 2 });
+    expect(normalizedHeadPurchases.ok && normalizedHeadPurchases.rows.map((r) => r.rowNo)).toEqual([4, 5, 6]);
+    expect(
+      checkPortalList(list([purchaseRow({ buyerTaxCode: BRANCH })], { buyerTaxCode: `${HEAD}001` }), { entityId: 'head', own: unformattedOwn }, 'purchase'),
+    ).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${BRANCH}, không phải của công ty này (${HEAD})`),
+    });
   });
 });

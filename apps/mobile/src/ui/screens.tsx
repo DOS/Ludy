@@ -20,7 +20,7 @@ import { ApprovalsQueueScreen } from '../screens/approvals/ApprovalsQueueScreen.
 import { isLikelyNetworkError } from '../screens/approvals/model.ts';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
-import { Body, LinkButton, PrimaryButton, Screen, Title } from './parts.tsx';
+import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
 import { styles, usePalette } from './theme.ts';
 import type { SessionState } from '../auth/session.ts';
 
@@ -82,6 +82,7 @@ export function SignInScreen(props: { notice: 'revoked' | 'expired' | null }) {
 export function LockScreen() {
   const [busy, setBusy] = useState(false);
   const [offline, setOffline] = useState(false);
+  const canUnlockOffline = session.canUnlockOffline();
 
   const unlock = async () => {
     setBusy(true);
@@ -89,6 +90,12 @@ export function LockScreen() {
     const result = await session.unlock();
     setBusy(false);
     if (!result.ok && result.reason === 'offline') setOffline(true);
+  };
+
+  const unlockOffline = async () => {
+    setBusy(true);
+    await session.unlockOfflineReadOnly();
+    setBusy(false);
   };
 
   // The prompt opens by itself when the screen appears; the button asks again after a cancel.
@@ -102,6 +109,13 @@ export function LockScreen() {
       <Body>{t('lock.lead')}</Body>
       {offline ? <Body tone="danger">{t('lock.offline')}</Body> : null}
       <PrimaryButton label={busy ? t('lock.working') : t('lock.button')} busy={busy} onPress={() => void unlock()} />
+      {offline && canUnlockOffline ? (
+        <SecondaryButton
+          label={t('lock.offlineReadOnlyButton')}
+          disabled={busy}
+          onPress={() => void unlockOffline()}
+        />
+      ) : null}
       <LinkButton label={t('lock.signOut')} onPress={() => void session.signOut()} />
     </Screen>
   );
@@ -117,10 +131,15 @@ export function HomeScreen(props: {
   initialConversationId?: string | null;
 }) {
   const { serverUrl, orgSlug } = props.state;
+  const isReadOnly = Boolean(props.state.readOnly);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const [pickingOrg, setPickingOrg] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectOffline, setReconnectOffline] = useState(false);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
   const [activeTab, setActiveTab] = useState<'approvals' | 'conversations'>(() =>
     props.initialConversationId ? 'conversations' : (props.initialTab ?? 'approvals'),
@@ -146,12 +165,19 @@ export function HomeScreen(props: {
   const me = useQuery({
     queryKey: ['me', serverUrl],
     queryFn: () => client.me.get(),
-    refetchInterval: SESSION_CHECK_MS,
+    enabled: !isReadOnly,
+    refetchInterval: isReadOnly ? false : SESSION_CHECK_MS,
   });
   const orgs = me.data?.orgs ?? [];
   const org = orgs.find((o) => o.slug === orgSlug) ?? null;
   const currentOrgSlug = org?.slug ?? '';
   const currentUserId = me.data?.userId ?? '';
+
+  useEffect(() => {
+    if (currentUserId && !isReadOnly) {
+      void session.bindUser(currentUserId);
+    }
+  }, [currentUserId, isReadOnly]);
 
   const countsQueryKey = useMemo(
     () => ['conversations', 'counts', serverUrl, currentOrgSlug, currentUserId] as const,
@@ -166,6 +192,7 @@ export function HomeScreen(props: {
       const cur = session.state();
       if (
         cur.status !== 'active' ||
+        cur.readOnly ||
         cur.serverUrl !== serverUrl ||
         cur.orgSlug !== currentOrgSlug ||
         conversationsCache.epoch() !== startEpoch
@@ -174,11 +201,11 @@ export function HomeScreen(props: {
       }
       return counts;
     },
-    enabled: Boolean(org && !pickingOrg),
+    enabled: Boolean(org && !pickingOrg && !isReadOnly),
     retry: false,
     staleTime: 30_000,
     refetchInterval: (query) => {
-      if (!isAppActive || !org || pickingOrg) return false;
+      if (isReadOnly || !isAppActive || !org || pickingOrg) return false;
       if (query.state.error && isAccessRefusalError(query.state.error)) return false;
       return 30_000;
     },
@@ -188,12 +215,12 @@ export function HomeScreen(props: {
   useEffect(() => {
     const wasActive = wasAppActiveRef.current;
     wasAppActiveRef.current = isAppActive;
-    if (!wasActive && isAppActive && org && !pickingOrg) {
+    if (!isReadOnly && !wasActive && isAppActive && org && !pickingOrg) {
       if (!countsQuery.isError || !isAccessRefusalError(countsQuery.error)) {
         void qc.invalidateQueries({ queryKey: countsQueryKey, exact: true });
       }
     }
-  }, [isAppActive, org, pickingOrg, countsQuery.isError, countsQuery.error, qc, countsQueryKey]);
+  }, [isReadOnly, isAppActive, org, pickingOrg, countsQuery.isError, countsQuery.error, qc, countsQueryKey]);
 
   useEffect(() => {
     if (!countsQuery.isError || isLikelyNetworkError(countsQuery.error) || !isAccessRefusalError(countsQuery.error)) {
@@ -215,15 +242,66 @@ export function HomeScreen(props: {
 
   // One org: used without asking. Several: the person picks once, and the choice is kept.
   useEffect(() => {
-    if (!orgSlug && orgs.length === 1 && orgs[0]) void session.setOrg(orgs[0].slug);
-  }, [orgSlug, orgs]);
+    if (!isReadOnly && !orgSlug && orgs.length === 1 && orgs[0]) void session.setOrg(orgs[0].slug);
+  }, [isReadOnly, orgSlug, orgs]);
+
+  async function handleReconnect() {
+    if (reconnecting) return;
+    setReconnecting(true);
+    setReconnectOffline(false);
+    try {
+      const res = await session.reconnect();
+      if (!res.ok) {
+        if (res.reason === 'offline') setReconnectOffline(true);
+        return;
+      }
+      await qc.invalidateQueries();
+    } finally {
+      setReconnecting(false);
+    }
+  }
+
+  async function handleVerifyMfa() {
+    if (verifyingMfa) return;
+    setVerifyingMfa(true);
+    setMfaFeedback(null);
+    try {
+      const res = await session.stepUpMfa();
+      if (!res.ok) {
+        setMfaFeedback(
+          res.reason === 'cancelled'
+            ? t('stepUp.mfaCancelled')
+            : res.reason === 'account-mismatch'
+              ? t('stepUp.accountMismatch')
+              : t('stepUp.mfaFailed'),
+        );
+        return;
+      }
+      await me.refetch();
+    } finally {
+      setVerifyingMfa(false);
+    }
+  }
 
   // Network failure fetching user identity before me.get() resolves: show offline error/retry view (user-bound local cache stays locked until userId is confirmed).
   const offlineFallback =
     !org && !pickingOrg && me.isError && !isMfaRequired(me.error) && isLikelyNetworkError(me.error) && orgSlug;
 
+  const readOnlyWorkspace =
+    isReadOnly && orgSlug && session.boundUserId()
+      ? {
+          orgName: orgSlug,
+          orgSlug,
+          role: 'member' as const,
+          canSwitchOrg: false,
+          onSwitchOrg: () => undefined,
+          userId: session.boundUserId(),
+        }
+      : null;
+
   const activeWorkspace =
-    org && !pickingOrg
+    readOnlyWorkspace ??
+    (org && !pickingOrg
       ? {
           orgName: org.name,
           orgSlug: org.slug,
@@ -241,7 +319,7 @@ export function HomeScreen(props: {
             onSwitchOrg: () => setPickingOrg(false),
             userId: null,
           }
-        : null;
+        : null);
 
   if (activeWorkspace) {
     const badgeCount = countsQuery.isError ? 0 : (countsQuery.data?.unread ?? 0);
@@ -254,6 +332,19 @@ export function HomeScreen(props: {
 
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
+        {isReadOnly ? (
+          <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
+            <Banner tone="warn">
+              <Body tone="warning">{t('lock.offlineReadOnlyHint')}</Body>
+              {reconnectOffline ? <Body tone="danger">{t('lock.reconnectOffline')}</Body> : null}
+              <PrimaryButton
+                label={reconnecting ? t('lock.reconnecting') : t('lock.reconnect')}
+                busy={reconnecting}
+                onPress={() => void handleReconnect()}
+              />
+            </Banner>
+          </View>
+        ) : null}
         <View
           accessibilityRole="tablist"
           style={{
@@ -352,6 +443,7 @@ export function HomeScreen(props: {
           <ApprovalsQueueScreen
             key={`approvals:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isReadOnly={isReadOnly}
             locale={locale}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
@@ -367,6 +459,7 @@ export function HomeScreen(props: {
             canSwitchOrg={activeWorkspace.canSwitchOrg}
             initialConversationId={pendingConversationId}
             isActiveTab={activeTab === 'conversations'}
+            isReadOnly={isReadOnly}
             locale={locale}
             onInitialConversationConsumed={() => setPendingConversationId(null)}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
@@ -391,7 +484,16 @@ export function HomeScreen(props: {
       ) : me.isError ? (
         <>
           <Body tone="danger">{isMfaRequired(me.error) ? t('home.error.mfa') : t('home.error.generic')}</Body>
-          <PrimaryButton label={t('home.retry')} onPress={() => void me.refetch()} />
+          {mfaFeedback ? <Body tone="warning">{mfaFeedback}</Body> : null}
+          {isMfaRequired(me.error) ? (
+            <PrimaryButton
+              label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+              busy={verifyingMfa}
+              onPress={() => void handleVerifyMfa()}
+            />
+          ) : (
+            <PrimaryButton label={t('home.retry')} onPress={() => void me.refetch()} />
+          )}
         </>
       ) : (
         <>

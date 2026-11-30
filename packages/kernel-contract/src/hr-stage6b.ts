@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { zHrWage } from './hr.ts';
 import { zHrMonth } from './hr-payroll.ts';
+import { zHrAbsenceOverlap } from './hr-team.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\0');
@@ -229,6 +230,7 @@ export const zHrTripRequestView = z.object({
   canApproveL1: z.boolean(),
   canApproveFinal: z.boolean(),
   canCancel: z.boolean(),
+  teammateOverlaps: z.array(zHrAbsenceOverlap).optional(),
 });
 export type HrTripRequestView = z.infer<typeof zHrTripRequestView>;
 

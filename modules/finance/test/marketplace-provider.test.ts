@@ -37,10 +37,11 @@ describe('marketplaceOrdersCsv', () => {
       expect(csv).toContain(`"${lead}SKU"`);
     }
     expect(marketplaceOrdersCsv('shopee', [order({ itemName: 'Áo thun - cổ tròn' })])).toContain('"Áo thun - cổ tròn"');
-    // The order number and the numbers are never touched either.
+    // The order number, the line key and the numbers are never touched either.
     const rows = cellsOf(marketplaceOrdersCsv('shopee', [order({ itemName: '=1+1' })]));
-    expect(rows[1]?.[0]).toBe('9101000009');
-    expect(rows[1]?.slice(6, 9)).toEqual(['100000', '1', '100000']);
+    expect(rows[0]?.slice(0, 2)).toEqual(['Mã đơn hàng', 'Mã dòng đơn hàng']);
+    expect(rows[1]?.slice(0, 2)).toEqual(['9101000009', '9101000009-1']);
+    expect(rows[1]?.slice(7, 10)).toEqual(['100000', '1', '100000']);
   });
 
   it('writes the delivery day in the completion column of each platform, and nothing while the platform gives none', () => {
@@ -91,7 +92,7 @@ describe('marketplaceOrdersCsv', () => {
   // The reader takes one point and exactly three digits for a thousands group (see apps/extract/test/marketplace-orders.test.ts), so a number with three decimals is written with a zero added.
   it('writes a number with three decimals with a fourth digit, so the reader does not take it for a thousands group', () => {
     const shopee = cellsOf(marketplaceOrdersCsv('shopee', [order({ unitPrice: '100.125', quantity: '1.500' }, '1.500', '150.188')])).slice(1)[0];
-    expect(shopee?.slice(6, 9)).toEqual(['100.1250', '1.5000', '150.1880']);
+    expect(shopee?.slice(7, 10)).toEqual(['100.1250', '1.5000', '150.1880']);
     const tiktok = cellsOf(marketplaceOrdersCsv('tiktok_shop', [order({ unitPrice: '100.125' }, '2', '200.250')])).slice(1)[0];
     expect(tiktok?.slice(5, 8)).toEqual(['2', '100.1250', '200.2500']);
     // Lazada: each unit's share of a line that does not divide by its units (1001 over 8 is 125.125), the last carrying the rest.
@@ -103,7 +104,7 @@ describe('marketplaceOrdersCsv', () => {
 
   it('leaves a whole number and a number of one, two or four decimals as it is', () => {
     const row = cellsOf(marketplaceOrdersCsv('shopee', [order({ unitPrice: '1500000' }, '2', '3000000.5')])).slice(1)[0];
-    expect(row?.slice(6, 9)).toEqual(['1500000', '2', '3000000.5']);
+    expect(row?.slice(7, 10)).toEqual(['1500000', '2', '3000000.5']);
   });
 });
 
@@ -128,6 +129,24 @@ describe('counting rows before building them', () => {
     expect(marketplaceOrdersCsv('shopee', [huge]).trimEnd().split('\n')).toHaveLength(1 + 300);
     expect(MARKETPLACE_CSV_MAX_ROWS).toBe(20_000);
   });
+
+  it('writes lostParcel row indices beside the headers only when a shipped line is flagged lost, including every expanded Lazada unit', () => {
+    const plain = marketplaceOrdersCsv('tiktok_shop', [order()], '0192a000-0000-7000-8000-00000000000a');
+    expect(cellsOf(plain)).toHaveLength(3);
+    expect(plain).not.toContain('Ludy marketplace lost parcel');
+
+    const mixed: MarketplaceOrder[] = [
+      { ...order({ lineKey: 'ok-1' }), stage: 'shipped', shippedAt: '2026-11-03' },
+      { ...order({ lineKey: 'lost-1', lostParcel: true }, '2', '200000'), orderNo: '9101000010', stage: 'shipped', shippedAt: '2026-11-03' },
+      { ...order({ lineKey: 'ok-2', lostParcel: true }), orderNo: '9101000011', stage: 'returned', shippedAt: '2026-11-03', deliveredAt: '2026-11-04' },
+    ];
+    const lazadaRows = cellsOf(marketplaceOrdersCsv('lazada', mixed, '0192a000-0000-7000-8000-00000000000a'));
+    expect(lazadaRows[0]).toEqual(['Ludy marketplace connection 0192a000-0000-7000-8000-00000000000a']);
+    // Line ok-1 takes data row 1; line lost-1 (2 units on Lazada) takes data rows 2 and 3; ok-2 is returned so never flagged lost.
+    expect(lazadaRows[1]).toEqual(['Ludy marketplace lost parcel 2,3']);
+    expect(lazadaRows[2]![0]).toBe('orderNumber');
+    expect(lazadaRows).toHaveLength(7);
+  });
 });
 
 // #2840 point 2: the page a provider returns is checked before anything of it is used.
@@ -144,8 +163,16 @@ describe('parseMarketplaceOrderPage', () => {
   };
   const withLine = (change: (l: Record<string, unknown>) => void): unknown => withOrder((o) => change((o.lines as Array<Record<string, unknown>>)[0]!));
 
-  it('takes a good page, and every page the offline provider serves for every platform', async () => {
+  it('takes a good page, accepts lostParcel on shipped lines, and refuses lostParcel outside shipped orders', async () => {
     expect(parseMarketplaceOrderPage(good())).toEqual(good());
+    expect(parseMarketplaceOrderPage(withLine((l) => (l.lostParcel = true)))).not.toBeNull();
+    for (const nonShipped of ['placed', 'completed', 'cancelled', 'returned']) {
+      const invalid = withOrder((o) => {
+        o.stage = nonShipped;
+        ((o.lines as Array<Record<string, unknown>>)[0]!).lostParcel = true;
+      });
+      expect(parseMarketplaceOrderPage(invalid)).toBeNull();
+    }
     const sandbox = createSandboxMarketplaceProvider();
     for (const platform of Object.keys(MARKETPLACE_PLATFORM_LIMITS) as MarketplacePlatformKey[]) {
       expect(parseMarketplaceOrderPage(await sandbox.listOrders('sandbox', platform, null))).not.toBeNull();

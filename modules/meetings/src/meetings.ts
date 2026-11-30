@@ -37,6 +37,7 @@ import { transcriptExportQueries } from './transcript-export.ts';
 import { translateRunCommands, translateRunQueries } from './translate-run.ts';
 import { askRunCommands, askRunQueries } from './ask.ts';
 import { briefCommands, briefQueries } from './brief.ts';
+import { briefDraftCommands, briefDraftQueries } from './brief-draft.ts';
 import { digestCommands, digestQueries } from './digest.ts';
 import { highlightsCommands, highlightsQueries } from './highlights.ts';
 import { labelsCommands, labelsQueries } from './labels.ts';
@@ -472,6 +473,7 @@ const OWNER_LIST_STATUS: Record<number, MeetingStatus> = { 1: 'ready', 2: 'proce
 
 export const meetingOwnerList = defineCommand({
   name: 'meetings.meeting.owner_list',
+  runsWhenOff: 'lists meeting metadata for the org owner\'s compliance deletion while the app is off',
   input: zMeetingOwnerListInput,
   risk: 'R0',
   sideEffect: 'none',
@@ -1249,6 +1251,7 @@ export const meetingsCommands = [
   ...translateRunCommands,
   ...askRunCommands,
   ...briefCommands,
+  ...briefDraftCommands,
   ...digestCommands,
   ...voiceCueCommands,
   ...morningCommands,
@@ -1308,6 +1311,7 @@ export const meetingsQueries = [
   ...translateRunQueries,
   ...askRunQueries,
   ...briefQueries,
+  ...briefDraftQueries,
   ...digestQueries,
   ...loadQueries,
   ...trackersQueries,

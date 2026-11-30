@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { ExtractClient, ExtractFailure } from '@ludy/extract-contract';
 import type { UsageMetric } from '@ludy/db';
 import { PARTY_BANK_ACCOUNT_MAX, zId, zLocalDate, zPurchaseProposal, zRelatedInvoiceRef, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { uploaderEntity } from '@ludy/kernel';
 import { defineQuery, readVerified, sha256Hex, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, AiNotConfiguredError, AmountFormatError, aiCost, withAiScope, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { journalMemo } from './memo.ts';
@@ -13,12 +14,15 @@ import { BOOK_CURRENCY, convertInvoice, type ForeignAmounts } from './domain/for
 
 // A decimal string a lookup is given to compare amounts with (#2320): the money helpers parse it, so it is refused here when it is not one.
 const zAmount = z.string().regex(/^-?\d{1,20}(\.\d{1,6})?$/);
-import { loadOwnTaxCodes, readSeller } from './own-tax-code.ts';
+import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity, readSeller } from './own-tax-code.ts';
 import { findPartyByName } from './parties.ts';
+import { fallbackPartyName } from './record.ts';
+import { chartAccounts } from './accounts.ts';
 import { rulesForSuggestion } from './categorization.ts';
-import { HISTORY_WINDOW, anomalyChecks, type VendorHistory } from './domain/anomaly.ts';
+import { HISTORY_WINDOW, anomalyChecks, isPositiveAmount, type VendorHistory } from './domain/anomaly.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { booksOn } from './payroll-posting.ts';
+import { booksOn, isTt133Books } from './books.ts';
+import { rulesForBooks } from './purchase-regime.ts';
 import {
   bookableLines,
   classificationCheck,
@@ -47,7 +51,7 @@ export const fileForExtraction = defineQuery({
   handler: async (ctx, input) => {
     const file = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'upload_entity_id', 'original_deleted_at'])
+      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'upload_entity_id', 'original_deleted_at', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.fileId)
       .executeTakeFirst();
@@ -86,9 +90,12 @@ export const fileForExtraction = defineQuery({
       .where(sql<boolean>`retry_at > pg_catalog.now()`)
       .limit(1)
       .executeTakeFirst();
-    // The legal entity the reading is made in (#2502): the one a re-reading was asked for, else the one the upload named; none, the org's default.
-    const { upload_entity_id: uploadEntity, original_deleted_at: _deleted, ...fileRow } = file ?? { upload_entity_id: null, original_deleted_at: null };
-    return file ? { ...fileRow, legalEntityId: extraction?.legal_entity_id ?? uploadEntity ?? null, hasExtraction: Boolean(extraction), due, aiStopped: Boolean(stopped) || global[0]?.on === true, waitingAiBudget: Boolean(waiting) } : null;
+    // The legal entity the reading is made in (#2502): the one a re-reading was asked for, else the one the upload named, else
+    // the uploader's own when that member is limited to entities, as kernel.extraction.record puts the proposal (#2423: the
+    // lookup's history must come from the entity the proposal lands in); none, the org's default.
+    const { upload_entity_id: uploadEntity, original_deleted_at: _deleted, created_by: uploader, ...fileRow } = file ?? { upload_entity_id: null, original_deleted_at: null, created_by: null };
+    const entity = extraction?.legal_entity_id ?? uploadEntity ?? (file ? await uploaderEntity(ctx, uploader) : null);
+    return file ? { ...fileRow, legalEntityId: entity ?? null, hasExtraction: Boolean(extraction), due, aiStopped: Boolean(stopped) || global[0]?.on === true, waitingAiBudget: Boolean(waiting) } : null;
   },
 });
 
@@ -96,10 +103,14 @@ export interface InvoiceLookup {
   // 'sale' when the seller is the legal entity the invoice is read in or one of its branches (its tax code, which is ludy_kernel.tenant.tax_code for the default entity,
   // #313, #686), or another entity of the org that the buyer is not (#2502: a sale that is booked in the issuing entity's books, refused in this one).
   direction: DocumentDirection;
-  // The books regime the sale is posted under on the invoice's issue date ('tt133', 'tt99'); set only for a sale whose issue date was asked for (#3712 slice 4).
+  // The own tax code of the legal entity the invoice is read in (#899); null when neither the entity nor the org has one.
+  ownTaxCode?: string | null;
+  // The books regime the document is posted under on the invoice's issue date ('tt133', 'tt99'); set only when the issue date was asked for: for a sale always (#3712 slice 4), for a purchase only when it is not TT133 (#1403).
   regime?: string;
+  // The version of that regime's chart on the issue date, carried with the regime (#1403).
+  chartVersion?: string;
   vendorDefault: string | null;
-  // The learned account rules of the vendor and of every vendor (#1399), for a purchase; none for a sale.
+  // The learned account rules of the vendor/customer and of every vendor/customer (#1399, #1452).
   learnedRules?: LearnedRule[];
   duplicateDocumentId: string | null;
   duplicateProposalId: string | null;
@@ -113,8 +124,8 @@ export interface InvoiceLookup {
   attachDiffers?: boolean;
   // The document in force of the invoice a replacement or an adjustment corrects (#916), or null.
   relatedDocumentId: string | null;
-  // What the books remember of the vendor of a purchase, for the anomaly flags (#2380); null for a sale and for a vendor not
-  // in the books yet.
+  // What the books remember of the vendor of a purchase, for the anomaly flags (#2380); null for a sale, for a vendor not
+  // in the books yet, or when withHistory is false (#2427).
   history?: VendorHistory | null;
 }
 
@@ -124,32 +135,46 @@ const HISTORY_DOCUMENTS = HISTORY_WINDOW;
 // The check a duplicate invoice carries: from the lookup before the record, or from the record's own (#2137).
 const DUPLICATE_CHECK: Readonly<InvoiceCheck> = Object.freeze({ id: 'duplicate', status: 'fail', code: 'duplicate.found', message: 'Hóa đơn này đã có trong Inbox hoặc đã ghi sổ' });
 
-// What the books remember of a vendor (#2380): the totals, the line unit prices and the bank accounts of its last
-// HISTORY_DOCUMENTS invoices in force, newest first, without the invoice being read (a re-reading of it is not its own
-// history). The bank accounts are those its earlier proposals carried, from an XML or a PDF read but not a photo (#2426).
-async function vendorHistory(ctx: QueryContext, partyId: string, current: { series: string; number: string }): Promise<VendorHistory> {
-  const documents = await ctx.trx
-    .selectFrom('ludy_finance.purchase_document as d')
-    .select(['d.id', 'd.total', 'd.proposal_id'])
-    .where('d.org_id', '=', ctx.orgId)
-    .where('d.party_id', '=', partyId)
-    .where('d.direction', '=', 'purchase')
-    .where((eb) => eb.not(eb.and([eb('d.invoice_series', '=', current.series), eb('d.invoice_number', '=', current.number)])))
-    .where(({ not, exists, selectFrom }) =>
-      not(exists(selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 'd.org_id').whereRef('v.document_id', '=', 'd.id'))),
-    )
-    .orderBy('d.invoice_date', 'desc')
-    .orderBy('d.id', 'desc')
-    .limit(HISTORY_DOCUMENTS)
-    .execute();
+// What the books of ONE legal entity remember of a vendor (#2380): the positive totals of its last HISTORY_DOCUMENTS
+// non-correction invoices in force (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS
+// invoices in force, newest first, without the invoice being read (a re-reading of it is not its own history). The bank
+// accounts are those its earlier proposals carried, from an XML or a PDF read but not a photo (#2426). Only the
+// documents of the entity the invoice is read in count (#2423): the lookup runs as the system, so nothing else narrows
+// it, and a flag's sentence shows the median, the prices and the tail of an account, which must not come from another
+// entity's books (a member limited to one entity sees the flags of its proposals).
+async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: string, current: { series: string; number: string }): Promise<VendorHistory> {
+  const historyDocs = (normalOnly: boolean) => {
+    const query = ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
+      .where('d.party_id', '=', partyId)
+      .where('d.direction', '=', 'purchase')
+      .where((eb) => eb.not(eb.and([eb('d.invoice_series', '=', current.series), eb('d.invoice_number', '=', current.number)])))
+      .where(({ not, exists, selectFrom }) =>
+        not(exists(selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 'd.org_id').whereRef('v.document_id', '=', 'd.id'))),
+      )
+      .orderBy('d.invoice_date', 'desc')
+      .orderBy('d.id', 'desc')
+      .limit(HISTORY_DOCUMENTS);
+    return normalOnly ? query.where('d.correction_kind', 'is', null).where(sql<boolean>`d.total::numeric > 0`) : query;
+  };
+  const documents = await historyDocs(false).select(['d.id', 'd.total', 'd.proposal_id', 'd.correction_kind']).execute();
   if (documents.length === 0) return { totals: [], prices: [], bankAccounts: [] };
+  // Adjustments, replacements, and non-positive invoices (such as standalone credit notes or zero-total documents) are
+  // excluded from baseline totals (#2425). Only re-query when excluded rows filled part of the window and may have
+  // pushed older positive non-correction invoices past it.
+  const isBaselineTotalDoc = (d: { correction_kind: string | null; total: string }) => d.correction_kind === null && isPositiveAmount(d.total);
+  const totals =
+    documents.length === HISTORY_DOCUMENTS && documents.some((d) => !isBaselineTotalDoc(d))
+      ? (await historyDocs(true).select('d.total').execute()).map((d) => d.total)
+      : documents.flatMap((d) => (isBaselineTotalDoc(d) ? [d.total] : []));
   const order = new Map(documents.map((d, i) => [d.id, i]));
   const lines = await ctx.trx
     .selectFrom('ludy_finance.purchase_line as l')
     .select(['l.document_id', 'l.line_no', 'l.description', 'l.unit_price'])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.document_id', 'in', documents.map((d) => d.id))
-    .where('l.unit_price', 'is not', null)
     .execute();
   lines.sort((a, b) => (order.get(a.document_id) ?? 0) - (order.get(b.document_id) ?? 0) || a.line_no - b.line_no);
   const proposalIds = documents.flatMap((d) => (d.proposal_id ? [d.proposal_id] : []));
@@ -165,8 +190,8 @@ async function vendorHistory(ctx: QueryContext, partyId: string, current: { seri
           .execute();
   const byProposal = new Map(accounts.map((a) => [a.id, a.account]));
   return {
-    totals: documents.map((d) => d.total),
-    prices: lines.flatMap((l) => (l.unit_price === null ? [] : [{ description: l.description, unitPrice: l.unit_price }])),
+    totals,
+    prices: lines.map((l) => ({ documentId: l.document_id, description: l.description, unitPrice: l.unit_price })),
     bankAccounts: documents.flatMap((d) => {
       const account = d.proposal_id ? byProposal.get(d.proposal_id) : null;
       return account ? [account] : [];
@@ -187,23 +212,30 @@ export const purchaseLookup = defineQuery({
     related: z.object({ series: z.string(), number: z.string() }).nullable().default(null),
     // The legal entity the invoice is read in (#1280, #2502): its learned rules apply, and the invoice is a sale or a purchase of its books; omitted, the org's default entity.
     legalEntityId: zId.optional(),
-    // The buyer's tax code, to tell a purchase from another entity of the org (an invoice between two entities is a purchase in the buyer's books).
+    // The buyer's tax code and name, to tell a purchase from another entity of the org (an invoice between two entities is a purchase in the buyer's books) and to resolve a sale's customer rules (#1452).
     buyerTaxCode: z.string().nullable().default(null),
+    buyerName: z.string().optional(),
     // The invoice's issue date, to read the books regime the sale is posted under (#3712 slice 4); omitted, no regime is named.
     issueDate: zLocalDate.optional(),
     // The amounts of the reading being recorded (an original, #2320), to tell whether they are the posted document's: in
     // the invoice's own currency when it is not VND (each side converts at its own rate, so the dong amounts may differ
     // while the invoice is the same), else the amounts booked.
     totals: z.object({ currency: z.string().max(10), subtotal: zAmount, vatTotal: zAmount, total: zAmount }).optional(),
+    // Whether to read the vendor's history for anomaly flags (#2380, #2427): omitted or true on the first-pass reading,
+    // false inside kernel.extraction.record's duplicate guard.
+    withHistory: z.boolean().default(true),
   }),
   access: 'system',
   handler: async (ctx, input): Promise<InvoiceLookup> => {
-    // A sale (issue #313): the org issued the invoice and numbers its own invoices, so a duplicate is the same series
-    // and number whoever the customer is, and no account is remembered per customer. It is a sale of the legal entity it is
-    // read in when the seller is that entity (#2502); issued as another entity of the org it is never a purchase from a
-    // supplier: a sale of that entity (refused where it would be booked), or a purchase when this entity is its buyer.
+    // A sale (issue #313, #1452): the org issued the invoice and numbers its own invoices, so a duplicate is the same
+    // series and number whoever the customer is, and no vendor default is remembered per customer (learned sales rules
+    // still apply per customer or org-wide). It is a sale of the legal entity it is read in when the seller is that
+    // entity (#2502); issued as another entity of the org it is never a purchase from a supplier: a sale of that entity
+    // (refused where it would be booked), or a purchase when this entity is its buyer.
     const entityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const reading = readSeller({ seller: input.sellerTaxCode, buyer: input.buyerTaxCode, entityId }, await loadOwnTaxCodes(ctx));
+    const own = await loadOwnTaxCodes(ctx);
+    const ownTaxCode = ownTaxCodeForEntity(entityId, own);
+    const reading = readSeller({ seller: input.sellerTaxCode, buyer: input.buyerTaxCode, entityId }, own);
     const sale = reading !== 'purchase';
     const party =
       !sale && input.sellerTaxCode
@@ -285,16 +317,40 @@ export const purchaseLookup = defineQuery({
       .limit(2)
       .execute();
     const [duplicate, anotherDuplicate] = duplicates;
-    // The vendor whose learned rules apply: by tax code as above, or, for an invoice without one, by name as
+    // The vendor or customer whose learned rules apply: by tax code, or, for an invoice without one, by name as
     // finance.purchase.record finds or creates the party it learns for (upsertParty).
-    const ruleParty =
-      party ?? (!sale && !input.sellerTaxCode && input.sellerName.trim() ? await findPartyByName(ctx, input.sellerName.trim()) : undefined);
-    const regime = sale && input.issueDate ? (await booksOn(ctx, entityId, input.issueDate)).regime : undefined;
+    const buyerTaxCode = sale ? (parseTaxCode(input.buyerTaxCode)?.normalized ?? null) : null;
+    const customer =
+      sale && buyerTaxCode
+        ? await ctx.trx
+            .selectFrom('ludy_kernel.party')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('tax_code', '=', buyerTaxCode)
+            .executeTakeFirst()
+        : undefined;
+    const buyerName = input.buyerName?.trim() || fallbackPartyName('sale');
+    const sellerName = input.sellerName.trim() || fallbackPartyName('purchase');
+    const ruleParty = sale
+      ? (customer ?? (!buyerTaxCode ? await findPartyByName(ctx, buyerName) : undefined))
+      : (party ?? (!input.sellerTaxCode ? await findPartyByName(ctx, sellerName) : undefined));
+    // A sale names its regime whichever it is; a purchase only when it is not TT133, so every TT133 proposal stays as it was (#1403).
+    const books = input.issueDate ? await booksOn(ctx, entityId, input.issueDate) : undefined;
+    const stamped = books && (sale || !isTt133Books(books)) ? books : undefined;
+    let vendorDefault = rule?.debit_account ?? null;
+    let learnedRules = await rulesForSuggestion(ctx, ruleParty?.id ?? null, entityId, sale ? 'sale' : 'purchase');
+    if (books && input.issueDate && !isTt133Books(books)) {
+      // The vendor default and the learned rules were made under TT133, whose chart is org-wide; only those naming an account the entity's chart has, and means the same by, are offered (#1403).
+      const asked = [...new Set([...(vendorDefault ? [vendorDefault] : []), ...learnedRules.map((r) => r.account)])];
+      const chart = await chartAccounts(ctx, asked, { legalEntityId: entityId, date: input.issueDate });
+      ({ vendorDefault, learnedRules } = rulesForBooks({ vendorDefault, learnedRules, inChart: (code) => chart.has(code) }));
+    }
     return {
       direction: sale ? 'sale' : 'purchase',
-      ...(regime ? { regime } : {}),
-      vendorDefault: rule?.debit_account ?? null,
-      learnedRules: sale ? [] : await rulesForSuggestion(ctx, ruleParty?.id ?? null, entityId),
+      ownTaxCode,
+      ...(stamped ? { regime: stamped.regime, chartVersion: stamped.version } : {}),
+      vendorDefault,
+      learnedRules,
       duplicateDocumentId: document?.id ?? null,
       duplicateProposalId: duplicate?.id ?? null,
       // Only when the pending PDF or photo reading is the one match: another proposal of the same invoice (a second one, in
@@ -310,7 +366,7 @@ export const purchaseLookup = defineQuery({
         document.proposal_id === duplicate.id,
       attachDiffers: document !== undefined && input.totals !== undefined ? amountsDiffer(document, input.totals) : false,
       relatedDocumentId: original?.id ?? null,
-      history: !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, { series: input.series, number: input.number }) : null,
+      history: input.withHistory !== false && !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, entityId, { series: input.series, number: input.number }) : null,
     };
   },
 });
@@ -378,6 +434,22 @@ function relatedCheck(related: RelatedInvoiceRef): InvoiceCheck {
         params: { invoice },
         message: `Hóa đơn điều chỉnh cho hóa đơn ${invoice}: ghi sổ phần chênh lệch, liên kết với hóa đơn gốc`,
       };
+}
+
+// Exported for the check-code test (#899).
+// For a purchase invoice: when the org (or target legal entity) has an own tax code and the extracted buyer.taxCode
+// parses to a valid tax code that is not the org's own (nor one of its branches, per isOwnTaxCode), warn the reviewer.
+export function buyerTaxCodeCheck(buyerTaxCode: string | null | undefined, ownTaxCode: string | null | undefined): InvoiceCheck | null {
+  const own = parseTaxCode(ownTaxCode);
+  const buyer = parseTaxCode(buyerTaxCode);
+  if (!own || !buyer || isOwnTaxCode(buyer.normalized, own.normalized)) return null;
+  return {
+    id: 'buyer_tax_code',
+    status: 'warn',
+    code: 'buyer_tax_code.other',
+    params: { taxCode: buyer.normalized },
+    message: `MST người mua ${buyer.normalized} khác MST của tổ chức; kiểm tra trước khi duyệt`,
+  };
 }
 
 export interface ExtractDeps {
@@ -657,6 +729,7 @@ export async function extractAndPropose(
     number: invoice.number,
     related: invoice.related ? { series: invoice.related.series, number: invoice.related.number } : null,
     buyerTaxCode: invoice.buyer.taxCode ? (parseTaxCode(invoice.buyer.taxCode)?.normalized ?? invoice.buyer.taxCode) : null,
+    buyerName: invoice.buyer.name,
     ...(file.legalEntityId ? { legalEntityId: file.legalEntityId } : {}),
     // Only a well-formed date: a malformed one must not fail the lookup (the invoice's own checks name it).
     ...(zLocalDate.safeParse(invoice.issueDate).success ? { issueDate: invoice.issueDate } : {}),
@@ -679,7 +752,11 @@ export async function extractAndPropose(
   if (related) checks.push(relatedCheck(related));
   // A sale (issue #313) books every line to revenue; a purchase proposes an expense or asset account per line.
   const sale = lookup.direction === 'sale';
-  const lines = sale ? bookableSaleLines(booked) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? []);
+  if (!sale) {
+    const buyerCheck = buyerTaxCodeCheck(invoice.buyer.taxCode, lookup.ownTaxCode);
+    if (buyerCheck) checks.push(buyerCheck);
+  }
+  const lines = sale ? bookableSaleLines(booked, lookup.learnedRules ?? []) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? [], lookup.regime);
   if (lines.length === 0) return fail('Hóa đơn không có dòng hàng hóa, dịch vụ để hạch toán', checks);
   // A purchase line no rule matched has no account yet (#2091): a warning names those lines, and recording refuses them
   // until a reviewer picks the account. A sale's lines are all revenue, so it has none. Nothing is added when every
@@ -696,7 +773,10 @@ export async function extractAndPropose(
   const bankAccount = sellerAccount && sellerAccount.length <= PARTY_BANK_ACCOUNT_MAX ? sellerAccount : undefined;
   if (!sale) {
     checks.push(
-      ...anomalyChecks({ sellerBankAccount: bankAccount, total: inDong ? booked.total : null, lines: inDong ? lines : [] }, lookup.history ?? null),
+      ...anomalyChecks(
+        { sellerBankAccount: bankAccount, total: inDong ? booked.total : null, lines: inDong ? lines : [], related: invoice.related },
+        lookup.history ?? null,
+      ),
     );
   }
 
@@ -714,6 +794,10 @@ export async function extractAndPropose(
       lookupHints = [];
     }
   }
+  const dueDate =
+    !sale && typeof invoice.dueDate === 'string' && zLocalDate.safeParse(invoice.dueDate).success && invoice.dueDate >= invoice.issueDate
+      ? invoice.dueDate
+      : null;
   const memo = journalMemo({ ...direction, seller, buyer, invoice });
   const payload: PurchaseProposal = {
     ...direction,
@@ -724,6 +808,7 @@ export async function extractAndPropose(
       series: invoice.series,
       number: invoice.number,
       issueDate: invoice.issueDate,
+      dueDate,
       // Upper case, as the document stores it (purchase_document_foreign_amounts compares it with 'VND').
       currency: invoice.currency.toUpperCase(),
       paymentMethod: invoice.paymentMethod,
@@ -736,7 +821,7 @@ export async function extractAndPropose(
       ...(converted ? { foreign: { ...converted.foreign, source: 'invoice' as const } } : {}),
     },
     lines,
-    ...(sale && lookup.regime ? { regime: lookup.regime } : {}),
+    ...(lookup.regime ? { regime: lookup.regime, ...(lookup.chartVersion ? { chartVersion: lookup.chartVersion } : {}) } : {}),
     journal: sale ? buildSalesJournal(lines, booked.vatTotal, memo, lookup.regime) : buildPurchaseJournal(lines, booked.vatTotal, memo),
     checks,
     sourceFileId: fileId,

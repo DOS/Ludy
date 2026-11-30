@@ -1292,10 +1292,17 @@ suite('HR Stage 6D quarterly OKRs and Ludy Projects linkage (#4529)', () => {
         asMfa(o.owner),
       )
     ).employeeId as string;
+    const coParent = await o.exec<HrOkrObjectiveMutationResult>(o.owner, 'hr.okr.objective.create', {
+      quarter: '2026-Q4',
+      scope: 'company',
+      title: 'Mục tiêu công ty cha',
+      activate: true,
+    });
     const compObj = await o.exec<HrOkrObjectiveMutationResult>(o.owner, 'hr.okr.objective.create', {
       quarter: '2026-Q4',
       scope: 'individual',
       ownerEmployeeId: empEraseComp,
+      parentObjectiveId: coParent.objectiveId,
       title: 'Mục tiêu đã hoàn thành',
       activate: true,
     });
@@ -1356,9 +1363,42 @@ suite('HR Stage 6D quarterly OKRs and Ludy Projects linkage (#4529)', () => {
           [o.orgId, compObj.objectiveId],
         ),
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/cannot reopen erased individual objective/) });
+      await suReassign.query('ROLLBACK');
+
+      // #4844: title, quarter, department_id, and parent_objective_id are frozen on erased individual objectives in SQL too.
+      for (const stmt of [
+        { sql: `UPDATE ludy_hr.okr_objective SET title = 'Đổi tên' WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId] },
+        { sql: `UPDATE ludy_hr.okr_objective SET quarter = '2027-Q1' WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId] },
+        { sql: `UPDATE ludy_hr.okr_objective SET department_id = $3 WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId, deptTech] },
+        { sql: `UPDATE ludy_hr.okr_objective SET parent_objective_id = NULL WHERE org_id = $1 AND id = $2`, params: [o.orgId, compObj.objectiveId] },
+      ]) {
+        await suReassign.query('BEGIN');
+        await expect(suReassign.query(stmt.sql, stmt.params)).rejects.toMatchObject({
+          code: '42501',
+          message: expect.stringMatching(/cannot edit erased individual objective/),
+        });
+        await suReassign.query('ROLLBACK');
+      }
     } finally {
       await suReassign.query('ROLLBACK').catch(() => { suReassignBroken = true; });
       suReassign.release(suReassignBroken);
+    }
+
+    // #4844 / sec-rev-5390: ludy_tenant cannot forge ludy.org_purge to clear parent_objective_id on an erased child objective.
+    const tenantForge = await appPool.connect();
+    try {
+      await tenantForge.query('BEGIN');
+      await enterUser(tenantForge, o.owner, o.orgId);
+      await tenantForge.query(`SELECT pg_catalog.set_config('ludy.org_purge', $1, true)`, [o.orgId]);
+      await expect(
+        tenantForge.query(
+          `UPDATE ludy_hr.okr_objective SET parent_objective_id = NULL WHERE org_id = $1 AND id = $2`,
+          [o.orgId, compObj.objectiveId],
+        ),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/cannot edit erased individual objective/) });
+      await tenantForge.query('ROLLBACK');
+    } finally {
+      tenantForge.release();
     }
 
     // Archiving a completed erased objective remains permitted.

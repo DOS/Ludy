@@ -36,6 +36,8 @@ export interface PublicConfig {
   supportUrl?: string | null;
   // The Ludy extension ids that may sign in (EXTENSION_IDS, #2740); absent from an older kernel: none.
   extensionIds?: string[];
+  // Ludy Desktop sign-in (DESKTOP_SIGN_IN, #4586): on by default; false refuses desktop sign-in requests.
+  desktopSignIn?: boolean;
   // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded.
   meetingsDesktopCapture?: boolean;
   // The deployment runs the MCP endpoint (#2975): Settings lists the AI apps connected to the org.
@@ -53,11 +55,13 @@ export interface PublicConfig {
   statusPage?: boolean;
   // The server can look up a tax code in the public registry to prefill a new org (TAX_CODE_LOOKUP_URL, issue #324).
   taxCodeLookup?: boolean;
+  // Pluggable enterprise tax-code lookup for CRM/parties (TAX_LOOKUP_PROVIDER, issue #4988 TC1).
+  partyTaxLookup?: boolean;
   // The reconciliation screen may fetch a period's purchase list from the tax portal (TAX_PORTAL_SYNC, issue #325).
   taxPortalSync?: boolean;
   // The offline sandbox channel can be connected (CHANNEL_SANDBOX); `oauth` lists the providers connected through
   // their OAuth dialog that the server has app credentials for.
-  bankFeeds?: { sandbox: boolean; tingee?: boolean };
+  bankFeeds?: { sandbox: boolean; tingee?: boolean; sepay?: boolean };
   // The ad platforms the deployment offers (ADR-0040): the offline sandbox.
   ads?: { sandbox: boolean };
   channels?: { sandbox: boolean; bluesky?: boolean; telegram?: boolean; mastodon?: boolean; discord?: boolean; wordpress?: boolean; whatsapp?: boolean; oauth?: string[] };

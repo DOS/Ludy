@@ -17,6 +17,7 @@ import { JOURNAL_VOUCHER_KIND, MARKETPLACE_PAYOUT_COMMAND, zMarketplacePayoutPro
 import { Decimal, money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
+import { refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { bankLineStates, findBankLine, lockBankLine, type StoredBankLine } from './bank-match.ts';
 import { journalVoucherTitle } from './domain/journal-voucher.ts';
@@ -27,7 +28,7 @@ import { goodsBackOnLines } from './marketplace-return.ts';
 import { postedSettlementTax, postingsOf, settlementPosted } from './marketplace-settlement-months.ts';
 import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 import { platformPartyName } from './marketplace-settlement-record.ts';
-import { booksOn } from './payroll-posting.ts';
+import { booksOn, lockBooks } from './books.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -90,6 +91,8 @@ async function buildPayout(ctx: QueryContext, maps: Maps, settlementId: string, 
   const periodFrom = String(settlement.period_start).slice(0, 10);
   const periodTo = String(settlement.period_end).slice(0, 10);
   // The chart of the entity on the day the entry is dated (the day of the transfer), then the gate: the accountant has not confirmed the map, nothing is requested or posted.
+  // Posting: the entity's books are locked first, so a switch of regime cannot commit between this read and the posting's commit.
+  if (lock) await lockBooks(ctx, settlement.legal_entity_id);
   const regime = (await booksOn(ctx, settlement.legal_entity_id, line.date)).regime;
   // The early gate asks for the payout path (and the adjustment rows when a person classified lines); payoutProposal asks again for the household tax rows when the settlement posted tax lines.
   const map = requireConfirmedMarketplaceMap(regime, maps, payoutPaths(false, adjustments.length > 0));
@@ -248,6 +251,45 @@ export function payoutProposalMismatch(stored: MarketplacePayoutProposal, built:
   return null;
 }
 
+// One pending payout proposal per settlement at a time (#3214 note 5): serialized per org and settlement so concurrent requests with different bank lines of the same amount cannot both pass.
+// Reads posted voucher and pending proposal in one statement snapshot so a concurrent approval committing between checks cannot slip through under READ COMMITTED.
+async function refusePendingSettlementPayout(ctx: QueryContext, settlementId: string): Promise<void> {
+  const id = settlementId.toLowerCase();
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${MARKETPLACE_PAYOUT_COMMAND}:prepare:${ctx.orgId}:${id}`}, 0))`.execute(ctx.trx);
+  const { rows } = await sql<{ kind: 'posted' | 'pending'; id: string }>`
+    (
+      SELECT 'posted'::text AS kind, j.id::text AS id
+      FROM ludy_finance.journal_voucher j
+      WHERE j.org_id = ${ctx.orgId}::uuid AND j.payout_settlement_id = ${id}::uuid
+      LIMIT 1
+    )
+    UNION ALL
+    (
+      SELECT 'pending'::text AS kind, p.id::text AS id
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.command = ${MARKETPLACE_PAYOUT_COMMAND}
+        AND p.status = 'pending'
+        AND pg_catalog.lower(p.payload->>'settlementId') = ${id}
+      ORDER BY p.created_at, p.id
+      LIMIT 1
+    )
+    LIMIT 1
+  `.execute(ctx.trx);
+  const hit = rows[0];
+  if (hit?.kind === 'posted') {
+    throw new DomainError('MARKETPLACE_PAYOUT_POSTED', 409, 'Khoản sàn trả của kỳ đối soát này đã được ghi sổ');
+  }
+  if (hit?.kind === 'pending') {
+    throw new DomainError(
+      'MARKETPLACE_PAYOUT_PENDING',
+      409,
+      'Khoản sàn trả của kỳ đối soát này đã có đề xuất đang chờ duyệt; hãy duyệt hoặc từ chối đề xuất đó',
+      { proposalId: hit.id },
+    );
+  }
+}
+
 // The commands over a set of account maps. A test passes its own with a confirmed map; the shipped set is made from MARKETPLACE_POSTING_MAPS.
 export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
   const maps = options.maps ?? MARKETPLACE_POSTING_MAPS;
@@ -261,9 +303,10 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
     writes: [],
     handler: async (ctx, input) => {
       const built = await buildPayout(ctx, maps, input.settlementId, input.bankLineId, false, input.adjustments ?? []);
-      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account));
+      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account), { legalEntityId: built.legalEntityId, date: built.date });
+      await refusePendingSettlementPayout(ctx, built.settlementId);
       const payload = proposalPayload(built);
-      return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_PAYOUT_COMMAND, title: journalVoucherTitle(payload), payload };
+      return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_PAYOUT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
     },
   });
 
@@ -283,11 +326,13 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
       // compared line by line with the stored one below, so a changed cost, amount or kind that no longer yields the stored lines is refused.
       const built = await buildPayout(ctx, maps, payload.settlementId, payload.bankLineId, true, payload.adjustments);
       const rebuilt = proposalPayload(built);
+      // The books the proposal was prepared under (stamped when they are not TT133 2026.1) are held before anything is compared with them (#5320).
+      await refuseChangedBooksFirst(ctx, { date: rebuilt.date, legalEntityId: rebuilt.legalEntityId, regime: payload.regime, chartVersion: payload.chartVersion }, rebuilt.lines.map((l) => l.account));
       const wrong = payoutProposalMismatch(payload, rebuilt);
       if (wrong) throw mismatch(wrong);
-      const voucher: JournalVoucherProposal = { date: rebuilt.date, description: rebuilt.description, lines: rebuilt.lines, total: rebuilt.total, legalEntityId: rebuilt.legalEntityId };
+      const voucher: JournalVoucherProposal = { date: rebuilt.date, description: rebuilt.description, lines: rebuilt.lines, total: rebuilt.total, legalEntityId: rebuilt.legalEntityId, regime: payload.regime, chartVersion: payload.chartVersion };
       // The shape, the accounts and the parties checked as any voucher's, the parties read FOR SHARE so they stay as read until commit.
-      await checkJournalVoucherLines(ctx, voucher.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit })), true);
+      await checkJournalVoucherLines(ctx, voucher.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit })), true, { legalEntityId: voucher.legalEntityId, date: voucher.date });
       return postJournalVoucher(ctx, voucher, null, null, null, null, null, { settlementId: built.settlementId, bankLineId: built.bankLineId });
     },
   });

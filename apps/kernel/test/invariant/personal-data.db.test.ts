@@ -16,7 +16,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
 // Control-plane tables: not tenant data, never read by tenant code (control-plane-reads.test.ts keeps the list).
-const CONTROL_PLANE = ['user_account', 'auth_session', 'inbound_address', 'inbound_pending', 'auth_email_send', 'stream_ticket', 'global_kill_switch'];
+const CONTROL_PLANE = ['user_account', 'auth_session', 'inbound_address', 'inbound_pending', 'auth_email_send', 'stream_ticket', 'global_kill_switch', 'mcp_rate_limit'];
 
 const SEALED_PREFIXES = ['ludy:s1:', 'crove:s1:'] as const;
 const SEALED_BRANDS = new Set(['ludy', 'crove']);

@@ -474,6 +474,16 @@ export const zAdAccountView = z.object({
   nextRunAt: z.string().nullable(),
 });
 export type AdAccountView = z.infer<typeof zAdAccountView>;
+// Keeping read (ADR-0053, #3361): ad accounts (ids and state only, owner/admin) to disconnect, disable write, or delete history while Ads is off.
+export const zAdAccountLiveView = z.object({
+  id: zId,
+  provider: z.string(),
+  connectionStatus: z.enum(['active', 'expired', 'revoked', 'error']),
+  writeEnabled: z.boolean(),
+  writeConnectionStatus: z.enum(['active', 'expired', 'revoked', 'error']).nullable(),
+  canRunAds: z.boolean(),
+});
+export type AdAccountLiveView = z.infer<typeof zAdAccountLiveView>;
 
 // What a stretch of days adds up to: spend in the account's currency, whole counts, the count of the chosen result and the
 // cost per result (spend over results, null when there is no result). Reach is not here: it is not additive.

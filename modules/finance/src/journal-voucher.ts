@@ -22,7 +22,9 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { journalIsBalanced } from '@ludy/l10n-vn';
+import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { lockBooks } from './books.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
   JOURNAL_VOUCHER_SOURCE,
@@ -48,13 +50,21 @@ const PROBLEM_MESSAGES: Record<JournalVoucherProblem, string> = {
   TOTAL_TOO_LARGE: 'Tổng số tiền vượt quá giới hạn cho phép',
 };
 
-// Every check of a voucher, when it is asked for and again when it is posted: its shape, its accounts (in the org's
-// chart and in use) and its parties (found in the org; read FOR SHARE when posting, so they stay as read until commit).
-export async function checkJournalVoucherLines(ctx: QueryContext, lines: ReadonlyArray<{ account: string; partyId: string | null; debit: string; credit: string }>, lock: boolean) {
+// Every check of a voucher, when it is asked for and again when it is posted: its shape, its accounts (in the chart of the legal entity's books on the voucher's date, and in use) and its parties (found in the org; read
+// FOR SHARE when posting, so they stay as read until commit). `entry` is the voucher's entity (left out: the default, as when it is posted) and date (#1403); a call without it checks against the org's TT133 chart.
+export async function checkJournalVoucherLines(
+  ctx: QueryContext,
+  lines: ReadonlyArray<{ account: string; partyId: string | null; debit: string; credit: string }>,
+  lock: boolean,
+  entry?: { legalEntityId: string | null | undefined; date: string },
+) {
   const problems = journalVoucherProblems(lines);
   const first = problems[0];
   if (first) throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, PROBLEM_MESSAGES[first], { problems });
-  await assertUsableAccounts(ctx, lines.map((l) => l.account));
+  const books = entry ? { legalEntityId: await resolveLegalEntity(ctx, entry.legalEntityId), date: entry.date } : undefined;
+  // Posting (lock): the entity's books are locked before the first read of them, so a switch of regime cannot commit between this check and the posting's commit.
+  if (lock && books) await lockBooks(ctx, books.legalEntityId);
+  await assertUsableAccounts(ctx, lines.map((l) => l.account), books);
   const ids = [...new Set(lines.flatMap((l) => (l.partyId ? [l.partyId] : [])))];
   const parties = new Map<string, { id: string; name: string; tax_code: string | null }>();
   if (ids.length > 0) {
@@ -84,7 +94,7 @@ export const prepareJournalVoucher = defineCommand({
       input = raw;
     }
     const lines = input.lines.map((l) => ({ ...l, partyId: l.partyId ?? null }));
-    const parties = await checkJournalVoucherLines(ctx, lines, false);
+    const parties = await checkJournalVoucherLines(ctx, lines, false, { legalEntityId: input.legalEntityId, date: input.date });
     // The legal entity whose books the voucher goes to (#1280), stored with the proposal so the approver posts it there.
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // A month-end accrual of platform fees (a key in the description, slice F of #2516): one standing at a time, one waiting per platform and month.
@@ -126,7 +136,7 @@ export const prepareJournalVoucher = defineCommand({
       });
     }
     const payload = parsed.data;
-    return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload), payload };
+    return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
   },
 });
 
@@ -149,6 +159,9 @@ export async function postJournalVoucher(
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
+  // Posting: the books are locked, and a voucher prepared under other books than those on its date is refused (books-stamp.ts).
+  await lockBooks(ctx, legalEntityId);
+  await refuseChangedBooks(ctx, payload, legalEntityId, payload.lines.map((l) => l.account));
   const total = journalVoucherTotal(payload.lines);
   const journal = buildJournalVoucherJournal(payload);
   if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
@@ -213,9 +226,11 @@ export const recordJournalVoucher = defineCommand({
   handler: async (ctx, { payload }) => {
     if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
     const lines = payload.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit }));
+    // Books switched since the voucher was prepared: refused as such before its accounts are read in the new chart (#5320).
+    await refuseChangedBooksFirst(ctx, payload, payload.lines.map((l) => l.account));
     // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
     // refused here. The total is the lines' sum, never taken from the payload as is.
-    await checkJournalVoucherLines(ctx, lines, true);
+    await checkJournalVoucherLines(ctx, lines, true, { legalEntityId: payload.legalEntityId, date: payload.date });
     // Asked again at the approval: an accrual posted since the request, or another proposal of the same accrual, refuses this one.
     if (payload.legalEntityId) await refuseSecondFeeAccrual(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     if (journalVoucherTotal(lines) !== payload.total) {

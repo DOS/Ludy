@@ -11,11 +11,11 @@
 // When a call or a page is refused, the sync first records why (finance.bank_feed.record_outcome, #4244): a closed kind and, for a page with a line it cannot read, that line's position, never a provider's text
 // or a line; then it raises the same error as before, so the job retries as it did. A refusal of the credential, the clock or the saved connection concerns every account of the connection and is recorded on all
 // of them; a refused page is recorded on its own account. Recording never replaces the error it reports: a failure of the record is swallowed.
-import { TingeeError, type BankFeedProvider } from '@ludy/bank-feed';
+import { SepayError, TingeeError, type BankFeedProvider } from '@ludy/bank-feed';
 import { BANK_FEED_MAX_ACCOUNTS, BANK_FEED_MAX_LINES, type BankFeedPullOutcome } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, moduleOffOf, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 
 const SYSTEM = { type: 'system' as const, component: 'finance.bank_feed' };
 
@@ -32,6 +32,8 @@ export interface BankFeedFailure {
 // was not understood. Only the kind and the position leave this function, never the error's message.
 export function classifyBankFeedFailure(error: unknown): BankFeedFailure {
   if (error instanceof TingeeError) return error.kind === 'bad_page' && error.itemIndex !== null ? { kind: 'bad_page', item: error.itemIndex } : { kind: error.kind };
+  // SePay's kinds are a subset of the closed kinds (a refused token is `credentials`, 429 is `rate_limited`, a page it cannot read is `bad_page` with its position).
+  if (error instanceof SepayError) return error.kind === 'bad_page' && error.itemIndex !== null ? { kind: 'bad_page', item: error.itemIndex } : { kind: error.kind };
   if (error instanceof DomainError && REFUSED_PAGE.has(error.code)) return { kind: 'bad_page' };
   return { kind: 'upstream' };
 }
@@ -68,6 +70,30 @@ export async function bankFeedsDue(workerDb: Db, after: { orgId: string; connect
   return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id, provider: r.provider }));
 }
 
+export async function pruneBankFeedListings(
+  deps: Pick<BankFeedSyncDeps, 'runtime'>,
+  target: BankFeedSyncJob,
+): Promise<{ removed: number; skipped: boolean }> {
+  const options = { actor: SYSTEM, orgId: target.orgId };
+  try {
+    const listed = await deps.runtime.query<unknown[]>(
+      'finance.bank_feed.listed',
+      { connectionId: target.connectionId },
+      options,
+    );
+    if (listed.length === 0) return { removed: 0, skipped: false };
+    const result = await deps.runtime.execute<{ removed: number }>(
+      'finance.bank_feed.prune_listed',
+      { connectionId: target.connectionId },
+      options,
+    );
+    return { removed: result.removed, skipped: false };
+  } catch (error) {
+    if (moduleOffOf(error) !== null) return { removed: 0, skipped: true };
+    throw error;
+  }
+}
+
 export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJob): Promise<{ accounts: number; pages: number; stored: number }> {
   const options = { actor: SYSTEM, orgId: job.orgId };
   // The connection's version, so marking it expired leaves alone one connected again meanwhile.
@@ -81,6 +107,7 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
       if (error.code === 'CHANNEL_OWNER_LEFT') {
         await deps.runtime.execute('kernel.channel.mark_expired', { connectionId: job.connectionId, reason: 'owner_left', ifVersion: seen.updatedAt }, options);
       }
+      await pruneBankFeedListings(deps, job);
       return { accounts: 0, pages: 0, stored: 0 };
     }
     throw error;
@@ -147,9 +174,9 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
         await report({ kind: 'too_many_lines' }, here);
         throw new Error('bank feed: the page carries more lines than one pull may store');
       }
-      let result: { counts?: { new: number; ambiguous: number } };
+      let result: { counts?: { new: number; ambiguous: number; conflict: number } };
       try {
-        result = await deps.runtime.execute<{ counts?: { new: number; ambiguous: number } }>(
+        result = await deps.runtime.execute<{ counts?: { new: number; ambiguous: number; conflict: number } }>(
           'finance.bank_feed.record_pull',
           { feedAccountId: account.feedAccountId, fromCursor: cursor, lines: pulled.transactions, cursor: pulled.cursor },
           options,
@@ -161,7 +188,8 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
         throw error;
       }
       pages++;
-      stored += (result.counts?.new ?? 0) + (result.counts?.ambiguous ?? 0);
+      // Every line the page stored: a conflict (a reference that came again with other figures, #2191) is stored, flagged, like an ambiguous one, so it counts too (#5314).
+      stored += (result.counts?.new ?? 0) + (result.counts?.ambiguous ?? 0) + (result.counts?.conflict ?? 0);
       cursor = pulled.cursor;
       if (!pulled.more) break;
     }

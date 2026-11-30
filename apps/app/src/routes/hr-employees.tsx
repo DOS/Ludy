@@ -51,6 +51,8 @@ import { cn } from '@ludy/ui/lib/utils';
 import { bankByCode, checkLaborContractTerms, deriveFixedTermEndDateIso, type LaborContractFinding } from '@ludy/l10n-vn';
 import { BankSelect } from '../components/bank-select.tsx';
 import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
+import { HrEmployeeBulkModal } from '../components/hr-employee-bulk-modal.tsx';
+import { HrIdOcrAutofill } from '../components/hr-id-ocr-autofill.tsx';
 import { HrContractNd337Notice, HrContractSignHandoff } from '../components/hr-contract-sign-handoff.tsx';
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
@@ -59,6 +61,7 @@ import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
+import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, FieldError, PageHeader, TableSkeleton, fieldControl, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
@@ -1618,6 +1621,18 @@ export function AddForm({
     <Card className="mb-6 block p-4" aria-label={t('newTitle')} data-testid="hr-employee-form">
       <h2 className="text-base font-medium text-foreground">{t('newTitle')}</h2>
       <form noValidate onSubmit={submit}>
+        <div className="mt-3">
+          <HrIdOcrAutofill
+            mode="admin"
+            onApplyDraft={(draft) => {
+              if (draft.displayName) setName(draft.displayName);
+              if (draft.address) setAddress(draft.address);
+              if (draft.idNumber) setIdentity(draft.idNumber);
+              if (draft.birthDate) setBirth(draft.birthDate);
+              if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
+            }}
+          />
+        </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor={`${id}-name`}>{t('name')}</Label>
@@ -2512,6 +2527,7 @@ export function LeaveApprovalQueue() {
                   </Button>
                 </div>
                 {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
+                <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                 {(r.l1ApproverName || r.finalActedByName || r.decisionNote) && (
                   <p className="text-xs text-muted-foreground">
                     {[
@@ -2608,6 +2624,15 @@ export function LeaveApprovalQueue() {
                 })}`,
               },
               ...(activeRow.reason ? [{ label: t('peek.reason'), value: activeRow.reason, span2: true }] : []),
+              ...(activeRow.teammateOverlaps?.length
+                ? [
+                    {
+                      label: t('overlapWarning', { count: String(activeRow.teammateOverlaps.length) }),
+                      value: activeRow.teammateOverlaps.map((o) => `${o.employeeName} (${o.startOn} - ${o.endOn})`).join(', '),
+                      span2: true,
+                    },
+                  ]
+                : []),
               ...(trail ? [{ label: t('peek.details'), value: trail, span2: true }] : []),
               ...(activeRow.decisionNote ? [{ label: t('peek.decisionNote'), value: activeRow.decisionNote, span2: true }] : []),
             ]}
@@ -2698,6 +2723,7 @@ export function HrEmployeesPage() {
     ...ONCE,
   });
   const [adding, setAdding] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const rows: readonly HrEmployeeSummary[] = list.data ?? [];
   return (
@@ -2706,11 +2732,23 @@ export function HrEmployeesPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          <Button disabled={adding} onClick={() => setAdding(true)} data-testid="hr-employee-new">
-            {t('new')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={bulkOpen} onClick={() => setBulkOpen(true)} data-testid="hr-employee-bulk">
+              {t('bulkButton')}
+            </Button>
+            <Button disabled={adding} onClick={() => setAdding(true)} data-testid="hr-employee-new">
+              {t('new')}
+            </Button>
+          </div>
         }
       />
+      {bulkOpen && (
+        <HrEmployeeBulkModal
+          entities={entities}
+          onClose={() => setBulkOpen(false)}
+          onImported={() => refresh()}
+        />
+      )}
       <DepartmentsSection
         departments={departments}
         entities={entities}
@@ -2803,6 +2841,7 @@ export function HrEmployeesPage() {
       )}
       {manager && (
         <>
+          <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />
           <LeaveApprovalQueue />
           <HrOnboardingReviewQueue />

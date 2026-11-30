@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Importing a recording a meeting platform finished (meetings integrations C1, issue #3173, plan docs/plan/meetings-integrations.md section 6.1).
 //
-// - The member presses "Nhập" on a suggestion. meetings.import.start is the one command behind it: it creates the meeting with its consent record (the platform showed its own notice to everyone
-//   and the importer confirms it) through the same core as meetings.meeting.create, then links the recording and queues the download (ludy_kernel.meeting_platform_recording_begin).
+// - The member presses "Nhập" on a suggestion. meetings.import.start is the one command behind it: it creates the meeting with its consent record (by default `platform_notice` when the org's
+//   consent policy is standard, or a written method `in_invite` / `in_writing` confirmed by the importer under strict or standard policy, #3289) through the same core as meetings.meeting.create,
+//   then links the recording and queues the download (ludy_kernel.meeting_platform_recording_begin).
 //   A retry of a failed recording first removes the meeting its earlier try made, when that meeting is the importer's own, was never edited since the import made it, and nothing of Meetings' own
 //   hangs off it (#3288): no audio, video, transcript, minutes, items, note, link or calendar link (a translation needs a transcript or minutes, so it is covered). One that holds anything, or was
 //   edited (a title, readers, a series), is kept. The meeting row is locked first, so a note or a link another tab adds meanwhile waits for the retry and is seen, never lost to the delete's cascade.

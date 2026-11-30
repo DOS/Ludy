@@ -4,7 +4,7 @@
 // (test/invariant/pgtap-gate.db.test.ts and test/invariant/pgtap/), so on protected-path PRs the base branch's copy
 // judges the gate files (#1643); this file only runs the modules' tests with that runner.
 //
-// Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MODULE_FILE, listTests, pgtapDatabase, runTestFile, type PgtapDatabase } from './invariant/pgtap/runner.ts';
 

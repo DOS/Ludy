@@ -114,6 +114,16 @@ describe('pilot-check settings', () => {
     expect(failing({ ...READY, CREDENTIAL_KEY_PREVIOUS: 'change-me' })).toEqual(['Secrets: CREDENTIAL_KEY_PREVIOUS still has a sample value']);
     // The MISA AMIS ClientID is an optional secret too: a sample value fails, an unset one does not (the connector is off).
     expect(failing({ ...READY, MISA_AMIS_CLIENT_ID: 'change-me' })).toEqual(['Secrets: MISA_AMIS_CLIENT_ID still has a sample value']);
+    // Ludy's own Lazada partner app (#5491): its secret is an optional secret too.
+    expect(failing({ ...READY, MARKETPLACE_LAZADA_APP_SECRET: 'change-me' })).toEqual(['Secrets: MARKETPLACE_LAZADA_APP_SECRET still has a sample value']);
+    expect(failing({ ...READY, MARKETPLACE_LAZADA_APP_SECRET: fake('lazada-app-secret') })).toEqual([]);
+    // The TikTok Shop partner app (#5491, slice 2): its key and secret are optional secrets too.
+    expect(failing({ ...READY, MARKETPLACE_TIKTOK_APP_SECRET: 'change-me' })).toEqual(['Secrets: MARKETPLACE_TIKTOK_APP_SECRET still has a sample value']);
+    expect(failing({ ...READY, MARKETPLACE_TIKTOK_APP_KEY: 'change-me' })).toEqual(['Secrets: MARKETPLACE_TIKTOK_APP_KEY still has a sample value']);
+    expect(failing({ ...READY, MARKETPLACE_TIKTOK_APP_SECRET: fake('tiktok-app-secret') })).toEqual([]);
+    // The Shopee partner app (#5491, slice 3): its partner key is an optional secret too.
+    expect(failing({ ...READY, MARKETPLACE_SHOPEE_PARTNER_KEY: 'change-me' })).toEqual(['Secrets: MARKETPLACE_SHOPEE_PARTNER_KEY still has a sample value']);
+    expect(failing({ ...READY, MARKETPLACE_SHOPEE_PARTNER_KEY: fake('shopee-partner-key') })).toEqual([]);
     expect(failing({ ...READY, MISA_AMIS_CLIENT_ID: '' })).toEqual([]);
     // The previous Zalo OA secret key: a sample value fails, and while it is set a manual item reminds to remove it (#2348).
     expect(failing({ ...READY, CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS: 'change-me' })).toEqual(['Secrets: CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS still has a sample value']);

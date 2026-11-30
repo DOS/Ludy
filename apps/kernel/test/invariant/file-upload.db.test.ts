@@ -369,6 +369,163 @@ suite('evidence integrity on PostgreSQL (ADR-0013, issue #109)', () => {
     expect(rows[0]).toEqual({ inbound_message_id: null, org_id: orgA, filename: 'sao-ke.xlsx' });
   });
 
+  it('allows inbound_message_id on insert only in system or no-context, refusing user, agent, and mcp contexts (#2209)', async () => {
+    const mailId = (
+      await withAdmin((a) =>
+        a.query<{ id: string }>(
+          `INSERT INTO crove_kernel.inbound_message (org_id, message_id, from_address) VALUES ($1, $2, $3) RETURNING id`,
+          [orgA, `<${randomUUID()}@guard.test>`, 'vendor@bank.example'],
+        ),
+      )
+    ).rows[0]?.id as string;
+
+    const { agentId, positionId } = await runtime.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant' },
+      { actor: asMfa(users.owner), orgId: orgA },
+    );
+    await runtime.execute('kernel.task.create', { title: 'Test task', assigneePositionId: positionId }, { actor: asUser(users.owner), orgId: orgA });
+    const started = await workerRuntime.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId },
+      { actor: { type: 'system', component: 'kernel.agent' }, orgId: orgA },
+    );
+    expect(started.runId).toEqual(expect.any(String));
+    const runId = started.runId as string;
+
+    const grantId = randomUUID();
+    await withAdmin((a) =>
+      a.query(
+        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+         VALUES ($1, $2, $3, $4, 'Guard client', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '30 days', $3, 'company')`,
+        [orgA, grantId, users.owner, `guard-client-${grantId}`, `guard-oauth-${grantId}`],
+      ),
+    );
+
+    const insertSql = `INSERT INTO crove_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, inbound_message_id)
+      VALUES ($1, $2, $3, $4, $5, 'text/csv', 10, $6, $7)`;
+    const nextParams = (source: 'email' | 'upload', messageId: string | null) => {
+      const hash = sha256Hex(new TextEncoder().encode(`guard-${randomUUID()}`));
+      return [orgA, hash, fileKey(orgA, hash), `content:${hash}`, source === 'email' ? 'saoke.csv' : 'upload.csv', source, messageId];
+    };
+
+    // Runtime TS guard: system with source 'email' succeeds; system with 'upload' or user with 'email' is refused.
+    const sysEmail = await workerRuntime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { ...ingestInput(unique(), 's3:sys-mail'), filename: 'saoke.csv', contentType: 'text/csv', source: 'email', inboundMessageId: mailId },
+      { actor: { type: 'system', component: 'kernel.inbound' }, orgId: orgA },
+    );
+    expect(sysEmail.fileId).toEqual(expect.any(String));
+    await expect(
+      workerRuntime.execute(
+        'kernel.file.ingest',
+        { ...ingestInput(unique(), 's3:sys-upload'), source: 'upload', inboundMessageId: mailId },
+        { actor: { type: 'system', component: 'kernel.inbound' }, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      runtime.execute(
+        'kernel.file.ingest',
+        { ...ingestInput(unique(), 's3:usr-mail'), filename: 'saoke.csv', contentType: 'text/csv', source: 'email', inboundMessageId: mailId },
+        { actor: asUser(users.owner), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Real DB system context (worker login) inserts email+inbound_message_id, but refuses source='upload'.
+    const workerRaw = await workerPool.connect();
+    try {
+      await workerRaw.query('BEGIN');
+      await workerRaw.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgA]);
+      await expect(workerRaw.query(insertSql, nextParams('email', mailId))).resolves.toMatchObject({ rowCount: 1 });
+      await expect(workerRaw.query(insertSql, nextParams('upload', mailId))).rejects.toMatchObject({ code: '42501', message: 'FILE_IMMUTABLE' });
+      await workerRaw.query('ROLLBACK');
+    } finally {
+      await workerRaw.query('ROLLBACK').catch(() => undefined);
+      workerRaw.release();
+    }
+
+    // Real login without context cannot insert at all (RLS blocks crove_app with no sealed context).
+    const appNoCtx = await connect(appUrl);
+    try {
+      await expect(appNoCtx.query(insertSql, nextParams('email', mailId))).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await appNoCtx.end();
+    }
+
+    // Real agent and MCP sessions through their own entry functions are refused (42501).
+    const workerAgent = await workerPool.connect();
+    try {
+      await workerAgent.query('BEGIN');
+      await workerAgent.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, agentId, runId]);
+      await expect(workerAgent.query(insertSql, nextParams('email', mailId))).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await workerAgent.query('ROLLBACK').catch(() => undefined);
+      workerAgent.release();
+    }
+
+    for (const mcpEntry of [
+      { label: 'mcp company', sql: 'SELECT crove_kernel.enter_mcp_company_context($1::uuid, $2::uuid)', args: [orgA, grantId] },
+      { label: 'mcp proposal', sql: "SELECT crove_kernel.enter_mcp_company_proposal_context($1::uuid, $2::uuid, 'ludy.engage.write')", args: [orgA, grantId] },
+    ]) {
+      const c = await connect(appUrl);
+      try {
+        await c.query('BEGIN');
+        await c.query(mcpEntry.sql, mcpEntry.args);
+        await expect(c.query(insertSql, nextParams('email', mailId)), mcpEntry.label).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        await c.end();
+      }
+    }
+
+    // Exercise file_link_guard() directly with agent_write_guard disabled inside a rolled-back admin tx
+    // so we prove file_link_guard itself refuses user, agent, mcp, and null-actor sealed org contexts.
+    await withAdmin(async (a) => {
+      await a.query('BEGIN');
+      try {
+        await a.query('ALTER TABLE crove_kernel.file DISABLE TRIGGER agent_write_guard');
+        const checkSealed = async (label: string, enterSql: string, enterArgs: unknown[], shouldPass = false) => {
+          await a.query('SAVEPOINT guard_probe');
+          try {
+            await a.query(enterSql, enterArgs);
+            if (shouldPass) {
+              await expect(a.query(insertSql, nextParams('email', mailId)), label).resolves.toMatchObject({ rowCount: 1 });
+            } else {
+              await expect(a.query(insertSql, nextParams('email', mailId)), label).rejects.toMatchObject({ code: '42501', message: 'FILE_IMMUTABLE' });
+            }
+          } finally {
+            await a.query('ROLLBACK TO SAVEPOINT guard_probe');
+          }
+        };
+
+        await checkSealed('user', 'SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.owner, orgA)]);
+        await checkSealed(
+          'agent',
+          `SELECT crove_kernel.ctx_write(jsonb_build_object('v', 1, 'org', $1::uuid, 'actor', 'agent', 'user', NULL, 'agent', $2::uuid, 'run', $3::uuid, 'role', 'accountant', 'max_risk', 'R1', 'tainted', true, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb))`,
+          [orgA, agentId, runId],
+        );
+        await checkSealed(
+          'mcp',
+          `SELECT crove_kernel.ctx_write(jsonb_build_object('v', 1, 'org', $1::uuid, 'actor', 'mcp', 'user', NULL, 'role', 'admin', 'max_risk', 'R0', 'tainted', true, 'kind', 'mcp_company', 'grantor', $2::uuid, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb))`,
+          [orgA, users.owner],
+        );
+        await checkSealed(
+          'sealed org with null actor',
+          `SELECT crove_kernel.ctx_write(jsonb_build_object('v', 1, 'org', $1::uuid, 'actor', NULL, 'user', NULL, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb))`,
+          [orgA],
+        );
+        await checkSealed(
+          'system',
+          `SELECT crove_kernel.ctx_write(jsonb_build_object('v', 1, 'org', $1::uuid, 'actor', 'system', 'user', NULL, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb))`,
+          [orgA],
+          true,
+        );
+      } finally {
+        await a.query('ROLLBACK');
+      }
+    });
+  });
+
   it('creates a grant with the database clock and the creator from the context, whatever the insert says', async () => {
     const other = users.member;
     const row = await asApp(users.owner, async (c) => {

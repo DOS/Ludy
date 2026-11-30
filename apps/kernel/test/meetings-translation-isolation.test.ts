@@ -152,6 +152,26 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       // #5080 (member briefing Slice A1): personal_erase clears morning_brief_lines alongside translation on each touched meeting, and org_purge restates the whole list with morning_brief_lines added.
       'ludy_meetings_morning_briefing_schema.sql',
       'ludy_kernel_org_purge_morning_brief_lines.sql',
+      // #5216 (HR Stage 7A): org_purge restates the full table list with shift_swap_request, shift_assignment, and shift_template added.
+      'ludy_kernel_org_purge_hr_stage7a.sql',
+      // #4991 (PM1): org_purge restates the full table list with meeting_brief_draft added.
+      'ludy_kernel_org_purge_meeting_brief_draft.sql',
+      // #4993 (SG1 contact attention seen): org_purge restates the full table list with ludy_crm.party_attention_seen added.
+      'ludy_kernel_org_purge_party_attention_seen.sql',
+      // #4988 (TC1 enterprise tax-code lookup): org_purge restates the full table list with ludy_kernel.tax_lookup_cache added.
+      'ludy_kernel_tax_lookup_cache.sql',
+      // #5326 (cash forecast items): org_purge restates the full table list with ludy_finance.cash_forecast_item added.
+      'ludy_kernel_org_purge_cash_forecast_item.sql',
+      // #5382 (HR Stage 7E): org_purge restates the full table list with ludy_hr.payslip_receipt and ludy_hr.policy_acknowledgement added.
+      'ludy_kernel_org_purge_stage7e_payslip_policy.sql',
+      // #4570 (contract step of #3736): org_purge restates the full table list with ludy_social.push_subscription removed.
+      'ludy_social_drop_push_subscription.sql',
+      // #5437 (eSign Slice 7a-2): org_purge restates the full table list with ludy_sign.template_document added.
+      'ludy_kernel_org_purge_template_document.sql',
+      // #5427 (Step 1): org_purge restates the full table list with ludy_finance.bank_account_rule added.
+      'ludy_finance_bank_account_rule.sql',
+      // #2209: org_purge restates the full table list to delete ludy_kernel.file before ludy_kernel.inbound_message.
+      'ludy_kernel_file_link_guard_system_only.sql',
     ]);
   });
 });

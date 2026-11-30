@@ -120,9 +120,10 @@ export const EXPORT_TABLES = {
   'finance.journal_entry': { from: 'ludy_finance.journal_entry', omit: ['search'] },
   'finance.journal_line': { from: 'ludy_finance.journal_line', omit: [] },
   'finance.vendor_account_rule': { from: 'ludy_finance.vendor_account_rule', omit: [] },
-  // Learned bank-line rules (#2402): which party a statement line's words point at. The keyed hash is org-bound and of no use outside
+  // Learned bank-line rules (#2402, #5427): which party or chart account a statement line's words point at. The keyed hash is org-bound and of no use outside
   // the deployment, so the export leaves it out.
   'finance.bank_party_rule': { from: 'ludy_finance.bank_party_rule', omit: ['key_hash'] },
+  'finance.bank_account_rule': { from: 'ludy_finance.bank_account_rule', omit: ['key_hash'] },
   // Learned account rules with their provenance (#1399).
   'finance.categorization_rule': { from: 'ludy_finance.categorization_rule', omit: [] },
   // The org's sub-accounts (#319): journal lines name them by code.
@@ -189,6 +190,8 @@ export const EXPORT_TABLES = {
   'finance.legal_entity_books': { from: 'ludy_finance.legal_entity_books', omit: [] },
   'finance.household_profile': { from: 'ludy_finance.household_profile', omit: [] },
   'finance.marketplace_vat_rate': { from: 'ludy_finance.marketplace_vat_rate', omit: [] },
+  // The items an owner entered into the 90-day cash forecast (#5326): planning input, the label in the owner's own words.
+  'finance.cash_forecast_item': { from: 'ludy_finance.cash_forecast_item', omit: [] },
   // How long a customer has to pay, and the weekly reminder item.
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
@@ -375,6 +378,7 @@ export const EXPORT_TABLES = {
     omit: [],
   },
   'sign.template': { from: 'ludy_sign.template', omit: [] },
+  'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
   'sign.ca_signing_request': {
@@ -544,21 +548,31 @@ export const exportSnapshot = defineQuery({
       // The worker process a system audit row names (detail.workerInstance, #1951) is the deployment's, never the org's:
       // a host or pod name, left out of the org's copy as the audit log leaves it out (auditDetailLine).
       // Legacy meetings.morning.notice audit rows written before #5018 carried detail.count (a member's private calendar count): strip count here as well as in auditDetailLine without mutating audit_event.
-      // For projects.roadmap_signal (#4492, ADR-0047), omit quote_excerpt on attendees-only meetings not exported by meeting_export_rows().
+      // For projects.roadmap_signal (#4492, #4601, ADR-0047), omit quote_excerpt on attendees-only, expired, or deleted meetings not exported by meeting_export_rows().
       // For kernel.mail_suppression (#4584), source_message_id is nulled when it names a left-out mail (MAIL_SOURCES_LEFT_OUT), which kernel.mail_message leaves out of the snapshot (#4533, #5018): the row is kept (the address hash and why it is suppressed are the org's own), only the pointer at a mail the snapshot does not hold goes.
+      const withClause =
+        table === 'projects.roadmap_signal'
+          ? sql`WITH visible_meetings AS MATERIALIZED (SELECT m.org_id, m.id FROM ludy_kernel.meeting_export_rows() m)`
+          : sql``;
+      const joinClause =
+        table === 'projects.roadmap_signal'
+          ? sql`LEFT JOIN visible_meetings vis ON vis.org_id = t.org_id AND vis.id = t.source_id`
+          : sql``;
       const scrub =
         table === 'kernel.audit_event'
           ? sql`|| pg_catalog.jsonb_build_object('detail', CASE WHEN pg_catalog.jsonb_typeof(t.detail) = 'object' THEN CASE WHEN t.command = 'meetings.morning.notice' THEN (t.detail - 'workerInstance') - 'count' ELSE t.detail - 'workerInstance' END ELSE t.detail END)`
           : table === 'kernel.mail_suppression'
             ? sql`|| CASE WHEN t.source_message_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_kernel.mail_message m WHERE m.org_id = t.org_id AND m.id = t.source_message_id AND m.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)})) THEN pg_catalog.jsonb_build_object('source_message_id', NULL) ELSE '{}'::jsonb END`
             : table === 'projects.roadmap_signal'
-              ? sql`|| CASE WHEN t.source_type = 'meetings.meeting' AND NOT EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = t.org_id AND m.id = t.source_id) THEN pg_catalog.jsonb_build_object('quote_excerpt', NULL) ELSE '{}'::jsonb END`
+              ? sql`|| CASE WHEN t.source_type = 'meetings.meeting' AND vis.id IS NULL THEN pg_catalog.jsonb_build_object('quote_excerpt', NULL) ELSE '{}'::jsonb END`
               : sql``;
       // spec.from is one of the constant names above, never input.
       await sql`
         DECLARE crove_org_export NO SCROLL CURSOR FOR
+        ${withClause}
         SELECT ((to_jsonb(t) - ${sql.val([...omit])}::text[]) ${scrub})::text AS line
         FROM ${sql.raw(spec.from)} t
+        ${joinClause}
         WHERE t.org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
       for (;;) {
         const batch = await sql<{ line: string }>`FETCH ${sql.raw(String(EXPORT_FETCH_ROWS))} FROM crove_org_export`.execute(ctx.trx);
@@ -605,6 +619,11 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.okr_objective': { from: 'ludy_hr.okr_objective', omit: [] },
   'hr.okr_key_result': { from: 'ludy_hr.okr_key_result', omit: [] },
+  'hr.shift_template': { from: 'ludy_hr.shift_template', omit: [] },
+  'hr.shift_assignment': { from: 'ludy_hr.shift_assignment', omit: [] },
+  'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
+  'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
+  'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   // Lightweight recruiting openings and candidates (#3425, #4487), readable by owners and admins only.
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: [] },

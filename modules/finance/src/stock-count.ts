@@ -29,7 +29,9 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { lockBooks } from './books.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { stockMoveLockKey } from './domain/stock-close.ts';
 import { surplusAmount } from './domain/stock-surplus.ts';
@@ -228,7 +230,7 @@ async function assertPostable(ctx: QueryContext, built: Built) {
   const lines = built.worked.entry.map((l) => ({ account: l.account, partyId: null, debit: l.debit, credit: l.credit }));
   const problems = journalVoucherProblems(lines);
   if (problems.length > 0) throw new DomainError('STOCK_COUNT_UNSUPPORTED', 422, 'Không lập được bút toán chênh lệch kiểm kê: bút toán không hợp lệ', { problems });
-  await assertUsableAccounts(ctx, lines.map((l) => l.account));
+  await assertUsableAccounts(ctx, lines.map((l) => l.account), { legalEntityId: built.head.legal_entity_id, date: built.head.count_date });
 }
 
 function proposalOf(built: Built): StockCountProposal {
@@ -379,7 +381,7 @@ export const prepareStockCount = defineCommand({
     await assertLedgerOpen(ctx, head.count_date, head.legal_entity_id);
     await assertPostable(ctx, built);
     const payload = proposalOf(built);
-    return { kind: JOURNAL_VOUCHER_KIND, command: STOCK_COUNT_COMMAND, title: journalVoucherTitle(payload), payload };
+    return { kind: JOURNAL_VOUCHER_KIND, command: STOCK_COUNT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
   },
 });
 
@@ -397,6 +399,8 @@ export const confirmStockCount = defineCommand({
     const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
     if (legalEntityId !== head.legal_entity_id) throw new DomainError('STOCK_COUNT_STALE', 409, 'Đề xuất không còn khớp lần kiểm kê; hãy từ chối đề xuất này và lập lại');
     await lockEntityMoves(ctx, legalEntityId);
+    // The books are read under the entity's lock: a switch of regime cannot commit between the chart read below and this posting's commit.
+    await lockBooks(ctx, legalEntityId);
     await assertOpenDate(ctx, legalEntityId, head.count_date);
     await assertCountOrder(ctx, legalEntityId, head.id, head.count_date);
     const built = await buildCount(ctx, head, lines);

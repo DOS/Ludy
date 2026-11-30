@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BankFeedAccountView } from '@ludy/kernel-contract';
 import type { ChartAccount } from '../src/lib/accounts.ts';
-import { bankAccountChoices, bankFeedOffered, feedAccountRows, feedFromMin, hookAddress, hookReduce, hookViewStart, latestSync, mappedOf, showsBankFeeds } from '../src/lib/bank-feeds.ts';
+import { bankAccountChoices, bankFeedOffered, feedAccountRows, feedFromMin, feedProviderName, hasFeedHook, hookAddress, hookReduce, hookViewStart, latestSync, mappedOf, showsBankFeeds } from '../src/lib/bank-feeds.ts';
 
 const chart = (code: string, rootCode: string, active = true): ChartAccount => ({ code, name: '', parentCode: null, rootCode, active, custom: false });
 const mapped = (externalAccountId: string, connectionId = 'c1'): BankFeedAccountView => ({
@@ -29,6 +29,9 @@ describe('bank feed gate', () => {
     // Tingee alone is an offer too, and an older server that sends no tingee flag offers nothing more than the sandbox.
     expect(bankFeedOffered({ bankFeeds: { sandbox: false, tingee: true } })).toBe(true);
     expect(bankFeedOffered({ bankFeeds: { sandbox: false, tingee: false } })).toBe(false);
+    // SePay alone is an offer too (#5492).
+    expect(bankFeedOffered({ bankFeeds: { sandbox: false, tingee: false, sepay: true } })).toBe(true);
+    expect(bankFeedOffered({ bankFeeds: { sandbox: false, sepay: false } })).toBe(false);
   });
 
   it('needs the finance module too', () => {
@@ -123,5 +126,20 @@ describe('hookReduce (#4204)', () => {
     const shown = hookReduce(hookViewStart, { type: 'made', address: 'https://x/b', created: false });
     expect(hookReduce(shown, { type: 'hide' })).toEqual(hookViewStart);
     expect(hookReduce(shown, { type: 'start' })).toEqual(hookViewStart);
+  });
+});
+
+describe('which providers have a webhook on this screen, and what the screen calls them (#5492)', () => {
+  it('knows the hosted feeds with a webhook and names each', () => {
+    expect(hasFeedHook('bank_tingee')).toBe(true);
+    expect(hasFeedHook('bank_sepay')).toBe(true);
+    expect(hasFeedHook('bank_sandbox')).toBe(false);
+    expect(hasFeedHook('bank_other')).toBe(false);
+    expect(feedProviderName('bank_sepay')).toBe('SePay');
+    expect(feedProviderName('bank_tingee')).toBe('Tingee');
+  });
+
+  it('builds the SePay webhook address from the provider id like any other', () => {
+    expect(hookAddress('https://api.example.test', 'bank_sepay', 'abcDEF123_-xyz')).toBe('https://api.example.test/api/bank-feed/bank_sepay/webhook/abcDEF123_-xyz');
   });
 });

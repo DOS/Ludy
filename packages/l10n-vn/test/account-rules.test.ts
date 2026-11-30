@@ -13,6 +13,8 @@ import {
   normalizeRuleText,
   RULE_TEXT_MAX,
   suggestDebitAccount,
+  suggestSalesAccount,
+  TT133_CODES_CHANGED_IN_TT99,
   type InvoiceLine,
   type LearnedRule,
   type ParsedInvoice,
@@ -136,6 +138,89 @@ describe('suggestDebitAccount order (#1399)', () => {
     } as unknown as ParsedInvoice;
     expect(bookableSaleLines(invoice)[0]).toMatchObject({ debitAccount: '511', accountRule: { source: 'builtin' } });
   });
+
+  it('proposes learned sales rules by specificity and customer scope, ignoring purchase and non-revenue rules', () => {
+    const rules: LearnedRule[] = [
+      { id: 'p-desc', vendor: true, kind: 'description', text: 'dich vu tu van', label: null, account: '6422', direction: 'purchase' },
+      { id: 's-nonrev', vendor: true, kind: 'description', text: 'dich vu tu van', label: null, account: '6422', direction: 'sale' },
+      { id: 's-org-kw', vendor: false, kind: 'keyword', text: 'tu van', label: 'tư vấn', account: '5118', direction: 'sale' },
+      { id: 's-cust-kw-short', vendor: true, kind: 'keyword', text: 'dich vu', label: 'dịch vụ', account: '5111', direction: 'sale' },
+      { id: 's-cust-kw-long', vendor: true, kind: 'keyword', text: 'dich vu tu', label: 'dịch vụ tư', account: '5112', direction: 'sale' },
+      { id: 's-cust-desc', vendor: true, kind: 'description', text: 'dich vu tu van', label: null, account: '5113', direction: 'sale' },
+    ];
+    // Customer description beats customer keywords and org rules, with customer phrasing.
+    const descMatch = suggestSalesAccount(line('Dịch vụ tư vấn 11/2026'), rules);
+    expect(descMatch).toMatchObject({
+      account: '5113',
+      rule: { source: 'learned', ruleId: 's-cust-desc', scope: 'vendor', matchKind: 'description' },
+    });
+    expect(descMatch.reason).toContain('của khách hàng này');
+
+    // Longest customer keyword beats shorter customer keyword and org rule.
+    const custKwMatch = suggestSalesAccount(line('Dịch vụ tư liệu'), rules);
+    expect(custKwMatch).toMatchObject({
+      account: '5112',
+      rule: { source: 'learned', ruleId: 's-cust-kw-long', scope: 'vendor', matchKind: 'keyword' },
+    });
+    expect(custKwMatch.reason).toContain('của khách hàng này');
+
+    // Org-wide sales rule applies when no customer rule matches, without customer phrasing.
+    const orgMatch = suggestSalesAccount(line('Hỗ trợ tư vấn'), rules);
+    expect(orgMatch).toMatchObject({
+      account: '5118',
+      rule: { source: 'learned', ruleId: 's-org-kw', scope: 'org', matchKind: 'keyword' },
+    });
+    expect(orgMatch.reason).not.toContain('của khách hàng này');
+
+    // bookableSaleLines threads learned sales rules while skipping purchase/non-revenue rules.
+    const invoice = {
+      lines: [line('Dịch vụ tư vấn 11/2026'), line('Sản phẩm khác')],
+    } as unknown as ParsedInvoice;
+    const proposed = bookableSaleLines(invoice, rules);
+    expect(proposed[0]).toMatchObject({ debitAccount: '5113', accountRule: { source: 'learned', ruleId: 's-cust-desc' } });
+    expect(proposed[1]).toMatchObject({ debitAccount: '511', accountRule: { source: 'builtin' } });
+  });
+
+  it('ignores sales rules on purchase suggestions and allows valid non-511 revenue accounts on sales', () => {
+    const rules: LearnedRule[] = [
+      { id: 's-711', vendor: true, kind: 'keyword', text: 'thanh ly', label: 'thanh lý', account: '711', direction: 'sale' },
+      { id: 's-3387', vendor: false, kind: 'keyword', text: 'doanh thu chua thuc hien', label: null, account: '3387', direction: 'sale' },
+      { id: 's-515', vendor: false, kind: 'keyword', text: 'lai tien gui', label: null, account: '515', direction: 'sale' },
+    ];
+    expect(suggestSalesAccount(line('Thanh lý tài sản'), rules)).toMatchObject({ account: '711', rule: { source: 'learned', ruleId: 's-711' } });
+    expect(suggestSalesAccount(line('Doanh thu chưa thực hiện 2027'), rules)).toMatchObject({ account: '3387', rule: { source: 'learned', ruleId: 's-3387' } });
+    expect(suggestSalesAccount(line('Lãi tiền gửi kỳ hạn'), rules)).toMatchObject({ account: '515', rule: { source: 'learned', ruleId: 's-515' } });
+    // Purchase suggestions ignore direction: 'sale' rules.
+    expect(suggestDebitAccount(line('Thanh lý dịch vụ'), null, rules)).toMatchObject({ account: '6422', rule: { source: 'builtin' } });
+  });
+
+  it('ignores rules with omitted direction on sales even when the account is a revenue code (#1452)', () => {
+    const omittedDirectionRevenue = rule({ id: 'omitted-5113', kind: 'keyword', text: 'tu van', account: '5113' });
+    const omittedDirection511 = rule({ id: 'omitted-511', vendor: false, kind: 'description', text: 'dich vu tu van', account: '511' });
+    const explicitSale = rule({ id: 'explicit-sale', kind: 'keyword', text: 'tu van', account: '5118', direction: 'sale' });
+
+    // Omitted direction defaults to 'purchase' and must never match suggestSalesAccount or bookableSaleLines.
+    expect(suggestSalesAccount(line('Dịch vụ tư vấn'), [omittedDirectionRevenue, omittedDirection511])).toMatchObject({
+      account: '511',
+      rule: { source: 'builtin' },
+    });
+    expect(
+      bookableSaleLines({ lines: [line('Dịch vụ tư vấn')] } as unknown as ParsedInvoice, [omittedDirectionRevenue, omittedDirection511])[0],
+    ).toMatchObject({
+      debitAccount: '511',
+      accountRule: { source: 'builtin' },
+    });
+
+    // Omitted direction still applies on purchase suggestions, while explicit direction: 'sale' matches sales.
+    expect(suggestDebitAccount(line('Dịch vụ tư vấn'), null, [omittedDirectionRevenue])).toMatchObject({
+      account: '5113',
+      rule: { source: 'learned', ruleId: 'omitted-5113' },
+    });
+    expect(suggestSalesAccount(line('Dịch vụ tư vấn'), [omittedDirectionRevenue, omittedDirection511, explicitSale])).toMatchObject({
+      account: '5118',
+      rule: { source: 'learned', ruleId: 'explicit-sale' },
+    });
+  });
 });
 
 describe('classification check (#2091)', () => {
@@ -170,5 +255,42 @@ describe('classification check (#2091)', () => {
   it('leaves a sale untouched: its lines are built-in revenue', () => {
     const lines = bookableSaleLines(invoice(['Khoản lạ']));
     expect(unclassifiedLineNos(lines)).toEqual([]);
+  });
+});
+
+describe('suggestDebitAccount under Circular 99 (#1403)', () => {
+  it('proposes TT99 expense accounts for the built-in keywords, and TT133 ones without a regime', () => {
+    const tt99 = (text: string, declared = false) => suggestDebitAccount(line(text), null, [], declared, 'tt99');
+    expect(tt99('Phí quảng cáo Facebook')).toMatchObject({ account: '6418', rule: { source: 'builtin' } });
+    expect(tt99('Cước vận chuyển hàng')).toMatchObject({ account: '6417', rule: { source: 'builtin' } });
+    expect(tt99('Cước internet tháng 10')).toMatchObject({ account: '6427', rule: { source: 'builtin' } });
+    expect(tt99('Văn phòng phẩm')).toMatchObject({ account: '6422', rule: { source: 'builtin' } });
+    // The same on both sides of the split: tools, materials and goods keep their accounts.
+    expect(tt99('Nguyên vật liệu')).toMatchObject({ account: '152' });
+    expect(tt99('Hàng hóa nhập kho')).toMatchObject({ account: '156' });
+    expect(suggestDebitAccount(line('Máy tính xách tay', '35000000'), null, [], false, 'tt99')).toMatchObject({ account: '211' });
+    expect(suggestDebitAccount(line('Phí quảng cáo Facebook'), null, [], false)).toMatchObject({ account: '6421' });
+    expect(suggestDebitAccount(line('Phí quảng cáo Facebook'), null, [], false, 'tt133')).toMatchObject({ account: '6421' });
+    expect(suggestDebitAccount(line('Dịch vụ lạ'), null, [], false, 'tt133')).toMatchObject({ account: '6422' });
+  });
+
+  it('leaves a declared discount for a reviewer, which TT133 books to 6422', () => {
+    const discount = { ...line('Chiết khấu thương mại'), nature: 'discount' as const };
+    expect(suggestDebitAccount(discount, null, [], true, 'tt133')).toMatchObject({ account: '6422' });
+    expect(suggestDebitAccount(discount, null, [], true, 'tt99')).toMatchObject({ account: UNCLASSIFIED_ACCOUNT, rule: { source: 'unclassified' } });
+  });
+
+  it('passes a vendor default and a learned rule through: the caller filters them by the chart', () => {
+    expect(suggestDebitAccount(line('Phí quảng cáo Google'), '6418', [], false, 'tt99')).toMatchObject({ account: '6418', rule: { source: 'vendor_default' } });
+  });
+
+  it('names the TT133 codes whose meaning TT99 changed', () => {
+    expect([...TT133_CODES_CHANGED_IN_TT99].sort()).toEqual(['211', '3386', '6421', '6422']);
+  });
+
+  it('proposes a purchase line under the regime it is given', () => {
+    const invoice = { source: 'einvoice_xml', lines: [line('Cước internet')] } as unknown as ParsedInvoice;
+    expect(bookableLines(invoice, null, [], 'tt99')[0]).toMatchObject({ debitAccount: '6427' });
+    expect(bookableLines(invoice, null, [])[0]).toMatchObject({ debitAccount: '6422' });
   });
 });

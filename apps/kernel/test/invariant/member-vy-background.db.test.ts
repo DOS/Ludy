@@ -19,6 +19,12 @@
 //     'write' table only. No login can write the catalog.
 //   Writes: only the catalog's 'write' tables (a result, the run) and the narrow audit rows (ids, enums and numbers only);
 //     no memory, note, task, task comment, proposal, activity, notification or any other guarded table.
+//   Catalog static-analysis scope boundaries (scanPolicyContextReads, issue #4602):
+//     The policy/view/function taint scanner covers regular functions and procedures (pg_proc.prokind IN ('f', 'p')),
+//     direct pg_depend edges from policies and views (pg_policy / pg_rewrite), and parenthesized calls (fnCallRe) for
+//     function-to-function taint propagation. By design, it does not trace: (1) custom aggregates (prokind = 'a') backed
+//     by a tainted SFUNC, (2) custom operators via pg_operator.oprcode, or (3) 2-hop postfix composite calls
+//     (e.g. SELECT r.tainted_fn without parentheses inside a wrapper function); such migration objects require code review.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -126,39 +132,40 @@ const MCP_SEALED_CLOSED_POLICIES = [
   { t: "crove_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "crove_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
 ] as const;
+const BRIEFING_SEALED_CLOSED_ROLES = ["crove_tenant"] as const;
 const BRIEFING_SEALED_CLOSED_POLICIES = [
-  { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.inbound_message", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.mail_event", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.mail_message", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.mail_suppression", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.task_comment", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.today_mail", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_column", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_cycle", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_cycle_snapshot", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_cycle_task_history", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_member", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.project_triage_item", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.roadmap_announcement", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.roadmap_board", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.roadmap_item", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.roadmap_signal", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.roadmap_vote", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.task_dependency", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.time_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.github_project_binding", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
+  { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.inbound_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_event", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_suppression", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.task_comment", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.today_mail", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_column", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_cycle", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_cycle_snapshot", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_cycle_task_history", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_member", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.project_triage_item", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.roadmap_announcement", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.roadmap_board", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.roadmap_item", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.roadmap_signal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.roadmap_vote", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.task_dependency", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.time_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.github_project_binding", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ] as const;
 const MEMBER_VY_SEALED_CLOSED_POLICIES = [
-  { t: "crove_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
-  { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
+  { t: "crove_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ] as const;
 const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
   "crove_meetings.action_item",
@@ -234,8 +241,17 @@ const MCP_HELPER_RE = /\b(ctx_mcp_member_id|conversation_access_mcp_member|ctx_m
 const BRIEFING_HELPER_RE = /\bctx_briefing_user_id\b/i;
 const BRIEFING_HELPER_GLOBAL_RE =
   /(?:\(\s*SELECT\s+(?:(?:crove|ludy)_kernel\.ctx_briefing_user_id\(\)|\(\s*(?:crove|ludy)_kernel\.ctx_briefing_user_id\(\)\s*\))(?:\s+AS\s+ctx_briefing_user_id)?\s*\)|(?<![A-Za-z0-9_.]|\.\s+)(?:crove|ludy)_kernel\.ctx_briefing_user_id\(\))/gi;
-const BRIEFING_LOOKUP_ORG_BIND_RE =
-  /(?<![A-Za-z0-9_.]|\.\s+)(?:crove|ludy)_kernel\.ctx_org_id\s*\(\s*\)/i;
+function buildBriefingLookupOrgBindRe(schemaPattern: string): RegExp {
+  const orgCol =
+    `(?<![A-Za-z0-9_."'])(?:(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")\\s*\\.\\s*){0,2}"?org_id"?(?![A-Za-z0-9_$'"])`;
+  const orgExpr = `(?:${orgCol}|\\(\\s*${orgCol}\\s*\\))`;
+  const fnCall = `(?<![A-Za-z0-9_.]|\\.\\s+)${schemaPattern}\\.ctx_org_id\\s*\\(\\s*\\)`;
+  const subselect = `\\(\\s*SELECT\\s+(?:${fnCall}|\\(\\s*${fnCall}\\s*\\))(?:\\s+AS\\s+"?ctx_org_id"?)?\\s*\\)`;
+  const ctxOrgExpr = `(?:${fnCall}|${subselect}|\\(\\s*${subselect}\\s*\\))`;
+  const eq = `(?<![<>!:=])=(?![=>])`;
+  return new RegExp(`(?:${orgExpr}\\s*${eq}\\s*${ctxOrgExpr}|${ctxOrgExpr}\\s*${eq}\\s*${orgExpr})`, "i");
+}
+const BRIEFING_LOOKUP_ORG_BIND_RE = buildBriefingLookupOrgBindRe("(?:crove|ludy)_kernel");
 const STANDARD_CTX_ACCESSORS = new Set([
   "ctx_org_id()",
   "ctx_user_id()",
@@ -273,7 +289,7 @@ const PINNED_MCP_HELPER_POLICIES: Record<string, ReadonlyArray<readonly [string,
 const SQL_IDENT_START_RE = /^[A-Za-z_\u0080-\uFFFF]/;
 const SQL_IDENT_CONT_RE = /[A-Za-z0-9_$\u0080-\uFFFF]/;
 
-function stripSqlComments(sql: string): string {
+function stripSqlComments(sql: string, stripStrings = false): string {
   let out = "";
   let i = 0;
   while (i < sql.length) {
@@ -321,20 +337,20 @@ function stripSqlComments(sql: string): string {
       continue;
     }
     if ((ch === "e" || ch === "E") && next === "'" && (i === 0 || !SQL_IDENT_CONT_RE.test(sql[i - 1]!))) {
-      out += `${ch}'`;
+      let lit = `${ch}'`;
       i += 2;
       while (i < sql.length) {
         const s = sql[i]!;
         if (s === "\\" && i + 1 < sql.length) {
-          out += s + sql[i + 1]!;
+          lit += s + sql[i + 1]!;
           i += 2;
           continue;
         }
-        out += s;
+        lit += s;
         i++;
         if (s === "'") {
           if (sql[i] === "'") {
-            out += "'";
+            lit += "'";
             i++;
           } else {
             let k = i;
@@ -354,7 +370,7 @@ function stripSqlComments(sql: string): string {
               }
             }
             if (sawNewline && sql[k] === "'") {
-              out += "\n'";
+              lit += "\n'";
               i = k + 1;
             } else {
               break;
@@ -362,6 +378,7 @@ function stripSqlComments(sql: string): string {
           }
         }
       }
+      out += stripStrings ? "''" : lit;
       continue;
     }
     if (SQL_IDENT_START_RE.test(ch)) {
@@ -374,21 +391,22 @@ function stripSqlComments(sql: string): string {
       continue;
     }
     if (ch === "'") {
-      out += ch;
+      let lit = ch;
       i++;
       while (i < sql.length) {
         const s = sql[i]!;
-        out += s;
+        lit += s;
         i++;
         if (s === "'") {
           if (sql[i] === "'") {
-            out += "'";
+            lit += "'";
             i++;
           } else {
             break;
           }
         }
       }
+      out += stripStrings ? "''" : lit;
       continue;
     }
     if (ch === "$") {
@@ -397,7 +415,7 @@ function stripSqlComments(sql: string): string {
         const tag = tagMatch[0];
         const endIdx = sql.indexOf(tag, i + tag.length);
         if (endIdx !== -1) {
-          out += sql.slice(i, endIdx + tag.length);
+          out += stripStrings ? `${tag}${tag}` : sql.slice(i, endIdx + tag.length);
           i = endIdx + tag.length;
           continue;
         }
@@ -439,6 +457,8 @@ type SealedPolicyInput = {
   text: string;
   cmd?: string;
   perm?: boolean;
+  roles?: readonly string[];
+  rawRoles?: readonly string[];
   taintedViewDeps?: readonly string[];
   taintedFnDeps?: readonly string[];
 };
@@ -525,12 +545,17 @@ function isAllowedBriefingLookupView(input: BriefingLookupViewInput): boolean {
   if (taintedFns.includes("crove_kernel.ctx_briefing_user_id()") || BRIEFING_HELPER_RE.test(cleanDef)) {
     if (input.hasActiveOrgBindDep !== true) return false;
     if (!taintedFns.includes("crove_kernel.ctx_briefing_user_id()")) return false;
-    if (!BRIEFING_LOOKUP_ORG_BIND_RE.test(cleanDef) || !BRIEFING_HELPER_RE.test(cleanDef)) return false;
+    const codeOnlyDef = stripSqlComments(rawDef, true);
+    const whereIdx = codeOnlyDef.search(/\bWHERE\b/i);
+    if (whereIdx === -1) return false;
+    const whereDef = codeOnlyDef.slice(whereIdx);
+    if (/\bOR\b/i.test(whereDef) || /\bNOT\s*\(/i.test(whereDef)) return false;
+    if (!BRIEFING_LOOKUP_ORG_BIND_RE.test(whereDef) || !BRIEFING_HELPER_RE.test(whereDef)) return false;
     if (input.activeKernelSchema) {
       const schemaPrefix = `${escapeRe(input.activeKernelSchema)}\\.`;
-      const activeOrgRe = new RegExp(`(?<![A-Za-z0-9_.]|\\.\\s+)${schemaPrefix}ctx_org_id\\s*\\(\\s*\\)`, "i");
+      const activeOrgRe = buildBriefingLookupOrgBindRe(escapeRe(input.activeKernelSchema));
       const activeBriefingRe = new RegExp(`(?<![A-Za-z0-9_.]|\\.\\s+)${schemaPrefix}ctx_briefing_user_id\\(\\)`, "i");
-      if (!activeOrgRe.test(cleanDef) || !activeBriefingRe.test(cleanDef)) return false;
+      if (!activeOrgRe.test(whereDef) || !activeBriefingRe.test(whereDef)) return false;
     }
   }
   return true;
@@ -539,13 +564,18 @@ function isAllowedBriefingLookupView(input: BriefingLookupViewInput): boolean {
 function isTamperedClosedPolicy(
   p: SealedPolicyInput,
   viewHit: boolean,
-  entry: { cmd: string; perm: boolean; expectedCount: number; allowConversationReply?: boolean },
+  entry: { cmd: string; perm: boolean; roles?: readonly string[]; expectedCount: number; allowConversationReply?: boolean },
   closedRe: RegExp,
 ): boolean {
   const extraFnHit = (p.taintedFnDeps ?? []).some((fn) => canonicalizeRelName(fn) !== "crove_kernel.ctx_verified()");
   if (viewHit || extraFnHit) return true;
   if (p.cmd !== undefined && p.cmd !== entry.cmd) return true;
   if (p.perm !== undefined && p.perm !== entry.perm) return true;
+  if (p.roles !== undefined && entry.roles !== undefined) {
+    const canonRoles = p.roles.map((r) => r.replace(/^ludy_/, "crove_")).sort();
+    const expectedRoles = [...entry.roles].sort();
+    if (canonRoles.length !== expectedRoles.length || canonRoles.some((r, idx) => r !== expectedRoles[idx])) return true;
+  }
   if ((p.text.match(closedRe) ?? []).length !== entry.expectedCount) return true;
   let rest = p.text.replace(closedRe, "");
   if (entry.allowConversationReply) {
@@ -676,6 +706,8 @@ type ScannedPolicy = SealedPolicyInput & {
   rawText: string;
   cmd: string;
   perm: boolean;
+  roles: string[];
+  rawRoles: string[];
 };
 
 async function scanPolicyContextReads(
@@ -703,9 +735,10 @@ async function scanPolicyContextReads(
   const toCanonText = (s: string) => (ids ? ids.toCanonicalCatalogText(s) : s);
 
   const [policyRes, viewRes, viewDepRes, polDepRes, procRes] = await Promise.all([
-    rawQuery<{ oid: string; t: string; n: string; cmd: string; perm: boolean; text: string }>(
+    rawQuery<{ oid: string; t: string; n: string; cmd: string; perm: boolean; roles: string[] | null; text: string }>(
       c,
       `SELECT p.oid::text AS oid, n.nspname || '.' || r.relname AS t, p.polname::text AS n, p.polcmd::text AS cmd, p.polpermissive AS perm,
+              ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_catalog.pg_get_userbyid(o) END FROM pg_catalog.unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
               coalesce(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || ' ' || coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') AS text
        FROM pg_catalog.pg_policy p
        JOIN pg_catalog.pg_class r ON r.oid = p.polrelid
@@ -873,12 +906,16 @@ async function scanPolicyContextReads(
         return !isAllowedMcpHelperForPolicy(proc.sig, canonTable, pol.n);
       })
       .map((d) => mapTaintedProc(procByOid.get(d.ref_oid)!));
+    const rawRoles = [...(pol.roles ?? [])].sort();
+    const roles = rawRoles.map((r) => (ids ? ids.toCanonicalRole(r) : r)).sort();
     return {
       t: canonTable,
       rawT: pol.t,
       n: pol.n,
       cmd: pol.cmd,
       perm: pol.perm,
+      roles,
+      rawRoles,
       text: toCanonText(pol.text),
       rawText: pol.text,
       taintedViewDeps,
@@ -1985,6 +2022,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "every BRIEFING_SEALED_CLOSED_POLICIES table must enforce briefing_sealed_closed once member_briefing exists",
       ).toEqual(BRIEFING_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
     }
+    const tenantRole = dbIds ? dbIds.role("tenant") : "crove_tenant";
     for (const p of briefingClosedPolicies) {
       const entry = BRIEFING_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(BRIEFING_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected briefing_sealed_closed checks`).toBe(entry.expectedCount);
@@ -1992,17 +2030,16 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         entry.expectedCount,
       );
       expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
+      expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
+      expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
     }
-    // Step 0 before v0.3.15 promotion (#5540): when member_vy_sealed_closed policies exist on mail tables, verify all four match the exact shape.
     const memberVyClosedPolicies = found.policies.filter((x) =>
       MEMBER_VY_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
     );
-    if (memberVyClosedPolicies.length > 0) {
-      expect(
-        memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
-        "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed once present",
-      ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
-    }
+    expect(
+      memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
+      "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed",
+    ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
     for (const p of memberVyClosedPolicies) {
       const entry = MEMBER_VY_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(MEMBER_VY_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected member_vy_sealed_closed checks`).toBe(entry.expectedCount);
@@ -2010,6 +2047,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         entry.expectedCount,
       );
       expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
+      expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
+      expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
     }
     const byTablePolicy = (a: readonly (string | boolean)[], b: readonly (string | boolean)[]) => {
       const ta = String(a[0]);
@@ -2046,6 +2085,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const briefingClosedDirectLudy = "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_briefing'::text)";
     const briefingClosedSubsel = "((( SELECT crove_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_briefing'::text)";
     const briefingClosedSubselLudy = "((( SELECT ludy_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_briefing'::text)";
+    const memberVyClosedDirect = "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedDirectLudy = "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedSubsel = "((( SELECT crove_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedSubselLudy = "((( SELECT ludy_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_vy'::text)";
     const roles = "m.role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])";
     const meeting = { t: "crove_meetings.meeting", n: "meeting_read" };
     // The real shape is set aside for each allowlisted policy (in both crove_* and ludy_* spellings).
@@ -2071,7 +2114,15 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         ["crove-direct", `${briefingClosedDirect} ${briefingClosedDirect}`],
         ["crove-subselect", `${briefingClosedSubsel} ${briefingClosedSubsel}`],
       ] as const) {
-        const policy = { t: entry.t, n: entry.n, cmd: entry.cmd, perm: entry.perm, text: pred, taintedFnDeps: ["crove_kernel.ctx_verified()"] };
+        const policy = {
+          t: entry.t,
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["crove_tenant"],
+          text: pred,
+          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+        };
         expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
         expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
       }
@@ -2084,6 +2135,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           n: entry.n,
           cmd: entry.cmd,
           perm: entry.perm,
+          roles: ["ludy_tenant"],
           text: pred,
           taintedFnDeps: ["crove_kernel.ctx_verified()"],
         };
@@ -2091,10 +2143,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
       }
     }
-    // Tampered briefing_sealed_closed policies are caught (wrong count / missing WITH CHECK, extra OR true, wrong kind literal, wrong cmd/perm, extra ctx_briefing_user_id, or unlisted table).
+    // Tampered briefing_sealed_closed policies are caught (wrong count / missing WITH CHECK, extra OR true, wrong kind literal, wrong cmd/perm, wrong polroles, extra ctx_briefing_user_id, or unlisted table).
     const tamperedBriefingClosed = [
-      { label: "missing WITH CHECK", p: { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, text: briefingClosedDirect } },
-      { label: "extra OR true", p: { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, text: `${briefingClosedDirect} (${briefingClosedDirect} OR true)` } },
+      { label: "missing WITH CHECK", p: { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: briefingClosedDirect } },
+      { label: "extra OR true", p: { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${briefingClosedDirect} (${briefingClosedDirect} OR true)` } },
       {
         label: "wrong kind literal",
         p: {
@@ -2102,11 +2154,15 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           n: "briefing_sealed_closed",
           cmd: "*",
           perm: false,
+          roles: ["crove_tenant"],
           text: "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'mcp_member'::text) ".repeat(2),
         },
       },
-      { label: "wrong cmd", p: { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "r", perm: false, text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
-      { label: "permissive true", p: { t: "crove_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: true, text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "wrong cmd", p: { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "r", perm: false, roles: ["crove_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "permissive true", p: { t: "crove_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: true, roles: ["crove_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "wrong polroles (public)", p: { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "wrong polroles (ludy_worker)", p: { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "extra polroles (ludy_tenant + public)", p: { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant", "public"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
       {
         label: "mixed ctx_briefing_user_id",
         p: {
@@ -2114,15 +2170,87 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           n: "briefing_sealed_closed",
           cmd: "*",
           perm: false,
+          roles: ["crove_tenant"],
           text: `${briefingClosedDirect} ${briefingClosedDirect}`,
           taintedFnDeps: ["crove_kernel.ctx_verified()", "crove_kernel.ctx_briefing_user_id()"],
         },
       },
-      { label: "unlisted table", p: { t: "crove_finance.journal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "unlisted table", p: { t: "crove_finance.journal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
     ] as const;
     for (const { label, p } of tamperedBriefingClosed) {
       expect(readsSealedMember([p]), `readsSealedMember:${label}`).toHaveLength(1);
       expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead:${label}`).toBe(true);
+    }
+    for (const entry of MEMBER_VY_SEALED_CLOSED_POLICIES) {
+      for (const [label, pred] of [
+        ["crove-direct", `${memberVyClosedDirect} ${memberVyClosedDirect}`],
+        ["crove-subselect", `${memberVyClosedSubsel} ${memberVyClosedSubsel}`],
+      ] as const) {
+        const policy = {
+          t: entry.t,
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["crove_tenant"],
+          text: pred,
+          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+        };
+        expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
+        expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
+      }
+      for (const [label, pred] of [
+        ["ludy-direct", `${memberVyClosedDirectLudy} ${memberVyClosedDirectLudy}`],
+        ["ludy-subselect", `${memberVyClosedSubselLudy} ${memberVyClosedSubselLudy}`],
+      ] as const) {
+        const policy = {
+          t: canonicalizeRelName(entry.t).replace("crove_", "ludy_"),
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["ludy_tenant"],
+          text: pred,
+          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+        };
+        expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
+        expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
+      }
+    }
+    const tamperedMemberVyClosed = [
+      { label: "missing WITH CHECK", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: memberVyClosedDirect } },
+      { label: "extra OR true", p: { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${memberVyClosedDirect} (${memberVyClosedDirect} OR true)` } },
+      {
+        label: "wrong kind literal",
+        p: {
+          t: "crove_kernel.mail_suppression",
+          n: "member_vy_sealed_closed",
+          cmd: "*",
+          perm: false,
+          roles: ["crove_tenant"],
+          text: "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'mcp_member'::text) ".repeat(2),
+        },
+      },
+      { label: "wrong cmd", p: { t: "crove_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "r", perm: false, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "permissive true", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: true, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "wrong polroles (public)", p: { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "wrong polroles (ludy_worker)", p: { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "extra polroles (ludy_tenant + public)", p: { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant", "public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      {
+        label: "mixed ctx_acting_user_id",
+        p: {
+          t: "crove_kernel.inbound_message",
+          n: "member_vy_sealed_closed",
+          cmd: "*",
+          perm: false,
+          roles: ["crove_tenant"],
+          text: `${memberVyClosedDirect} ${memberVyClosedDirect}`,
+          taintedFnDeps: ["crove_kernel.ctx_verified()", "crove_kernel.ctx_acting_user_id()"],
+        },
+      },
+      { label: "unlisted table", p: { t: "crove_finance.journal_entry", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+    ] as const;
+    for (const { label, p } of tamperedMemberVyClosed) {
+      expect(readsSealedMember([p]), `readsSealedMember(member_vy_sealed_closed):${label}`).toHaveLength(1);
+      expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead(member_vy_sealed_closed):${label}`).toBe(true);
     }
     // Conditional ctx_briefing_user_id() admission on allowlisted Meetings tables (and one narrow cataloged lookup) with cmd = 'r' and perm = false only.
     const briefingAllowed = new Set([...BRIEFING_ALLOWLISTED_TABLES, "crove_kernel.member_briefing_directory"]);
@@ -2442,6 +2570,30 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         },
       ],
       [
+        "ludy invoker+barrier canonical pg_get_viewdef wrapped",
+        {
+          viewDef:
+            "SELECT d.user_id, d.display_name FROM ludy_kernel.member_briefing_directory_rows() d(org_id, user_id, display_name) WHERE ((d.org_id = ( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id)) AND (( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL))",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+          taintedViewDeps: [],
+          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          hasActiveOrgBindDep: true,
+          activeKernelSchema: "ludy_kernel",
+        },
+      ],
+      [
+        "ludy invoker+barrier pretty reversed equality",
+        {
+          viewDef:
+            "SELECT d.user_id, d.display_name FROM ludy_kernel.member_briefing_directory_rows() d WHERE (( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id)) = d.org_id AND ( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+          taintedViewDeps: [],
+          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          hasActiveOrgBindDep: true,
+          activeKernelSchema: "ludy_kernel",
+        },
+      ],
+      [
         "clean invoker view",
         {
           viewDef: "SELECT org_id, user_id, display_name FROM crove_kernel.member_display_name",
@@ -2556,6 +2708,88 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         },
       ],
       [
+        "invoker view calling ctx_org_id() IS NOT NULL without org_id equality binding",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE crove_kernel.ctx_org_id() IS NOT NULL AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view comparing org_id <> ctx_org_id() instead of equality",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id <> crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view binding wrong column user_id to ctx_org_id()",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE user_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view binding suffix-mismatched org_id_alt to ctx_org_id()",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id_alt = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view binding crove_kernel.ctx_org_id() while activeKernelSchema is ludy_kernel",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND ludy_kernel.ctx_org_id() IS NOT NULL AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+          activeKernelSchema: "ludy_kernel",
+        },
+      ],
+      [
+        "invoker view with padded string literal spoofing org_id equality",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE ' org_id = crove_kernel.ctx_org_id() ' <> '' AND crove_kernel.ctx_org_id() IS NOT NULL AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view placing org_id equality in SELECT list only",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT (org_id = crove_kernel.ctx_org_id())::text AS display_name, user_id FROM tm WHERE crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view weakening org_id equality with OR",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE (org_id = crove_kernel.ctx_org_id() OR true) AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
+        "invoker view negating org_id equality with NOT (...)",
+        {
+          ...validInvokerDeps,
+          viewDef:
+            "SELECT org_id, user_id, display_name FROM tm WHERE NOT (org_id = crove_kernel.ctx_org_id()) AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          reloptions: ["security_invoker=true", "security_barrier=true"],
+        },
+      ],
+      [
         "invoker view with public.ctx_org_id shadow",
         {
           ...validInvokerDeps,
@@ -2662,11 +2896,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     ] as const) {
       expect(isAllowedBriefingLookupView(input), label).toBe(false);
     }
-    // SQL comment stripper lexer regression cases: CR line comments, ident$ identifiers, UTF-8 dollar tags, CASE'x'/ée'x', and E'...' newline continuation.
+    // SQL comment stripper lexer regression cases: CR line comments, ident$ identifiers, UTF-8 dollar tags, CASE'\'/ée'\', and E'...' newline continuation.
     expect(stripSqlComments("SELECT 1 -- cr\r+ probe_3771 /* c */ . fn_sql /* c */ ()")).toContain("probe_3771   . fn_sql   ()");
-    expect(stripSqlComments("DECLARE a$$foo$ int := 1; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("a$$foo$");
+    expect(stripSqlComments("DECLARE a$$foo$ int := 1; RETURN probe_3771 /* c */ . fn_sql /* c */ () || a$$foo$;")).toContain(
+      "probe_3771   . fn_sql   ()",
+    );
     expect(stripSqlComments("DECLARE a text := $é$/*$é$; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
-    expect(stripSqlComments("SELECT CASE'x', ée'x'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
+    expect(stripSqlComments("SELECT CASE'\\'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
+    expect(stripSqlComments("SELECT ée'\\'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
     expect(stripSqlComments("SELECT E'a'\r\n-- ignored ' quote\r\n'\\'' || probe_3771 /* c */ . fn_sql /* c */ ();")).toContain(
       "probe_3771   . fn_sql   ()",
     );
@@ -2715,8 +2952,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
            CREATE FUNCTION probe_3771.fn_ident_dollar() RETURNS text LANGUAGE plpgsql STABLE AS $outer$
            DECLARE a$$foo$ text := 'ok';
            BEGIN
-             IF a$$foo$ IS NOT NULL THEN RETURN probe_3771 /* c */ . fn_sql /* c */ (); END IF;
-             RETURN NULL;
+             RETURN probe_3771 /* c */ . fn_sql /* c */ () || a$$foo$;
            END $outer$;
            CREATE FUNCTION probe_3771.fn_utf8_dollar() RETURNS text LANGUAGE plpgsql STABLE AS $$
            DECLARE a text := $é$/*$é$;
@@ -2734,7 +2970,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
            END $$;
            CREATE FUNCTION probe_3771.fn_case_escape_traps() RETURNS text LANGUAGE plpgsql STABLE AS $$
            BEGIN
-             RETURN CASE'x' WHEN 'x' THEN probe_3771 /* c */ . fn_sql /* c */ () END;
+             RETURN CASE'\\' WHEN '\\' THEN probe_3771 /* c */ . fn_sql /* c */ () END;
            END $$;
            CREATE FUNCTION probe_3771.fn_std_strings() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
            BEGIN
@@ -2971,6 +3207,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
              FROM probe_brief.src
              WHERE org_id = (SELECT ${activeKernel}.ctx_org_id())
                AND user_id = (SELECT ${activeKernel}.ctx_briefing_user_id());
+           CREATE VIEW probe_brief.v_unbound_org WITH (security_invoker = true, security_barrier = true) AS
+             SELECT org_id, user_id, display_name
+             FROM probe_brief.src
+             WHERE ${activeKernel}.ctx_org_id() IS NOT NULL
+               AND user_id = (SELECT ${activeKernel}.ctx_briefing_user_id());
            CREATE SCHEMA probe_decoy;
            CREATE FUNCTION probe_decoy.ctx_org_id() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
            CREATE FUNCTION probe_decoy.ctx_briefing_user_id() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
@@ -3057,6 +3298,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(barrierOnly.prettyOk, "barrier-only lookup view without security_invoker rejected on pretty viewdef").toBe(false);
         expect(barrierOnly.unprettyOk, "barrier-only lookup view without security_invoker rejected on canonical viewdef").toBe(false);
         expect(scan.taintedViews, "barrier-only lookup view remains in taintedViews").toContain("probe_brief.v_barrier_only");
+
+        const unboundOrg = await checkView("v_unbound_org");
+        expect(unboundOrg.scannedView.hasActiveOrgBindDep, "unbound org view still has ctx_org_id pg_depend").toBe(true);
+        expect(unboundOrg.prettyOk, "unbound org view without org_id equality rejected on pretty viewdef").toBe(false);
+        expect(unboundOrg.unprettyOk, "unbound org view without org_id equality rejected on canonical viewdef").toBe(false);
+        expect(scan.taintedViews, "unbound org view remains in taintedViews").toContain("probe_brief.v_unbound_org");
 
         if (!pre.has_catalog) {
           const briefing = await briefingObjects(scan, c);
@@ -3247,6 +3494,44 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         } finally {
           await rawQuery(c, "ROLLBACK").catch(() => {});
         }
+      }
+    });
+  });
+
+  it("catches tampered briefing_sealed_closed polroles in real PostgreSQL", async () => {
+    const activeKernel = dbIds ? dbIds.schema("kernel") : "crove_kernel";
+    const tenantRole = dbIds ? dbIds.role("tenant") : "crove_tenant";
+    const workerRole = dbIds ? dbIds.role("worker") : "crove_worker";
+    await admin(async (c) => {
+      await rawQuery(c, "BEGIN");
+      try {
+        for (const [label, roleClause, expectedRawRoles, expectedCanonRoles] of [
+          ["TO PUBLIC", "TO PUBLIC", ["public"], ["public"]],
+          [`TO ${workerRole}`, `TO ${workerRole}`, [workerRole], ["crove_worker"]],
+          [`TO ${tenantRole}, ${workerRole}`, `TO ${tenantRole}, ${workerRole}`, [tenantRole, workerRole].sort(), ["crove_tenant", "crove_worker"].sort()],
+        ] as const) {
+          await rawQuery(c, `DROP POLICY IF EXISTS briefing_sealed_closed ON ${activeKernel}.ai_run`);
+          await rawQuery(
+            c,
+            `CREATE POLICY briefing_sealed_closed ON ${activeKernel}.ai_run AS RESTRICTIVE FOR ALL ${roleClause}
+             USING (((SELECT ${activeKernel}.ctx_verified() ->> 'kind') IS DISTINCT FROM 'member_briefing'))
+             WITH CHECK (((SELECT ${activeKernel}.ctx_verified() ->> 'kind') IS DISTINCT FROM 'member_briefing'))`,
+          );
+          const scan = await scanPolicyContextReads(c, dbIds);
+          const scanned = scan.policies.find(
+            (p) => p.rawT === `${activeKernel}.ai_run` && p.n === "briefing_sealed_closed",
+          );
+          expect(scanned, `${label}: scanned policy present`).toBeDefined();
+          expect(scanned?.rawRoles, `${label}: rawRoles`).toEqual([...expectedRawRoles]);
+          expect(scanned?.roles, `${label}: canonical roles`).toEqual([...expectedCanonRoles]);
+          expect(
+            readsSealedMember([scanned!]).map((p) => `${p.t}.${p.n}`),
+            `${label}: flagged by readsSealedMember`,
+          ).toEqual(["crove_kernel.ai_run.briefing_sealed_closed"]);
+          expect(hasForbiddenSealedRead(scanned!, new Set()), `${label}: flagged by hasForbiddenSealedRead`).toBe(true);
+        }
+      } finally {
+        await rawQuery(c, "ROLLBACK").catch(() => {});
       }
     });
   });

@@ -1,7 +1,7 @@
 // The tax portal reconciliation screen's helpers (issue #465).
 import { describe, expect, it } from 'vitest';
 import { RECONCILE_OUTCOMES, type PortalReconciliation } from '@ludy/kernel-contract';
-import { SECTIONS, canImportPortalList, invoiceLabel, itemsByOutcome, outcomeTotal, pickProblem, pollWhilePending, type ReconcileItem } from '../src/lib/portal-list.ts';
+import { SECTIONS, canImportPortalList, invoiceLabel, itemsByOutcome, outcomeTotal, parsePortalSearch, pickProblem, pollWhilePending, type ReconcileItem } from '../src/lib/portal-list.ts';
 
 const item = (outcome: ReconcileItem['outcome']): ReconcileItem => ({ outcome, portal: null, ludy: null, differences: [], withoutTaxCode: false, outsidePeriod: false, duplicateRows: 0, duplicateInLudy: false, declaredInLaterPeriod: false });
 
@@ -22,9 +22,10 @@ describe('portal reconciliation screen', () => {
   });
 
   it('titles a section with its total from the summary, however many items are listed', () => {
-    const summary: PortalReconciliation['summary'] = { portalInvoices: 0, matched: 1, inInbox: 2, amountMismatch: 3, missing: 4, voidInLudy: 5, void: 6, notOnPortal: 7, declaredLate: 8, duplicateRows: 0 };
+    const summary: PortalReconciliation['summary'] = { portalInvoices: 0, matched: 1, unvaluedCount: 9, inInbox: 2, amountMismatch: 3, missing: 4, voidInLudy: 5, void: 6, notOnPortal: 7, declaredLate: 8, duplicateRows: 0 };
     expect(Object.fromEntries(RECONCILE_OUTCOMES.map((o) => [o, outcomeTotal(summary, o)]))).toEqual({
       matched: 1,
+      unvalued: 9,
       in_inbox: 2,
       amount_mismatch: 3,
       missing: 4,
@@ -32,6 +33,18 @@ describe('portal reconciliation screen', () => {
       void: 6,
       not_on_portal: 7,
       declared_late: 8,
+    });
+  });
+
+  it('validates portal search params including legalEntityId while dropping invalid values (#2157)', () => {
+    const entityId = '00000000-0000-4000-8000-0000000000e2';
+    expect(parsePortalSearch({ period: '2026-09', direction: 'sale', legalEntityId: entityId })).toEqual({
+      period: '2026-09',
+      direction: 'sale',
+      legalEntityId: entityId,
+    });
+    expect(parsePortalSearch({ period: '2026-09', legalEntityId: 'not-a-uuid', direction: 'buy' })).toEqual({
+      period: '2026-09',
     });
   });
 

@@ -3,9 +3,11 @@
 // the API's answers seeded in the cache: it holds the filter bar, list, "Mark all as read" and a link to preferences;
 // a run of the same kind is one row with a count; desktop (>= lg) shows an inline detail pane while mobile (< lg) opens a Sheet.
 import { QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, useState, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { hasBlockingOverlayForPeek, isPeekNavInputTarget } from '../src/lib/list-peek-nav.ts';
@@ -22,7 +24,10 @@ const state = vi.hoisted(() => ({
   search: {} as Record<string, unknown>,
   desktop: false,
   navigated: [] as Array<{ search?: unknown; replace?: boolean; resetScroll?: boolean }>,
+  onNavigate: null as ((opts: { search?: unknown; replace?: boolean; resetScroll?: boolean }) => void) | null,
   readCalls: [] as Array<{ ids?: string[]; all?: boolean }>,
+  readImpl: null as ((input: { ids?: string[]; all?: boolean }) => Promise<{ read: number }>) | null,
+  listData: null as { items: unknown[]; unread: number; unreadWork: number; muted: string[] } | null,
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -33,6 +38,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
     useSearch: () => state.search,
     useNavigate: () => (opts: { search?: unknown; replace?: boolean; resetScroll?: boolean }) => {
       state.navigated.push(opts);
+      state.onNavigate?.(opts);
     },
     Link: ({
       children,
@@ -98,7 +104,22 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return (options?: { input?: unknown }) => ({ queryKey: options?.input === undefined ? path : [...path, options.input], queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => {
+            const queryKey = options?.input === undefined ? path : [...path, options.input];
+            return {
+              queryKey,
+              queryFn: () => {
+                if (state.listData && path.join('.') === 'notifications.list') {
+                  return Promise.resolve(state.listData);
+                }
+                const cached = state.qc.getQueryData(queryKey);
+                if (cached !== undefined) return Promise.resolve(cached);
+                return Promise.reject(new Error('not fetched'));
+              },
+            };
+          };
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -109,6 +130,7 @@ vi.mock('../src/lib/api.ts', async () => {
       notifications: {
         read: (input: { ids?: string[]; all?: boolean }) => {
           state.readCalls.push(input);
+          if (state.readImpl) return state.readImpl(input);
           return Promise.resolve({ read: 1 });
         },
       },
@@ -121,14 +143,19 @@ vi.mock('../src/lib/api.ts', async () => {
 const { NotificationsPage } = await import('../src/routes/notifications.tsx');
 const { NotificationPreferences } = await import('../src/routes/settings/notifications-card.tsx');
 
-type Item = { id: string; kind: string; subjectId: string | null; detail: Record<string, string>; tainted?: boolean; read: boolean; createdAt: string };
+type Item = { id: string; kind: string; subjectId: string | null; legalEntityId?: string; detail: Record<string, string>; tainted?: boolean; read: boolean; createdAt: string };
 const approvals = (count: number, read = false): Item[] =>
   Array.from({ length: count }, (_v, i) => ({ id: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, kind: 'kernel.approval_waiting', subjectId: `00000000-0000-4000-9000-0000000000${String(i).padStart(2, '0')}`, detail: { title: `HĐ C26TFA-${1185 + i}` }, read, createdAt: '2026-11-18T08:00:00.000Z' }));
 const bank = (n: number): Item => ({ id: `00000000-0000-4000-a000-00000000000${n}`, kind: 'finance.bank_attention', subjectId: null, detail: { bankAccount: '1121', lines: '3' }, read: false, createdAt: '2026-11-18T07:00:00.000Z' });
 
-function render(node: ReactNode, seed: { items?: Item[]; muted?: string[] }, locale: 'en' | 'vi' = 'en'): string {
+function render(node: ReactNode, seed: { items?: Item[]; muted?: string[]; unread?: number }, locale: 'en' | 'vi' = 'en'): string {
   state.qc.clear();
-  state.qc.setQueryData(['notifications', 'list', {}], { items: seed.items ?? [], unread: (seed.items ?? []).filter((n) => !n.read).length, unreadWork: 0, muted: seed.muted ?? [] });
+  state.qc.setQueryData(['notifications', 'list', {}], {
+    items: seed.items ?? [],
+    unread: seed.unread ?? (seed.items ?? []).filter((n) => !n.read).length,
+    unreadWork: 0,
+    muted: seed.muted ?? [],
+  });
   state.qc.setQueryData(['today', 'mail', 'get'], { enabled: false });
   vi.stubGlobal('window', { location: { search: '' } });
   setActiveLocale(locale);
@@ -149,7 +176,10 @@ beforeEach(() => {
   state.search = {};
   state.desktop = false;
   state.navigated = [];
+  state.onNavigate = null;
   state.readCalls = [];
+  state.readImpl = null;
+  state.listData = null;
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -229,6 +259,18 @@ describe('a run of the same kind is one row', () => {
     expect(mixed.match(/data-testid="notification-group"/g)).toHaveLength(1);
     // Two bank notices between nothing and the proposals stay two rows of their own: different events are not merged.
     expect(mixed.match(/The statement of account 1121 has 3 lines to look at/g)).toHaveLength(2);
+  });
+
+  it('says in the bank notice how many lines are references that came back with other figures, in English and Vietnamese (#2197)', () => {
+    const conflict = (n: number, conflicts: string): Item => ({ ...bank(n), detail: { bankAccount: '1121', lines: '3', conflicts } });
+    const en = page({ items: [conflict(1, '1')] });
+    expect(en).toContain('The statement of account 1121 has 3 lines to look at, 1 of them has a reference that is already there with another date or amount');
+    expect(page({ items: [conflict(1, '2')] })).toContain('2 of them have a reference that is already there with another date or amount');
+    const vi = page({ items: [conflict(1, '2')] }, 'vi');
+    expect(vi).toContain('Sao kê tài khoản 1121 có 3 dòng cần xem lại, trong đó 2 dòng có mã tham chiếu đã có nhưng khác ngày hoặc số tiền');
+    // With no conflict the text is the plain one, as before.
+    expect(page({ items: [bank(1)] })).toContain('The statement of account 1121 has 3 lines to look at');
+    expect(page({ items: [bank(1)] })).not.toContain('of them');
   });
 
   it('counts what still waits: decided proposals (read) stay plain rows and are not in the count', () => {
@@ -338,6 +380,18 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     subjectId: '00000000-0000-4000-9000-000000000103',
     detail: { period: '2026-11', direction: 'sale', missing: '2', amountMismatch: '1' },
     read: true,
+    createdAt: '2026-11-24T14:20:00.000Z',
+  });
+  const portalVoidNotice = (direction: 'purchase' | 'sale', counts: { missing?: string; amountMismatch?: string; voidInLudy?: string }): Item => ({
+    id: direction === 'sale' ? '00000000-0000-4000-8000-000000000104' : '00000000-0000-4000-8000-000000000105',
+    kind: 'finance.portal_attention',
+    subjectId: direction === 'sale' ? '00000000-0000-4000-9000-000000000104' : '00000000-0000-4000-9000-000000000105',
+    detail: {
+      period: '2026-09',
+      ...(direction === 'sale' ? { direction: 'sale' } : {}),
+      ...counts,
+    },
+    read: false,
     createdAt: '2026-11-24T14:20:00.000Z',
   });
 
@@ -515,5 +569,309 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
         expect(html, `${desktop}-${locale}`).not.toMatch(/[\u2013\u2014]/);
       }
     }
+  });
+
+  it('renders portal voidInLudy notifications in vi and en for both sales and purchases and stays backward-compatible without detail.voidInLudy (#2152)', () => {
+    state.desktop = true;
+    const saleVoid = portalVoidNotice('sale', { missing: '0', amountMismatch: '0', voidInLudy: '2' });
+    const purchaseVoid = portalVoidNotice('purchase', { missing: '0', amountMismatch: '0', voidInLudy: '1' });
+    const legacy = portalNotice();
+
+    state.search = { selected: saleVoid.id };
+    const saleVi = page({ items: [saleVoid] }, 'vi');
+    expect(saleVi).toContain('2 hóa đơn đã hủy hoặc thay thế trên cổng thuế nhưng vẫn còn trong Ludy');
+    expect(saleVi).toContain(catalog('vi').notifications.detail.fields.voidInLudy);
+    expect(saleVi).toContain('href="/o/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09"');
+    expect(saleVi).not.toContain('NaN');
+    expect(saleVi).not.toContain('undefined');
+
+    const saleEn = page({ items: [saleVoid] }, 'en');
+    expect(saleEn).toContain('2 sales cancelled or replaced on the portal but still in Ludy');
+    expect(saleEn).toContain(catalog('en').notifications.detail.fields.voidInLudy);
+    expect(saleEn).not.toContain('NaN');
+
+    state.search = { selected: purchaseVoid.id };
+    const purchaseVi = page({ items: [purchaseVoid] }, 'vi');
+    expect(purchaseVi).toContain('1 hóa đơn đã hủy hoặc thay thế trên cổng thuế nhưng vẫn còn trong Ludy');
+    expect(purchaseVi).toContain('href="/o/hoa-mai/portal-invoices?period=2026-09"');
+
+    const purchaseEn = page({ items: [purchaseVoid] }, 'en');
+    expect(purchaseEn).toContain('1 invoice cancelled or replaced on the portal but still in Ludy');
+    expect(purchaseEn).toContain(catalog('en').notifications.detail.fields.voidInLudy);
+
+    // Older stored notification without voidInLudy renders missing + mismatch cleanly with no voidInLudy field, NaN, or undefined.
+    state.search = { selected: legacy.id };
+    const legacyEn = page({ items: [legacy] }, 'en');
+    expect(legacyEn).toContain('2 sales not in Ludy, 1 sale with a different amount');
+    expect(legacyEn).not.toContain(catalog('en').notifications.detail.fields.voidInLudy);
+    expect(legacyEn).not.toContain('NaN');
+    expect(legacyEn).not.toContain('undefined');
+
+    const legacyVi = page({ items: [legacy] }, 'vi');
+    expect(legacyVi).toContain('2 hóa đơn chưa có trong Ludy, 1 hóa đơn lệch số tiền');
+    expect(legacyVi).not.toContain(catalog('vi').notifications.detail.fields.voidInLudy);
+    expect(legacyVi).not.toContain('NaN');
+    expect(legacyVi).not.toContain('undefined');
+
+    // Mixed counts and malformed detail.voidInLudy stay clean without NaN/undefined.
+    const mixedPurchase = portalVoidNotice('purchase', { missing: '1', amountMismatch: '2', voidInLudy: '3' });
+    state.search = { selected: mixedPurchase.id };
+    const mixedEn = page({ items: [mixedPurchase] }, 'en');
+    expect(mixedEn).toContain('1 invoice not in Ludy, 2 invoices with a different amount, 3 invoices cancelled or replaced on the portal but still in Ludy');
+
+    const malformed = portalVoidNotice('purchase', { voidInLudy: 'not-a-number' });
+    state.search = { selected: malformed.id };
+    const malformedEn = page({ items: [malformed] }, 'en');
+    expect(malformedEn).toContain('Tax portal check for month 09/2026 needs review');
+    expect(malformedEn).not.toContain(catalog('en').notifications.detail.fields.voidInLudy);
+    expect(malformedEn).not.toContain('NaN');
+    expect(malformedEn).not.toContain('undefined');
+  });
+
+  it('targets the portal notification link to the notification legalEntityId (#2157)', () => {
+    state.desktop = true;
+    const entityB = '00000000-0000-4000-8000-0000000000e2';
+    const notice: Item = {
+      id: '00000000-0000-4000-8000-000000000106',
+      kind: 'finance.portal_attention',
+      subjectId: '00000000-0000-4000-9000-000000000106',
+      legalEntityId: entityB,
+      detail: { period: '2026-09', direction: 'sale', missing: '1', amountMismatch: '0', voidInLudy: '0' },
+      read: false,
+      createdAt: '2026-11-24T14:20:00.000Z',
+    };
+    state.search = { selected: notice.id };
+    const html = page({ items: [notice] }, 'vi');
+    expect(html).toContain(`href="/o/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09&amp;legalEntityId=${entityB}"`);
+  });
+
+  it('caps unread badge at 99+ when server returns 100 and includes focus-visible ring classes on desktop detail pane (#4936)', () => {
+    state.desktop = true;
+    const cappedHtml = page({ items: approvals(1), unread: 100 }, 'en');
+    expect(cappedHtml).toContain('data-testid="notifications-unread-count">99+<');
+    expect(cappedHtml).not.toContain('data-testid="notifications-unread-count">100<');
+    expect(cappedHtml).toContain('focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset');
+    expect(cappedHtml).toContain('href="/o/hoa-mai/settings/notifications#notification-settings"');
+
+    const exactHtml = page({ items: approvals(1), unread: 99 }, 'vi');
+    expect(exactHtml).toContain('data-testid="notifications-unread-count">99<');
+
+    const zeroHtml = page({ items: approvals(1, true), unread: 0 }, 'vi');
+    expect(zeroHtml).not.toContain('data-testid="notifications-unread-count"');
+  });
+});
+
+describe('Notifications polish: markGroupRead race and mobile Sheet focus return (#4936)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    setActiveLocale('vi');
+  });
+
+  async function mountNotifications(initialItems: Item[], initialSearch: Record<string, unknown>, desktop = false) {
+    state.desktop = desktop;
+    state.search = initialSearch;
+    state.qc.clear();
+    state.listData = {
+      items: initialItems,
+      unread: initialItems.filter((n) => !n.read).length,
+      unreadWork: 0,
+      muted: [],
+    };
+    state.qc.setQueryData(['notifications', 'list', {}], state.listData);
+    state.qc.setQueryData(['today', 'mail', 'get'], { enabled: false });
+
+    vi.stubGlobal('addEventListener', () => undefined);
+    vi.stubGlobal('removeEventListener', () => undefined);
+    vi.stubGlobal('location', { search: '' });
+    setActiveLocale('en');
+
+    const body = domHarness.installScopedDom();
+    const doc = globalThis.document as unknown as {
+      querySelector: (selector: string) => FakeDomNode | null;
+      querySelectorAll: (selector: string) => FakeDomNode[];
+      activeElement: unknown;
+    };
+    doc.querySelector = (selector: string) => body.querySelector(selector);
+    doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    let forceUpdate: (() => void) | null = null;
+    function Host() {
+      const [, setTick] = useState(0);
+      forceUpdate = () => setTick((n) => n + 1);
+      state.onNavigate = (opts) => {
+        state.search = (opts.search as Record<string, unknown> | undefined) ?? {};
+        setTick((n) => n + 1);
+      };
+      return (
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <NotificationsPage />
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Host />);
+    });
+
+    return {
+      container,
+      doc,
+      root,
+      rerender: async () => {
+        await act(async () => {
+          forceUpdate?.();
+        });
+      },
+    };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  async function flushMicrotasksAndTimers() {
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  it('routes mobile Mark group read cleanup through closeMobileSheet and restores focus to the next feed item', async () => {
+    const groupItems = approvals(2);
+    const nextItem = bank(1);
+    const def = deferred<{ read: number }>();
+    state.readImpl = () => def.promise;
+
+    const { container, doc } = await mountNotifications(
+      [...groupItems, nextItem],
+      { filter: 'unread', selected: `group:${groupItems[0]!.id}` },
+      false,
+    );
+
+    const markGroupBtn = container.querySelector('[data-testid="notification-mark-group-read"]')!;
+    expect(markGroupBtn).not.toBeNull();
+
+    await act(async () => {
+      markGroupBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    // Mark group read completes and the feed refreshes with only nextItem still unread.
+    const nextItems = [...approvals(2, true), nextItem];
+    state.listData = { items: nextItems, unread: 1, unreadWork: 0, muted: [] };
+    await act(async () => {
+      def.resolve({ read: 2 });
+    });
+    await flushMicrotasksAndTimers();
+
+    expect(state.navigated.at(-1)?.search).toEqual({ filter: 'unread' });
+    expect(container.querySelector('[data-testid="notification-detail-sheet"]')).toBeNull();
+    const expectedNextRow = container.querySelector(`[data-notification-row="${nextItem.id}"]`);
+    expect(expectedNextRow).not.toBeNull();
+    expect(doc.activeElement).toBe(expectedNextRow);
+  });
+
+  it('restores focus to [role="radio"][aria-checked="true"] when mobile Mark group read empties the Unread feed', async () => {
+    const groupItems = approvals(2);
+    const def = deferred<{ read: number }>();
+    state.readImpl = () => def.promise;
+
+    const { container, doc } = await mountNotifications(
+      groupItems,
+      { filter: 'unread', selected: `group:${groupItems[0]!.id}` },
+      false,
+    );
+
+    const allRadio = container.querySelector('[data-testid="notifications-filter-all"]')!;
+    const unreadRadio = container.querySelector('[data-testid="notifications-filter-unread"]')!;
+    expect(allRadio.tabIndex).toBe(-1);
+    expect(unreadRadio.getAttribute('aria-checked')).toBe('true');
+    expect(unreadRadio.tabIndex).toBe(0);
+
+    const markGroupBtn = container.querySelector('[data-testid="notification-mark-group-read"]')!;
+    await act(async () => {
+      markGroupBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    const readItems = approvals(2, true);
+    state.listData = { items: readItems, unread: 0, unreadWork: 0, muted: [] };
+    await act(async () => {
+      def.resolve({ read: 2 });
+    });
+    await flushMicrotasksAndTimers();
+
+    expect(container.querySelector('[data-testid="notification-detail-sheet"]')).toBeNull();
+    expect(doc.activeElement).toBe(unreadRadio);
+    expect(doc.activeElement).not.toBe(allRadio);
+  });
+
+  it('ignores stale filter state after mid-flight filter change and skips updates after unmount', async () => {
+    const groupItems = approvals(2);
+    const def1 = deferred<{ read: number }>();
+    state.readImpl = () => def1.promise;
+
+    const first = await mountNotifications(
+      groupItems,
+      { filter: 'unread', selected: `group:${groupItems[0]!.id}` },
+      false,
+    );
+
+    const markGroupBtn = first.container.querySelector('[data-testid="notification-mark-group-read"]')!;
+    await act(async () => {
+      markGroupBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    // Mid-flight: user switches filter from 'unread' to 'all' while keeping the detail open.
+    state.search = { selected: `group:${groupItems[0]!.id}` };
+    await first.rerender();
+
+    await act(async () => {
+      def1.resolve({ read: 2 });
+    });
+    await flushMicrotasksAndTimers();
+
+    // Latest activeFilter is 'all', so markGroupRead must not clear selected or close the sheet.
+    expect(state.navigated).toHaveLength(0);
+
+    await domHarness.teardownScopedDom();
+
+    // Unmount mid-flight: resolving read.mutateAsync after unmount must not call navigate.
+    const def2 = deferred<{ read: number }>();
+    state.navigated = [];
+    state.readImpl = () => def2.promise;
+    const second = await mountNotifications(
+      groupItems,
+      { filter: 'unread', selected: `group:${groupItems[0]!.id}` },
+      true,
+    );
+    const desktopBtn = second.container.querySelector('[data-testid="notification-mark-group-read"]')!;
+    await act(async () => {
+      desktopBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    await act(async () => {
+      second.root.unmount();
+    });
+    await act(async () => {
+      def2.resolve({ read: 2 });
+    });
+    await flushMicrotasksAndTimers();
+
+    expect(state.navigated).toHaveLength(0);
   });
 });

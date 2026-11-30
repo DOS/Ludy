@@ -10,6 +10,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc, type client } from '../lib/api.ts';
+import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   formatRelativeNotificationTime,
   groupSubjectCount,
@@ -45,6 +46,12 @@ function formatPeriod(period: string | undefined, t: ReturnType<typeof useTransl
   return t(parts.kind === 'month' ? 'month' : 'quarter', { label: parts.label });
 }
 
+function portalDetailCount(raw: string | undefined): number {
+  if (!raw?.trim()) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+}
+
 // `wantsTrackerWords`: the page shows a tracker alert, whose words are written from the live list of tracked words (the notice keeps ids and counts only, so a deleted word is simply left out; #4873).
 export function useNotificationLine(wantsTrackerWords = false) {
   const t = useTranslations('notifications');
@@ -71,16 +78,32 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return n.detail.count
           ? t('text.tasks_rerouted', { count: Number(n.detail.count) })
           : t('text.task_rerouted', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
-      case 'finance.bank_attention':
-        return t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines: Number(n.detail.lines ?? 0) });
-      case 'finance.portal_attention':
-        return n.detail.failed === 'true'
-          ? t('text.portal_failed', { period: formatPeriod(n.detail.period, t) })
-          : t(n.detail.direction === 'sale' ? 'text.portal_attention_sale' : 'text.portal_attention', {
-              period: formatPeriod(n.detail.period, t),
-              missing: Number(n.detail.missing ?? 0),
-              mismatch: Number(n.detail.amountMismatch ?? 0),
-            });
+      case 'finance.bank_attention': {
+        const lines = Number(n.detail.lines ?? 0);
+        const conflicts = Number(n.detail.conflicts ?? 0);
+        // Some of the lines are references that came back with another date or amount (#2197): the text says so, with the number.
+        return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
+      }
+      case 'finance.portal_attention': {
+        const period = formatPeriod(n.detail.period, t);
+        if (n.detail.failed === 'true') return t('text.portal_failed', { period });
+        const sale = n.detail.direction === 'sale';
+        const missing = portalDetailCount(n.detail.missing);
+        const mismatch = portalDetailCount(n.detail.amountMismatch);
+        const voidInLudy = portalDetailCount(n.detail.voidInLudy);
+        const clauses = [
+          missing > 0 ? t(sale ? 'text.portal_attention_sale_missing' : 'text.portal_attention_missing', { count: missing }) : null,
+          mismatch > 0 ? t(sale ? 'text.portal_attention_sale_mismatch' : 'text.portal_attention_mismatch', { count: mismatch }) : null,
+          voidInLudy > 0 ? t(sale ? 'text.portal_attention_sale_void' : 'text.portal_attention_void', { count: voidInLudy }) : null,
+        ].filter((part): part is string => part !== null);
+        if (clauses.length === 0) {
+          return period ? t(sale ? 'text.portal_attention_sale_empty' : 'text.portal_attention_empty', { period }) : t('detail.titles.finance_portal_attention');
+        }
+        return t(sale ? 'text.portal_attention_sale' : 'text.portal_attention', {
+          period,
+          summary: clauses.join(', '),
+        });
+      }
       case 'finance.period_closing':
         return t('text.period_closing', { period: formatPeriod(n.detail.period, t), due: n.detail.dueDate ? f.date(n.detail.dueDate) : '' });
       case 'notes.todo_due':
@@ -241,6 +264,7 @@ export function NotificationTargetLink({
           search={{
             ...(target.sale ? { direction: 'sale' as const } : {}),
             ...(typeof detail.period === 'string' && detail.period ? { period: detail.period } : {}),
+            ...(target.legalEntityId ? { legalEntityId: target.legalEntityId } : {}),
           }}
           {...shared}
         >
@@ -400,18 +424,21 @@ function useMetadataEntries(item: WorkNotification): MetadataEntry[] {
     });
   }
   if (item.kind === 'finance.portal_attention' && d.failed !== 'true') {
-    if (d.missing && !Number.isNaN(Number(d.missing))) {
+    const portalCounts = [
+      { key: 'missing', label: t('detail.fields.missing'), raw: d.missing, showZero: true },
+      { key: 'amountMismatch', label: t('detail.fields.amountMismatch'), raw: d.amountMismatch, showZero: true },
+      { key: 'voidInLudy', label: t('detail.fields.voidInLudy'), raw: d.voidInLudy, showZero: false },
+    ] as const;
+    for (const entry of portalCounts) {
+      if (!entry.raw?.trim()) continue;
+      const value = Number(entry.raw);
+      if (!Number.isFinite(value) || value < 0) continue;
+      const truncated = Math.trunc(value);
+      if (!entry.showZero && truncated === 0) continue;
       entries.push({
-        key: 'missing',
-        label: t('detail.fields.missing'),
-        value: <span className="tabular-nums">{f.number(Number(d.missing))}</span>,
-      });
-    }
-    if (d.amountMismatch && !Number.isNaN(Number(d.amountMismatch))) {
-      entries.push({
-        key: 'amountMismatch',
-        label: t('detail.fields.amountMismatch'),
-        value: <span className="tabular-nums">{f.number(Number(d.amountMismatch))}</span>,
+        key: entry.key,
+        label: entry.label,
+        value: <span className="tabular-nums">{f.number(truncated)}</span>,
       });
     }
   }
@@ -584,6 +611,7 @@ export function NotificationDetailActions({
           testId="notification-primary-cta"
           className={cn(buttonVariants({ variant: 'default', size: 'default' }), PHONE_TARGET)}
           onClick={() => {
+            if (target.to === 'portal' && target.legalEntityId) keepEntity(slug, target.legalEntityId);
             if (!item.read) onMarkSingleRead(item.id);
           }}
         >
@@ -696,6 +724,7 @@ export function NotificationDetailBody({
                     detail={item.detail}
                     className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET, 'shrink-0')}
                     onClick={() => {
+                      if (target.to === 'portal' && target.legalEntityId) keepEntity(slug, target.legalEntityId);
                       if (!item.read) onMarkSingleRead(item.id);
                     }}
                   >

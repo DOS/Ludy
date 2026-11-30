@@ -3,6 +3,8 @@ import { financeOverdueReceivablesSignals } from './signals-overdue-receivables.
 import { financeSalesSignals } from './signals-sales.ts';
 export { MCP_LINES_PER_INVOICE, zMcpInvoicesInput } from './mcp.ts';
 export { zMcpOverviewInput } from './mcp-overview.ts';
+export { zMcpCashForecastInput } from './mcp-cash-forecast.ts';
+export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
@@ -24,11 +26,14 @@ import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } fro
 import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-account-number.ts';
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
 import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
+import { bankAccountSuggestion } from './bank-account-suggest.ts';
 import { bankLineVoucher, bankOpenLines, bankPayrollMatch, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
+import { bankAccountRuleCommands, bankAccountRuleQueries } from './bank-account-rules.ts';
 import { bankPartyRuleCommands, bankPartyRuleQueries } from './bank-rules.ts';
 import { financeToday } from './today.ts';
 import { periodLock, periodLockStateQuery, periodUnlock } from './period-lock.ts';
+import { booksRegimeCancel, booksRegimeSet, booksRegimeState } from './books-regime.ts';
 import { bookEntitiesList } from './legal-entity.ts';
 import { statementsExport, statementsPeriodQuery } from './statements.ts';
 import { statementsHtkkQueries } from './statements-htkk.ts';
@@ -39,14 +44,21 @@ import { misaGoodsCodeCommands, misaGoodsCodeQueries } from './misa-goods-codes.
 import { customersList } from './parties.ts';
 import { financeNotificationCommands } from './notifications.ts';
 import { collectionSettingCommands, collectionSettingQueries } from './collection-settings.ts';
+import { stockSettingCommands, stockSettingQueries } from './stock-settings.ts';
 import { paymentReminderCommands, paymentReminderQueries } from './payment-reminders.ts';
+import { financeAgingQuery } from './aging.ts';
 import { financeCashForecastQuery } from './cash-forecast.ts';
+import { cashForecastItemCommands, cashForecastItemQueries } from './cash-forecast-items.ts';
+import { financePartyRankingQuery } from './party-ranking.ts';
 import { financeOverviewQuery } from './overview.ts';
+import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
+import { financeYearEndQuery } from './year-end.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
+import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
 import { marketplaceColumnsCommands, marketplaceColumnsQueries } from './marketplace-columns.ts';
 import { marketplaceConnectionCommands, marketplaceConnectionQueries } from './marketplace-connections.ts';
@@ -54,6 +66,7 @@ import { marketplaceVatRateCommands, marketplaceVatRateQueries } from './marketp
 export { marketplaceVatRateAt, marketplaceVatRateEntries, pickMarketplaceVatRate } from './marketplace-vat-rate.ts';
 export { resolveVatRates } from './marketplace-settlement-vat.ts';
 import { misaAmisConnectionCommands, misaAmisConnectionQueries } from './misa-amis-connections.ts';
+import { misaAmisItemLookupCommands, misaAmisItemLookupQueries } from './misa-amis-item-lookup.ts';
 import { misaAmisMatchCommands, misaAmisMatchQueries } from './misa-amis-match.ts';
 import { misaAmisPushCommands, misaAmisPushQueries } from './misa-amis-push.ts';
 export { MISA_AMIS_CHANNEL_PROVIDER, MISA_ASP_CHANNEL_PROVIDER, misaChannelProvider } from './misa-amis-connections.ts';
@@ -61,9 +74,12 @@ import { einvoiceCommands, einvoiceQueries } from './einvoice-drafts.ts';
 import { marketplaceBalanceQueries } from './marketplace-balance.ts';
 import { marketplaceFactsQueries } from './marketplace-facts.ts';
 import { marketplaceProposalFactsQueries } from './marketplace-proposal-facts.ts';
+import { originalDifferenceQueries } from './original-difference.ts';
+import { originalRemedyQueries } from './original-remedy.ts';
 import { marketplaceWorklistQueries } from './marketplace-worklist.ts';
 import { marketplaceIncomeCommands, marketplaceIncomeQueries } from './marketplace-income.ts';
 import { marketplaceRetentionCommands, marketplaceRetentionQueries } from './marketplace-retention.ts';
+import { bankStatementRowsRetentionCommands } from './bank-statement-rows-retention.ts';
 import { marketplaceColumnProfileCommands, marketplaceColumnProfileQueries } from './marketplace-column-profile.ts';
 import { marketplaceColumnApplyQueries } from './marketplace-column-apply.ts';
 import { marketplaceCommands, marketplaceQueries } from './marketplace-orders.ts';
@@ -95,6 +111,7 @@ import { stockExportCommands } from './stock-export.ts';
 import { householdCommands, householdQueries } from './household.ts';
 import { householdBookCommands, householdBookQueries } from './household-books.ts';
 import { householdReturnQueries } from './household-return.ts';
+import { householdQttQueries } from './household-qtt.ts';
 import { householdS2aQueries } from './household-s2a.ts';
 import { householdS2bQueries } from './household-s2b.ts';
 import { householdS2cQueries } from './household-s2c.ts';
@@ -102,6 +119,8 @@ import { householdS2dQueries } from './household-s2d.ts';
 import { householdS2eQueries } from './household-s2e.ts';
 import { stockReportQueries } from './stock-report.ts';
 import { stockLowQueries } from './stock-low.ts';
+export { buildLowStockItemsQuery } from './stock-low.ts';
+export { buildMarketplaceColumnsFilesQuery } from './marketplace-columns.ts';
 export type { ReorderSource, SuggestSource } from './stock-low.ts';
 export type { MarketplaceSuggestSource } from './marketplace-orders.ts';
 export type { EInvoiceSuggestSource, EInvoiceSuggestParty, RateCount } from './einvoice-suggest.ts';
@@ -138,9 +157,11 @@ export {
   type AmisQuery,
   type AmisWanted,
 } from './misa-amis-build.ts';
+export { MISA_AMIS_ITEM_LOOKUP_REQUESTED, type MisaAmisItemLookupTarget } from './misa-amis-item-lookup.ts';
 export { MISA_AMIS_MATCH_CHECK_REQUESTED, NO_MATCH_RESULTS, type MisaAmisMatchResults, type MisaAmisMatchTarget } from './misa-amis-match.ts';
 export {
   catalogueItems,
+  lookupItems,
   catalogueParties,
   catalogueStocks,
   catalogueUnits,
@@ -165,12 +186,16 @@ export * from './marketplace-provider.ts';
 export * from './marketplace-income-csv.ts';
 export { NOT_A_REPORT, readMarketplaceFile, recordMarketplaceReadFailure, type MarketplaceFileDeps } from './marketplace-orders.ts';
 export { readWithSavedColumns, type SavedMapping } from './marketplace-column-apply.ts';
+export { bankLineStates } from './bank-match.ts';
 export { createMarketplaceSettlementCommands } from './marketplace-settlement-record.ts';
 export { createMarketplacePayoutCommands } from './marketplace-payout-record.ts';
+export { suggestCompensationCosts } from './marketplace-payout-cost.ts';
+export { suggestOrderLostCost, type ShipMoveCostInput } from './domain/marketplace-payout-cost.ts';
 export { createMarketplaceFeeClearingCommands } from './marketplace-fee-clearing-record.ts';
 export { createMarketplaceWorklist } from './marketplace-worklist.ts';
 export { MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 export type { MarketplaceProposalFacts } from './marketplace-proposal-facts.ts';
+export type { OriginalsFacts } from './original-difference.ts';
 export { readMarketplaceIncomeFile, recordMarketplaceIncomeReadFailure, type MarketplaceIncomeFileDeps } from './marketplace-income.ts';
 export { NOT_A_STATEMENT, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
 export {
@@ -184,7 +209,9 @@ export {
   PORTAL_RECONCILE_LIMIT,
   reconcilePeriod,
   type PortalListDeps,
+  type PortalListOwner,
 } from './portal-list.ts';
+export type { OwnTaxCodes } from './own-tax-code.ts';
 export { vatPeriod } from './domain/vat-return.ts';
 export { defaultLegalEntityId, legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 export {
@@ -200,7 +227,15 @@ export {
   type PortalAnswer,
   type PortalQuery,
 } from './domain/portal-api.ts';
-export { xmlCallKey, PORTAL_SYNC_TARGET, PORTAL_WRONG_PASSWORD_LIMIT, type PortalCallError, type PortalXmlItem, type PortalXmlPlan } from './portal-sync.ts';
+export {
+  xmlCallKey,
+  PORTAL_SYNC_TARGET,
+  PORTAL_WRONG_PASSWORD_LIMIT,
+  type PortalCallError,
+  type PortalSyncCallResult,
+  type PortalXmlItem,
+  type PortalXmlPlan,
+} from './portal-sync.ts';
 export {
   MISSING_INVOICE_ACTOR,
   MISSING_INVOICE_REMIND_SOURCE,
@@ -226,7 +261,7 @@ export * from './domain/portal-reconcile.ts';
 export { foldVietnamese, portalStatus } from './domain/portal-status.ts';
 export { buildJournalWorkbook } from './export.ts';
 export { buildSupplierPaymentBankFileWorkbook } from './supplier-payment-bank-file-xlsx.ts';
-export { buildVatWorkbook, VAT_RATE_LABELS, VAT_WARNING_LABELS } from './vat-export.ts';
+export { buildVatWorkbook, VAT_RATE_LABELS, VAT_WARNING_LABELS, vatReportDocumentCount } from './vat-export.ts';
 export { buildVat01Xml, xmlCarryForward, type Vat01XmlOptions, type XmlCarryForwardSource } from './vat-xml.ts';
 export { buildLedgerWorkbook } from './ledger-export.ts';
 export { buildStatementsWorkbook } from './statements-export.ts';
@@ -235,7 +270,7 @@ export * from './domain/statements-htkk-xml.ts';
 export { buildFixedAssetsWorkbook } from './fixed-assets-export.ts';
 export { buildStockWorkbook } from './stock-export.ts';
 export { MARKETPLACE_FEE_CYCLE_DAYS } from './domain/marketplace-fee-age.ts';
-export { buildCnkdWorkbook, buildS1aWorkbook, buildS2aWorkbook, buildS2bWorkbook, buildS2cWorkbook, buildS2dWorkbook, buildS2eWorkbook } from './household-export.ts';
+export { buildCnkdWorkbook, buildQttWorkbook, buildS1aWorkbook, buildS2aWorkbook, buildS2bWorkbook, buildS2cWorkbook, buildS2dWorkbook, buildS2eWorkbook } from './household-export.ts';
 export {
   MISA_SME_BANK_CREDIT,
   MISA_SME_BANK_DEBIT,
@@ -299,8 +334,10 @@ export { FINANCE_NOTIFYING_EVENTS, PERIOD_CLOSING_SWEEP_MS, sweepPeriodClosing }
 export { SEARCH_LIMIT, searchAmount, type SearchResult } from './search.ts';
 export { ARCHIVE_FORMAT, type ArchiveSource, type ArchiveSourceFile, type RecordedArchive } from './year-archive.ts';
 export { type FinancialStatements, type StatementLine, type UnmappedRow } from './statements.ts';
+export { type FinanceAging } from './aging.ts';
+export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands = [recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, periodLock, periodUnlock, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, createAccount, updateAccount, setVendorDefaultAccount, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...categorizationCommands, ...bankFeedCommands, ...bankAccountNumberCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...marketplaceConnectionCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, unusualEntriesReview];
+export const financeCommands = [recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, createAccount, updateAccount, setVendorDefaultAccount, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...categorizationCommands, ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...marketplaceConnectionCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, unusualEntriesReview];
 export const financeQueries = [
   ...mcpFinanceQueries,
   financeOverdueReceivablesSignals,
@@ -309,6 +346,7 @@ export const financeQueries = [
   ...householdQueries,
   ...householdBookQueries,
   ...householdReturnQueries,
+  ...householdQttQueries,
   ...householdS2aQueries,
   ...householdS2bQueries,
   ...householdS2cQueries,
@@ -341,12 +379,18 @@ export const financeQueries = [
   ledgerBookQuery,
   statementsPeriodQuery,
   financeCashForecastQuery,
+  ...cashForecastItemQueries,
+  financeAgingQuery,
+  financePartyRankingQuery,
   financeOverviewQuery,
+  financeCashFlowsQuery,
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
+  financeYearEndQuery,
   financeExpenseVarianceQuery,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
+  partyInvoiceSummaryQuery,
   openingBalancePreview,
   vouchersList,
   cashVouchers,
@@ -355,19 +399,23 @@ export const financeQueries = [
   ...portalSyncQueries,
   missingInvoicesStatus,
   periodLockStateQuery,
+  booksRegimeState,
   bookEntitiesList,
   bankPreview,
   bankLines,
   bankPlatformLines,
   bankLineVoucher,
+  bankAccountSuggestion,
   bankSuggestions,
   bankPayrollMatch,
   bankSignDepositMatch,
   bankSignDepositMatches,
   bankOpenLines,
   ...bankGroupQueries,
+  ...bankAccountRuleQueries,
   ...bankPartyRuleQueries,
   ...collectionSettingQueries,
+  ...stockSettingQueries,
   ...paymentReminderQueries,
   ...einvoiceQueries,
   ...einvoiceCorrectionQueries,
@@ -383,7 +431,7 @@ export const financeQueries = [
   ...marketplaceConnectionQueries,
   ...marketplaceVatRateQueries,
   ...misaAmisConnectionQueries,
-  ...misaAmisMatchQueries,
+  ...misaAmisMatchQueries, ...misaAmisItemLookupQueries,
   ...misaAmisPushQueries,
   ...einvoiceIssueQueries,
   ...stockQueries,
@@ -400,6 +448,8 @@ export const financeQueries = [
   ...marketplaceFactsQueries,
   ...marketplaceWorklistQueries,
   ...marketplaceProposalFactsQueries,
+  ...originalDifferenceQueries,
+  ...originalRemedyQueries,
   ...marketplaceRetentionQueries,
   financeToday,
   searchQuery,
@@ -407,6 +457,13 @@ export const financeQueries = [
   ...misaGoodsCodeQueries,
   ...categorizationQueries,
 ];
+export {
+  EINVOICE_NOTICE_MAIL_SOURCE,
+  EINVOICE_NOTICE_MAIL_TEMPLATE,
+  renderEInvoiceNoticeMail,
+  zEInvoiceNoticeMail,
+  type EInvoiceNoticeMail,
+} from './einvoice-notice-mail.ts';
 export {
   PAYMENT_REMINDER_INVOICES_MAX,
   PAYMENT_REMINDER_SOURCE,

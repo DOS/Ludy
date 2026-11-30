@@ -5,6 +5,7 @@
 //
 // Reference for the slot rules: Cal.diy (MIT, https://github.com/calcom/cal.diy), studied for behavior; no code copied.
 import { z } from 'zod';
+import { isVietnamHoliday } from './holidays.ts';
 import { zId } from './schemas.ts';
 
 const MINUTE_MS = 60_000;
@@ -189,57 +190,9 @@ function nextDate(date: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Vietnamese public holidays (Labor Code 45/2019/QH14, Article 112)
+// Vietnamese public holidays: holidays.ts
 
-export interface PublicHoliday {
-  date: string;
-  name: string;
-}
-
-// The fixed-date holidays, every year.
-const FIXED_HOLIDAYS: ReadonlyArray<{ monthDay: string; name: string }> = [
-  { monthDay: '01-01', name: 'Tết Dương lịch' },
-  { monthDay: '04-30', name: 'Ngày Giải phóng miền Nam' },
-  { monthDay: '05-01', name: 'Ngày Quốc tế Lao động' },
-  { monthDay: '09-02', name: 'Quốc khánh' },
-];
-
-// The holidays that follow the lunar calendar, per year: Tết (the last day of the lunar year and the first four days of
-// the new one, the usual split of its five days) and the Hùng Kings' commemoration (10th day of the 3rd lunar month).
-// The government sets each year's exact Tết days, the day next to 2 September and swapped working days by decision;
-// an org adds those, and the compensatory days off, as its own days off. Extend this table each year.
-const LUNAR_HOLIDAYS: Readonly<Record<number, readonly PublicHoliday[]>> = {
-  2026: [
-    ...['2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20'].map((date) => ({ date, name: 'Tết Nguyên đán' })),
-    { date: '2026-04-26', name: 'Giỗ Tổ Hùng Vương' },
-  ],
-  2027: [
-    ...['2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09'].map((date) => ({ date, name: 'Tết Nguyên đán' })),
-    { date: '2027-04-16', name: 'Giỗ Tổ Hùng Vương' },
-  ],
-  2028: [
-    ...['2028-01-25', '2028-01-26', '2028-01-27', '2028-01-28', '2028-01-29'].map((date) => ({ date, name: 'Tết Nguyên đán' })),
-    { date: '2028-04-04', name: 'Giỗ Tổ Hùng Vương' },
-  ],
-};
-
-/** The Vietnamese public holidays of a year, by date. A year beyond the lunar table has only the fixed-date ones. */
-export function vietnamHolidays(year: number): PublicHoliday[] {
-  const fixed = FIXED_HOLIDAYS.map((h) => ({ date: `${year}-${h.monthDay}`, name: h.name }));
-  return [...fixed, ...(LUNAR_HOLIDAYS[year] ?? [])].sort((a, b) => a.date.localeCompare(b.date));
-}
-
-const holidayDates = new Map<number, Set<string>>();
-/** True when `date` (YYYY-MM-DD) is a Vietnamese public holiday. */
-export function isVietnamHoliday(date: string): boolean {
-  const year = Number(date.slice(0, 4));
-  let dates = holidayDates.get(year);
-  if (!dates) {
-    dates = new Set(vietnamHolidays(year).map((h) => h.date));
-    holidayDates.set(year, dates);
-  }
-  return dates.has(date);
-}
+export { isVietnamHoliday, vietnamHolidays, type PublicHoliday } from './holidays.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Free slots
@@ -357,6 +310,29 @@ export const GOOGLE_CALENDAR_EVENTS_READ_SCOPE = 'https://www.googleapis.com/aut
 // Outlook (Meetings B3, #3167): the delegated Microsoft Graph permission that reads the member's own events (the same value as the channel package's MICROSOFT_CALENDAR_READ_SCOPE, pinned by a test).
 // Microsoft has no narrower calendar read, so a connection carries it from the connect and the member's switch decides what Ludy reads and keeps.
 export const MICROSOFT_CALENDAR_READ_SCOPE = 'Calendars.ReadBasic';
+// Outlook write-back (C6c, #2125): the delegated Graph permission that lets a connection create, change and delete events in the member's own calendars (the same value as the channel package's
+// MICROSOFT_CALENDAR_WRITE_SCOPE, pinned by a test). The connect dialog asks for it, in place of the basic read, only when the member opts in to write-back; it covers the basic read, so a
+// connection that holds it also carries MICROSOFT_CALENDAR_READ_SCOPE in its scopes.
+export const MICROSOFT_CALENDAR_WRITE_SCOPE = 'Calendars.ReadWrite';
+// CalDAV (C6d, #2126): the label a connection carries when its account may write to the calendar (the server's privilege list allows it, or the server sends none). Not a grant a provider
+// issued (CalDAV has none): the same value as the channel package's CALDAV_WRITE_SCOPE, pinned by a test.
+export const CALDAV_WRITE_SCOPE = 'caldav.write';
+// The grant a provider's connection must carry for bookings to be written through it, or null for a provider that has none.
+export function calendarWriteScope(provider: string): string | null {
+  return provider === 'google' ? GOOGLE_CALENDAR_EVENTS_SCOPE : provider === 'microsoft' ? MICROSOFT_CALENDAR_WRITE_SCOPE : provider === 'caldav' ? CALDAV_WRITE_SCOPE : null;
+}
+// What the member types to connect a CalDAV calendar (C6d): the address of the calendar or of the server, the account's user name and an app password. The password is sealed by the server
+// at once and never read back.
+export const zCalDavConnect = z.strictObject({
+  serverUrl: z.url({ protocol: /^https$/ }).max(500),
+  username: z.string().trim().min(1).max(200),
+  password: z.string().min(1).max(500),
+});
+// Whether a connection's grant carries the permission to write bookings.
+export function canWriteBackWith(provider: string, scopes: readonly string[]): boolean {
+  const scope = calendarWriteScope(provider);
+  return scope !== null && scopes.includes(scope);
+}
 // The grant a provider's connection must carry for the member's meetings to be read through it, or null for a provider that has none.
 export function calendarReadScope(provider: string): string | null {
   return provider === 'google' ? GOOGLE_CALENDAR_EVENTS_READ_SCOPE : provider === 'microsoft' ? MICROSOFT_CALENDAR_READ_SCOPE : null;

@@ -1,7 +1,7 @@
 // Bank statements (issue #326): finding a bank export's columns by their headers, the lines under them, and CSV as
 // banks write it.
 import { describe, expect, it } from 'vitest';
-import { findColumns, headerKey, headerLabels, lastFullMonth, parseCsv, statementRows } from '../src/lib/bank-statement.ts';
+import { findColumns, headerKey, headerLabels, lastFullMonth, parseCsv, readStatementRows, statementRows } from '../src/lib/bank-statement.ts';
 import type { SheetCell, SheetRows } from '../src/lib/xlsx.ts';
 
 const sheet = (rows: Record<number, Array<string | number | null>>): SheetRows =>
@@ -41,6 +41,28 @@ describe('findColumns', () => {
       { rowNo: 5, date: '01/09/2026', description: 'Góp vốn', moneyIn: '50000000', moneyOut: '', balance: '50000000', reference: 'FT001' },
       { rowNo: 6, date: '46268', description: 'Phí SMS', moneyIn: '', moneyOut: '11000', balance: '49989000', reference: 'FT002' },
     ]);
+    expect(readStatementRows(rows, mapping as NonNullable<typeof mapping>)).toMatchObject({
+      skipped: [],
+      skippedCount: 0,
+    });
+  });
+
+  it('surfaces dateless rows holding an amount while ignoring totals rows in date or description (#2188)', () => {
+    const rows = sheet({
+      1: ['Ngày giao dịch', 'Diễn giải', 'Ghi nợ', 'Ghi có', 'Số dư'],
+      2: ['01/09/2026', 'Thu tiền hàng', null, '2.000.000', '12.000.000'],
+      3: [null, 'Thanh toán công ty ABC', '500.000', null, null],
+      4: ['', 'Thu cùng ngày', null, 300000, null],
+      5: [null, 'Tổng cộng', '500.000', '2.300.000', null],
+    });
+    const mapping = findColumns(rows) as NonNullable<ReturnType<typeof findColumns>>;
+    const parsed = readStatementRows(rows, mapping);
+    expect(parsed?.rows.map((r) => r.rowNo)).toEqual([2]);
+    expect(parsed?.skipped).toEqual([
+      { rowNo: 3, amount: '-500000' },
+      { rowNo: 4, amount: '300000' },
+    ]);
+    expect(parsed?.skippedCount).toBe(2);
   });
 
   it('takes one signed amount column when the file has no sides, and English headers', () => {

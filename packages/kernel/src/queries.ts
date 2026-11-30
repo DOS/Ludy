@@ -4,13 +4,17 @@ import {
   ANOMALY_CHECK_PREFIX,
   JOURNAL_VOUCHER_KIND,
   MARKETPLACE_SETTLEMENT_COMMAND,
+  SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
   zCashVoucherProposal,
   zJournalVoucherProposal,
   zMarketplaceSettlementProposal,
+  zSupplierPaymentPayload,
   zId,
   plainLine,
   LEARNED_RULE_IDS_MAX,
+  STAGED_STATEMENTS_LIMIT,
+  zFilesStagedInput,
   zJournalReversal,
   zLocalDate,
   zMoney,
@@ -21,20 +25,23 @@ import {
   zSignatureStatus,
   zVoucherCode,
   type CashVoucherProposal,
+  type FileStatus,
   type JournalReversal,
   type JournalVoucherProposal,
   type PurchaseProposal,
   type SignatureStatus,
+  type StagedStatementsPage,
+  type SupplierPaymentPayload,
   isEngageProposalKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
 import { offAppsOf, orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
-import { fileStatuses, seesEveryEntity as unscoped } from './file-status.ts';
+import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
 import { agentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
@@ -55,7 +62,8 @@ import { memberProfiles } from './profiles.ts';
 import { orgOverviewQuery, RECENT_FILES, type OverviewContribution } from './overview.ts';
 import { conversationSignalsQueries } from './conversation-signals.ts';
 import { engageWakeQueries } from './engage-wake.ts';
-import { conversationUnansweredQuery, dealWithoutInvoiceQuery, receivableWithOpenDealQuery, supplierBankChangedQuery } from './signals.ts';
+import { contactAttentionQuery, conversationUnansweredQuery, dealWithoutInvoiceQuery, receivableWithOpenDealQuery, supplierBankChangedQuery } from './signals.ts';
+import { taxLookupQueries } from './tax-lookup.ts';
 import { todayQuery } from './today.ts';
 import { todayWeeklyQuery } from './today-weekly.ts';
 import { sinceYesterdayQuery } from './today-since.ts';
@@ -71,7 +79,7 @@ import { meetingPlatformQueries } from './meeting-platform.ts';
 import { partyQueries } from './parties.ts';
 import { aiBudgetQueries } from './ai-budget.ts';
 import { usageQueries } from './usage-limits.ts';
-import { homeLayoutQueries } from './home-layout.ts';
+import { homeLayoutQueries, type HomeLayoutAppsOptions } from './home-layout.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -168,6 +176,12 @@ function parseVoucher(kind: string, raw: unknown): CashVoucherProposal | null {
   return result.success ? result.data : null;
 }
 
+function parseSupplierPayment(kind: string, raw: unknown): SupplierPaymentPayload | null {
+  if (kind !== SUPPLIER_PAYMENT_KIND) return null;
+  const result = zSupplierPaymentPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
 // The stored signature status of an invoice proposal (#674), or null when it has none or holds anything else.
 function signatureStatusOf(value: string | null): SignatureStatus | null {
   const parsed = zSignatureStatus.safeParse(value);
@@ -236,6 +250,7 @@ function toInboxItem(row: {
 }, agentName: string | null, parsedJournalVoucher?: JournalVoucherProposal | null) {
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
+  const supplierPayment = parseSupplierPayment(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
   const checks = payload?.checks ?? cashVoucher?.checks ?? [];
@@ -250,7 +265,7 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? null,
     issueDate: payload?.invoice.issueDate ?? voucher?.date ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
@@ -325,8 +340,8 @@ export const inboxList = defineQuery({
         // Cut at 64 characters, which no longer value can make a uuid of.
         sql<string | null>`left(payload ->> 'legalEntityId', 64)`.as('named_entity'),
         'legal_entity_id',
-        // A voucher (#327) and a general journal voucher (#888) keep their total and date at the top of their payload.
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'total' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
+        // A voucher (#327) and a general journal voucher (#888) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
         sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
@@ -386,6 +401,16 @@ export const inboxList = defineQuery({
   },
 });
 
+async function readInboxFile(ctx: QueryContext, fileId: string) {
+  const f = await ctx.trx
+    .selectFrom('ludy_kernel.file')
+    .select(['id', 'filename', 'content_type', 'size_bytes'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', fileId)
+    .executeTakeFirst();
+  return f ? { id: f.id, filename: f.filename, contentType: f.content_type, sizeBytes: f.size_bytes } : null;
+}
+
 export const inboxGet = defineQuery({
   name: 'kernel.inbox.get',
   input: z.object({ id: zId }),
@@ -398,14 +423,7 @@ export const inboxGet = defineQuery({
       .where('id', '=', input.id)
       .executeTakeFirst();
     if (!row) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất');
-    const file = row.source_file_id
-      ? await ctx.trx
-          .selectFrom('ludy_kernel.file')
-          .select(['id', 'filename', 'content_type', 'size_bytes'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.source_file_id)
-          .executeTakeFirst()
-      : undefined;
+    const file = row.source_file_id ? await readInboxFile(ctx, row.source_file_id) : null;
     const result = row.result as {
       documentId?: string;
       journalEntryId?: string;
@@ -433,12 +451,17 @@ export const inboxGet = defineQuery({
     // The revision was read from another file than the source file: the original XML of an invoice first read from a PDF
     // took the proposal's place (#2269). That file's re-reading holds decisions too, and reading the source file again is
     // refused, so it is not offered.
-    const readElsewhere = own !== undefined && file !== undefined && own.file_id !== file.id;
+    const readElsewhere = own !== undefined && file !== null && own.file_id !== file.id;
+    const readFromFile = readElsewhere ? await readInboxFile(ctx, own.file_id) : null;
     const originalRun = readElsewhere ? await latestExtraction(ctx, own.file_id) : undefined;
     const reading = latest?.inFlight === true || originalRun?.inFlight === true;
-    // The run the screen reports: the original's while it is the one being read again, so the version and the state shown
-    // are the run's in progress and not the source file's.
-    const shown = originalRun?.inFlight === true ? originalRun : latest;
+    // The run the screen reports: the latest run of the file the current revision was read from (the original XML
+    // after a PDF->XML upgrade #2269, else the source file), so `version` and `proposalVersion` always belong to the
+    // same file (#2326). Only when a decided upgraded proposal starts re-reading its initial PDF does it show that
+    // in-flight PDF run (with proposalVersion: null).
+    const pdfReadingAfterDecision = readElsewhere && row.status !== 'pending' && latest?.inFlight === true;
+    const shown = readElsewhere ? (pdfReadingAfterDecision ? latest : originalRun) : latest;
+    const proposalVersion = readElsewhere && pdfReadingAfterDecision ? null : (own?.version ?? null);
     // Reading the source file again is refused only while the proposal waits for a decision; once decided, a new reading of
     // it is allowed as for any proposal.
     const originalHolds = readElsewhere && row.status === 'pending';
@@ -495,6 +518,16 @@ export const inboxGet = defineQuery({
         : [];
     const engage = (ctx.role === 'owner' || ctx.role === 'admin') && isEngageProposalKind(row.kind) ? engageViewOf(row.kind, row.command, row.payload, await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload)) : null;
     const journalVoucher = parseJournalVoucher(row.kind, row.command, row.payload);
+    // Supplier bank account metadata is strictly owner/admin only (matching engage), never exposed to member or viewer roles.
+    const parsedSupplierPayment = ctx.role === 'owner' || ctx.role === 'admin' ? parseSupplierPayment(row.kind, row.payload) : null;
+    const supplierParty = parsedSupplierPayment
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select('name')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
+          .executeTakeFirst()
+      : undefined;
     return {
       ...toInboxItem(row, agent?.display_name ?? null, journalVoucher),
       revision: row.revision,
@@ -502,10 +535,23 @@ export const inboxGet = defineQuery({
       reversal: parseReversal(row.kind, row.payload),
       voucher: parseVoucher(row.kind, row.payload),
       journalVoucher,
+      supplierPayment: parsedSupplierPayment
+        ? {
+            purchaseDocumentId: parsedSupplierPayment.purchaseDocumentId.toLowerCase(),
+            partyId: parsedSupplierPayment.partyId.toLowerCase(),
+            partyName: supplierParty?.name ?? null,
+            bankName: parsedSupplierPayment.bankName,
+            last4: parsedSupplierPayment.last4,
+            accountAddedOn: parsedSupplierPayment.accountAddedOn,
+            amount: parsedSupplierPayment.amount,
+            currency: parsedSupplierPayment.currency,
+          }
+        : null,
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,
       error: null,
-      file: file ? { id: file.id, filename: file.filename, contentType: file.content_type, sizeBytes: file.size_bytes } : null,
+      file,
+      readFromFile,
       decidedAt: row.decided_at ? row.decided_at.toISOString() : null,
       decisionNote: row.decision_note,
       result: result?.journalEntryId
@@ -535,7 +581,7 @@ export const inboxGet = defineQuery({
       resubmittedAs,
       resubmittedFrom: row.resubmitted_from,
       extraction: shown
-        ? { version: shown.version, status: shown.status, error: shown.error, inFlight: reading, proposalVersion: own?.version ?? null }
+        ? { version: shown.version, status: shown.status, error: shown.error, inFlight: reading, proposalVersion }
         : null,
       // The same checks kernel.file.reextract makes. An expired file proposal offers both ways back (#876): reading the
       // file again (a new reading, as after a rejection) and asking for it again from the same reading (canResubmit).
@@ -561,14 +607,36 @@ export const inboxGet = defineQuery({
   },
 });
 
-// The bank statements read from files that wait for a member to import or skip them (#2142), however many files came since:
-// the Inbox lists them apart from the recent files, which show only the newest.
-export const STAGED_STATEMENTS_LIMIT = 100;
+// The bank statements read from files that wait for a member to import or skip them (#2142, #2187), however many files came since:
+// the Inbox lists them apart from the recent files, which show only the newest. Callers omitting cursor, limit and
+// countOnly receive the legacy array of at most 100 items; countOnly: true returns totalCount with an empty page
+// without hydrating rows; passing cursor or limit returns a keyset page with nextCursor and totalCount.
+export { STAGED_STATEMENTS_LIMIT };
 export const filesStaged = defineQuery({
   name: 'kernel.files.staged',
-  input: z.object({}),
+  input: zFilesStagedInput.optional().default({}),
   access: ALL,
-  handler: async (ctx) => (await fileStatuses(ctx, { staged: STAGED_STATEMENTS_LIMIT })).map((row) => row.status),
+  handler: async (ctx, input): Promise<FileStatus[] | StagedStatementsPage> => {
+    if (input.countOnly === true) {
+      return {
+        items: [],
+        nextCursor: null,
+        totalCount: await countStagedStatements(ctx),
+      };
+    }
+    if (input.cursor === undefined && input.limit === undefined) {
+      return (await fileStatuses(ctx, { staged: STAGED_STATEMENTS_LIMIT })).map((row) => row.status);
+    }
+    const page = await stagedFileStatuses(ctx, {
+      ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+      limit: input.limit ?? STAGED_STATEMENTS_LIMIT,
+    });
+    return {
+      items: page.rows.map((row) => row.status),
+      nextCursor: page.nextCursor,
+      totalCount: page.totalCount,
+    };
+  },
 });
 
 export const filesRecent = defineQuery({
@@ -630,7 +698,7 @@ export const fileGet = defineQuery({
     if (!file) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
     // Confidential eSign artifacts (such as source_kind = 'hr_contract' PDFs, certificates, signer attachments, and deposit QR images, #3553/#3818/#4723) are gated by
     // ludy_sign.can_read_sign_file so unauthorized workspace members receive the same 404 as a missing file.
-    if (file.source === 'sign_document' || file.source === 'sign_sealed' || file.source === 'sign_certificate' || file.source === 'sign_attachment' || file.source === 'sign_deposit_qr') {
+    if (file.source === 'sign_document' || file.source === 'sign_sealed' || file.source === 'sign_certificate' || file.source === 'sign_attachment' || file.source === 'sign_deposit_qr' || file.source === 'sign_template_docx') {
       const { rows } = await sql<{ allowed: boolean }>`SELECT ludy_sign.can_read_sign_file(${file.id}::uuid) AS allowed`.execute(ctx.trx);
       if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
     }
@@ -697,6 +765,11 @@ export const streamCheck = defineQuery({
 });
 
 // overview: the home screen's figures of the modules this deployment enables (#1261), from the composition root.
-export function kernelQueries(options: OrgDetailOptions & { overview?: readonly OverviewContribution[]; apps?: OrgAppsOptions }) {
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...conversationQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries];
+export function kernelQueries(
+  options: OrgDetailOptions & {
+    overview?: readonly OverviewContribution[];
+    apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
+  },
+) {
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...conversationQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries];
 }

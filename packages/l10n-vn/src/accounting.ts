@@ -36,7 +36,8 @@ export interface AccountSuggestion {
 }
 
 // A learned rule as the suggestion reads it: `text` is in normalized form (normalizeRuleText), `vendor` is true for a
-// rule of this invoice's vendor and false for one that applies to every vendor.
+// rule of this invoice's vendor/customer and false for one that applies to every vendor/customer. `direction` defaults
+// to 'purchase' when omitted by callers/tests that build purchase rules directly.
 export interface LearnedRule {
   id: string;
   vendor: boolean;
@@ -44,7 +45,11 @@ export interface LearnedRule {
   text: string;
   label: string | null;
   account: string;
+  direction?: 'purchase' | 'sale' | undefined;
 }
+
+// Same rule as isRevenueAccount in @ludy/kernel-contract (which this package does not depend on).
+const isRevenueAccountCode = (code: string): boolean => /^(5|711|3387)/.test(code);
 
 // The longest text a rule matches (the database CHECK on ludy_finance.categorization_rule.match_text says the same).
 export const RULE_TEXT_MAX = 200;
@@ -106,15 +111,16 @@ export function matchLearnedRule(description: string, rules: readonly LearnedRul
   return best;
 }
 
-function learnedSuggestion(rule: LearnedRule): AccountSuggestion {
+function learnedSuggestion(rule: LearnedRule, direction: 'purchase' | 'sale' = 'purchase'): AccountSuggestion {
   const shown = rule.label?.trim() || rule.text;
+  const partyPhrase = direction === 'sale' ? 'của khách hàng này' : 'của nhà cung cấp này';
   const reason =
     rule.kind === 'description'
       ? rule.vendor
-        ? 'Theo quy tắc đã học: cùng mặt hàng của nhà cung cấp này'
+        ? `Theo quy tắc đã học: cùng mặt hàng ${partyPhrase}`
         : 'Theo quy tắc đã học: cùng mặt hàng'
       : rule.vendor
-        ? `Theo quy tắc đã học: từ khóa "${shown}" của nhà cung cấp này`
+        ? `Theo quy tắc đã học: từ khóa "${shown}" ${partyPhrase}`
         : `Theo quy tắc đã học: từ khóa "${shown}"`;
   return {
     account: rule.account,
@@ -135,35 +141,64 @@ const RULES: Array<{ account: string; pattern: RegExp; reason: string }> = [
   { account: '156', pattern: /hàng hóa|sản phẩm|hàng/i, reason: 'Hàng hóa' },
 ];
 
+// The built-in keyword list under Circular 99 (#1403): the same words, with the expense accounts TT99 has. TT99 splits 641 and 642 by nature where TT133 splits them by function, and its 6421 and 6422 mean staff and materials
+// of administration. So TT133's 6421 (selling) becomes 6418 for advertising and introducing products and 6417 for transport and agents' commission, and 6422 (administration) becomes 6427 (outside services of
+// administration), except stationery, which Appendix II puts in 6422 itself (vật liệu quản lý, "văn phòng phẩm"). Read from the account principles of 641 and 642 in Circular 99/2025/TT-BTC (Công báo 1573 + 1574,
+// pages 64 to 70); no accountant has confirmed these picks, and a reviewer changes any line.
+const RULES_TT99: Array<{ account: string; pattern: RegExp; reason: string }> = [
+  { account: '6418', pattern: /quảng cáo|marketing|khuyến mãi|ads|facebook|google/i, reason: 'Chi phí bán hàng: quảng cáo, giới thiệu sản phẩm' },
+  { account: '6417', pattern: /vận chuyển|giao hàng|hoa hồng/i, reason: 'Chi phí bán hàng: dịch vụ mua ngoài (vận chuyển, hoa hồng)' },
+  { account: '153', pattern: /công cụ|dụng cụ|bàn|ghế|kệ|tủ|dao|kéo|chuột|bàn phím/i, reason: 'Công cụ, dụng cụ' },
+  { account: '152', pattern: /nguyên liệu|vật liệu|nguyên vật liệu|phụ liệu/i, reason: 'Nguyên liệu, vật liệu' },
+  { account: '6422', pattern: /văn phòng phẩm/i, reason: 'Chi phí quản lý doanh nghiệp: vật liệu quản lý (văn phòng phẩm)' },
+  {
+    account: '6427',
+    pattern: /dịch vụ|phí|cước|điện|nước|internet|viễn thông|thuê|bảo trì|sửa chữa|phần mềm|hosting|tên miền|tư vấn|kế toán|kiểm toán/i,
+    reason: 'Chi phí quản lý doanh nghiệp: dịch vụ mua ngoài',
+  },
+  { account: '156', pattern: /hàng hóa|sản phẩm|hàng/i, reason: 'Hàng hóa' },
+];
+
+// The accounts a Circular 133 chart and the Circular 99 chart both have but mean differently (#1403): a vendor default or a learned rule that names one was made under TT133 and must not be read as the TT99 account
+// of the same code. 211 held every fixed asset under TT133 and only tangible ones under TT99; 3386 was deposits received and is unemployment insurance; 6421 and 6422 were selling and administration expenses and
+// are staff and materials of administration.
+export const TT133_CODES_CHANGED_IN_TT99: readonly string[] = ['211', '3386', '6421', '6422'];
+
 const ASSET_PATTERN = /máy|thiết bị|xe |ô tô|laptop|máy tính|server|điều hòa/i;
 
 // The account proposed for a line (#1399), most specific first: a learned rule of this vendor (the same item, then a
 // keyword), the vendor's default account, a learned rule for every vendor, then the built-in keyword list. The
 // vendor's own rules come before its default: the default is one account for the whole vendor, and a vendor that sells
 // both goods and services needs its lines told apart.
+// Under the books regime `tt99` (#1403) the built-in list is TT99's (RULES_TT99) and a declared discount is not guessed: its account depends on what it reduces, which no accountant has said, so the line waits for a reviewer.
+// The caller passes only the default and the rules whose account is in the regime's chart.
 export function suggestDebitAccount(
   line: InvoiceLine,
   vendorDefault: string | null,
   rules: readonly LearnedRule[] = [],
   // Whether the line's nature was declared by the invoice (an e-invoice's TChat) and not read by a model.
   declared = false,
+  // The books regime the purchase is posted under on its date; none is TT133.
+  regime?: string,
 ): AccountSuggestion {
-  const own = matchLearnedRule(line.description, rules, true);
-  if (own) return learnedSuggestion(own);
+  const purchaseRules = rules.filter((r) => r.direction !== 'sale');
+  const own = matchLearnedRule(line.description, purchaseRules, true);
+  if (own) return learnedSuggestion(own, 'purchase');
   if (vendorDefault) return { account: vendorDefault, reason: 'Theo lần duyệt trước của nhà cung cấp này', rule: { source: 'vendor_default' } };
-  const shared = matchLearnedRule(line.description, rules, false);
-  if (shared) return learnedSuggestion(shared);
+  const shared = matchLearnedRule(line.description, purchaseRules, false);
+  if (shared) return learnedSuggestion(shared, 'purchase');
   const builtin = { source: 'builtin' } as const;
   if (ASSET_PATTERN.test(line.description) && money(line.amount).greaterThanOrEqualTo(FIXED_ASSET_THRESHOLD)) {
     return { account: '211', reason: 'Giá trị từ 30 triệu, có thể là tài sản cố định', rule: builtin };
   }
-  for (const rule of RULES) {
+  const tt99 = regime === 'tt99';
+  for (const rule of tt99 ? RULES_TT99 : RULES) {
     if (rule.pattern.test(line.description)) return { account: rule.account, reason: rule.reason, rule: builtin };
   }
   // A line the invoice itself declares a discount (TChat 3) is not a guess: it keeps the built-in account it always had,
   // shown as built-in on the line, for the reviewer to change. A nature a model read from a photo or PDF is not a
   // declaration (injected text could set it), so that line is unclassified like any other no rule matches.
-  if (declared && line.nature === 'discount') return { account: '6422', reason: 'Chiết khấu ghi giảm chi phí quản lý doanh nghiệp', rule: builtin };
+  if (declared && line.nature === 'discount' && !tt99) return { account: '6422', reason: 'Chiết khấu ghi giảm chi phí quản lý doanh nghiệp', rule: builtin };
   // No rule matched: never a guessed account (#2091). The line carries a placeholder no chart holds, which finance
   // refuses to post, so a reviewer has to choose the account. AI never picks it.
   return { account: UNCLASSIFIED_ACCOUNT, reason: UNCLASSIFIED_REASON, rule: { source: 'unclassified' } };
@@ -230,11 +265,11 @@ export interface JournalLineDraft {
 }
 
 // Lines that carry value for bookkeeping (notes and promotions with no amount are dropped).
-export function bookableLines(invoice: ParsedInvoice, vendorDefault: string | null, rules: readonly LearnedRule[] = []): ProposedLine[] {
+export function bookableLines(invoice: ParsedInvoice, vendorDefault: string | null, rules: readonly LearnedRule[] = [], regime?: string): ProposedLine[] {
   return invoice.lines
     .filter((l) => !money(lineContribution(l)).isZero())
     .map((l) => {
-      const suggestion = suggestDebitAccount(l, vendorDefault, rules, invoice.source === 'einvoice_xml');
+      const suggestion = suggestDebitAccount(l, vendorDefault, rules, invoice.source === 'einvoice_xml', regime);
       return {
         lineNo: l.lineNo,
         description: l.description,
@@ -311,9 +346,38 @@ export const RECEIVABLE_ACCOUNT = '131';
 export const REVENUE_ACCOUNT = '511';
 export const VAT_OUTPUT = '3331';
 
-// Every line of a sale is proposed to 511; the accountant may pick a sub-account (5111 goods, 5113 services) per line.
-export function bookableSaleLines(invoice: ParsedInvoice): ProposedLine[] {
-  return bookableLines(invoice, REVENUE_ACCOUNT).map((l) => ({ ...l, reason: 'Doanh thu bán hàng và cung cấp dịch vụ', accountRule: { source: 'builtin' } }));
+// The revenue account proposed for a sales line (#1452), most specific first: a learned sales rule of this customer
+// (same item, then keyword), a learned sales rule for every customer, then the built-in 511 revenue account. Purchase
+// rules and non-revenue accounts are ignored so a sales rule can never propose a non-revenue account and a purchase
+// rule can never apply to a sale.
+export function suggestSalesAccount(line: InvoiceLine, rules: readonly LearnedRule[] = []): AccountSuggestion {
+  const salesRules = rules.filter((r) => r.direction === 'sale' && isRevenueAccountCode(r.account));
+  const own = matchLearnedRule(line.description, salesRules, true);
+  if (own) return learnedSuggestion(own, 'sale');
+  const shared = matchLearnedRule(line.description, salesRules, false);
+  if (shared) return learnedSuggestion(shared, 'sale');
+  return { account: REVENUE_ACCOUNT, reason: 'Doanh thu bán hàng và cung cấp dịch vụ', rule: { source: 'builtin' } };
+}
+
+// Lines of a sales invoice that carry value for bookkeeping: each line uses learned sales rules before 511 (#1452).
+export function bookableSaleLines(invoice: ParsedInvoice, rules: readonly LearnedRule[] = []): ProposedLine[] {
+  return invoice.lines
+    .filter((l) => !money(lineContribution(l)).isZero())
+    .map((l) => {
+      const suggestion = suggestSalesAccount(l, rules);
+      return {
+        lineNo: l.lineNo,
+        description: l.description,
+        unit: l.unit,
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+        amount: lineContribution(l),
+        vatRate: l.vatRate,
+        debitAccount: suggestion.account,
+        reason: suggestion.reason,
+        accountRule: suggestion.rule,
+      };
+    });
 }
 
 // Revenue deductions under Circular 99 (#3712 slice 4, research C3): a sale's returns, trade discounts and price reductions are debited to 521, one account (never 5211 to 5213), and closed to

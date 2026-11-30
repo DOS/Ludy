@@ -171,11 +171,13 @@ suite('kernel projections per legal entity on PostgreSQL (#1280 part 3)', () => 
         [orgId, accountant, branch, defaultEntity],
       ),
     );
-    const bell = await rt.query<{ items: Array<{ id: string }> }>('kernel.notification.list', {}, { actor: asUser(accountant), orgId });
+    const bell = await rt.query<{ items: Array<{ id: string; legalEntityId?: string }> }>('kernel.notification.list', {}, { actor: asUser(accountant), orgId });
     const keys = await admin((c) =>
       c.query<{ id: string; dedupe_key: string }>('SELECT id, dedupe_key FROM ludy_kernel.notification WHERE org_id = $1 AND user_id = $2', [orgId, accountant]),
     );
-    expect(bell.items.map((n) => n.id)).toEqual([keys.rows.find((r) => r.dedupe_key === 'branch')?.id]);
+    expect(bell.items.map((n) => ({ id: n.id, legalEntityId: n.legalEntityId }))).toEqual([
+      { id: keys.rows.find((r) => r.dedupe_key === 'branch')?.id, legalEntityId: branch },
+    ]);
   });
 
   it('keeps a member limited to one entity out of the other entities in the database too', async () => {

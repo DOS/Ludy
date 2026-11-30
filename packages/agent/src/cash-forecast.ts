@@ -10,7 +10,8 @@ import { amountText, statedFiguresProblem } from './overview.ts';
 export const CASH_FORECAST_SENTENCE_MAX = 480;
 export const CASH_FORECAST_SENTENCES_MAX = 3;
 
-export type CashForecastFactItemKind = 'receipt' | 'payable' | 'approved_payment' | 'unlinked_payable';
+// entered_in and entered_out are the items the owner entered (#5326): the note is told the kind only, never the owner's label or its category.
+export type CashForecastFactItemKind = 'receipt' | 'payable' | 'approved_payment' | 'unlinked_payable' | 'entered_in' | 'entered_out';
 export type CashForecastNotIncluded = 'payroll' | 'insurance' | 'tax' | 'rent' | 'loans' | 'recurring';
 
 // What the note is written from: the opening cash, the lowest balance and its day, the three checkpoints and the largest items up to the low day, as decimal strings and ISO dates.
@@ -20,7 +21,7 @@ export interface CashForecastFacts {
   openingCash: string;
   low: { date: string; balance: string };
   checkpoints: ReadonlyArray<{ days: number; date: string; balance: string; receipts: string; payments: string }>;
-  topItems: ReadonlyArray<{ kind: CashForecastFactItemKind; date: string; amount: string }>;
+  topItems: ReadonlyArray<{ kind: CashForecastFactItemKind; date: string; amount: string; estimated?: boolean | undefined }>;
   overdueReceiptsNotCounted: string;
   unlinkedReceivablesNotCounted: string;
   notIncluded: readonly CashForecastNotIncluded[];
@@ -40,14 +41,28 @@ const KIND_LABEL = {
     payable: 'khoản phải trả người bán (hạn ước tính)',
     approved_payment: 'khoản thanh toán nhà cung cấp đã duyệt',
     unlinked_payable: 'phần phải trả (331) chưa gắn với hóa đơn mua',
+    entered_in: 'khoản thu dự kiến do chủ doanh nghiệp nhập',
+    entered_out: 'khoản chi dự kiến do chủ doanh nghiệp nhập',
   },
   en: {
     receipt: 'receipt from a sales invoice falling due',
     payable: 'payment to a supplier (estimated due date)',
     approved_payment: 'approved supplier payment',
     unlinked_payable: 'part of payables (331) not tied to a purchase invoice',
+    entered_in: 'expected receipt entered by the owner',
+    entered_out: 'expected cost entered by the owner',
   },
 } as const;
+const PAYABLE_CONCRETE_LABEL = {
+  vi: 'khoản phải trả người bán theo hạn thanh toán',
+  en: 'payment to a supplier on its due date',
+} as const;
+
+function itemLabel(language: 'vi' | 'en', item: CashForecastFacts['topItems'][number]): string {
+  if (item.kind === 'payable' && item.estimated === false) return PAYABLE_CONCRETE_LABEL[language];
+  return KIND_LABEL[language][item.kind];
+}
+
 const NOT_INCLUDED_LABEL = {
   vi: { payroll: 'lương', insurance: 'bảo hiểm xã hội', tax: 'thuế phải nộp', rent: 'tiền thuê', loans: 'khoản vay', recurring: 'chi phí định kỳ khác' },
   en: { payroll: 'payroll', insurance: 'social insurance', tax: 'tax payments', rent: 'rent', loans: 'loans', recurring: 'other recurring costs' },
@@ -72,7 +87,7 @@ export function cashForecastFactsText(facts: CashForecastFacts): string {
   }
   if (facts.topItems.length > 0) {
     lines.push(vi ? 'Các khoản lớn nhất đến hết ngày số dư thấp nhất:' : 'The largest items up to the lowest day:');
-    for (const item of facts.topItems) lines.push(`- ${item.date}: ${KIND_LABEL[facts.language][item.kind]}, ${money(item.amount)}`);
+    for (const item of facts.topItems) lines.push(`- ${item.date}: ${itemLabel(facts.language, item)}, ${money(item.amount)}`);
   }
   if (!new Decimal(facts.overdueReceiptsNotCounted).isZero()) {
     lines.push(vi ? `- Hóa đơn bán đã quá hạn, không tính vào dự báo: ${money(facts.overdueReceiptsNotCounted)}` : `- Sales invoices already overdue, not counted: ${money(facts.overdueReceiptsNotCounted)}`);

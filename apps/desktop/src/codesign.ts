@@ -13,6 +13,7 @@ export const MAX_ZIP_ENTRIES = 20_000;
 export const MAX_ZIP_EXTRACTED_BYTES = 1024 * 1024 * 1024;
 export const MAX_ZIP_PATH_BYTES = 1024;
 export const MAX_ZIP_PATH_DEPTH = 64;
+export const MAX_ZIP_SYMLINK_STEPS = 512;
 
 export type MacBundleArch = 'arm64' | 'x64';
 
@@ -374,6 +375,30 @@ export function parseSpctlAssessOutput(
   return { source, origin };
 }
 
+const ZIP_INFOZIP_UNICODE_PATH_EXTRA_ID = 0x7075;
+
+function assertSafeZipExtraFields(
+  extraBuf: Buffer,
+  entryName: string,
+  headerKind: 'central directory' | 'local',
+): void {
+  let pos = 0;
+  while (pos < extraBuf.length) {
+    if (pos + 4 > extraBuf.length) {
+      throw new Error(`Malformed ZIP ${headerKind} extra field header in ${entryName}`);
+    }
+    const headerId = extraBuf.readUInt16LE(pos);
+    const dataSize = extraBuf.readUInt16LE(pos + 2);
+    if (pos + 4 + dataSize > extraBuf.length) {
+      throw new Error(`Truncated ZIP ${headerKind} extra field (0x${headerId.toString(16)}) in ${entryName}`);
+    }
+    if (headerId === ZIP_INFOZIP_UNICODE_PATH_EXTRA_ID) {
+      throw new Error(`Unsupported Info-ZIP Unicode Path (0x7075) ${headerKind} extra field in ${entryName}`);
+    }
+    pos += 4 + dataSize;
+  }
+}
+
 interface ParsedZipEntryMeta {
   name: string;
   flags: number;
@@ -530,10 +555,15 @@ function parseZipCentralDirectoryEntries(
       if (!allowedAppEntry && !allowedAppleDoubleEntry) {
         throw new Error(`Unexpected ZIP entry outside ${requiredTopDir}: ${rawName}`);
       }
+      if (extraLen > 0) {
+        const cdExtraBuf = cdBuf.subarray(cursor + 46 + nameLen, cursor + 46 + nameLen + extraLen);
+        assertSafeZipExtraFields(cdExtraBuf, rawName, 'central directory');
+      }
       const creatorOs = versionMadeBy >>> 8;
       let isSymlink = false;
+      const upperExtAttr = (externalFileAttributes >>> 16) & 0xffff;
       if (creatorOs === 3 || creatorOs === 19) {
-        const unixMode = (externalFileAttributes >>> 16) & 0xffff;
+        const unixMode = upperExtAttr;
         if ((unixMode & 0o6000) !== 0) {
           throw new Error(`Unsafe setuid/setgid UNIX mode in ZIP entry: ${rawName}`);
         }
@@ -551,6 +581,10 @@ function parseZipCentralDirectoryEntries(
           }
           isSymlink = true;
         }
+      } else if (upperExtAttr !== 0) {
+        throw new Error(
+          `Non-zero upper external file attributes (0x${upperExtAttr.toString(16)}) for non-UNIX ZIP creatorOs ${creatorOs}: ${rawName}`,
+        );
       }
       const lowerKey = normalizeZipPathKey(rawName);
       if (seenLowerNames.has(lowerKey)) {
@@ -679,6 +713,13 @@ export async function verifyZipDecompressedSizeBounds(
       }
       if (lhNameBuf.toString('utf8') !== entry.name) {
         throw new Error(`ZIP local header filename mismatch for ${entry.name}`);
+      }
+      if (lhExtraLen > 0) {
+        const lhExtraBuf = Buffer.alloc(lhExtraLen);
+        if (readSync(fd, lhExtraBuf, 0, lhExtraLen, entry.localHeaderOffset + 30 + lhNameLen) !== lhExtraLen) {
+          throw new Error(`Failed reading ZIP local header extra field for ${entry.name}`);
+        }
+        assertSafeZipExtraFields(lhExtraBuf, entry.name, 'local');
       }
       let ddLen = 0;
       if ((lhFlags & 0x0008) === 0) {
@@ -875,10 +916,24 @@ export async function verifyZipDecompressedSizeBounds(
       }
       for (const symInfo of symlinkTargetsByKey.values()) {
         const current = symInfo.rawPath.split('/').slice(0, -1);
-        const pending = symInfo.target.split('/');
+        const frames: Array<{ segments: string[]; index: number }> = [
+          { segments: symInfo.target.split('/'), index: 0 },
+        ];
         let hops = 0;
-        while (pending.length > 0) {
-          const seg = pending.shift()!;
+        let steps = 0;
+        while (frames.length > 0) {
+          const top = frames[frames.length - 1]!;
+          if (top.index >= top.segments.length) {
+            frames.pop();
+            continue;
+          }
+          const seg = top.segments[top.index++]!;
+          steps += 1;
+          if (steps > MAX_ZIP_SYMLINK_STEPS) {
+            throw new Error(
+              `Excessively long pre-extraction ZIP symlink resolution for ${symInfo.rawPath}: ${symInfo.target}`,
+            );
+          }
           if (seg === '' || seg === '.') {
             continue;
           }
@@ -897,7 +952,7 @@ export async function verifyZipDecompressedSizeBounds(
               throw new Error(`Cyclic or excessively nested pre-extraction ZIP symlink for ${symInfo.rawPath}: ${symInfo.target}`);
             }
             current.pop();
-            pending.unshift(...intermediate.target.split('/'));
+            frames.push({ segments: intermediate.target.split('/'), index: 0 });
           }
         }
         if (current.length < 2 || normalizeZipPathKey(current[0]!) !== topBundleKey) {

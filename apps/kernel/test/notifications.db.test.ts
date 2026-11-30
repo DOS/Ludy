@@ -237,8 +237,31 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
       ]),
     );
     expect(await dispatch('finance.bank.imported')).toBe(1);
-    expect((await list(people.owner)).items[0]).toMatchObject({ kind: 'finance.bank_attention', subjectId: importId, detail: { bankAccount: '1121', lines: '2' } });
+    const plain = (await list(people.owner)).items[0];
+    expect(plain).toMatchObject({ kind: 'finance.bank_attention', subjectId: importId, detail: { bankAccount: '1121', lines: '2' } });
+    // An event written before the conflicts count existed (or with no conflict) gives no `conflicts` in the notice.
+    expect(plain?.detail).not.toHaveProperty('conflicts');
     expect(await kinds(people.admin)).not.toContain('finance.bank_attention');
+  });
+
+  it('says in the bank notice how many of the lines are references that came back with other figures (#2197)', async () => {
+    const emit = async (payload: Record<string, unknown>) => {
+      await admin((c) =>
+        c.query(`INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type, actor_id) VALUES ($1, 'finance.bank.imported', $2, 'user', $3)`, [org.orgId, JSON.stringify(payload), people.admin]),
+      );
+      expect(await dispatch('finance.bank.imported')).toBe(1);
+      return (await list(people.owner)).items[0];
+    };
+    const importId = randomUUID();
+    expect(await emit({ importId, bankAccount: '1121', ambiguous: 3, conflicts: 1 })).toMatchObject({ kind: 'finance.bank_attention', subjectId: importId, detail: { bankAccount: '1121', lines: '3', conflicts: '1' } });
+    // The count is of lines among the ones to look at: it never reads higher than they are.
+    const capped = randomUUID();
+    expect(await emit({ importId: capped, bankAccount: '1121', ambiguous: 2, conflicts: 5 })).toMatchObject({ subjectId: capped, detail: { lines: '2', conflicts: '2' } });
+    // A count that is not a positive whole number is no event of this kind: nothing is sent.
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type, actor_id) VALUES ($1, 'finance.bank.imported', $2, 'user', $3)`, [org.orgId, JSON.stringify({ importId: randomUUID(), bankAccount: '1121', ambiguous: 2, conflicts: -1 }), people.admin]),
+    );
+    expect(await dispatch('finance.bank.imported')).toBe(0);
   });
 
   it('tells the importer and the owners and admins about a portal list with missing invoices or that failed to read', async () => {
@@ -272,7 +295,143 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
       { actor: SYSTEM, orgId: org.orgId },
     );
     expect(await dispatch('finance.portal_list.recorded')).toBe(3);
-    expect((await list(people.owner)).items[0]).toMatchObject({ kind: 'finance.portal_attention', subjectId: done, detail: { period: '2026-09', missing: '1' } });
+    expect((await list(people.owner)).items[0]).toMatchObject({ kind: 'finance.portal_attention', subjectId: done, detail: { period: '2026-09', missing: '1', amountMismatch: '0', voidInLudy: '0' } });
+  });
+
+  it('notifies for portal-cancelled invoices still in Ludy on both sales and purchases, and skips clean 0/0/0 lists (#2152)', async () => {
+    await runtime.execute('kernel.org.set_tax_code', { taxCode: '0309876546' }, { actor: asUser(people.owner), orgId: org.orgId });
+    const book = async (xml: string) => {
+      const fileId = await ingest(people.member, new TextEncoder().encode(xml), 'hd-portal.xml');
+      const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-17' }, org.orgId, fileId);
+      if (!proposalId) throw new Error('the invoice raised no proposal');
+      await runtime.execute(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: 1, acceptUnverifiedSignature: true },
+        { actor: asMfa(people.admin), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+    };
+    const purchaseXml = (num: string, date: string) => FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${num}</SHDon>`).replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`);
+    const saleXml = (num: string, date: string) =>
+      purchaseXml(num, date)
+        .replace('<MST>0101234564</MST>', '<MST>__SELLER__</MST>')
+        .replace('<MST>0309876546</MST>', '<MST>0101234564</MST>')
+        .replace('<MST>__SELLER__</MST>', '<MST>0309876546</MST>');
+    await book(saleXml('7201', '2026-07-12'));
+    await book(purchaseXml('7101', '2026-08-10'));
+    await book(purchaseXml('7301', '2026-06-15'));
+
+    const pendingList = async (period: string, direction: 'purchase' | 'sale') => {
+      const fileId = await ingest(people.member, new TextEncoder().encode(`list ${randomUUID()}`), 'bang-ke.xlsx');
+      return admin(
+        async (c) =>
+          (
+            await c.query<{ id: string }>(
+              `INSERT INTO ludy_finance.portal_invoice_list (org_id, period, direction, file_id, filename, created_by) VALUES ($1, $2, $3, $4, 'bang-ke.xlsx', $5) RETURNING id`,
+              [org.orgId, period, direction, fileId, people.member],
+            )
+          ).rows[0]?.id as string,
+      );
+    };
+
+    // (a) Sale portal list with only voidInLudy > 0 triggers notification with voidInLudy and direction: 'sale'.
+    const saleVoid = await pendingList('2026-07', 'sale');
+    await workerRuntime.execute(
+      'finance.portal_list.record',
+      {
+        listId: saleVoid,
+        status: 'done',
+        listFrom: '2026-07-01',
+        listTo: '2026-07-31',
+        buyerTaxCode: null,
+        rows: [
+          { rowNo: 1, sellerTaxCode: '0309876546', sellerName: 'Công ty Thông báo', buyerTaxCode: '0101234564', template: '1', series: 'C26TAB', number: '7201', issueDate: '2026-07-12', currency: 'VND', subtotal: '1800000', vatAmount: '180000', total: '1980000', status: 'cancelled', statusLabel: 'Hóa đơn đã bị hủy', checkResult: null },
+        ],
+        ownSalesCount: 0,
+        otherBuyerCount: 0,
+        skippedCount: 0,
+        skipped: [],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    expect(await dispatch('finance.portal_list.recorded')).toBe(3);
+    expect((await list(people.owner)).items.find((i) => i.subjectId === saleVoid)).toMatchObject({
+      kind: 'finance.portal_attention',
+      subjectId: saleVoid,
+      detail: { period: '2026-07', direction: 'sale', missing: '0', amountMismatch: '0', voidInLudy: '1' },
+    });
+    expect((await list(people.member)).items.find((i) => i.subjectId === saleVoid)).toBeDefined();
+
+    // (b) Purchase portal list with only voidInLudy > 0 triggers notification with voidInLudy and no direction.
+    const purchaseVoid = await pendingList('2026-08', 'purchase');
+    await workerRuntime.execute(
+      'finance.portal_list.record',
+      {
+        listId: purchaseVoid,
+        status: 'done',
+        listFrom: '2026-08-01',
+        listTo: '2026-08-31',
+        buyerTaxCode: '0309876546',
+        rows: [
+          { rowNo: 1, sellerTaxCode: '0101234564', sellerName: 'CÔNG TY TNHH DỊCH VỤ MẪU', template: '1', series: 'C26TAB', number: '7101', issueDate: '2026-08-10', currency: 'VND', subtotal: '1800000', vatAmount: '180000', total: '1980000', status: 'replaced', statusLabel: 'Hóa đơn đã bị thay thế', checkResult: null },
+        ],
+        ownSalesCount: 0,
+        otherBuyerCount: 0,
+        skippedCount: 0,
+        skipped: [],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    expect(await dispatch('finance.portal_list.recorded')).toBe(3);
+    const purchaseNotice = (await list(people.owner)).items.find((i) => i.subjectId === purchaseVoid);
+    expect(purchaseNotice).toMatchObject({
+      kind: 'finance.portal_attention',
+      subjectId: purchaseVoid,
+      detail: { period: '2026-08', missing: '0', amountMismatch: '0', voidInLudy: '1' },
+    });
+    expect(purchaseNotice?.detail.direction).toBeUndefined();
+
+    // (c) Clean lists (0/0/0: matched purchase, and cancelled-not-in-books sale) write zero notifications.
+    const cleanPurchase = await pendingList('2026-06', 'purchase');
+    await workerRuntime.execute(
+      'finance.portal_list.record',
+      {
+        listId: cleanPurchase,
+        status: 'done',
+        listFrom: '2026-06-01',
+        listTo: '2026-06-30',
+        buyerTaxCode: '0309876546',
+        rows: [
+          { rowNo: 1, sellerTaxCode: '0101234564', sellerName: 'CÔNG TY TNHH DỊCH VỤ MẪU', template: '1', series: 'C26TAB', number: '7301', issueDate: '2026-06-15', currency: 'VND', subtotal: '1800000', vatAmount: '180000', total: '1980000', status: 'original', statusLabel: null, checkResult: null },
+        ],
+        ownSalesCount: 0,
+        otherBuyerCount: 0,
+        skippedCount: 0,
+        skipped: [],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    const cleanSale = await pendingList('2026-06', 'sale');
+    await workerRuntime.execute(
+      'finance.portal_list.record',
+      {
+        listId: cleanSale,
+        status: 'done',
+        listFrom: '2026-06-01',
+        listTo: '2026-06-30',
+        buyerTaxCode: null,
+        rows: [
+          { rowNo: 1, sellerTaxCode: '0309876546', sellerName: 'Công ty Thông báo', buyerTaxCode: '0101234564', template: '1', series: 'C26TAB', number: '7399', issueDate: '2026-06-16', currency: 'VND', subtotal: '1800000', vatAmount: '180000', total: '1980000', status: 'cancelled', statusLabel: 'Hóa đơn đã bị hủy', checkResult: null },
+        ],
+        ownSalesCount: 0,
+        otherBuyerCount: 0,
+        skippedCount: 0,
+        skipped: [],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    expect(await dispatch('finance.portal_list.recorded')).toBe(0);
+    const ownerItems = (await list(people.owner)).items;
+    expect(ownerItems.some((i) => i.subjectId === cleanPurchase || i.subjectId === cleanSale)).toBe(false);
   });
 
   it('tells the owners and admins once when a VAT return is near and its period is not locked', async () => {
@@ -337,5 +496,34 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
     // An entity whose lock row locks nothing leaves the period open: the org has no lock.
     await lock(third as string, null, null);
     expect((await walk()).filter((r) => r.org_id === org.orgId)).toEqual([{ org_id: org.orgId, locked_through: null }]);
+  });
+
+  it("files a portal list's notice under the list's own legal entity, so a member limited to another entity is not told about it (#5290)", async () => {
+    // A second entity, and a member whose only assignment is the default entity: the scope that must not see the second entity's notice.
+    const second = await admin(async (c) => (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Bảng kê', 'branch', $2) RETURNING id`, [org.orgId, people.owner])).rows[0]?.id as string);
+    const first = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org.orgId])).rows[0]?.id as string);
+    const scoped = await upsertIdentity(createDb(pool), { issuer: 'test', subject: 'notify-scoped', email: 'scoped@notify.test', name: 'scoped' });
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [org.orgId, scoped]);
+      await c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [org.orgId, scoped, first, people.owner]);
+    });
+    // A list of `entity` that failed to read, imported by the scoped member, recorded and dispatched.
+    const failedListOf = async (entity: string) => {
+      const fileId = await ingest(people.member, new TextEncoder().encode(`list ${randomUUID()}`), 'bang-ke.xlsx');
+      const id = await admin(async (c) => (await c.query<{ id: string }>(`INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, created_by, legal_entity_id) VALUES ($1, '2026-09', $2, 'bang-ke.xlsx', $3, $4) RETURNING id`, [org.orgId, fileId, scoped, entity])).rows[0]?.id as string);
+      await workerRuntime.execute('finance.portal_list.record', { listId: id, status: 'failed', error: 'Không đọc được' }, { actor: SYSTEM, orgId: org.orgId });
+      expect(await dispatch('finance.portal_list.recorded')).toBe(3);
+      return id;
+    };
+    const ofSecond = await failedListOf(second);
+    const ofFirst = await failedListOf(first);
+    // Each notice carries its list's entity.
+    const stored = await admin(async (c) => (await c.query<{ subject_id: string; legal_entity_id: string }>(`SELECT DISTINCT subject_id, legal_entity_id FROM ludy_kernel.notification WHERE org_id = $1 AND subject_id = ANY($2::uuid[])`, [org.orgId, [ofSecond, ofFirst]])).rows);
+    expect(Object.fromEntries(stored.map((r) => [r.subject_id, r.legal_entity_id]))).toEqual({ [ofSecond]: second, [ofFirst]: first });
+    // The owner (the whole org) is told of both; the member limited to the default entity is told of its own entity's list and not of the other's.
+    expect((await list(people.owner)).items.map((i) => i.subjectId)).toEqual(expect.arrayContaining([ofSecond, ofFirst]));
+    const mine = (await list(scoped)).items.map((i) => i.subjectId);
+    expect(mine).toContain(ofFirst);
+    expect(mine).not.toContain(ofSecond);
   });
 });
