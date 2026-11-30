@@ -18,6 +18,7 @@ import type { MessageKey } from '../i18n.ts';
 import { SERVER_POLICY, clientFor, conversationsCache, locale, session, t } from '../runtime.ts';
 import { ApprovalsQueueScreen } from '../screens/approvals/ApprovalsQueueScreen.tsx';
 import { isLikelyNetworkError } from '../screens/approvals/model.ts';
+import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.tsx';
 import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
@@ -126,7 +127,7 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
-type HomeTab = 'approvals' | 'conversations' | 'contacts';
+type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts';
 
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
@@ -147,6 +148,7 @@ export function HomeScreen(props: {
   const [activeTab, setActiveTab] = useState<HomeTab>(() =>
     props.initialConversationId ? 'conversations' : (props.initialTab ?? 'approvals'),
   );
+  const [capturePendingCount, setCapturePendingCount] = useState(0);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(
     props.initialConversationId ?? null,
   );
@@ -293,6 +295,7 @@ export function HomeScreen(props: {
   const readOnlyWorkspace =
     isReadOnly && orgSlug && session.boundUserId()
       ? {
+          orgId: null as string | null,
           orgName: orgSlug,
           orgSlug,
           role: 'member' as const,
@@ -306,6 +309,7 @@ export function HomeScreen(props: {
     readOnlyWorkspace ??
     (org && !pickingOrg
       ? {
+          orgId: org.orgId,
           orgName: org.name,
           orgSlug: org.slug,
           role: org.role,
@@ -315,6 +319,7 @@ export function HomeScreen(props: {
         }
       : offlineFallback
         ? {
+            orgId: null as string | null,
             orgName: orgSlug,
             orgSlug,
             role: 'member' as const,
@@ -330,6 +335,10 @@ export function HomeScreen(props: {
       badgeCount > 0
         ? t('tabs.conversationsUnreadA11y', { count: String(badgeCount) })
         : t('tabs.conversations');
+    const captureA11y =
+      capturePendingCount > 0
+        ? t('tabs.capturePendingA11y', { count: String(capturePendingCount) })
+        : t('tabs.capture');
 
     const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
 
@@ -445,6 +454,62 @@ export function HomeScreen(props: {
 
           <Pressable
             accessibilityRole="tab"
+            accessibilityLabel={captureA11y}
+            accessibilityState={{ selected: activeTab === 'capture' }}
+            onPress={() => setActiveTab('capture')}
+            style={{
+              flex: 1,
+              minHeight: 48,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'capture' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'capture' ? palette.primary : palette.surface,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              paddingHorizontal: 6,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 15,
+                fontWeight: '700',
+                color: activeTab === 'capture' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.capture')}
+            </Text>
+            {capturePendingCount > 0 ? (
+              <View
+                style={{
+                  minWidth: 22,
+                  height: 22,
+                  borderRadius: 11,
+                  paddingHorizontal: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor:
+                    activeTab === 'capture' ? palette.primaryText : palette.warning,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color:
+                      activeTab === 'capture' ? palette.primary : palette.primaryText,
+                  }}
+                >
+                  {capturePendingCount > 99 ? '99+' : String(capturePendingCount)}
+                </Text>
+              </View>
+            ) : null}
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
             accessibilityLabel={t('tabs.contacts')}
             accessibilityState={{ selected: activeTab === 'contacts' }}
             onPress={() => setActiveTab('contacts')}
@@ -457,7 +522,7 @@ export function HomeScreen(props: {
               backgroundColor: activeTab === 'contacts' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 8,
+              paddingHorizontal: 6,
             }}
           >
             <Text
@@ -497,6 +562,24 @@ export function HomeScreen(props: {
             locale={locale}
             onInitialConversationConsumed={() => setPendingConversationId(null)}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: activeTab === 'capture' ? 'flex' : 'none' }}>
+          <CaptureReceiptScreen
+            key={`capture:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={activeTab === 'capture'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onOpenApprovals={() => setActiveTab('approvals')}
+            onPendingCountChange={setCapturePendingCount}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgId={activeWorkspace.orgId}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}
             role={activeWorkspace.role}

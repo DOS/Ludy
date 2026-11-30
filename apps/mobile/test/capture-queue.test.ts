@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import {
+  BASE_RETRY_BACKOFF_MS,
+  MAX_RETRY_BACKOFF_MS,
+  computeRetryBackoffMs,
+  createCaptureQueueStore,
+  deriveCaptureIdempotencyKey,
+  type CaptureScope,
+  type QueuedReceiptItem,
+} from '../src/screens/capture/queue.ts';
+import { SERVER, memoryStore, nodeCrypto } from './helpers.ts';
+
+const SCOPE_A: CaptureScope = {
+  serverUrl: SERVER,
+  orgId: '11111111-1111-4111-8111-111111111111',
+  orgSlug: 'cong-ty-a',
+  userId: 'user-a',
+};
+
+const SCOPE_B_ORG: CaptureScope = {
+  serverUrl: SERVER,
+  orgId: '22222222-2222-4222-8222-222222222222',
+  orgSlug: 'cong-ty-b',
+  userId: 'user-a',
+};
+
+const SCOPE_B_USER: CaptureScope = {
+  serverUrl: SERVER,
+  orgId: SCOPE_A.orgId,
+  orgSlug: SCOPE_A.orgSlug,
+  userId: 'user-b',
+};
+
+const SCOPE_OTHER_SERVER: CaptureScope = {
+  serverUrl: 'https://other.example.test',
+  orgId: SCOPE_A.orgId,
+  orgSlug: SCOPE_A.orgSlug,
+  userId: SCOPE_A.userId,
+};
+
+function makeItem(index: number, overrides: Partial<QueuedReceiptItem> = {}): QueuedReceiptItem {
+  return {
+    id: `item-${index}`,
+    idempotencyKey: `idem-${index}`,
+    contentSha256: null,
+    filename: `hoa-don-${index}.jpg`,
+    mimeType: 'image/jpeg',
+    sizeBytes: 245_000,
+    uri: `file:///var/mobile/hoa-don-${index}.jpg`,
+    note: `Chứng từ số ${index} ghi chú tiếng Việt đầy đủ dấu`,
+    amountHint: '350000',
+    legalEntityId: null,
+    status: 'queued',
+    attempts: 0,
+    nextRetryAt: null,
+    retryable: true,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+    serverFileId: null,
+    serverDuplicate: false,
+    extractionStatus: null,
+    proposalId: null,
+    proposalStatus: null,
+    createdAt: 1_764_500_000_000 + index * 1000,
+    updatedAt: 1_764_500_000_000 + index * 1000,
+    ...overrides,
+  };
+}
+
+describe('capture persistent queue store', () => {
+  it('persists items across restarts in Keychain-safe UTF-8 chunks and recovers interrupted uploading items', async () => {
+    const kv = memoryStore();
+    const store1 = createCaptureQueueStore(kv);
+
+    const items = [
+      makeItem(1, { status: 'uploading' }),
+      ...Array.from({ length: 12 }, (_, idx) => makeItem(idx + 2)),
+    ];
+    const saved = await store1.save(SCOPE_A, items);
+    expect(saved).toBe(true);
+
+    // Every persisted chunk stays within Keychain byte limits.
+    const encoder = new TextEncoder();
+    for (const value of kv.data.values()) {
+      expect(encoder.encode(value).length).toBeLessThanOrEqual(1650);
+    }
+
+    // Cold restart with a brand new store instance over the same KeyValue backend.
+    const store2 = createCaptureQueueStore(kv);
+    const reloaded = await store2.load(SCOPE_A);
+    expect(reloaded).toHaveLength(13);
+    // Interrupted 'uploading' item is automatically recovered to 'queued'.
+    expect(reloaded[0]?.id).toBe('item-1');
+    expect(reloaded[0]?.status).toBe('queued');
+    expect(reloaded[0]?.idempotencyKey).toBe('idem-1');
+    expect(reloaded[1]?.note).toContain('tiếng Việt');
+  });
+
+  it('enforces strict (serverUrl, orgId, userId) tenancy isolation across orgs, users, and servers', async () => {
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+
+    await store.save(SCOPE_A, [makeItem(1, { note: 'Secret Org A' })]);
+    await store.save(SCOPE_B_ORG, [makeItem(2, { note: 'Secret Org B' })]);
+    store.putMemoryBytes(SCOPE_A, 'item-1', new Uint8Array([0xff, 0xd8, 0xff]));
+
+    expect((await store.load(SCOPE_A)).map((i) => i.note)).toEqual(['Secret Org A']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.note)).toEqual(['Secret Org B']);
+    expect(await store.load(SCOPE_B_USER)).toEqual([]);
+    expect(await store.load(SCOPE_OTHER_SERVER)).toEqual([]);
+
+    // In-memory bytes are strictly scope-isolated too.
+    expect(store.getMemoryBytes(SCOPE_A, 'item-1')).not.toBeNull();
+    expect(store.getMemoryBytes(SCOPE_B_ORG, 'item-1')).toBeNull();
+    expect(store.getMemoryBytes(SCOPE_B_USER, 'item-1')).toBeNull();
+    expect(store.getMemoryBytes(SCOPE_OTHER_SERVER, 'item-1')).toBeNull();
+  });
+
+  it('wipes all scopes, chunks, manifest, verified org mappings, and in-memory bytes cleanly on sign-out', async () => {
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+
+    await store.rememberVerifiedOrgId(SCOPE_A);
+    await store.save(SCOPE_A, [makeItem(1), makeItem(2)]);
+    await store.save(SCOPE_B_ORG, [makeItem(3)]);
+    store.putMemoryBytes(SCOPE_A, 'item-1', new Uint8Array([0xff, 0xd8, 0xff]));
+
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(SCOPE_A.orgId);
+    expect(kv.data.size).toBeGreaterThan(0);
+
+    await store.clear();
+
+    expect(kv.data.size).toBe(0);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.load(SCOPE_B_ORG)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBeNull();
+    expect(store.getMemoryBytes(SCOPE_A, 'item-1')).toBeNull();
+  });
+
+  it('discards stale writes racing with clear() via epoch guard', async () => {
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+    const oldEpoch = store.epoch();
+
+    await store.clear();
+    const saved = await store.save(SCOPE_A, [makeItem(1)], { expectedEpoch: oldEpoch });
+    expect(saved).toBe(false);
+    expect(kv.data.size).toBe(0);
+  });
+
+  it('clears a single revoked tenant scope without disturbing other scopes', async () => {
+    const kv = memoryStore();
+    const store = createCaptureQueueStore(kv);
+
+    await store.save(SCOPE_A, [makeItem(1)]);
+    await store.save(SCOPE_B_ORG, [makeItem(2)]);
+    store.putMemoryBytes(SCOPE_A, 'item-1', new Uint8Array([1, 2, 3]));
+    store.putMemoryBytes(SCOPE_B_ORG, 'item-2', new Uint8Array([4, 5, 6]));
+
+    await store.clearScope(SCOPE_A);
+
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(store.getMemoryBytes(SCOPE_A, 'item-1')).toBeNull();
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['item-2']);
+    expect(store.getMemoryBytes(SCOPE_B_ORG, 'item-2')).not.toBeNull();
+  });
+
+  it('derives deterministic idempotency keys per (orgId, bytes) and bounded exponential backoff', async () => {
+    const receiptBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x11, 0x22, 0x33]);
+    const k1 = await deriveCaptureIdempotencyKey(nodeCrypto, SCOPE_A.orgId, receiptBytes);
+    const k2 = await deriveCaptureIdempotencyKey(nodeCrypto, SCOPE_A.orgId, receiptBytes);
+    const kOtherOrg = await deriveCaptureIdempotencyKey(nodeCrypto, SCOPE_B_ORG.orgId, receiptBytes);
+
+    expect(k1.idempotencyKey).toBe(k2.idempotencyKey);
+    expect(k1.contentSha256).toBe(k2.contentSha256);
+    expect(k1.contentSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(k1.idempotencyKey).not.toBe(kOtherOrg.idempotencyKey);
+
+    expect(computeRetryBackoffMs(1)).toBe(BASE_RETRY_BACKOFF_MS);
+    expect(computeRetryBackoffMs(2)).toBe(BASE_RETRY_BACKOFF_MS * 2);
+    expect(computeRetryBackoffMs(3)).toBe(BASE_RETRY_BACKOFF_MS * 4);
+    expect(computeRetryBackoffMs(10)).toBe(MAX_RETRY_BACKOFF_MS);
+    expect(computeRetryBackoffMs(1, 12)).toBe(12_000);
+    expect(computeRetryBackoffMs(1, 9999)).toBe(MAX_RETRY_BACKOFF_MS);
+  });
+});
