@@ -72,6 +72,16 @@ export function isWindowMainFrameSender(
   return isExpectedUiOrigin(ev.senderFrame.url, expectedOrigin);
 }
 
+export function isActiveWorkerMainFrameSender(
+  ev: IpcSenderEventLike,
+  workerWindow: IpcTargetWindowLike | null,
+  activeWorkerWebContentsId: number | null,
+  expectedOrigin = 'ludy-desktop://ui',
+): boolean {
+  if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return false;
+  return isWindowMainFrameSender(ev, workerWindow, expectedOrigin);
+}
+
 export function resolveUiBundleFile(uiRoot: string, requestUrl: string): { path: string; mimeType: string } | null {
   let parsed: URL;
   try {
