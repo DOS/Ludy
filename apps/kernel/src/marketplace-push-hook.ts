@@ -47,6 +47,8 @@ export interface MarketplacePushRequest {
 
 export interface MarketplacePushBudget {
   take(key: string): { allowed: boolean; retryAfterSeconds: number };
+  // Gives back one token a take(key) spent (the RateLimiter has it): the app route returns a seller's token when the provider's budget then refuses the push.
+  refund?(key: string): void;
 }
 
 export async function acceptMarketplacePush(
@@ -76,32 +78,38 @@ export async function acceptMarketplacePush(
   // Over its budget the hook drops the push and still answers a success: a 429 would count against the platform's success rate.
   if (!budget.take(hook.hookId).allowed) return { status: 200 };
   const requestUrl = adapter === 'shopee' ? marketplaceHookAddress(publicUrl, adapter, request.key) : null;
-  const dedupe = marketplacePushDedupeKey(authorization, request.body);
+  // The verifier reads the signature case-insensitively (sameSignature), so a hex-case variant of one push must not get a second dedupe key and a second notice: key and store the lower-case form, as the app route does.
+  const signature = authorization.toLowerCase();
+  const dedupe = marketplacePushDedupeKey(signature, request.body);
   const body = Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength);
   const put = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ put: string }>`
-      SELECT ludy_finance.marketplace_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${dedupe}, ${authorization}, ${body}, ${requestUrl}::text) AS put`.execute(db);
+      SELECT ludy_finance.marketplace_hook_put_notice(${hook.hookId}::uuid, ${hash}, ${dedupe}, ${signature}, ${body}, ${requestUrl}::text) AS put`.execute(db);
     return rows[0]?.put ?? 'gone';
   });
   // 'accepted', 'duplicate' and 'busy' (twenty waiting for the hook, or the machine's backlog full) are all an empty success; 'gone' (stopped, its key rotated since the lookup, its connection closed) is a retired key. A hook stopped in the moment between the lookup and the put is answered 404 as well (the put cannot tell a stop from a rotation): the window is a few statements wide and a push is only a hint.
   return put === 'gone' ? { status: 404 } : { status: 200 };
 }
 
-// Pushes the whole of Ludy's own app takes a minute for one adapter (all its sellers): more are answered with an empty 2xx and dropped, never a 429. It is checked BEFORE the signature, so a flood costs only this counter.
+// Two limits of Ludy's own app route, one number (6000 a minute), both answered with an empty 2xx and a drop, never a 429:
+//  - the VERIFIED pushes the whole app takes for one adapter (all its sellers), charged only AFTER the signature checks out (#5550, M1), so unsigned or forged traffic can never spend what the platform's genuine pushes use;
+//  - the requests ONE client address sends to the route, counted ahead of the signature (the cost of junk is bounded here, per address). It is the app route's own limit, not the key route's 1200 that the platform's few
+//    egress addresses would hit long before the provider budget; it equals the provider budget on purpose, so no genuine egress address (or every platform address behind a proxy that is not counted, one bucket) is
+//    limited before the whole app is.
 export const MARKETPLACE_APP_PUSHES_PER_MINUTE = 6000;
 
 // The API's half of a push to Ludy's OWN partner app (#5491, slice 4): the one callback address of the app, no hook key. The platform signs with the DEPLOYMENT's app secret, which is not a tenant credential and is
 // in this process's environment, so the signature is checked HERE, before any database work: a forged, stale or unreadable push is answered with an EMPTY 2xx and nothing is stored or counted, so a stranger who
 // knows a seller's id can neither fill the notice table nor stop anyone's hook. A good push names a seller (from the verified body): the database maps it to every active partner connection of that seller and
 // stores the raw push for each in the same notice table the worker relay reads (ludy_finance.marketplace_app_push_put). Every answer is an EMPTY 2xx (never a 429: Shopee disables a subscription below 30% success);
-// a push is only a hint to poll. Nothing of the header, the body, the seller or the secret is logged or answered. The checks that precede this call (the per-address limit, the 16 KB cap and the per-provider budget)
-// are the route's.
+// a push is only a hint to poll. Nothing of the header, the body, the seller or the secret is logged or answered. The checks that precede this call (the app route's own per-address limit and the 16 KB cap)
+// are the route's. The budgets are charged here, AFTER the signature: the seller's first (one noisy seller cannot spend the shared one), then the provider's, so only verified pushes ever spend them (#5550, M1).
 export async function acceptMarketplaceAppPush(
   runtime: Runtime,
   adapter: string,
   app: PartnerApp,
   request: { authorization: string | undefined; body: Uint8Array },
-  sellerBudget: MarketplacePushBudget,
+  budgets: { seller: MarketplacePushBudget; provider: MarketplacePushBudget },
   publicUrl: string,
   now: number = Date.now(),
 ): Promise<MarketplacePushOutcome> {
@@ -114,8 +122,14 @@ export async function acceptMarketplaceAppPush(
   const requestUrl = adapter === 'shopee' ? marketplaceAppHookAddress(publicUrl, adapter) : null;
   const verified = verifyAppPush(adapter, app, { authorization, body: request.body, requestUrl }, now);
   if (verified.verdict !== 'ok') return { status: 200 };
-  // The push names a seller: one seller's burst is dropped past its budget (a burst of orders is coalesced into one poll anyway).
-  if (!sellerBudget.take(`${adapter}:${verified.sellerRef}`).allowed) return { status: 200 };
+  // The push names a seller: one seller's burst is dropped past its budget (a burst of orders is coalesced into one poll anyway), then the provider's budget for the whole app. Both are charged for a VERIFIED push only.
+  // A push the provider's budget then drops gives the seller's token back, so a minute in which the whole app is over budget does not also drain every seller's own.
+  const sellerKey = `${adapter}:${verified.sellerRef}`;
+  if (!budgets.seller.take(sellerKey).allowed) return { status: 200 };
+  if (!budgets.provider.take(adapter).allowed) {
+    budgets.seller.refund?.(sellerKey);
+    return { status: 200 };
+  }
   // The verifier reads the signature case-insensitively, so a hex-case variant of the same push must not get a second dedupe key: store and key on the lower-case form (the relay verifies it the same way).
   const signature = authorization.toLowerCase();
   const dedupe = marketplacePushDedupeKey(signature, request.body);
