@@ -35,7 +35,6 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const FIXTURES = new URL('../../../packages/channel/test/fixtures/zoom/', import.meta.url);
-const fixture = (name: string) => readFileSync(new URL(name, FIXTURES), 'utf8');
 const SECRET = 'test-only-jwt-secret-for-meeting-zoom-flow-0123456789';
 const ISSUER = 'ludy-auth';
 const suite = ADMIN ? describe : describe.skip;
@@ -46,8 +45,18 @@ const WEBHOOK_SECRET = 'zoom-webhook-secret-not-real-0001';
 // The host id the profile below answers with, and the one the notices name.
 const HOST = 'synthetic-user-id-0001';
 const ACCESS = 'zoom-access-not-real-0001';
-// The fixture's recordings are of 2026-11-04 to 2026-11-17: the sweep and the adapter both ask "what is the last 14 days" of this day.
-const FIXTURE_NOW = new Date('2026-11-18T12:00:00Z');
+// The recorded fixtures span 2026-11-01 to 2026-11-17 relative to 2026-11-18T12:00:00Z; shift both fixture dates and FIXTURE_NOW by whole UTC days so suggestions stay inside the 14-day PostgreSQL sweep window and the out-of-window fixture stays outside it.
+const BASE_NOW_MS = Date.parse('2026-11-18T12:00:00Z');
+const DAY_MS = 86_400_000;
+// Shift fixture dates by whole UTC days so FIXTURE_NOW lands in [Date.now() - 24h, Date.now()] (never ahead of real PostgreSQL now(), while keeping all 1..8-day fixtures safely inside the 14-day SQL sweep window and older-than-14d fixtures outside it).
+const SHIFT_DAYS = Math.floor((Date.now() - BASE_NOW_MS) / DAY_MS);
+const SHIFT_MS = SHIFT_DAYS * DAY_MS;
+const FIXTURE_NOW = new Date(BASE_NOW_MS + SHIFT_MS);
+const shiftIso = (iso: string) => new Date(Date.parse(iso) + SHIFT_MS).toISOString().replace('.000Z', 'Z');
+const shiftDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + SHIFT_MS).toISOString().slice(0, 10);
+const shiftFixtureDates = (raw: string) =>
+  raw.replace(/\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?/g, (m) => (m.length === 10 ? shiftDay(m) : shiftIso(m)));
+const fixture = (name: string) => shiftFixtureDates(readFileSync(new URL(name, FIXTURES), 'utf8'));
 const AUDIO_UUID = 'AAAAAAAAAAAAAAAAAAAAAA==';
 const VIDEO_UUID = '/BBBB//BBBBBBBBBBBBBBB==';
 const TRANSCRIPT_UUID = 'CCCCCCCCCCCCCCCCCCCCCC==';
@@ -59,11 +68,11 @@ const PARTS_MEETING = {
   id: 81000000007,
   host_id: 'hostid-test-0001',
   topic: 'Họp bị dừng giữa chừng (2 phần)',
-  start_time: '2026-11-16T12:00:00Z',
+  start_time: shiftIso('2026-11-16T12:00:00Z'),
   duration: 50,
   recording_files: [
-    partFile('p-two', '2026-11-16T12:30:00Z', 3_000_000, 'https://us02web.zoom.us/rec/download/p-two-listed'),
-    partFile('p-one', '2026-11-16T12:00:00Z', 5_000_000, 'https://us02web.zoom.us/rec/download/p-one-listed'),
+    partFile('p-two', shiftIso('2026-11-16T12:30:00Z'), 3_000_000, 'https://us02web.zoom.us/rec/download/p-two-listed'),
+    partFile('p-one', shiftIso('2026-11-16T12:00:00Z'), 5_000_000, 'https://us02web.zoom.us/rec/download/p-one-listed'),
   ],
 };
 const PARTS_FRESH = { ...PARTS_MEETING, recording_files: PARTS_MEETING.recording_files.map((f) => ({ ...f, download_url: f.download_url.replace('-listed', '-fresh') })) };
@@ -244,8 +253,7 @@ suite('a Zoom cloud recording from the connect to the staged bytes (meetings int
     expect(secret).toMatchObject({ accessToken: ACCESS, refreshToken: 'zoom-refresh-not-real-0001' });
   });
 
-  // The database's own sweep step deletes a suggestion older than 14 days by the real clock, and the fixtures are dated 2026-11-15 to 2026-11-17: from about 2026-11-29 a sweep that is not due would drop them, so every
-  // step below that needs the rows follows a ring (which makes the next sweep list again) or finds them already importing.
+  // The database's own sweep step deletes a suggestion older than 14 days by PostgreSQL now(); fixture dates are shifted forward by whole UTC days (SHIFT_DAYS) so offered suggestions stay 1 to 4 days old even on a non-due sweep.
   it('lists the recordings Zoom has finished in the last 14 days, through the member\'s own sealed token, and nothing it has not finished', async () => {
     expect(await sweep()).toMatchObject({ failures: 0 });
     expect(stub.listCalls()).toHaveLength(1);
