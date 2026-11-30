@@ -988,10 +988,15 @@ export const zStagedStatementCursor = z.strictObject({
 });
 export type StagedStatementCursor = z.infer<typeof zStagedStatementCursor>;
 
-export const zFilesStagedInput = z.strictObject({
-  cursor: zStagedStatementCursor.optional(),
-  limit: z.number().int().min(1).max(STAGED_STATEMENTS_LIMIT).optional(),
-});
+export const zFilesStagedInput = z
+  .strictObject({
+    cursor: zStagedStatementCursor.optional(),
+    limit: z.number().int().min(1).max(STAGED_STATEMENTS_LIMIT).optional(),
+    countOnly: z.boolean().optional(),
+  })
+  .refine((v) => !(v.countOnly === true && (v.cursor !== undefined || v.limit !== undefined)), {
+    message: 'countOnly cannot be combined with cursor or limit',
+  });
 export type FilesStagedInput = z.infer<typeof zFilesStagedInput>;
 
 export const zStagedStatementsPage = z.strictObject({

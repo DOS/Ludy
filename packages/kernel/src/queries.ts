@@ -41,7 +41,7 @@ import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
 import { offAppsOf, orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
-import { fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
+import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
 import { agentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
@@ -608,14 +608,22 @@ export const inboxGet = defineQuery({
 });
 
 // The bank statements read from files that wait for a member to import or skip them (#2142, #2187), however many files came since:
-// the Inbox lists them apart from the recent files, which show only the newest. Callers omitting cursor and limit receive
-// the legacy array of at most 100 items; passing cursor or limit returns a keyset page with nextCursor and totalCount.
+// the Inbox lists them apart from the recent files, which show only the newest. Callers omitting cursor, limit and
+// countOnly receive the legacy array of at most 100 items; countOnly: true returns totalCount with an empty page
+// without hydrating rows; passing cursor or limit returns a keyset page with nextCursor and totalCount.
 export { STAGED_STATEMENTS_LIMIT };
 export const filesStaged = defineQuery({
   name: 'kernel.files.staged',
   input: zFilesStagedInput.optional().default({}),
   access: ALL,
   handler: async (ctx, input): Promise<FileStatus[] | StagedStatementsPage> => {
+    if (input.countOnly === true) {
+      return {
+        items: [],
+        nextCursor: null,
+        totalCount: await countStagedStatements(ctx),
+      };
+    }
     if (input.cursor === undefined && input.limit === undefined) {
       return (await fileStatuses(ctx, { staged: STAGED_STATEMENTS_LIMIT })).map((row) => row.status);
     }
