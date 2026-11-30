@@ -4710,8 +4710,9 @@ export function createRpcHandler(
           inFinance(context, async (orgId, actor) => {
             const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
             // The flow follows the public id (#5491): a connection whose id is the deployment's current partner id is on the partner app (`partnerApp`), so the card and the consent address agree whatever the column says.
-            // The `partner_app` column (#5500) drives WORDING only: a connection made on Ludy's own app (marked) that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`.
-            // A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
+            // The `partner_app` column (#5500) marks a connection made on Ludy's own app. A marked connection that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`: a
+            // partner seller has no key to fix, so the card tells them to connect again, and Authorize is refused for it (#5565, the same `partnerAppStateOf`). An adapter that is off says nothing. The marker also decides, in SQL,
+            // that `marketplace_hook_set` never makes a key address for such a connection (#5550); the flow flag `partnerApp` below still follows the public id, not the column.
             return rows.map((raw) => {
               const { partnerApp: _marker, ...row } = raw;
               const state = partnerAppStateOf(raw);

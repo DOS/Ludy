@@ -412,6 +412,29 @@ suite('Marketplace push hook (#4316)', () => {
       await rows('UPDATE ludy_finance.marketplace_connection SET partner_app = false WHERE org_id = $1 AND id = $2', [orgId, pushConnectionId]);
       expect(await pushSet(owner)).toMatchObject({ status: 200, body: { adapter: 'tiktok_shop', created: false } });
     });
+
+    it('reads the connection ONCE, locked FOR SHARE, so a reconnect to Ludy\'s own app that marks it waits for the call and the call never fails on the foreign key (#5550 cleanup)', async () => {
+      const hash = sha(randomBytes(16).toString('base64url'));
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: owner.userId, orgId, sessionId: owner.session, aal: 'aal1', mfaAt: null });
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ctxToken]);
+        await client.query('SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [pushConnectionId, hash]);
+        // The call is still open, holding the row. Another session marks the connection (what a reconnect to Ludy's app does): it has to wait, and gives up at its short lock timeout (55P03).
+        await admin(async (c) => {
+          await c.query('BEGIN');
+          await c.query("SET LOCAL lock_timeout = '300ms'");
+          await expect(c.query('UPDATE ludy_finance.marketplace_connection SET partner_app = true WHERE org_id = $1 AND id = $2', [orgId, pushConnectionId])).rejects.toMatchObject({ code: '55P03' });
+          await c.query('ROLLBACK');
+        });
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+        client.release();
+      }
+      // Rolled back: the call changed no hook, and the marker is as it was.
+      expect(await rows<{ partner_app: boolean }>('SELECT partner_app FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, pushConnectionId])).toEqual([{ partner_app: false }]);
+    });
   });
 
   it('finds a hook only for its own adapter and a real key: an unknown key, another adapter, the offline adapter and a malformed hash all find nothing', async () => {
