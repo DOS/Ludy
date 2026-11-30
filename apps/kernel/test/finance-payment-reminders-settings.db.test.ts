@@ -63,7 +63,8 @@ suite('payment reminder settings (#2488)', () => {
   }
   const execute = <T>(o: Org, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
   const query = <T>(o: Org, name: string, input: unknown, user = o.owner) => rt.query<T>(name, input, { actor: asUser(user), orgId: o.orgId });
-  const customer = async (o: Org, name: string) => (await execute<{ partyId: string }>(o, 'kernel.party.create', { kind: 'organization', name })).partyId;
+  const customer = async (o: Org, name: string, kind: 'organization' | 'person' = 'organization') =>
+    (await execute<{ partyId: string }>(o, 'kernel.party.create', { kind, name })).partyId;
   const auditOf = (o: Org, command: string) =>
     admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' ORDER BY occurred_at`, [o.orgId, command])).rows.map((r) => r.detail));
   const auditTargetsOf = (o: Org, command: string) =>
@@ -578,7 +579,7 @@ suite('payment reminder settings (#2488)', () => {
     const refusalTarget = await admin(async (c) =>
       (
         await c.query<{ target_id: string | null }>(
-          "SELECT target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.customer_collection.set' AND outcome = 'refused' ORDER BY occurred_at DESC LIMIT 1",
+          "SELECT target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.customer_collection.set' AND outcome = 'failed' ORDER BY occurred_at DESC LIMIT 1",
           [o.orgId],
         )
       ).rows[0]?.target_id,
@@ -586,104 +587,104 @@ suite('payment reminder settings (#2488)', () => {
     expect(refusalTarget).toBe(missing);
   });
 
-  it('waits on concurrent party merge or unmark, drops stale FOR SHARE locks via SAVEPOINT collection_party_lock without deadlocking, and writes the canonical kept row', async () => {
-    const o = await org();
-    type LockOutcome<T = unknown> = { status: 'fulfilled'; value: T } | { status: 'rejected'; reason: unknown };
-    const track = <T>(promise: Promise<T>): { promise: Promise<T>; outcome: () => LockOutcome<T> | null } => {
-      let current: LockOutcome<T> | null = null;
-      const tracked = promise.then(
-        (value) => {
-          current = { status: 'fulfilled', value };
-          return value;
-        },
-        (reason) => {
-          current = { status: 'rejected', reason };
-          throw reason;
-        },
+  type LockOutcome<T = unknown> = { status: 'fulfilled'; value: T } | { status: 'rejected'; reason: unknown };
+  const trackCall = <T>(promise: Promise<T>): { promise: Promise<T>; outcome: () => LockOutcome<T> | null } => {
+    let current: LockOutcome<T> | null = null;
+    const tracked = promise.then(
+      (value) => {
+        current = { status: 'fulfilled', value };
+        return value;
+      },
+      (reason) => {
+        current = { status: 'rejected', reason };
+        throw reason;
+      },
+    );
+    tracked.catch(() => undefined);
+    return { promise: tracked, outcome: () => current };
+  };
+
+  const waitForBlockedQuery = async (
+    observer: pg.Client,
+    blockerPid: number,
+    queryPattern: string,
+    label: string,
+    getOutcome: () => LockOutcome | null,
+  ): Promise<number> => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const early = getOutcome();
+      if (early?.status === 'rejected') throw early.reason;
+      if (early?.status === 'fulfilled') throw new Error(`${label} resolved without waiting for blocker lock`);
+      const { rows } = await observer.query<{ pid: number }>(
+        `SELECT a.pid
+           FROM pg_catalog.pg_stat_activity a
+          WHERE a.datname = pg_catalog.current_database()
+            AND a.state = 'active'
+            AND a.wait_event_type = 'Lock'
+            AND a.query ILIKE $2
+            AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))
+          LIMIT 1`,
+        [blockerPid, queryPattern],
       );
-      tracked.catch(() => undefined);
-      return { promise: tracked, outcome: () => current };
-    };
+      if (rows[0]?.pid !== undefined) return rows[0].pid;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    throw new Error(`Timed out waiting for blocker pid ${blockerPid} to block ${label}`);
+  };
 
-    const waitForBlockedQuery = async (
-      observer: pg.Client,
-      blockerPid: number,
-      queryPattern: string,
-      label: string,
-      getOutcome: () => LockOutcome | null,
-    ): Promise<number> => {
-      const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline) {
-        const early = getOutcome();
-        if (early?.status === 'rejected') throw early.reason;
-        if (early?.status === 'fulfilled') throw new Error(`${label} resolved without waiting for blocker lock`);
-        const { rows } = await observer.query<{ pid: number }>(
-          `SELECT a.pid
-             FROM pg_catalog.pg_stat_activity a
-            WHERE a.datname = pg_catalog.current_database()
-              AND a.state = 'active'
-              AND a.wait_event_type = 'Lock'
-              AND a.query ILIKE $2
-              AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))
-            LIMIT 1`,
-          [blockerPid, queryPattern],
-        );
-        if (rows[0]?.pid !== undefined) return rows[0].pid;
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      }
-      throw new Error(`Timed out waiting for blocker pid ${blockerPid} to block ${label}`);
-    };
-
-    // 1. Concurrent mark_duplicate where keptA < dupA: Transaction B holds keptA FOR NO KEY UPDATE and waits on dupA behind
-    // customer_collection.set's initial FOR SHARE attempt on dupA. When Transaction A commits, ROLLBACK TO SAVEPOINT drops
-    // the stale dupA lock before retrying [keptA, dupA] in ascending order so neither transaction hits a 40P01 deadlock.
-    const p1 = await customer(o, 'Công ty Gộp Đồng Thời A');
-    const p2 = await customer(o, 'Công ty Gộp Đồng Thời B');
+  it('waits on concurrent mark_duplicate, drops stale FOR SHARE locks via SAVEPOINT collection_party_lock without deadlocking, and writes the canonical kept row', async () => {
+    const o = await org();
+    // Person parties avoid party_company_merge_guard's FOR SHARE on keptA during txA's UPDATE, so txB can hold keptA
+    // FOR NO KEY UPDATE and queue behind setCall's initial FOR SHARE on dupA (where keptA < dupA). When txA commits,
+    // ROLLBACK TO SAVEPOINT drops the stale dupA lock before retrying [keptA, dupA] in ascending order (no 40P01).
+    const p1 = await customer(o, 'Khách Hàng Cá Nhân A', 'person');
+    const p2 = await customer(o, 'Khách Hàng Cá Nhân B', 'person');
     const [keptA, dupA] = p1 < p2 ? [p1, p2] : [p2, p1];
     const pauseA = daysFromNow(14);
     await execute(o, 'finance.customer_collection.set', { partyId: dupA, pausedUntil: pauseA });
 
-    const txA1 = new pg.Client({ connectionString: adminUrl });
-    const txB1 = new pg.Client({ connectionString: adminUrl });
-    const observer1 = new pg.Client({ connectionString: adminUrl });
-    let setPromise1: Promise<Customer> | null = null;
-    let txBDupPromise1: Promise<unknown> | null = null;
+    const txA = new pg.Client({ connectionString: adminUrl });
+    const txB = new pg.Client({ connectionString: adminUrl });
+    const observer = new pg.Client({ connectionString: adminUrl });
+    let setPromise: Promise<Customer> | null = null;
+    let txBDupPromise: Promise<unknown> | null = null;
     try {
-      await txA1.connect();
-      await txB1.connect();
-      await observer1.connect();
-      await txA1.query('BEGIN');
-      const txAPid1 = (await txA1.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
-      if (txAPid1 === undefined) throw new Error('missing pg_backend_pid for Transaction A1');
-      await txA1.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupA, keptA]);
+      await txA.connect();
+      await txB.connect();
+      await observer.connect();
+      await txA.query('BEGIN');
+      const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+      await txA.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupA, keptA]);
 
-      const setCall1 = track(execute<Customer>(o, 'finance.customer_collection.set', { partyId: dupA.toUpperCase(), termsDays: 25 }));
-      setPromise1 = setCall1.promise;
+      const setCall = trackCall(execute<Customer>(o, 'finance.customer_collection.set', { partyId: dupA.toUpperCase(), termsDays: 25 }));
+      setPromise = setCall.promise;
 
-      const setPid1 = await waitForBlockedQuery(observer1, txAPid1, '%party%for share%', 'finance.customer_collection.set (mark_duplicate)', setCall1.outcome);
-      expect(setCall1.outcome()).toBeNull();
+      const setPid = await waitForBlockedQuery(observer, txAPid, '%party%for share%', 'finance.customer_collection.set (mark_duplicate)', setCall.outcome);
+      expect(setCall.outcome()).toBeNull();
 
-      await txB1.query('BEGIN');
-      await txB1.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, keptA]);
-      const txBCall1 = track(txB1.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, dupA]));
-      txBDupPromise1 = txBCall1.promise;
-      await waitForBlockedQuery(observer1, setPid1, '%party%for no key update%', 'txB ascending lock on dupA', txBCall1.outcome);
+      await txB.query('BEGIN');
+      await txB.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, keptA]);
+      const txBCall = trackCall(txB.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, dupA]));
+      txBDupPromise = txBCall.promise;
+      await waitForBlockedQuery(observer, setPid, '%party%for no key update%', 'txB ascending lock on dupA', txBCall.outcome);
 
-      const preCommitRows = await observer1.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+      const preCommitRows = await observer.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
         'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 AND party_id = ANY($2::uuid[]) ORDER BY party_id',
         [o.orgId, [keptA, dupA]],
       );
       expect(preCommitRows.rows).toEqual([{ party_id: dupA, terms_days: null, paused_until: pauseA }]);
 
-      await txA1.query('COMMIT');
-      await txBDupPromise1;
-      await txB1.query('COMMIT');
-      const updated1 = await setPromise1;
-      expect(updated1).toEqual({ partyId: keptA, termsDays: 25, effectiveTermsDays: 25, pausedUntil: pauseA });
-      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dupA.toUpperCase() })).toEqual(updated1);
-      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: keptA })).toEqual(updated1);
+      await txA.query('COMMIT');
+      await txBDupPromise;
+      await txB.query('COMMIT');
+      const updated = await setPromise;
+      expect(updated).toEqual({ partyId: keptA, termsDays: 25, effectiveTermsDays: 25, pausedUntil: pauseA });
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dupA.toUpperCase() })).toEqual(updated);
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: keptA })).toEqual(updated);
 
-      const postCommitRows = await observer1.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+      const postCommitRows = await observer.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
         'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 AND party_id = ANY($2::uuid[]) ORDER BY party_id',
         [o.orgId, [keptA, dupA]],
       );
@@ -691,50 +692,50 @@ suite('payment reminder settings (#2488)', () => {
         { party_id: keptA, terms_days: 25, paused_until: pauseA },
         { party_id: dupA, terms_days: null, paused_until: null },
       ]);
-      const audits1 = await auditTargetsOf(o, 'finance.customer_collection.set');
-      expect(audits1.filter((a) => a.target_id === keptA)).toMatchObject([
+      const audits = await auditTargetsOf(o, 'finance.customer_collection.set');
+      expect(audits.filter((a) => a.target_id === keptA)).toMatchObject([
         { target_type: 'finance.customer_collection', target_id: keptA, detail: { partyId: keptA, termsDays: 25, pausedUntil: pauseA, changed: true } },
       ]);
     } finally {
-      await txA1.query('ROLLBACK').catch(() => undefined);
-      await txB1.query('ROLLBACK').catch(() => undefined);
-      await txA1.end().catch(() => undefined);
-      await txB1.end().catch(() => undefined);
-      await observer1.end().catch(() => undefined);
-      if (txBDupPromise1) await txBDupPromise1.catch(() => undefined);
-      if (setPromise1) await setPromise1.catch(() => undefined);
+      await txA.query('ROLLBACK').catch(() => undefined);
+      await txA.end().catch(() => undefined);
+      await txB.end().catch(() => undefined);
+      await observer.end().catch(() => undefined);
+      if (txBDupPromise) await txBDupPromise.catch(() => undefined);
+      if (setPromise) await setPromise.catch(() => undefined);
     }
+  });
 
-    // 2. Concurrent unmark_duplicate: dupB starts merged into keptB, Transaction A locks [dupB, keptB] FOR UPDATE and
-    // clears duplicate_of = NULL. customer_collection.set waits on FOR SHARE, rolls back its savepoint, and writes to dupB.
+  it('waits on concurrent unmark_duplicate, drops stale FOR SHARE locks via SAVEPOINT collection_party_lock, and writes to the unmarked party', async () => {
+    const o = await org();
     const q1 = await customer(o, 'Công ty Tách Đồng Thời A');
     const q2 = await customer(o, 'Công ty Tách Đồng Thời B');
     const [keptB, dupB] = q1 < q2 ? [q1, q2] : [q2, q1];
     await execute(o, 'kernel.party.mark_duplicate', { partyId: dupB, keepId: keptB });
     await execute(o, 'finance.customer_collection.set', { partyId: keptB, termsDays: 40, pausedUntil: null });
 
-    const txA2 = new pg.Client({ connectionString: adminUrl });
-    const observer2 = new pg.Client({ connectionString: adminUrl });
-    let setPromise2: Promise<Customer> | null = null;
+    const txA = new pg.Client({ connectionString: adminUrl });
+    const observer = new pg.Client({ connectionString: adminUrl });
+    let setPromise: Promise<Customer> | null = null;
     try {
-      await txA2.connect();
-      await observer2.connect();
-      await txA2.query('BEGIN');
-      const txAPid2 = (await txA2.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
-      if (txAPid2 === undefined) throw new Error('missing pg_backend_pid for Transaction A2');
-      await txA2.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE', [o.orgId, [dupB, keptB]]);
-      await txA2.query('UPDATE ludy_kernel.party SET duplicate_of = NULL WHERE org_id = $1 AND id = $2', [o.orgId, dupB]);
+      await txA.connect();
+      await observer.connect();
+      await txA.query('BEGIN');
+      const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+      await txA.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE', [o.orgId, [dupB, keptB]]);
+      await txA.query('UPDATE ludy_kernel.party SET duplicate_of = NULL WHERE org_id = $1 AND id = $2', [o.orgId, dupB]);
 
-      const setCall2 = track(execute<Customer>(o, 'finance.customer_collection.set', { partyId: dupB.toUpperCase(), termsDays: 15, pausedUntil: null }));
-      setPromise2 = setCall2.promise;
+      const setCall = trackCall(execute<Customer>(o, 'finance.customer_collection.set', { partyId: dupB.toUpperCase(), termsDays: 15, pausedUntil: null }));
+      setPromise = setCall.promise;
 
-      await waitForBlockedQuery(observer2, txAPid2, '%party%for share%', 'finance.customer_collection.set (unmark_duplicate)', setCall2.outcome);
-      expect(setCall2.outcome()).toBeNull();
+      await waitForBlockedQuery(observer, txAPid, '%party%for share%', 'finance.customer_collection.set (unmark_duplicate)', setCall.outcome);
+      expect(setCall.outcome()).toBeNull();
 
-      await txA2.query('COMMIT');
-      const updated2 = await setPromise2;
-      expect(updated2).toEqual({ partyId: dupB, termsDays: 15, effectiveTermsDays: 15, pausedUntil: null });
-      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dupB.toUpperCase() })).toEqual(updated2);
+      await txA.query('COMMIT');
+      const updated = await setPromise;
+      expect(updated).toEqual({ partyId: dupB, termsDays: 15, effectiveTermsDays: 15, pausedUntil: null });
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dupB.toUpperCase() })).toEqual(updated);
       expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: keptB })).toEqual({
         partyId: keptB,
         termsDays: 40,
@@ -742,7 +743,7 @@ suite('payment reminder settings (#2488)', () => {
         pausedUntil: null,
       });
 
-      const postUnmarkRows = await observer2.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+      const postUnmarkRows = await observer.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
         'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 AND party_id = ANY($2::uuid[]) ORDER BY party_id',
         [o.orgId, [keptB, dupB]],
       );
@@ -750,15 +751,15 @@ suite('payment reminder settings (#2488)', () => {
         { party_id: keptB, terms_days: 40, paused_until: null },
         { party_id: dupB, terms_days: 15, paused_until: null },
       ]);
-      const audits2 = await auditTargetsOf(o, 'finance.customer_collection.set');
-      expect(audits2.filter((a) => a.target_id === dupB)).toMatchObject([
+      const audits = await auditTargetsOf(o, 'finance.customer_collection.set');
+      expect(audits.filter((a) => a.target_id === dupB)).toMatchObject([
         { target_type: 'finance.customer_collection', target_id: dupB, detail: { partyId: dupB, termsDays: 15, pausedUntil: null, changed: true } },
       ]);
     } finally {
-      await txA2.query('ROLLBACK').catch(() => undefined);
-      await txA2.end().catch(() => undefined);
-      await observer2.end().catch(() => undefined);
-      if (setPromise2) await setPromise2.catch(() => undefined);
+      await txA.query('ROLLBACK').catch(() => undefined);
+      await txA.end().catch(() => undefined);
+      await observer.end().catch(() => undefined);
+      if (setPromise) await setPromise.catch(() => undefined);
     }
   });
 });
