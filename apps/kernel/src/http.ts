@@ -1216,6 +1216,8 @@ export function createHttpApp(deps: HttpDeps) {
       brandName: config.BRAND_NAME,
       // The Ludy extension ids that may sign in (EXTENSION_IDS, #2740); the connect page refuses any other.
       extensionIds: allowedExtensionIds,
+      // Ludy Desktop sign-in (#4586): on by default; off refuses desktop sign-in codes and exchanges.
+      desktopSignIn: config.DESKTOP_SIGN_IN === 'on',
       // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded.
       meetingsDesktopCapture: config.MEETINGS_DESKTOP_CAPTURE === 'on',
       // The terms and privacy notice linked at sign-up and invite acceptance (#688); null hides each link.
@@ -3640,8 +3642,14 @@ export function createHttpApp(deps: HttpDeps) {
       // answer as a wrong code, and the code is not spent. Defence in depth only: a client outside the browser can set any Origin, so PKCE
       // and the allow-list stay the primary protection.
       // Ludy Desktop (#4515) sends no Origin and says client "desktop": the code must then be the one made for the reserved desktop id.
+      // When DESKTOP_SIGN_IN is off (#4586), desktop exchanges are refused alike without spending any code.
       const extensionId = exchangeClientId(c.req.header('origin'), input.client);
-      if (extensionId === null || (extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(extensionId))) return refused();
+      if (
+        extensionId === null ||
+        (extensionId === DESKTOP_CLIENT_ID ? config.DESKTOP_SIGN_IN !== 'on' : !allowedExtensionIds.includes(extensionId))
+      ) {
+        return refused();
+      }
       const done = await runtime.orgless((db) => exchangeExtensionCode(db, code, verifier, extensionId));
       if (!done) return refused();
       // The audit row of the exchange (the definer has no member context to write one): as the member, with the new token.
@@ -3806,8 +3814,11 @@ export function createHttpApp(deps: HttpDeps) {
       if (!parsed.success) throw new DomainError('INVALID', 422, 'Yêu cầu kết nối tiện ích không hợp lệ');
       const input = parsed.data;
       // Only an extension this deployment lists may receive a code (EXTENSION_IDS, #2740); the app checks the same list. Ludy Desktop (#4515/#4516)
-      // is the one client that is not an extension: DESKTOP_CLIENT_ID is always allowed, and non-empty scopes require MEETINGS_DESKTOP_CAPTURE=on.
+      // is the one client that is not an extension: DESKTOP_CLIENT_ID is allowed when DESKTOP_SIGN_IN is on (#4586), and non-empty scopes require MEETINGS_DESKTOP_CAPTURE=on.
       if (input.extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(input.extensionId)) throw new DomainError('FORBIDDEN', 403, 'Tiện ích này không được phép kết nối với Ludy', { rule: 'extension_id' });
+      if (input.extensionId === DESKTOP_CLIENT_ID && config.DESKTOP_SIGN_IN !== 'on') {
+        throw new DomainError('FORBIDDEN', 403, 'Đăng nhập từ Ludy Desktop đã bị tắt trên máy chủ này', { rule: 'desktop_sign_in_off' });
+      }
       if (input.extensionId === DESKTOP_CLIENT_ID && input.scopes.length > 0 && config.MEETINGS_DESKTOP_CAPTURE !== 'on') {
         throw new DomainError('FORBIDDEN', 403, 'Ghi âm cuộc họp từ Ludy Desktop chưa được bật trên máy chủ này', { rule: 'desktop_capture_off' });
       }
@@ -3855,6 +3866,24 @@ export function createHttpApp(deps: HttpDeps) {
           notes: extension.client !== 'desktop' && extension.scopes.includes('notes') && notesOn,
         },
       });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Ends the calling extension or desktop token itself on sign-out (#4586): revokes strictly the bearer token of this
+  // request via kernel.extension.token.revoke_self, so a zero-scope desktop token cuts off server-side access immediately.
+  app.post('/api/extension/revoke', bodyLimit({ maxSize: 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (!user.extension) throw new DomainError('FORBIDDEN', 403, 'Đường này chỉ dành cho tiện ích Ludy', { rule: 'extension_only' });
+      const result = await runtime.execute<{ tokenId: string; revoked: true }>(
+        'kernel.extension.token.revoke_self',
+        {},
+        { actor: actorOf(user), orgId: user.extension.orgId },
+      );
+      return c.json(result);
     } catch (error) {
       return problem(c, error);
     }

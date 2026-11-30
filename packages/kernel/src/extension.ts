@@ -117,6 +117,27 @@ export const extensionTokenRevoke = defineCommand({
   },
 });
 
+// Ends the calling extension or desktop token itself on sign-out (#4586): reachable by any valid extension or desktop token,
+// including a zero-scope desktop token (`scope: null`), and revokes strictly `ctx.actor.extension.tokenId` (never arbitrary token ids).
+export const extensionTokenRevokeSelf = defineCommand({
+  name: 'kernel.extension.token.revoke_self',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL,
+  extension: { scope: null },
+  handler: async (ctx) => {
+    if (ctx.actor.type !== 'user' || !ctx.actor.extension) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ mã của tiện ích Ludy mới tự thu hồi được');
+    }
+    const { tokenId } = ctx.actor.extension;
+    const { rows } = await sql<{ revoked: boolean }>`SELECT ludy_kernel.revoke_extension_token(${tokenId}::uuid) AS revoked`.execute(ctx.trx);
+    if (rows[0]?.revoked !== true) throw new DomainError('EXTENSION_TOKEN_NOT_FOUND', 404, 'Không tìm thấy thiết bị này, hoặc đã được ngắt kết nối');
+    ctx.audit({ tokenId });
+    return { tokenId, revoked: true as const };
+  },
+});
+
 // An owner or an admin cuts off the device of any member of the org (an admin not an owner's). One answer for an unknown
 // id, another org's device, one already revoked and an owner's device an admin may not touch. The audit row names the
 // token and its member, ids only.
@@ -200,5 +221,5 @@ export const extensionTokenList = defineQuery({
   },
 });
 
-export const extensionCommands = [extensionCodeIssue, extensionTokenExchanged, extensionTokenRevoke, extensionTokenRevokeMember];
+export const extensionCommands = [extensionCodeIssue, extensionTokenExchanged, extensionTokenRevoke, extensionTokenRevokeSelf, extensionTokenRevokeMember];
 export const extensionQueries = [extensionTokenList, extensionTokenListOrg];
