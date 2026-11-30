@@ -51,6 +51,7 @@ import { financeCashForecastQuery } from './cash-forecast.ts';
 import { cashForecastItemCommands, cashForecastItemQueries } from './cash-forecast-items.ts';
 import { financePartyRankingQuery } from './party-ranking.ts';
 import { financeOverviewQuery } from './overview.ts';
+import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financeYearEndQuery } from './year-end.ts';
@@ -374,6 +375,7 @@ export const financeQueries = [
   financeAgingQuery,
   financePartyRankingQuery,
   financeOverviewQuery,
+  financeCashFlowsQuery,
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
   financeYearEndQuery,

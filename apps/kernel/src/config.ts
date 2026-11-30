@@ -432,6 +432,14 @@ const schema = z.object({
     .string()
     .default('')
     .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
+  // The marketplaces whose app-level PUSH (#5491 slices 4 and 5: POST /api/marketplace/<adapter>/webhook, the one callback address of Ludy's own partner app) this deployment takes, a comma-separated list of
+  // `lazada`, `tiktok_shop` and `shopee`. An adapter's app route, its worker relay entry and the card that says Ludy receives the marketplace's notifications are on only when the adapter is listed HERE and its
+  // partner app (below) is set; every other connection is read every 15 minutes. Unset: `lazada` only (it is live since slice 4, so unset changes nothing). Empty: none. Add `tiktok_shop` and `shopee` only after
+  // their callbacks are registered on the platform and the live check (#2522) has passed. A compose file passes it with `${MARKETPLACE_APP_PUSH-lazada}`: an unset variable passes `lazada`, an empty one passes empty (none).
+  MARKETPLACE_APP_PUSH: z
+    .string()
+    .default('lazada')
+    .refine((value) => value.split(',').every((id) => id.trim() === '' || ['lazada', 'tiktok_shop', 'shopee'].includes(id.trim())), 'a comma-separated list of lazada, tiktok_shop and shopee'),
   // Ludy's OWN Lazada partner app (#5491, owner decision 2026-11-21 on #2523), the app of Ludy Cloud: with both set AND `lazada` named in MARKETPLACE_PROVIDERS, a seller only presses Authorize and signs in to
   // Lazada, with no App Key or Secret of their own to register or type; the connection seals no app secret, the worker adds this one when it calls Lazada. Both or neither; unset, the own-app form stays (self-hosted).
   // The key is the app's public id; the SECRET is a secret of the deployment: never logged, never in an error, an answer, an audit row or a tenant row, never in the repository or a browser.
@@ -785,6 +793,8 @@ const schema = z.object({
       .pipe(z.array(zExtensionId, { error: 'EXTENSION_IDS lists extension ids: 32 letters a to p each, separated by commas or spaces' }).min(1).max(20))
       .optional(),
   ),
+  // Ludy Desktop sign-in (#4586): on by default; off refuses desktop authorization codes and token exchanges regardless of EXTENSION_IDS.
+  DESKTOP_SIGN_IN: optional.pipe(z.enum(['on', 'off']).default('on')),
   // The product name users see (#1040): in the app, the page title and the product's own mails (sender name and texts). Code,
   // schemas, logs and the AGPL source notice keep "Ludy". Plain text of 1 to 40 characters (letters, digits, spaces
   // and . , & ' + _ ! ( ) -), so it needs no escaping in HTML, ICU messages or a mail's From header. Browsers read it

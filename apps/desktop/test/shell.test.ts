@@ -154,6 +154,19 @@ describe('shell sign-in', () => {
     await t.shell.openLudy();
     expect(t.opened).toEqual([LUDY]);
   });
+
+  it('refuses desktop sign-in locally without opening a browser when desktopSignIn is false in /api/config', async () => {
+    const t = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/config')) return json(200, { desktopSignIn: false });
+        return json(200, {});
+      },
+    });
+    await t.shell.signIn();
+    expect(t.opened).toEqual([]);
+    expect(t.shell.model().auth.kind).toBe('signed-out');
+    expect(t.shell.model().notice).toContain('đã bị tắt');
+  });
 });
 
 describe('shell token check', () => {
@@ -180,6 +193,7 @@ describe('shell token check', () => {
     const fetchImpl: FetchLike = async (url) => {
       if (String(url).endsWith('/api/config')) return json(200, {});
       if (String(url).endsWith('/api/extension/token')) return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
+      if (String(url).endsWith('/api/extension/revoke')) return json(200, { tokenId: 'tid', revoked: true });
       return new Promise<Response>((resolve) => (release = resolve));
     };
     const t = setup({ fetchImpl });
@@ -221,11 +235,28 @@ describe('shell token check', () => {
     expect(SESSION_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000);
   });
 
-  it('signing out clears the token locally', async () => {
+  it('signing out revokes the token on the server best-effort and clears it locally', async () => {
     const t = await signedIn();
     await t.shell.signOut();
+    expect(t.requests.some((r) => r.method === 'POST' && r.url === `${LUDY}/api/extension/revoke`)).toBe(true);
     expect(t.shell.model().auth.kind).toBe('signed-out');
     expect(t.files.size).toBe(0);
+
+    // Offline or server errors during revoke never block local sign-out.
+    const offline = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/extension/token')) return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
+        if (String(url).endsWith('/api/extension/revoke')) throw new Error('network down');
+        return json(200, {});
+      },
+    });
+    const pending = offline.shell.signIn();
+    await flush();
+    offline.answer({ code: CODE, org: 'acme' });
+    await pending;
+    await offline.shell.signOut();
+    expect(offline.shell.model().auth.kind).toBe('signed-out');
+    expect(offline.files.size).toBe(0);
   });
 });
 

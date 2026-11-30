@@ -469,9 +469,13 @@ export const vi = {
         dealsWon: 'Deal thắng',
         dealsOpen: 'Deal đang mở',
         cash: 'Tiền mặt và tiền gửi',
+        cashIn: 'Tiền thu',
+        cashOut: 'Tiền chi',
         receivables: 'Phải thu của khách hàng',
         payables: 'Phải trả người bán',
+        tasksDone: 'Việc của bạn đã xong',
         tasksLate: 'Việc của bạn quá hạn',
+        postsPublished: 'Bài đăng đã xuất bản',
       },
     },
     quickstart: {
@@ -9181,6 +9185,9 @@ export const vi = {
     reauthorizeEnded: 'Quyền cấp cho sàn đã hết hạn từ {when}, Ludy không lấy được đơn mới. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
     reauthorizeReconnect: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}) và kết nối này không cấp quyền lại ngay được. Hãy nhập lại App Key và Secret, rồi cấp quyền lại: kết nối, đơn và mốc lấy đơn được giữ nguyên, không cần ngắt kết nối.',
     reauthorizePartnerChanged: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}), và ứng dụng của Ludy cho sàn này đã thay đổi nên không cấp quyền lại được cho kết nối này. Hãy ngắt kết nối rồi kết nối lại.',
+    reauthorizePartnerConnect: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}) và kết nối này không cấp quyền lại ngay được. Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền: kết nối, đơn và mốc lấy đơn được giữ nguyên.',
+    renewalFailingAuthorize: 'Ludy không làm mới được quyền đã cấp cho sàn. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại để đơn hàng tiếp tục về.',
+    renewalFailingConnect: 'Ludy không làm mới được quyền đã cấp cho sàn, và kết nối này chưa cấp quyền lại ngay được. Chủ sở hữu hoặc quản trị viên hãy kết nối lại.',
     discardWaiting: 'Bỏ luôn các đơn đang chờ xác nhận của kết nối này ({count} đơn): không nhập vào sổ, bản gốc xóa theo thời hạn lưu hiện có',
     authorizeStates: {
       pending: 'Đã nhận quyền từ sàn, hệ thống đang hoàn tất. Vài giây nữa hãy tải lại; sau 15 phút mà chưa xong thì sẽ báo lỗi và bạn bấm Cấp quyền lại.',
@@ -9252,6 +9259,18 @@ export const vi = {
     shopeeCancel: 'Hủy',
     shopeeConsentFailed: 'Không ký được địa chỉ của Shopee. Hãy bấm Hủy, rồi bấm Cấp quyền và thử lại; nếu vẫn lỗi, hãy báo quản trị hệ thống.',
     shopeeNoCrypto: 'Trình duyệt này không ký được địa chỉ vì trang không mở bằng kết nối an toàn (https). Hãy mở Ludy bằng địa chỉ https rồi thử lại.',
+    // A connection on Ludy's own app has no key, secret or partner key to check or type (#5577): its lines say to authorize again, or to connect again when it cannot be authorized.
+    partnerWords: {
+      testRefused: {
+        authorize: 'Sàn đã từ chối hoặc đã thu hồi quyền cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
+        connect: 'Sàn đã từ chối hoặc đã thu hồi quyền cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền.',
+      },
+      testNotAuthorizedShopee: 'Ứng dụng chưa được cấp quyền trên Shopee nên chưa đọc được đơn hàng. Bấm Cấp quyền rồi đăng nhập tài khoản người bán trên Shopee.',
+      pollRefused: {
+        authorize: 'Sàn không còn chấp nhận quyền đã cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
+        connect: 'Sàn không còn chấp nhận quyền đã cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền.',
+      },
+    },
     // A connection made on Ludy's own app, when that app is no longer the one this deployment uses (#5500): there is no key of the seller's to fix.
     partnerAppChanged: {
       test: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên kết nối này không còn dùng được. Hãy ngắt kết nối rồi kết nối lại.',
@@ -20028,6 +20047,7 @@ export const vi = {
       extension_only: 'Đường này chỉ dành cho tiện ích trình duyệt',
       extension_id: 'Tiện ích trình duyệt này không được phép kết nối với máy chủ này',
       desktop_capture_off: 'Ghi âm cuộc họp từ Ludy Desktop chưa được bật trên máy chủ này',
+      desktop_sign_in_off: 'Đăng nhập từ Ludy Desktop hiện đang tắt trên máy chủ này',
       mcp_scope: 'Quyền kết nối của ứng dụng AI này không bao gồm việc này',
     },
   },
@@ -20748,6 +20768,7 @@ export const vi = {
         preview: 'Xem trước số dư đầu kỳ',
       },
       overview: 'Xem tổng quan kế toán: tiền, lợi nhuận, phải thu, phải trả',
+      cash_flows: 'Xem tổng thu và tổng chi tiền mặt, ngân hàng (111, 112) theo khoảng ngày',
       cash_forecast: 'Xem dự báo dòng tiền 30, 60 và 90 ngày',
       cash_forecast_items: 'Xem các khoản dự kiến đã nhập vào dự báo dòng tiền',
       cash_forecast_item_set: 'Nhập hoặc sửa một khoản dự kiến trong dự báo dòng tiền',
@@ -21332,6 +21353,7 @@ export const vi = {
           exchanged: 'Ghi nhận lượt đổi mã đăng nhập của tiện ích',
           list: 'Xem các thiết bị tiện ích đã kết nối',
           revoke: 'Ngắt kết nối một thiết bị tiện ích',
+          revoke_self: 'Tự ngắt kết nối thiết bị tiện ích khi đăng xuất',
           list_org: 'Xem thiết bị tiện ích đã kết nối của mọi thành viên',
           revoke_member: 'Ngắt kết nối thiết bị tiện ích của một thành viên',
         },
@@ -21768,6 +21790,7 @@ export const vi = {
         create_from_template: 'Tạo việc nhóm từ mẫu dự án',
         create_from_todo: 'Tạo việc nhóm từ việc riêng của một thành viên',
         delegate: 'Giao lại một phần việc',
+        done_count: 'Đếm số việc của bạn đã xong trong khoảng ngày',
         escalate: 'Chuyển việc lên cấp trên',
         get: 'Xem việc',
         list: 'Xem danh sách việc',
@@ -22838,6 +22861,7 @@ export const vi = {
         import: 'Nhập bài từ tệp CSV',
         list: 'Xem danh sách bài',
         pre_review: 'Kiểm tra bài trước khi duyệt',
+        published_count: 'Đếm số bài đã xuất bản trong khoảng ngày theo quyền kênh',
         recurrence_clear: 'Bỏ lịch lặp lại của bài',
         recurrence_set: 'Đặt lịch lặp lại cho bài',
         remind_due: 'Nhắc hạn bài',

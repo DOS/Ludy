@@ -35,6 +35,7 @@ export interface FakeLudy {
   refusedExchanges: number;
   // One entry per /api/extension/me call: whether the bearer token was one this server issued and still accepts.
   meCalls: Array<{ accepted: boolean }>;
+  revokeCalls: number;
   feedRequests: Array<{ method: string; file: string; status: number }>;
   requestLog: string[];
   // Every token this server issued (the harness checks they never reach a log or a plain file; never print them).
@@ -88,6 +89,7 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
     exchanges: 0,
     refusedExchanges: 0,
     meCalls: [],
+    revokeCalls: 0,
     feedRequests: [],
     requestLog: [],
     issuedTokens: () => [...tokens],
@@ -108,7 +110,7 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
     if (req.headers.host !== `127.0.0.1:${port}`) return json(res, 400, { code: 'BAD_HOST' });
 
     if (method === 'GET' && url.pathname === '/api/config') {
-      return json(res, 200, { meetingsDesktopCapture: false, uploads: 'direct', modules: [] });
+      return json(res, 200, { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] });
     }
 
     if (method === 'GET' && url.pathname === '/-/extension/connect') {
@@ -166,6 +168,15 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
       fake.meCalls.push({ accepted });
       if (!accepted) return json(res, 401, { code: 'UNAUTHORIZED' });
       return json(res, 200, { tokenId: 'smoke-token-1', orgId: 'smoke-org-id', client: 'desktop', scopes: [], expiresAt: new Date(Date.now() + 29 * 24 * 3600 * 1000).toISOString(), features: { meetings: false, agenda: false, notes: false } });
+    }
+
+    if (method === 'POST' && url.pathname === '/api/extension/revoke') {
+      const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      const accepted = tokens.has(bearer) && !revoked.has(bearer);
+      if (!accepted) return json(res, 401, { code: 'EXTENSION_TOKEN_INVALID' });
+      revoked.add(bearer);
+      fake.revokeCalls += 1;
+      return json(res, 200, { tokenId: 'smoke-token-1', revoked: true });
     }
 
     if ((method === 'GET' || method === 'HEAD') && url.pathname.startsWith('/feed/')) {

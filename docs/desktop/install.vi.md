@@ -62,7 +62,7 @@ spctl -a -t exec -vv "/Applications/Ludy Desktop.app"
 
 ## 3. Trỏ ứng dụng về Ludy của bạn
 
-Ứng dụng không gắn cứng địa chỉ máy chủ. Hãy cấu hình trước lần đăng nhập đầu tiên bằng biến môi trường hoặc tệp `config.json` (biến môi trường được ưu tiên hơn tệp cấu hình):
+Bản cài đặt chính thức của Ludy Desktop mặc định kết nối tới Ludy Cloud (`https://app.ludy.vn`), nên bạn có thể đăng nhập ngay sau khi cài mà không cần cấu hình thêm. Nếu muốn trỏ về máy chủ tự vận hành (self-hosted) hoặc máy thử nghiệm cục bộ, hãy cấu hình bằng biến môi trường hoặc tệp `config.json` (thứ tự ưu tiên: biến `LUDY_URL` -> tệp `config.json` -> địa chỉ mặc định khi đóng gói):
 
 - Biến môi trường của người dùng: `LUDY_URL=https://ludy.cong-ty-ban.example` (bắt buộc `https`; chỉ dùng `http://localhost:8080` khi thử trên máy)
 - Tệp `config.json`:

@@ -44,7 +44,7 @@ import { createSessionStore, type FileIO, type SecretBox } from './token-store.t
 import { describeTray, type TrayIcon, type TrayItem } from './tray-model.ts';
 import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsSignedManifest, verifyWindowsSignedPackage } from './authenticode.ts';
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
-import { createPinnedFetch } from './update-feed.ts';
+import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
@@ -198,8 +198,20 @@ async function main(): Promise<void> {
     runningExecutableUnsigned = macStatus.kind === 'unsigned';
   }
   const updaterSupported = squirrelInstalled || (isDarwin && app.isPackaged && macAppBundlePath !== null);
+  const isLoopbackUpdateFeed = (() => {
+    if (config.updateUrl === null) return false;
+    try {
+      return isLiteralLoopbackHost(new URL(config.updateUrl).hostname);
+    } catch {
+      return false;
+    }
+  })();
   const allowUnsignedSmoke =
-    smokeDir !== null && !config.expectedPublisherThumbprint && !config.expectedTeamId && runningExecutableUnsigned;
+    smokeDir !== null &&
+    isLoopbackUpdateFeed &&
+    !config.expectedPublisherThumbprint &&
+    !config.expectedTeamId &&
+    runningExecutableUnsigned;
   const resolveHost = (targetHost: string) => lookup(targetHost, { all: true });
   let cachedRunningThumbprint: string | null = config.expectedPublisherThumbprint;
   const resolveTrustedThumbprint = async (): Promise<string | null> => {

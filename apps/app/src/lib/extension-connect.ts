@@ -52,14 +52,17 @@ export function filterScopesForModules(scopes: readonly ExtensionScopeId[], enab
 // The request an address carries, or null when any part is missing or malformed: the extension's address must be a
 // chromiumapp.org one of an extension in `allowedIds` (EXTENSION_IDS, #2740), the challenge a SHA-256 in base64url, the
 // method S256, every scope a known one.
-export function parseConnectRequest(search: string, allowedIds: readonly string[], options?: { desktopCapture?: boolean }): ConnectRequest | null {
+export function parseConnectRequest(search: string, allowedIds: readonly string[], options?: { desktopSignIn?: boolean; desktopCapture?: boolean }): ConnectRequest | null {
   const params = new URLSearchParams(search);
   const codeChallenge = params.get('code_challenge') ?? '';
   const redirect = params.get('redirect_uri') ?? '';
   const state = params.get('state') ?? '';
   const client = params.get('client');
   if (client !== null && client !== 'desktop') return null;
-  if (client === 'desktop') return parseDesktopRequest(params, codeChallenge, redirect, state, Boolean(options?.desktopCapture));
+  if (client === 'desktop') {
+    if (options?.desktopSignIn === false) return null;
+    return parseDesktopRequest(params, codeChallenge, redirect, state, Boolean(options?.desktopCapture));
+  }
   if (params.get('code_challenge_method') !== 'S256' || !CHALLENGE.test(codeChallenge) || !REDIRECT.test(redirect) || !STATE.test(state)) return null;
   const extensionId = new URL(redirect).hostname.split('.')[0] ?? '';
   if (!allowedIds.includes(extensionId)) return null;
@@ -115,7 +118,7 @@ export function rememberConnect(request: ConnectRequest, now: number = Date.now(
   }
 }
 
-export function pendingConnect(allowedIds: readonly string[], now: number = Date.now(), options?: { desktopCapture?: boolean }): ConnectRequest | null {
+export function pendingConnect(allowedIds: readonly string[], now: number = Date.now(), options?: { desktopSignIn?: boolean; desktopCapture?: boolean }): ConnectRequest | null {
   try {
     const entry = readLegacyAwareItem(sessionStorage, KEY, LEGACY_KEY);
     if (!entry) return null;
