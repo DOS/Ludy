@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure queue filtering, Today notice localization and action-guard state selectors for mobile approvals (issue #4881).
 
+import type { Translate } from '../../i18n.ts';
 import type { HrDecisionStage } from './actions.ts';
 import type { CachedApprovalSummary, CachedTodayNotice } from './cache.ts';
-import type { Locale } from './format.ts';
+import { formatMoney, type Locale } from './format.ts';
 import {
   isAdsProposalKind,
   isEngageProposalKind,
   isSupportedMobileInboxKind,
   type ChartAccount,
+  type EinvoiceIssueDetail,
   type InboxDetail,
   type OrgDetail,
   type SocialPostDetail,
@@ -732,5 +734,44 @@ export function resolveHrActionGuards(
     canApproveNow: actionable,
     canRejectNow: actionable,
     showWebPrimary: isRoleBlocked,
+  };
+}
+
+interface EinvoiceIssueCardView {
+  sellerLabel: string | null;
+  buyerName: string | null;
+  buyerTaxCodeLabel: string | null;
+  totalText: string;
+  visibleLines: Array<{ lineNo: number; text: string }>;
+  showAllLinesLabel: string | null;
+}
+
+/** Builds localized display lines for the mobile e-invoice issue approval card (#2636). */
+export function buildEinvoiceIssueCardView(
+  detail: EinvoiceIssueDetail,
+  options: {
+    locale: Locale;
+    t: Translate;
+    showAllLines: boolean;
+    initialLinesPreview: number;
+  },
+): EinvoiceIssueCardView {
+  const sellerName = detail.sellerName?.trim() || null;
+  const buyerName = detail.buyerName?.trim() || null;
+  const buyerTaxCode = detail.buyerTaxCode?.trim() || null;
+  const linesToShow = options.showAllLines ? detail.lines : detail.lines.slice(0, options.initialLinesPreview);
+  return {
+    sellerLabel: sellerName ? options.t('approvals.detail.einvoiceSeller', { name: sellerName }) : null,
+    buyerName,
+    buyerTaxCodeLabel: buyerTaxCode ? `${options.t('approvals.detail.taxCode')}: ${buyerTaxCode}` : null,
+    totalText: formatMoney(detail.total, detail.currency, options.locale),
+    visibleLines: linesToShow.map((line) => ({
+      lineNo: line.lineNo,
+      text: `${line.lineNo}. ${line.description}: ${formatMoney(line.amount, detail.currency, options.locale)}`,
+    })),
+    showAllLinesLabel:
+      !options.showAllLines && detail.lines.length > options.initialLinesPreview
+        ? options.t('approvals.detail.showAllLines', { count: String(detail.lines.length) })
+        : null,
   };
 }
