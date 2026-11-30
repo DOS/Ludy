@@ -20,6 +20,7 @@ import {
 } from '../src/codesign.ts';
 import { build, resolveDefaultLudyUrlArg } from './build.mjs';
 import { isMainEntry } from './build-native.mjs';
+import { buildDesktopFusesAfterExtract, verifyDesktopFuses } from './fuses.mjs';
 import {
   APPLE_HELPER_BUNDLE_ID,
   buildMacExtendInfo,
@@ -186,6 +187,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
         arch,
         electronVersion,
         asar: true,
+        afterExtract: buildDesktopFusesAfterExtract(),
         overwrite: true,
         appBundleId: APPLE_BUNDLE_ID,
         helperBundleId: APPLE_HELPER_BUNDLE_ID,
@@ -202,6 +204,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
       if (!existsSync(appPath)) {
         throw new Error(`Expected packed macOS app at ${appPath}`);
       }
+      await verifyDesktopFuses(appPath);
 
       const archDir = join(macOutRoot, `darwin-${arch}`);
       mkdirSync(archDir, { recursive: true });

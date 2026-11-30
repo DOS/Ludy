@@ -57,6 +57,7 @@ describe('the routes an extension token may reach', () => {
     const listed = EXTENSION_ROUTES.map((r) => `${r.method} ${r.path} ${r.scope} write=${r.write}`);
     expect(listed).toEqual([
       'GET /api/extension/me null write=false',
+      'POST /api/extension/revoke null write=true',
       'POST /api/rpc/meetings/create meetings write=true',
       'POST /api/rpc/meetings/extensionStatus meetings write=false',
       'POST /api/rpc/meetings/recordingStopped meetings write=true',
@@ -94,6 +95,9 @@ describe('the routes an extension token may reach', () => {
     expect(matchExtensionRoute('GET', `/api/meetings/${ID}/audio`)).toBeNull();
     expect(matchExtensionRoute('GET', '/api/extension/me')?.scope).toBeNull();
     expect(matchExtensionRoute('POST', '/api/extension/me')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/extension/revoke')?.scope).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/extension/revoke')?.write).toBe(true);
+    expect(matchExtensionRoute('GET', '/api/extension/revoke')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/get')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create/extra')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create?x=1'.split('?')[0] ?? '')?.scope).toBe('meetings');
@@ -117,8 +121,10 @@ describe('the routes an extension token may reach', () => {
     expect(refuseOutsideScopes([], 'POST', '/api/rpc/meetings/create', 'extension')).toMatchObject({ status: 403 });
     // A route open to any token still needs a token that is valid, which authenticate() has settled before this runs.
     expect(refuseOutsideScopes([], 'GET', '/api/extension/me', 'extension')).toBeNull();
+    expect(refuseOutsideScopes([], 'POST', '/api/extension/revoke', 'extension')).toBeNull();
     // Ludy Desktop tokens share the meetings and agenda routes when scoped, and never reach notes or ungranted routes.
     expect(refuseOutsideScopes([], 'GET', '/api/extension/me', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes([], 'POST', '/api/extension/revoke', 'desktop')).toBeNull();
     expect(refuseOutsideScopes([], 'POST', '/api/rpc/meetings/create', 'desktop')).toMatchObject({ status: 403 });
     for (const [method, path] of [
       ['POST', '/api/rpc/meetings/create'],
@@ -146,6 +152,7 @@ describe('the routes an extension token may reach', () => {
       { scopes: ['notes'], method: 'POST', path: '/api/rpc/notes/clip' },
       { scopes: ['meetings'], method: 'POST', path: '/api/rpc/meetings/create' },
       { scopes: [], method: 'GET', path: '/api/extension/me' },
+      { scopes: [], method: 'POST', path: '/api/extension/revoke' },
     ] as const;
     for (const invalidClient of invalidClients) {
       for (const { scopes, method, path } of cases) {

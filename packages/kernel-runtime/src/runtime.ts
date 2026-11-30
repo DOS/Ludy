@@ -51,8 +51,12 @@ export interface ExtensionGrant {
   client?: 'extension' | 'desktop';
 }
 
-// The declaration that opens a command or query to an extension token holding `scope` (and to no other scope).
+// The declaration that opens a command or query to an extension token holding `scope` (or any valid extension/desktop token when `scope` is null on a command).
 export interface ExtensionAccess {
+  scope: ExtensionScope | null;
+}
+
+export interface ExtensionQueryAccess {
   scope: ExtensionScope;
 }
 
@@ -480,7 +484,7 @@ export interface QueryDef<I = unknown, O = unknown> {
   memberBriefing?: Pick<MemberBriefingAccess, 'reads'>;
   // Opens the query to a Ludy extension token that holds this scope (absent: an extension token never reads it).
   // Only a query with a role list.
-  extension?: ExtensionAccess;
+  extension?: ExtensionQueryAccess;
   // Opens the query to an MCP grant that holds this scope (ADR-0051, #2975; absent: an MCP grant never reads it). Only a query with a role
   // list that is not sensitive and not streamed, and that holds no data private to one member until the member-bound grant exists.
   mcp?: McpAccess;
@@ -855,11 +859,12 @@ function authorizeMcp(access: McpAccess | McpWriteAccess | undefined, actor: Act
   }
 }
 
-// A user actor made from an extension token reaches a command or query only when it declares a scope the token holds.
+// A user actor made from an extension token reaches a command or query only when it declares a scope the token holds
+// (or `scope: null` on a command, which opens it to any valid extension or desktop token).
 // Any other actor is not restricted here; a command or query that declares no extension scope is closed to a token.
 function authorizeExtension(access: ExtensionAccess | undefined, actor: Actor): void {
   if (actor.type !== 'user' || !actor.extension) return;
-  if (!access || !actor.extension.scopes.includes(access.scope)) {
+  if (!access || (access.scope !== null && !actor.extension.scopes.includes(access.scope))) {
     throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được thực hiện việc này', { rule: 'extension_scope' });
   }
 }
@@ -1438,12 +1443,14 @@ function snapshotMcp(value: unknown, what: string, allowed: readonly string[] = 
   return Object.freeze(copy);
 }
 
-// What register() keeps of an extension access declaration: a frozen copy, its scope checked to be a known one.
-function snapshotExtension(value: unknown, what: string): unknown {
+// What register() keeps of an extension access declaration: a frozen copy, its scope checked to be a known one (or null on a command).
+function snapshotExtension(value: unknown, what: string, allowNull = false): unknown {
   if (value === undefined) return undefined;
   const copy = plainCopy(value, what);
-  if (typeof copy.scope !== 'string' || !(EXTENSION_SCOPES as readonly string[]).includes(copy.scope)) {
-    throw new Error(`${what}: the scope is one of ${EXTENSION_SCOPES.join(', ')}`);
+  const validNull = allowNull && copy.scope === null;
+  const validScope = typeof copy.scope === 'string' && (EXTENSION_SCOPES as readonly string[]).includes(copy.scope);
+  if (!validNull && !validScope) {
+    throw new Error(`${what}: the scope is one of ${EXTENSION_SCOPES.join(', ')}${allowNull ? ' or null' : ''}`);
   }
   return Object.freeze(copy);
 }
@@ -1468,7 +1475,7 @@ function snapshotCommand(def: CommandDef<any, any>): CommandDef<unknown, unknown
   if (Object.hasOwn(copy, 'agent')) copy.agent = snapshotAgent(copy.agent, `${label}: agent`);
   if (Object.hasOwn(copy, 'agentApprovers')) copy.agentApprovers = snapshotAgent(copy.agentApprovers, `${label}: agentApprovers`);
   if (Object.hasOwn(copy, 'memberVy')) copy.memberVy = snapshotMemberVy(copy.memberVy, `${label}: memberVy`);
-  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`);
+  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, true);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`, MCP_WRITE_SCOPES);
   if (Array.isArray(copy.writes)) {
     copy.writes = Object.freeze(
@@ -1495,7 +1502,7 @@ function snapshotQuery(def: QueryDef<any, any>): QueryDef<unknown, unknown> {
   if (Object.hasOwn(copy, 'agent')) copy.agent = snapshotAgent(copy.agent, `${label}: agent`);
   if (Object.hasOwn(copy, 'memberVy')) copy.memberVy = snapshotMemberVy(copy.memberVy, `${label}: memberVy`);
   if (Object.hasOwn(copy, 'memberBriefing')) copy.memberBriefing = snapshotMemberVy(copy.memberBriefing, `${label}: memberBriefing`);
-  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`);
+  if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, false);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`);
   return Object.freeze(copy) as unknown as QueryDef<unknown, unknown>;
 }
