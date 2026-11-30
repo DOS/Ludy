@@ -11077,13 +11077,13 @@ export const en = {
       noListsHint: 'Export the sales invoice list from the tax portal, then click Upload a list.',
       listStatus: {
         ownSales: "{count, plural, one {# purchase row} other {# purchase rows}} left out",
-        otherBuyers: '{count, plural, one {# row} other {# rows}} of another seller left out',
+        otherBuyers: '{count, plural, one {# row} other {# rows}} of another seller or another legal entity left out',
       },
       droppedTitle: "{count, plural, one {# row was} other {# rows were}} left out as not the company's sales",
       droppedHint:
         "Usually the export mixed in purchase invoices or another company's invoices. But a row whose seller tax code is wrong hides a sale from the comparison, so check these rows in the file.",
       droppedOwnSales: '{file}: {count, plural, one {# row names} other {# rows name}} the company as the buyer (its purchases)',
-      droppedOtherBuyers: '{file}: {count, plural, one {# row names} other {# rows name}} another company as the seller',
+      droppedOtherBuyers: '{file}: {count, plural, one {# row is} other {# rows are}} for another seller or another legal entity',
       summaryLine:
         'The tax portal lists {portal, plural, one {# sale} other {# sales}}: {matched, plural, one {# matches} other {# match}}, {inbox, plural, one {# is} other {# are}} waiting for approval.',
       unvaluedSummary:
@@ -18772,7 +18772,7 @@ export const en = {
       MARKETPLACE_SETTLEMENT_POSTED: 'This marketplace settlement has already been posted',
       MARKETPLACE_SETTLEMENT_WAITING_DELIVERY: 'Some lines of this settlement have no delivery day yet: wait for the delivery day before posting',
       MARKETPLACE_SETTLEMENT_WAITING_VAT_RATE: 'No VAT rate is saved for the delivery day of some sales of this settlement: enter it in Settings, Accounting, then post',
-      MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH: 'This settlement spans a change in accounting regime (some delivery months are under different books from the period end); split the settlement across the switch date before posting',
+      MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH: 'This settlement has delivery months under another accounting regime or chart-of-accounts version than at the period end; split the settlement across the switch date before posting',
       MARKETPLACE_TAX_RATE_UNCONFIRMED: 'The accountant has not confirmed the tax rates of the trade yet; waiting for the accountant',
       MARKETPLACE_FEE_CLEARING_RETIRED: 'Fee clearing is retired: the fees the platform kept are debited to 331 at the payout, and the fee invoice credits 331 and nets them by itself',
       MARKETPLACE_COLUMNS_REFUSED: 'This column mapping cannot be saved: a column holds buyer data, a field or a column is used twice, or the order number or the quantity is missing',
@@ -19569,7 +19569,7 @@ export const en = {
       AUDIT_EXPORT_TOO_LARGE: 'More than 10,000 log rows match the filters. Narrow the filters and export again.',
       AUDIT_RANGE: 'The start date must be on or before the end date.',
       PERIOD_TOO_LARGE: 'This period has too many invoices or entries to report at once; choose a shorter period.',
-      TAX_CODE_REQUIRED: 'Your organization has no tax code yet. Set it in Settings, then try again.',
+      TAX_CODE_REQUIRED: 'This legal entity has no tax code yet. Set it in Settings, then try again.',
       PERIOD_KIND_MISMATCH: 'Your organization files VAT by a different period kind, so this XML cannot be exported. Pick a period of the filing kind, or change the VAT filing period in Settings.',
       TAXPAYER_NAME_REQUIRED: 'Your organization has no name yet. Set it in Settings, then export again.',
       // Ludy Social and connected channels.
