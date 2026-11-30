@@ -15,7 +15,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
-import type { ParsedInvoice } from '@ludy/l10n-vn';
+import { Decimal, type ParsedInvoice } from '@ludy/l10n-vn';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -592,21 +592,119 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     });
   });
 
+  describe('standalone non-positive non-correction history (#2425)', () => {
+    let creditOrgId = '';
+    const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => creditOrgId);
+
+    beforeAll(async () => {
+      ({ orgId: creditOrgId } = await createOrg(rt, asUser(users.owner), 'Công ty hóa đơn âm không điều chỉnh'));
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`, [creditOrgId, users.admin, users.approver]);
+      });
+    });
+
+    const singleLineBody = (description: string, price: string, subtotal: string, vat: string, total: string) =>
+      `<DSHHDVu><HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>${description}</THHDVu><DVTinh>Gói</DVTinh><SLuong>1</SLuong><DGia>${price}</DGia><ThTien>${subtotal}</ThTien><TSuat>10%</TSuat></HHDVu></DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal}</ThTien><TThue>${vat}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal}</TgTCThue><TgTThue>${vat}</TgTThue><TgTTTBSo>${total}</TgTTTBSo></TToan>`;
+    const zeroNormalBody =
+      '<DSHHDVu><HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>Phí quảng cáo Facebook</THHDVu><DVTinh>Gói</DVTinh><SLuong>1</SLuong><DGia>100000</DGia><ThTien>100000</ThTien><TSuat>10%</TSuat></HHDVu><HHDVu><TChat>3</TChat><STT>2</STT><THHDVu>Chiết khấu thương mại</THHDVu><ThTien>110000</ThTien><TSuat>KCT</TSuat></HHDVu></DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>100000</ThTien><TThue>10000</TThue></LTSuat><LTSuat><TSuat>KCT</TSuat><ThTien>-110000</ThTien><TThue>0</TThue></LTSuat></THTTLTSuat><TgTCThue>-10000</TgTCThue><TgTThue>10000</TgTThue><TgTTTBSo>0</TgTTTBSo></TToan>';
+
+    it('excludes standalone non-correction invoices with total <= 0 so they neither enter totals nor displace 12 older positive invoices', async () => {
+      for (let i = 1; i <= 6; i++) {
+        const number = `960${i}`;
+        await approveXml(
+          await proposeXml(
+            xmlWith(BASIC_XML, { number, date: `2026-09-0${i}`, bank: BANK, body: singleLineBody('Phí quảng cáo Facebook', '1000000', '1000000', '100000', '1100000') }),
+            number,
+          ),
+        );
+      }
+      await approveXml(
+        await proposeXml(
+          xmlWith(BASIC_XML, { number: '9613', date: '2026-09-13', bank: BANK, body: singleLineBody('Phí quảng cáo Facebook', '-100000', '-100000', '-10000', '-110000') }),
+          '9613',
+        ),
+      );
+      await approveXml(await proposeXml(xmlWith(BASIC_XML, { number: '9614', date: '2026-09-14', bank: BANK, body: zeroNormalBody }), '9614'));
+
+      const nonPositiveDocs = await admin(async (c) =>
+        (
+          await c.query<{ invoice_number: string; total: string; correction_kind: string | null }>(
+            `SELECT invoice_number, total::text, correction_kind FROM ludy_finance.purchase_document WHERE org_id = $1 AND invoice_number IN ('9613', '9614') ORDER BY invoice_number`,
+            [creditOrgId],
+          )
+        ).rows,
+      );
+      expect(nonPositiveDocs).toEqual([
+        { invoice_number: '9613', total: '-110000.0000', correction_kind: null },
+        { invoice_number: '9614', total: '0.0000', correction_kind: null },
+      ]);
+
+      // Within the 12-row window (< 12 docs), non-positive totals are filtered out in memory.
+      const lookupActor = { type: 'system' as const, component: 'finance.extract' };
+      const lookupBase = {
+        sellerTaxCode: PARSED.seller.taxCode,
+        sellerName: PARSED.seller.name,
+        series: PARSED.series,
+        buyerTaxCode: PARSED.buyer.taxCode,
+        buyerName: PARSED.buyer.name,
+      };
+      const subWindow = await worker.query<{ history?: { totals: readonly string[] } | null }>(
+        'finance.extraction.lookup',
+        { fileId: randomUUID(), ...lookupBase, number: '9690' },
+        { actor: lookupActor, orgId: creditOrgId },
+      );
+      expect(subWindow.history?.totals).toHaveLength(6);
+      expect(subWindow.history?.totals.every((t) => new Decimal(t).greaterThan(0))).toBe(true);
+
+      // Six more positive non-correction invoices (2,750,000 each, dated 2026-09-07..12): the 12-invoice baseline has
+      // median 1,925,000, whereas displacing the two oldest 1,100,000 rows with the newer <= 0 rows would shift median to 2,750,000.
+      for (let i = 7; i <= 12; i++) {
+        const number = `96${String(i).padStart(2, '0')}`;
+        const day = String(i).padStart(2, '0');
+        await approveXml(
+          await proposeXml(
+            xmlWith(BASIC_XML, { number, date: `2026-09-${day}`, bank: BANK, body: singleLineBody('Phí quảng cáo Facebook', '2500000', '2500000', '250000', '2750000') }),
+            number,
+          ),
+        );
+      }
+
+      const fullWindow = await worker.query<{ history?: { totals: readonly string[] } | null }>(
+        'finance.extraction.lookup',
+        { fileId: randomUUID(), ...lookupBase, number: '9691' },
+        { actor: lookupActor, orgId: creditOrgId },
+      );
+      expect(fullWindow.history?.totals).toHaveLength(12);
+      expect(fullWindow.history?.totals.every((t) => new Decimal(t).greaterThan(0))).toBe(true);
+
+      // 6,600,000 >= 3 * 1,925,000 (5,775,000), so it warns with count 12; against a displaced 2,750,000 median it would not warn (< 8,250,000).
+      const checkProposal = await proposeXml(
+        xmlWith(BASIC_XML, { number: '9692', date: '2026-09-20', bank: BANK, body: singleLineBody('Dịch vụ tư vấn chiến lược', '6000000', '6000000', '600000', '6600000') }),
+        '9692',
+      );
+      expect(await anomaliesXml(checkProposal)).toMatchObject([
+        { id: 'anomaly_amount', status: 'warn', code: 'anomaly_amount.unusual', params: { direction: 'high', usual: '1925000', count: '12', total: '6600000' } },
+      ]);
+    });
+  });
+
   describe('item price key and per-invoice baseline (#2424)', () => {
     let priceOrgId = '';
     const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => priceOrgId);
 
     const xmlBody = (items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) => {
-      const rows = items
-        .map(
-          (item, i) =>
-            `<HHDVu><TChat>1</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu><DVTinh>Cái</DVTinh><SLuong>${item.qty}</SLuong><DGia>${item.unitPrice}</DGia><ThTien>${item.qty * item.unitPrice}</ThTien><TSuat>10%</TSuat></HHDVu>`,
-        )
-        .join('');
-      const subtotal = items.reduce((acc, item) => acc + item.qty * item.unitPrice, 0);
-      const vat = Math.round(subtotal * 0.1);
-      const total = subtotal + vat;
-      return `<DSHHDVu>${rows}</DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal}</ThTien><TThue>${vat}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal}</TgTCThue><TgTThue>${vat}</TgTThue><TgTTTBSo>${total}</TgTTTBSo></TToan>`;
+      const built = items.map((item, i) => {
+        const amount = new Decimal(item.qty).times(item.unitPrice);
+        return {
+          amount,
+          row: `<HHDVu><TChat>1</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu><DVTinh>Cái</DVTinh><SLuong>${item.qty}</SLuong><DGia>${item.unitPrice}</DGia><ThTien>${amount.toFixed()}</ThTien><TSuat>10%</TSuat></HHDVu>`,
+        };
+      });
+      const rows = built.map((b) => b.row).join('');
+      const subtotal = built.reduce((acc, b) => acc.plus(b.amount), new Decimal(0));
+      const vat = subtotal.times('0.1').toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      const total = subtotal.plus(vat);
+      return `<DSHHDVu>${rows}</DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal.toFixed()}</ThTien><TThue>${vat.toFixed()}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal.toFixed()}</TgTCThue><TgTThue>${vat.toFixed()}</TgTThue><TgTTTBSo>${total.toFixed()}</TgTTTBSo></TToan>`;
     };
 
     const bookXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>

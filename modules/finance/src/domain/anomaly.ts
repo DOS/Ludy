@@ -11,7 +11,7 @@ import { bankAccountRuns, Decimal, normalizeRuleText, type DecimalValue, type In
 
 // What the books remember of a vendor.
 export interface VendorHistory {
-  // The VND totals of the vendor's last non-correction invoices in force, newest first.
+  // The positive VND totals of the vendor's last non-correction invoices in force, newest first.
   totals: readonly string[];
   // The lines of their last invoices in force, newest invoice first (unitPrice in VND as booked, null when unpriced).
   prices: ReadonlyArray<{ description: string; unitPrice: string | null; documentId?: string }>;
@@ -58,11 +58,19 @@ const positive = (value: string | null): DecimalValue | null => {
   }
 };
 
-// Calendar dates and billing months stripped from a line description before building its anomaly price key (#2424):
-// recurring service lines carry their billing period ("Cước internet tháng 10/2026" -> "cuoc internet thang"),
-// while item variants, sizes and models with digits ("Giấy A4", "Giấy A3", "Dell 5420", "Gói 12 tháng", "T8") stay distinct.
-const CALENDAR_DATE_PATTERN =
-  /(?<![\p{L}\p{N}/.-])(?:(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-](?:0?[1-9]|1[0-2])(?:[./-](?:0?[1-9]|[12]\d|3[01]))?|t?(?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2})(?![\p{L}\p{N}/.-])/gu;
+export const isPositiveAmount = (value: string | null): boolean => positive(value) !== null;
+
+// Calendar dates, compact date ranges, and billing months stripped from a line description before building its anomaly
+// price key (#2424): recurring service lines carry their billing period ("Cước internet tháng 10/2026." ->
+// "cuoc internet thang", "01/10/2026-31/10/2026" stripped), while item variants, sizes and models with digits
+// ("Giấy A4", "Giấy A3", "Dell 5420", "Gói 12 tháng", "T8") and hyphenated SKUs ("SN-05/2025-A", "Model-10/2026-v2")
+// stay distinct.
+const CALENDAR_DATE =
+  /(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-](?:0?[1-9]|1[0-2])(?:[./-](?:0?[1-9]|[12]\d|3[01]))?|t?(?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}/;
+const CALENDAR_DATE_PATTERN = new RegExp(
+  `(?<![\\p{L}\\p{N}/.-])(?:${CALENDAR_DATE.source})(?:-(?:${CALENDAR_DATE.source}))?(?![\\p{L}\\p{N}/-]|\\.(?=[\\p{L}\\p{N}]))`,
+  'gu',
+);
 const BILLING_MONTH_PATTERN = /(?<![\p{L}\p{N}])tháng\s+(?:0?[1-9]|1[0-2])(?:\s+năm\s+(?:19|20)\d{2})?(?![\p{L}\p{N}])/gu;
 
 // Item key used only by anomaly price checks (#2424), leaving categorization's descriptionRuleText unchanged.
