@@ -424,7 +424,7 @@ suite('finance.marketplace.columns_files query plan (#4216)', () => {
       );
 
       // Newest noise that MUST be filtered out ahead of the 10 expected rows:
-      // 1) Deleted-original unrecognised spreadsheet (excluded by partial index predicate original_deleted_at IS NULL).
+      // 1) Deleted-original unrecognised spreadsheet (excluded by the query filter f.original_deleted_at IS NULL on ludy_kernel.file; extraction_org_unrecognised_idx indexes ludy_kernel.extraction by method and result kind).
       const delSha = 'a'.repeat(64);
       const delFile = (
         await c.query<{ id: string }>(
