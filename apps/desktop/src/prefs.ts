@@ -191,7 +191,7 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
           return cache;
         }
       } finally {
-        if (loadPromise === pending) loadPromise = null;
+        loadPromise = null;
       }
     })();
     loadPromise = pending;
