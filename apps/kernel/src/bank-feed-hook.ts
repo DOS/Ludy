@@ -81,7 +81,7 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
   if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256)) return { status: 400, code: 'WEBHOOK_MALFORMED' };
   let bodyText: string;
   if (typeof request.body === 'string') {
-    if (request.body.length === 0 || request.body.includes('\u0000') || Buffer.byteLength(request.body, 'utf8') > MAX_BANK_FEED_HOOK_BYTES) {
+    if (request.body.length === 0 || request.body.includes('\u0000') || !request.body.isWellFormed() || Buffer.byteLength(request.body, 'utf8') > MAX_BANK_FEED_HOOK_BYTES) {
       return { status: 400, code: 'WEBHOOK_MALFORMED' };
     }
     bodyText = request.body;
