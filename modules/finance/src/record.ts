@@ -66,11 +66,16 @@ async function proposalEntity(ctx: CommandContext): Promise<string | undefined> 
   return row?.legal_entity_id ?? undefined;
 }
 
+// Fallback counterparty name when a tax-codeless invoice or opening balance omits the name, shared with extraction lookup so both resolve the same party.
+export function fallbackPartyName(direction: DocumentDirection): string {
+  return direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên';
+}
+
 // The party of the invoice in Ludy's books: the supplier of a purchase, the customer of a sale. Matched by tax code,
 // or by name when the invoice gives none. Opening balances per party (#689) find or create theirs the same way.
 export async function upsertParty(ctx: CommandContext, ref: PurchaseProposal['seller'], direction: DocumentDirection): Promise<string> {
   const taxCode = parseTaxCode(ref.taxCode)?.normalized ?? null;
-  const name = ref.name.trim() || (direction === 'sale' ? 'Khách hàng chưa rõ tên' : 'Nhà cung cấp chưa rõ tên');
+  const name = ref.name.trim() || fallbackPartyName(direction);
   // The party found is locked for share until this transaction ends: a journal line of an opening balance names it without a foreign key, so without the lock
   // a change of its kind (#2438, kernel.party.update checks that nothing points at the party) could commit between that check and the line.
   const existing = taxCode

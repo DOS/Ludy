@@ -580,6 +580,178 @@ suite('learned account rules with provenance (#1399)', () => {
     expect(docParty).toBe(keptId);
   });
 
+  it('stores learned rules on the kept canonical party when approving on a merged duplicate and suggests symmetrically (#5349)', async () => {
+    const keptId = randomUUID();
+    const dupId = randomUUID();
+    const keptTaxCode = '0102000016';
+    const dupTaxCode = '0102000023';
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+         VALUES ($1, $2, 'Công ty Giữ Lại', $3, 'external'),
+                ($1, $4, 'Công ty Trùng Đã Gộp', $5, 'external')`,
+        [org.orgId, keptId, keptTaxCode, dupId, dupTaxCode],
+      );
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [org.orgId, dupId, keptId]);
+    });
+
+    const dupProposal = await propose('9206', { sellerName: 'Công ty Trùng Đã Gộp', taxCode: dupTaxCode });
+    const recorded = await editAndApprove(dupProposal, { 'Cước dịch vụ internet': '242' });
+    const docParty = await admin(async (c) =>
+      (await c.query<{ party_id: string }>(`SELECT party_id FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2`, [org.orgId, recorded.documentId])).rows[0]
+        ?.party_id,
+    );
+    expect(docParty).toBe(dupId);
+
+    const learned = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string; debit_account: string }>(
+          `SELECT id, vendor_party_id, debit_account FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows,
+    );
+    expect(learned).toEqual([{ id: expect.any(String), vendor_party_id: keptId, debit_account: '242' }]);
+    const ruleId = learned[0]?.id;
+
+    // Both kept and duplicate lookups resolve the same canonical rule.
+    const onKept = await detail(await propose('9207', { month: '12/2026', sellerName: 'Công ty Giữ Lại', taxCode: keptTaxCode }));
+    expect(lineOf(onKept.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      debitAccount: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId },
+    });
+
+    const onDup = await detail(await propose('9208', { month: '01/2027', sellerName: 'Công ty Trùng Đã Gộp', taxCode: dupTaxCode }));
+    expect(lineOf(onDup.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      debitAccount: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId },
+    });
+  });
+
+  it('keeps pre-merge rules on a duplicate party suggesting on the kept party and canonicalizes create (#5349)', async () => {
+    const preKeptId = randomUUID();
+    const preDupId = randomUUID();
+    const preKeptTaxCode = '0102000030';
+    const preDupTaxCode = '0102000048';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+         VALUES ($1, $2, 'Công ty Gốc Trước Gộp', $3, 'external'),
+                ($1, $4, 'Công ty Trùng Trước Gộp', $5, 'external')`,
+        [org.orgId, preKeptId, preKeptTaxCode, preDupId, preDupTaxCode],
+      ),
+    );
+
+    // Learn a description rule and add a keyword rule on preDupId BEFORE it is merged into preKeptId.
+    const preRecorded = await editAndApprove(await propose('9209', { sellerName: 'Công ty Trùng Trước Gộp', taxCode: preDupTaxCode }), {
+      'Phí quảng cáo': '242',
+    });
+    const preDescRuleId = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, preRecorded.documentId],
+        )
+      ).rows[0]?.id,
+    );
+    const preKwCreated = await rpc('accountRules/create', owner, { keyword: 'cuoc dich vu', accountCode: '156', vendorPartyId: preDupId });
+    expect(preKwCreated).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+    const preKwRuleId = String(preKwCreated.body?.id);
+
+    await runtime.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: preDupId, keepId: preKeptId },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+
+    // Looking up the kept party suggests both pre-merge rules learned/created on the merged duplicate.
+    const onKept = await detail(await propose('9210', { month: '12/2026', sellerName: 'Công ty Gốc Trước Gộp', taxCode: preKeptTaxCode }));
+    expect(lineOf(onKept.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      debitAccount: '156',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: preKwRuleId },
+    });
+    expect(lineOf(onKept.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
+      debitAccount: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: preDescRuleId },
+    });
+
+    // finance.categorization_rule.create given a duplicate vendorPartyId stores and audits under the kept party.
+    const createdViaDup = await rpc('accountRules/create', owner, { keyword: 'quang cao facebook', accountCode: '153', vendorPartyId: preDupId });
+    expect(createdViaDup).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+    const canonicalRuleId = String(createdViaDup.body?.id);
+    const storedRule = await admin(async (c) =>
+      (
+        await c.query<{ vendor_party_id: string; debit_account: string }>(
+          `SELECT vendor_party_id, debit_account FROM ludy_finance.categorization_rule WHERE org_id = $1 AND id = $2`,
+          [org.orgId, canonicalRuleId],
+        )
+      ).rows[0],
+    );
+    expect(storedRule).toEqual({ vendor_party_id: preKeptId, debit_account: '153' });
+
+    const createAudit = await admin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.categorization_rule.create' AND outcome = 'ok' AND detail ->> 'ruleId' = $2`,
+          [org.orgId, canonicalRuleId],
+        )
+      ).rows,
+    );
+    expect(createAudit).toEqual([{ detail: expect.objectContaining({ ruleId: canonicalRuleId, vendorPartyId: preKeptId }) }]);
+
+    // Creating the same keyword on the kept party collides with the canonicalized rule.
+    expect(await rpc('accountRules/create', owner, { keyword: 'quang cao facebook', accountCode: '6421', vendorPartyId: preKeptId })).toMatchObject({
+      status: 409,
+      body: { code: 'RULE_EXISTS' },
+    });
+
+    // Nonexistent and cross-org party ids still return 404 PARTY_NOT_FOUND.
+    expect(await rpc('accountRules/create', owner, { keyword: 'khong ton tai', accountCode: '6422', vendorPartyId: randomUUID() })).toMatchObject({
+      status: 404,
+      body: { code: 'PARTY_NOT_FOUND' },
+    });
+    expect(await rpc('accountRules/create', other, { keyword: 'khac to chuc', accountCode: '6422', vendorPartyId: preDupId }, orgB.slug)).toMatchObject({
+      status: 404,
+      body: { code: 'PARTY_NOT_FOUND' },
+    });
+  });
+
+  it('matches empty-name tax-codeless seller via fallback party between lookup and record (#5349)', async () => {
+    const firstId = await propose('9211', { sellerName: '', taxCode: null });
+    const recorded = await editAndApprove(firstId, { 'Cước dịch vụ internet': '242' });
+
+    const fallbackParty = await admin(async (c) =>
+      (
+        await c.query<{ id: string; name: string; tax_code: string | null }>(
+          `SELECT p.id, p.name, p.tax_code
+             FROM ludy_finance.purchase_document d
+             JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+            WHERE d.org_id = $1 AND d.id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows[0],
+    );
+    expect(fallbackParty).toEqual({ id: expect.any(String), name: 'Nhà cung cấp chưa rõ tên', tax_code: null });
+
+    const learnedRule = await admin(async (c) =>
+      (
+        await c.query<{ id: string; vendor_party_id: string }>(
+          `SELECT id, vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+          [org.orgId, recorded.documentId],
+        )
+      ).rows[0],
+    );
+    expect(learnedRule).toEqual({ id: expect.any(String), vendor_party_id: fallbackParty?.id });
+
+    // Next empty/whitespace seller name without tax code matches the same fallback party's learned rule.
+    const secondId = await propose('9212', { month: '12/2026', sellerName: '   ', taxCode: null });
+    const second = await detail(secondId);
+    expect(lineOf(second.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+      debitAccount: '242',
+      accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedRule?.id },
+    });
+  });
+
   describe('learned sales account rules (#1452)', () => {
     let salesOrg = { slug: '', orgId: '' };
     let customerPartyId = '';
@@ -1008,6 +1180,128 @@ suite('learned account rules with provenance (#1399)', () => {
       expect(lineOf(tt99Second.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
         debitAccount: '711',
         accountRule: { source: 'learned', scope: 'org', matchKind: 'keyword' },
+      });
+    });
+
+    it('canonicalizes merged duplicate customers across learn, create, and suggest (#1452, #5349)', async () => {
+      const saleKeptId = randomUUID();
+      const saleDupId = randomUUID();
+      const saleKeptTaxCode = '0102000055';
+      const saleDupTaxCode = '0102000062';
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
+           VALUES ($1, $2, 'Khách hàng Giữ Lại', $3, 'external'),
+                  ($1, $4, 'Khách hàng Trùng', $5, 'external')`,
+          [salesOrg.orgId, saleKeptId, saleKeptTaxCode, saleDupId, saleDupTaxCode],
+        ),
+      );
+
+      // Pre-merge keyword rule on saleDupId before merge into saleKeptId.
+      const preSaleKw = await rpc(
+        'accountRules/create',
+        owner,
+        { keyword: 'quang cao', accountCode: '5118', direction: 'sale', vendorPartyId: saleDupId },
+        salesOrg.slug,
+      );
+      expect(preSaleKw).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+      const preSaleRuleId = String(preSaleKw.body?.id);
+
+      await runtime.execute(
+        'kernel.party.mark_duplicate',
+        { partyId: saleDupId, keepId: saleKeptId },
+        { actor: asUser(owner.userId), orgId: salesOrg.orgId },
+      );
+
+      // Lookup on kept party picks up the pre-merge rule from saleDupId.
+      const onKeptPre = await salesDetail(await proposeSalesOrg('9312', { buyerName: 'Khách hàng Giữ Lại', buyerTaxCode: saleKeptTaxCode }));
+      expect(lineOf(onKeptPre.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
+        debitAccount: '5118',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'keyword', ruleId: preSaleRuleId },
+      });
+
+      // Approving an edited line on a sale to the duplicate stores the learned rule under saleKeptId.
+      const saleDupProposal = await proposeSalesOrg('9313', { buyerName: 'Khách hàng Trùng', buyerTaxCode: saleDupTaxCode });
+      const recordedSale = await editAndApproveSalesOrg(saleDupProposal, { 'Cước dịch vụ internet': '5113' });
+      const learnedSale = await admin(async (c) =>
+        (
+          await c.query<{ id: string; vendor_party_id: string; direction: string }>(
+            `SELECT id, vendor_party_id, direction FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+            [salesOrg.orgId, recordedSale.documentId],
+          )
+        ).rows,
+      );
+      expect(learnedSale).toEqual([{ id: expect.any(String), vendor_party_id: saleKeptId, direction: 'sale' }]);
+      const learnedSaleRuleId = learnedSale[0]?.id;
+
+      // Both kept and duplicate lookups suggest the newly learned canonical rule.
+      const onKeptAfter = await salesDetail(
+        await proposeSalesOrg('9314', { month: '12/2026', buyerName: 'Khách hàng Giữ Lại', buyerTaxCode: saleKeptTaxCode }),
+      );
+      expect(lineOf(onKeptAfter.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+        debitAccount: '5113',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedSaleRuleId },
+      });
+
+      const onDupAfter = await salesDetail(
+        await proposeSalesOrg('9315', { month: '01/2027', buyerName: 'Khách hàng Trùng', buyerTaxCode: saleDupTaxCode }),
+      );
+      expect(lineOf(onDupAfter.payload.lines, 'Cước dịch vụ internet')).toMatchObject({
+        debitAccount: '5113',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedSaleRuleId },
+      });
+
+      // Creating a sales keyword rule targeting the duplicate party stores under saleKeptId.
+      const createdSaleViaDup = await rpc(
+        'accountRules/create',
+        owner,
+        { keyword: 'tu van', accountCode: '5113', direction: 'sale', vendorPartyId: saleDupId },
+        salesOrg.slug,
+      );
+      expect(createdSaleViaDup).toMatchObject({ status: 200, body: { id: expect.any(String) } });
+      const storedSaleParty = await admin(async (c) =>
+        (
+          await c.query<{ vendor_party_id: string }>(
+            `SELECT vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND id = $2`,
+            [salesOrg.orgId, String(createdSaleViaDup.body?.id)],
+          )
+        ).rows[0]?.vendor_party_id,
+      );
+      expect(storedSaleParty).toBe(saleKeptId);
+    });
+
+    it('matches empty-name tax-codeless customer via fallback party between lookup and record (#1452, #5349)', async () => {
+      const firstId = await proposeSalesOrg('9316', { buyerName: '', buyerTaxCode: null });
+      const recorded = await editAndApproveSalesOrg(firstId, { 'Phí quảng cáo Facebook': '5118' });
+
+      const fallbackCustomer = await admin(async (c) =>
+        (
+          await c.query<{ id: string; name: string; tax_code: string | null }>(
+            `SELECT p.id, p.name, p.tax_code
+               FROM ludy_finance.purchase_document d
+               JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+              WHERE d.org_id = $1 AND d.id = $2`,
+            [salesOrg.orgId, recorded.documentId],
+          )
+        ).rows[0],
+      );
+      expect(fallbackCustomer).toEqual({ id: expect.any(String), name: 'Khách hàng chưa rõ tên', tax_code: null });
+
+      const learnedRule = await admin(async (c) =>
+        (
+          await c.query<{ id: string; vendor_party_id: string }>(
+            `SELECT id, vendor_party_id FROM ludy_finance.categorization_rule WHERE org_id = $1 AND source_document_id = $2`,
+            [salesOrg.orgId, recorded.documentId],
+          )
+        ).rows[0],
+      );
+      expect(learnedRule).toEqual({ id: expect.any(String), vendor_party_id: fallbackCustomer?.id });
+
+      const secondId = await proposeSalesOrg('9317', { month: '12/2026', buyerName: '   ', buyerTaxCode: null });
+      const second = await salesDetail(secondId);
+      expect(lineOf(second.payload.lines, 'Phí quảng cáo Facebook')).toMatchObject({
+        debitAccount: '5118',
+        accountRule: { source: 'learned', scope: 'vendor', matchKind: 'description', ruleId: learnedRule?.id },
       });
     });
   });

@@ -16,6 +16,7 @@ import { BOOK_CURRENCY, convertInvoice, type ForeignAmounts } from './domain/for
 const zAmount = z.string().regex(/^-?\d{1,20}(\.\d{1,6})?$/);
 import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity, readSeller } from './own-tax-code.ts';
 import { findPartyByName } from './parties.ts';
+import { fallbackPartyName } from './record.ts';
 import { chartAccounts } from './accounts.ts';
 import { rulesForSuggestion } from './categorization.ts';
 import { HISTORY_WINDOW, anomalyChecks, isPositiveAmount, type VendorHistory } from './domain/anomaly.ts';
@@ -328,10 +329,11 @@ export const purchaseLookup = defineQuery({
             .where('tax_code', '=', buyerTaxCode)
             .executeTakeFirst()
         : undefined;
-    const buyerName = input.buyerName?.trim() ?? '';
+    const buyerName = input.buyerName?.trim() || fallbackPartyName('sale');
+    const sellerName = input.sellerName.trim() || fallbackPartyName('purchase');
     const ruleParty = sale
-      ? (customer ?? (!buyerTaxCode && buyerName ? await findPartyByName(ctx, buyerName) : undefined))
-      : (party ?? (!input.sellerTaxCode && input.sellerName.trim() ? await findPartyByName(ctx, input.sellerName.trim()) : undefined));
+      ? (customer ?? (!buyerTaxCode ? await findPartyByName(ctx, buyerName) : undefined))
+      : (party ?? (!input.sellerTaxCode ? await findPartyByName(ctx, sellerName) : undefined));
     // A sale names its regime whichever it is; a purchase only when it is not TT133, so every TT133 proposal stays as it was (#1403).
     const books = input.issueDate ? await booksOn(ctx, entityId, input.issueDate) : undefined;
     const stamped = books && (sale || !isTt133Books(books)) ? books : undefined;
