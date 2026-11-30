@@ -56,7 +56,7 @@ suite('HR employment append-only guard and employee retention DB guard (#2691)',
   let workerRuntime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -146,7 +146,7 @@ suite('HR employment append-only guard and employee retention DB guard (#2691)',
         }
         const { rows } = await c.query<{ n: string }>('SELECT ludy_hr.t2691_probe($1, $2, $3) AS n', [
           mark,
-          dbIds ? dbIds.rewriteSql(statement) : statement,
+          statement,
           target,
         ]);
         return `${rows[0]?.n} row(s)`;
@@ -208,8 +208,8 @@ suite('HR employment append-only guard and employee retention DB guard (#2691)',
     worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     const registry = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(registry);
     workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS })

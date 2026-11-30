@@ -77,7 +77,7 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -159,10 +159,10 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       return u.toString();
     };
     const appUrl = login('ludy_app', 'test-app-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(appPool);
     appDb = createDb(appPool);
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     pools.push(workerPool);
     workerDb = createDb(workerPool);
 
@@ -382,8 +382,8 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       throw new Error(`Timed out waiting for lock condition: ${sqlText}`);
     };
 
-    const blocker = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
-    const observer = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const blocker = createDbClient({ connectionString: adminUrl }, dbIds);
+    const observer = createDbClient({ connectionString: adminUrl }, dbIds);
     await blocker.connect();
     await observer.connect();
     let disconnectPromise: Promise<unknown> | undefined;
@@ -478,8 +478,8 @@ suite('WhatsApp webhook isolation, org binding, and handover lock invariants (#3
       }
       throw new Error(`Timed out waiting for lock condition: ${sqlText}`);
     };
-    const purgeClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
-    const observer = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const purgeClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    const observer = createDbClient({ connectionString: adminUrl }, dbIds);
     await purgeClient.connect();
     await observer.connect();
     let takerPromise: Promise<{ connectionId: string }> | undefined;

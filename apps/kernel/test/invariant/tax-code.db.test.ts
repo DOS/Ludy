@@ -48,7 +48,7 @@ suite('tax code invariants (#430)', () => {
   }
 
   async function connect<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -123,7 +123,7 @@ suite('tax code invariants (#430)', () => {
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     staffUrl = loginUrl(staffRole, 'test-staff-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
   });

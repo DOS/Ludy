@@ -44,7 +44,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
   const code = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string; message?: string }).code ?? (error as Error).message);
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -96,8 +96,8 @@ suite('the recorder\'s transcription run (#2578)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     setTranscribeEnabled(true);
     const register = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
@@ -150,7 +150,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
   // the member, the run or the org from another connection AFTER a successful entry); the definer is then called and the message of its refusal is returned.
   async function afterEntry(who: string, meeting: string, mutate: () => Promise<unknown>): Promise<string | null> {
     const run = runs[who] as { agentId: string; runId: string };
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN READ ONLY');
@@ -175,8 +175,6 @@ suite('the recorder\'s transcription run (#2578)', () => {
     const trigger = await admin((c) => c.query<{ definer: boolean; config: string[] }>(`SELECT prosecdef AS definer, proconfig AS config FROM pg_proc WHERE oid = '${TRIGGER_FN}'::regprocedure`));
     expect(trigger.rows[0]).toEqual({ definer: true, config: ['search_path=pg_catalog, pg_temp'] });
     const activeWorker = dbIds ? dbIds.role('worker') : 'ludy_worker';
-    const activeFn = dbIds ? dbIds.rewriteSql(FN) : FN;
-    const activeTriggerFn = dbIds ? dbIds.rewriteSql(TRIGGER_FN) : TRIGGER_FN;
     const roles = (
       await admin((c) =>
         rawQuery<{ rolname: string; door: boolean; trig: boolean; is_worker_allowed: boolean }>(
@@ -188,7 +186,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
            FROM pg_catalog.pg_roles r
            WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND NOT r.rolsuper
            ORDER BY r.rolname`,
-          [activeFn, activeTriggerFn, activeWorker],
+          [FN, TRIGGER_FN, activeWorker],
         ),
       )
     ).rows;
@@ -199,7 +197,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
         c,
         `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS door,
                 pg_catalog.has_function_privilege('public', $2::regprocedure, 'EXECUTE') AS trig`,
-        [activeFn, activeTriggerFn],
+        [FN, TRIGGER_FN],
       ),
     );
     expect(publicPrivilege.rows[0], 'privileges of public').toEqual({ door: false, trig: false });
@@ -215,7 +213,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
           await c.query('BEGIN');
           await c.query(`SET LOCAL ROLE ${role}`);
           try {
-            await c.query(dbIds ? dbIds.rewriteSql(text) : text, params);
+            await c.query(text, params);
             return null;
           } catch (error) {
             return (error as pg.DatabaseError).code;
@@ -234,7 +232,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
   it('refuses, with the function\'s own codes, the system context, no context and a real user context', async () => {
     const door = `SELECT * FROM ludy_meetings.audio_for_member_vy($1::uuid, $2::uuid)`;
     const as = async (url: string, enter: ((c: pg.Client) => Promise<unknown>) | null): Promise<string | null> => {
-      const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: url }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
@@ -315,7 +313,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
     await expireRun(runs.other?.runId as string);
     const enterError = async (who: string): Promise<string> => {
       const run = runs[who] as { agentId: string; runId: string };
-      const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: workerUrl }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
@@ -340,7 +338,7 @@ suite('the recorder\'s transcription run (#2578)', () => {
     runs.extra = await startRun('extra', meetings.extras as string);
     expect(await code(vy('extra').execute('kernel.member_vy.meeting_audio.open', { meetingId: meetings.extras }))).toBeNull();
     const run = runs.extra as { agentId: string; runId: string };
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');

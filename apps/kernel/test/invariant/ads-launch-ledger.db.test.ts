@@ -52,7 +52,7 @@ suite('the launch ledger of running ads (#2296, W2-2)', () => {
   let runtime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -184,7 +184,7 @@ suite('the launch ledger of running ads (#2296, W2-2)', () => {
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 300_000);
 

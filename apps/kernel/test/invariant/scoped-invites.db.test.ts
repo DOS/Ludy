@@ -46,7 +46,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -95,7 +95,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     admin(async (c) => (await c.query<{ role: string }>('SELECT role FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role ?? null);
   // The legal-entity scope of the user's sealed context in the org, as the API login role derives it.
   async function scopeOf(userId: string, orgId: string): Promise<string[]> {
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       await app.query('BEGIN');
@@ -135,7 +135,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
@@ -163,7 +163,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     // The database refuses a scoped invite row from anyone but an owner of the org naming itself as the inviter, and
     // one naming another org's entity; nobody changes an invite's scope afterwards.
     const raw = async (userId: string, inviter: string, entities: string[]) => {
-      const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+      const app = createDbClient({ connectionString: appUrl }, dbIds);
       await app.connect();
       try {
         await app.query('BEGIN');

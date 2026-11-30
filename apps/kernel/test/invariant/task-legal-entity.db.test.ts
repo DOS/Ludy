@@ -60,7 +60,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -71,7 +71,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
 
   // Runs SQL as ludy_app inside a member's context, always rolled back.
   async function asMember<T>(userId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -84,8 +84,8 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   }
 
   function connect(upgraded = false) {
-    const runtimeFor = (url: string, sessionRole?: 'crove_app' | 'crove_worker') => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole, canonicalizeCatalog: false } : { canonicalizeCatalog: false });
+    const runtimeFor = (url: string, sessionRole?: 'ludy_app' | 'ludy_worker') => {
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole } : undefined);
       pools.push(pool);
       // Before the upgrade no context token key: the database is at a version before enter_user_context. After it the
       // suite's key (CROVE_CONTEXT_TOKEN_KEY, which migrate installed): #1822 step 2 revokes enter_context from ludy_app.
@@ -94,8 +94,8 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       });
     };
-    app = upgraded ? runtimeFor(appUrl) : runtimeFor(adminUrl, 'crove_app');
-    worker = upgraded ? runtimeFor(workerUrl) : runtimeFor(adminUrl, 'crove_worker');
+    app = upgraded ? runtimeFor(appUrl) : runtimeFor(adminUrl, 'ludy_app');
+    worker = upgraded ? runtimeFor(workerUrl) : runtimeFor(adminUrl, 'ludy_worker');
   }
 
   // An agent installed from the template with the given scope, holding its own top-level position, with a live run

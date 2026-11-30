@@ -54,7 +54,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -146,10 +146,10 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminClient.connect();
-    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds);
+    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds);
 
     db = createDb(runtimePool);
     const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
@@ -238,7 +238,7 @@ describe.skipIf(!ADMIN)('supplier_payment_guard fail-closed proposal lookup (#37
     };
 
     const insertAsWorker = async (proposalId: string) => {
-      const wc = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+      const wc = createDbClient({ connectionString: workerUrl }, dbIds);
       await wc.connect();
       try {
         await wc.query('BEGIN');

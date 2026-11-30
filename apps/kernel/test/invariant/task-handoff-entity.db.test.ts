@@ -46,7 +46,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -106,7 +106,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -143,7 +143,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
-      const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
       pools.push(pool);
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
         commands: [...kernelCommands, ...financeCommands],
@@ -303,7 +303,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -378,7 +378,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -443,7 +443,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     const inSystem = async <T>(org: string, fn: (covers: (user: string, entity: string | null) => Promise<boolean | undefined>) => Promise<T>) => {
       await c.query('BEGIN');

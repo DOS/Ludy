@@ -52,7 +52,7 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -113,7 +113,7 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
 
   // A raw insert of an invite row in the sealed context of a user, as the API login role does.
   async function rawInvite(orgId: string, contextUser: string, inviter: string, columns: { roleKey: string; role?: string; entities?: string[] }) {
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       await app.query('BEGIN');
@@ -146,7 +146,7 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: kernelQueries({ inboundDomain: null }) });
     bare = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });

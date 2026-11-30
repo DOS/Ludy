@@ -42,7 +42,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -53,7 +53,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
 
   // Runs fn in a user's context on the API login role, rolled back; the error's code and message when refused.
   async function asMember<T>(userId: string, fn: (c: pg.Client) => Promise<T>) {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -97,7 +97,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     owner = await upsertIdentity(db, { issuer: 't2064', subject: randomUUID(), email: 'owner@t2064.test', name: null });

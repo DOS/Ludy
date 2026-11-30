@@ -62,7 +62,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
 
   const withRole = async <T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> => {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -160,7 +160,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
 
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(appPool);
     const db = createDb(appPool);
     const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -391,7 +391,6 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
   it('keeps both GitHub read helpers STABLE SECURITY DEFINER with pinned search_path and tenant-only EXECUTE grants', async () => {
     await withRole(adminUrl, async (c) => {
       for (const logicalSig of GUARDED_DEFINERS) {
-        const activeSig = dbIds.rewriteSql(logicalSig);
         const { rows: fnRows } = await c.query<{
           prosecdef: boolean;
           provolatile: string;
@@ -415,7 +414,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
                   ) AS grantees
              FROM pg_catalog.pg_proc p
             WHERE p.oid = pg_catalog.to_regprocedure($1)`,
-          [activeSig],
+          [logicalSig],
         );
         expect(fnRows[0]?.prosecdef, `${logicalSig} SECURITY DEFINER`).toBe(true);
         expect(fnRows[0]?.provolatile, `${logicalSig} STABLE`).toBe('s');
@@ -431,7 +430,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
              FROM pg_catalog.pg_roles r
             WHERE (r.rolname LIKE 'ludy\\_%' OR r.rolname LIKE 'crove\\_%' OR r.rolname IN ('anon', 'authenticated', 'service_role'))
               AND pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($1), 'EXECUTE')`,
-          [activeSig],
+          [logicalSig],
         );
         const granted = grantRows.map((g) => g.rolname);
         expect(granted, `${logicalSig} grants`).toEqual(expect.arrayContaining(['ludy_tenant']));
@@ -441,7 +440,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
 
         const { rows: pubRows } = await c.query<{ ok: boolean }>(
           `SELECT pg_catalog.has_function_privilege('public', pg_catalog.to_regprocedure($1), 'EXECUTE') AS ok`,
-          [activeSig],
+          [logicalSig],
         );
         expect(pubRows[0]?.ok, `${logicalSig} revoked from PUBLIC`).toBe(false);
       }

@@ -54,7 +54,7 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
   let branchA = '';
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -121,7 +121,7 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
-    runtimePool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    runtimePool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     const db = createDb(runtimePool);
     const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     const user = (name: string) => upsertIdentity(db, { issuer: 'numbering-inv', subject: randomUUID(), email: `${name}@numbering.test`, name: null });
@@ -146,11 +146,11 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
         [orgA, accountant, branchA, owner],
       );
     });
-    pool = createRawPool({ connectionString: appUrl, max: CLIENTS + 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createRawPool({ connectionString: appUrl, max: CLIENTS + 2 }, dbIds);
     const worker = new URL(adminUrl);
     worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
-    workerPool = createRawPool({ connectionString: worker.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createRawPool({ connectionString: worker.toString(), max: 2 }, dbIds);
   }, 300_000);
 
   afterAll(async () => {

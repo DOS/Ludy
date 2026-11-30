@@ -60,7 +60,7 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
   let workerRuntime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -218,9 +218,9 @@ suite('the stop of a launch and the wind-down of what it made (#2296, W2-4a)', (
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     runtime = new Runtime(createDb(pool), { manifests: [...TEST_MANIFESTS, adsManifest.tables] }).register({ commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] });
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     workerRuntime = new Runtime(createDb(workerPool), { manifests: [...TEST_MANIFESTS, adsManifest.tables] }).register({ commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] });
   }, 300_000);
 

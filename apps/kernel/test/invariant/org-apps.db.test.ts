@@ -46,14 +46,14 @@ suite('apps an org turned off on PostgreSQL (ADR-0053)', () => {
   const asMfa = (userId: string): Actor => ({ type: 'user', userId, aal: 'aal2', sessionId: '7e1c2b4a-5d6f-4a8b-9c0d-1e2f3a4b5c6d', mfaAt: Math.floor(Date.now() / 1000) });
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -125,7 +125,7 @@ suite('apps an org turned off on PostgreSQL (ADR-0053)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     const definitions = {
       commands: [...buildKernelCommands({ shippedModules: SHIPPED }), ...financeCommands],
       queries: [
@@ -142,7 +142,7 @@ suite('apps an org turned off on PostgreSQL (ADR-0053)', () => {
     wurl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     wurl.password = 'test-worker-pw';
     workerUrl = wurl.toString();
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(definitions);
   }, 120_000);
 
@@ -275,7 +275,7 @@ suite('apps an org turned off on PostgreSQL (ADR-0053)', () => {
     });
     // A direct write in the agent's own context: the database refuses it, whatever the agent's grants. The kernel's own agent
     // write guard (AGENT_FORBIDDEN, on every tenant table) answers first; tenant_apps_guard refuses a non-user context too.
-    const direct = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const direct = createDbClient({ connectionString: workerUrl }, dbIds);
     await direct.connect();
     clients.push(direct);
     await direct.query('BEGIN');

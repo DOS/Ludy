@@ -32,7 +32,7 @@ suite('a recorder links only the media files they created (#2878)', () => {
   const files = { ownAudio: randomUUID(), ownVideo: randomUUID(), othersAudio: randomUUID(), othersVideo: randomUUID(), plain: randomUUID(), otherOrgAudio: randomUUID(), otherOrgVideo: randomUUID() };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -43,7 +43,7 @@ suite('a recorder links only the media files they created (#2878)', () => {
 
   // Runs sql as the recorder (a member, on the app login), always rolled back; answers 'ok' or the SQLSTATE.
   async function asRecorder(text: string, values: unknown[]): Promise<string> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -86,7 +86,7 @@ suite('a recorder links only the media files they created (#2878)', () => {
     login.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     login.password = 'test-app-pw';
     appUrl = login.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });

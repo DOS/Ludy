@@ -54,7 +54,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   let outsider = ''; // a user outside both orgs
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -66,7 +66,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
   type Outcome<T> = { ok: true; value: T } | { ok: false; code: string | undefined; message: string };
   // One statement block in its own transaction, rolled back: a login role and the context it enters.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<Outcome<T>> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -133,7 +133,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
     app = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
@@ -298,7 +298,7 @@ suite('the co-authors of a proposal on PostgreSQL (#2736)', () => {
       [big.viewer, outsider],
     ];
     const user = (id: string) => ({ type: 'user' as const, id });
-    const a = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const a = createDbClient({ connectionString: adminUrl }, dbIds);
     await a.connect();
     try {
       let checked = 0;

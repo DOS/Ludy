@@ -213,7 +213,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -249,7 +249,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
 
   // Runs SQL as ludy_worker inside the agent's context, always rolled back.
   async function inAgentContext<T>(orgId: string, actor: AgentActor, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -281,7 +281,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const target = createDb(pool);
       return {
@@ -516,8 +516,8 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // Two transactions: S -> T and T -> S at once. The second waits for the per-org lock and sees the first.
     const s = await make('S');
     const t = await make('T');
-    const one = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
-    const two = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const one = createDbClient({ connectionString: appUrl }, dbIds);
+    const two = createDbClient({ connectionString: appUrl }, dbIds);
     await one.connect();
     await two.connect();
     try {

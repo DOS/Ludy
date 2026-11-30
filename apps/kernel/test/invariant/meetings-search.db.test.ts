@@ -41,7 +41,7 @@ suite('search across meeting text on PostgreSQL (#2589, ADR-0047)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -63,7 +63,7 @@ suite('search across meeting text on PostgreSQL (#2589, ADR-0047)', () => {
   const agentActor: Actor = { name: 'an agent context', url: () => workerUrl, enter: (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]) };
   const noContext: Actor = { name: 'no context', url: () => appUrl, enter: async () => undefined };
   async function run<T>(actor: Actor, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: actor.url() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: actor.url() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -97,7 +97,7 @@ suite('search across meeting text on PostgreSQL (#2589, ADR-0047)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return { db, runtime: new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries] }) };

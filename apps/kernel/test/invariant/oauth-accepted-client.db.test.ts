@@ -58,7 +58,7 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
   }
 
   async function sql(text: string, params: unknown[] = []) {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await client.query(text, params);
@@ -140,7 +140,7 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       await client.query('SET ROLE supabase_auth_admin');
@@ -168,7 +168,7 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     db = createDb(pool);
     const common = { DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' };
     const configs: Record<App, ReturnType<typeof loadConfig>> = {

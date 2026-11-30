@@ -40,14 +40,14 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     mintContextToken(extra.key ?? KEY, { userId, orgId, sessionId: extra.sessionId ?? null, aal: 'aal1', mfaAt: null }, extra.nowMs);
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -90,7 +90,7 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
@@ -271,9 +271,9 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
   });
 
   it('runs the runtime through tokens once it has a key, and through enter_context, while ludy_app may call it, without one', async () => {
-    const keyed = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
-    const keyless = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
-    const wrong = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const keyed = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    const keyless = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    const wrong = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     pools.push(keyed, keyless, wrong);
     const make = (pool: pg.Pool, contextTokenKey: string | null) =>
       new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, contextTokenKey }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });

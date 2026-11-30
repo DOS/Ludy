@@ -52,7 +52,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
   };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -94,7 +94,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
 
   // Runs SQL as ludy_app in a member's context, the way the runtime enters it, skipping the commands.
   async function asMemberSql<T extends pg.QueryResultRow>(userId: string, orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
-    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
@@ -108,7 +108,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
 
   // Runs SQL as ludy_worker in the system context of an org, as a sync would.
   async function asWorkerSql<T extends pg.QueryResultRow>(orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
-    const client = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: urlFor('ludy_worker', 'test-worker-pw') }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
@@ -133,8 +133,8 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
-    appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     appDb = createDb(appPool);
     const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
@@ -300,7 +300,7 @@ suite('calendar credentials on PostgreSQL (#2123)', () => {
     await expect(begin(member, a.orgId, 'google_calendar', 'plain-state')).rejects.toThrow('OAUTH_INVALID');
     // An attempt lives in the database, not in a transaction that rolled back: start one and finish it with commits.
     const state = hash();
-    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');

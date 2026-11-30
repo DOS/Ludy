@@ -85,7 +85,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
   const exec = (who: keyof typeof users, name: string, input: unknown, org = orgA) => runtime.execute(name, input, { actor: browser(users[who]), orgId: org });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -168,8 +168,8 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
       url.password = password;
       return url.toString();
     };
-    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 6 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 6 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     const defs = { commands: [...kernelCommands, ...meetingsCommands, wakeOpenProbe, wakeTargetsProbe], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(defs);
@@ -358,7 +358,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     const url = new URL(adminUrl);
     url.username = 'ludy_worker';
     url.password = 'test-worker-pw';
-    const asWorker = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const asWorker = createDbClient({ connectionString: url.toString() }, dbIds);
     await asWorker.connect();
     try {
       const open = await asWorker.query<{ id: string; kind: string }>(`SELECT id, kind FROM ludy_kernel.mcp_wake_open(100)`);
@@ -429,7 +429,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
       const { rows } = await auditRoleFunctionExecute(c, dbIds, fn, ['crove_worker']);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row.ok, `${row.rolname} execute ${fn}`).toBe(row.expected);
-      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [dbIds.rewriteSql(fn)])).rows[0]?.ok).toBe(false);
+      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok).toBe(false);
       const meta = (await c.query(`SELECT proconfig, prosecdef FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure`, [fn])).rows[0];
       expect(meta.prosecdef).toBe(true);
       expect(JSON.stringify(meta.proconfig)).toContain('search_path=pg_catalog, pg_temp');
@@ -453,7 +453,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect((await refusal(listedIds(orgA, orgB))).code).toBe('FORBIDDEN');
     expect((await listedIds(orgB, orgB)).filter((id) => id === ids.gOwner || id === ids.gAdmin)).toEqual([]);
     // No context at all (the worker's login straight on the database): raises NO_CONTEXT, whichever org is asked for.
-    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'ludy_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds, { canonicalizeCatalog: false });
+    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'ludy_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds);
     await bare.connect();
     try {
       await expect(bare.query(`SELECT * FROM ludy_kernel.mcp_wake_company_targets($1::uuid, 100)`, [orgA])).rejects.toThrow(/NO_CONTEXT/);
@@ -473,7 +473,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
       const { rows } = await auditRoleFunctionExecute(c, dbIds, fn, ['crove_worker']);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row.ok, `${row.rolname} execute ${fn}`).toBe(row.expected);
-      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [dbIds.rewriteSql(fn)])).rows[0]?.ok).toBe(false);
+      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok).toBe(false);
       const meta = (await c.query(`SELECT proconfig, prosecdef, prorettype::regtype::text AS ret FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure`, [fn])).rows[0];
       expect(meta.prosecdef).toBe(true);
       expect(meta.ret).toBe('boolean');
@@ -491,7 +491,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect((await refusal(worker.execute('test.wake_open_probe', { org: orgB, meeting: meetingId }, system(orgA)))).code).toBe('FORBIDDEN');
     expect((await refusal(worker.execute('test.wake_open_probe', { org: orgA, meeting: meetingId }, system(orgB)))).code).toBe('FORBIDDEN');
     // No context at all (the worker's login straight on the database): raises NO_CONTEXT, however the ids are chosen.
-    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'ludy_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds, { canonicalizeCatalog: false });
+    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'ludy_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds);
     await bare.connect();
     try {
       await expect(bare.query(`SELECT ludy_meetings.minutes_wake_open($1::uuid, $2::uuid, now())`, [orgA, meetingId])).rejects.toThrow(/NO_CONTEXT/);

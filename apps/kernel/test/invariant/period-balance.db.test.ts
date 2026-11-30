@@ -44,7 +44,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
   const orgs: string[] = [];
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -122,7 +122,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
     worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'period-balance', email: 'balance@period.test', name: null });
@@ -260,7 +260,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
     const clients: pg.Client[] = [];
     try {
       for (let i = 0; i < CLIENTS; i++) {
-        const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+        const c = createDbClient({ connectionString: appUrl }, dbIds);
         await c.connect();
         clients.push(c);
         await c.query('BEGIN');

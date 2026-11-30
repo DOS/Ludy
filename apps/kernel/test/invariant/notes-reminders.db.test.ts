@@ -43,7 +43,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -54,7 +54,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
 
   // Runs fn as a login role in a context, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -87,7 +87,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -167,7 +167,7 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
 
   it('claims a due reminder once, with ids and times only, and never one of a done, cancelled or deleted to-do', async () => {
     const claim = async () => {
-      const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: workerUrl }, dbIds);
       await c.connect();
       try {
         return await c.query(CLAIM);
@@ -228,8 +228,8 @@ suite('to-do reminders on PostgreSQL (#1675, ADR-0037)', () => {
 
   it('never returns a reminder to two claims running at once, and one claim does not wait for the other (#1752)', async () => {
     const ids = await dueTodos(3);
-    const first = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
-    const second = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const first = createDbClient({ connectionString: workerUrl }, dbIds);
+    const second = createDbClient({ connectionString: workerUrl }, dbIds);
     await first.connect();
     await second.connect();
     try {

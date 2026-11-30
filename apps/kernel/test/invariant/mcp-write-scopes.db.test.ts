@@ -116,7 +116,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -161,7 +161,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     // One command of a line that declares each new scope, in the narrow shape: it must never run while the scope has no sealed write context.
@@ -225,7 +225,7 @@ suite('what the database and the runtime do with a grant that holds a new write 
 
   it('keeps the social draft entry to its own scope: it refuses a grant that holds only the new ones, in the database', async () => {
     const grantId = await insert(['ludy.read', ENGAGE, ADS]);
-    const c = createDbClient({ connectionString: (() => { const u = new URL(adminUrl); u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'; u.password = 'test-app-pw'; return u.toString(); })() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: (() => { const u = new URL(adminUrl); u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'; u.password = 'test-app-pw'; return u.toString(); })() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');

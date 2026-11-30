@@ -730,7 +730,7 @@ suite('personal-data registry (#923)', () => {
   });
 
   async function columns(where: string, params: unknown[]): Promise<string[]> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       const { rows } = await admin.query<{ key: string }>(
@@ -766,7 +766,7 @@ suite('personal-data registry (#923)', () => {
     const sealedKeys = Object.keys(SEALED_COLUMNS);
     expect(sealedKeys.length).toBeGreaterThan(0);
     const problems: string[] = [];
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       for (const place of sealedKeys) {
@@ -795,7 +795,7 @@ suite('personal-data registry (#923)', () => {
   });
 
   it('rejects real PostgreSQL 17 negated, unanchored, unvalidated, and multi-column bypass CHECK constraints while accepting positive ones', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       await admin.query(`

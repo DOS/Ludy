@@ -48,7 +48,7 @@ suite('meeting media file rows are visible to readers only (#2874, ADR-0047)', (
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -75,7 +75,7 @@ suite('meeting media file rows are visible to readers only (#2874, ADR-0047)', (
   };
 
   async function run<T>(actor: Actor, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: actor.url() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: actor.url() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -137,7 +137,7 @@ suite('meeting media file rows are visible to readers only (#2874, ADR-0047)', (
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {

@@ -40,7 +40,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -111,7 +111,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
@@ -155,7 +155,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
     // One audit row with the given detail, inserted on a connection with the given application name, and its stored detail.
     const insert = async (login: string, applicationName: string, enter: { sql: string; params: unknown[] }, detail: unknown) => {
       const command = randomUUID();
-      const c = createDbClient({ connectionString: login, application_name: applicationName }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: login, application_name: applicationName }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');

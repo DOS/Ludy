@@ -65,7 +65,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const system = { type: 'system' as const, component: 'channel-test' };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -107,7 +107,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const u = new URL(adminUrl);
     u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     u.password = 'test-app-pw';
-    const client = createDbClient({ connectionString: u.toString() }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: u.toString() }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
@@ -124,7 +124,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const u = new URL(adminUrl);
     u.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     u.password = 'test-worker-pw';
-    const client = createDbClient({ connectionString: u.toString() }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: u.toString() }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
@@ -162,8 +162,8 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
       u.password = password;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: url('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: url('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: url('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: url('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     appDb = createDb(appPool);
     const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);

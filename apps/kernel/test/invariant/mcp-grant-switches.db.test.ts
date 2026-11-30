@@ -43,7 +43,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
   let counter = 0;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -118,7 +118,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     const app = new URL(adminUrl);
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: app.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: app.toString(), max: 6 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -265,7 +265,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
       const app = new URL(adminUrl);
       app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       app.password = 'test-app-pw';
-      const c = createDbClient({ connectionString: app.toString() }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: app.toString() }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');

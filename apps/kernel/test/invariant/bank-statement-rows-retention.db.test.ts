@@ -43,7 +43,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -53,7 +53,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
   }
   // Runs fn as a login role in a context; rolled back unless `commit`.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>, commit = false): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -130,7 +130,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
     api = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
@@ -162,7 +162,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
       for (const sig of [DUE_SIG, APPLY_SIG]) {
         const meta = await c.query<{ secdef: boolean; config: string[] | null; acl: string | null }>(
           'SELECT p.prosecdef AS secdef, p.proconfig AS config, p.proacl::text AS acl FROM pg_catalog.pg_proc p WHERE p.oid = $1::regprocedure',
-          [dbIds ? dbIds.rewriteSql(sig) : sig],
+          [sig],
         );
         expect(meta.rows[0]?.secdef, sig).toBe(true);
         expect(meta.rows[0]?.config, sig).toEqual(['search_path=pg_catalog, pg_temp']);

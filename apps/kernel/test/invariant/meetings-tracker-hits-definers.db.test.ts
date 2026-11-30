@@ -61,10 +61,10 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     worker.username = dbIds.roleName('ludy_worker');
     worker.password = 'test-worker-pw';
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminClient.connect();
-    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerClient = createDbClient({ connectionString: worker.toString() }, dbIds, { canonicalizeCatalog: false });
+    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds);
+    workerClient = createDbClient({ connectionString: worker.toString() }, dbIds);
     await workerClient.connect();
   }, 120_000);
 
@@ -79,8 +79,6 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     await root.end();
   });
 
-  const resolved = (signature: string): string => dbIds.rewriteSql(signature);
-
   it('has the two counting definers SECURITY DEFINER and the helper SECURITY INVOKER, each with its search_path pinned', async () => {
     const expected: Array<[string, boolean]> = [
       [ALERT, true],
@@ -90,7 +88,7 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     for (const [signature, definer] of expected) {
       const { rows } = await adminClient.query<{ secdef: boolean; config: string[] | null }>(
         `SELECT p.prosecdef AS secdef, p.proconfig AS config FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
-        [resolved(signature)],
+        [signature],
       );
       expect(rows, `${signature} exists`).toHaveLength(1);
       expect(rows[0]?.secdef, `${signature} ${definer ? 'is SECURITY DEFINER' : 'is SECURITY INVOKER'}`).toBe(definer);
@@ -107,7 +105,7 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
            LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
           WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
           ORDER BY 1`,
-        [resolved(signature)],
+        [signature],
       );
       return rows.map((r) => r.grantee);
     };

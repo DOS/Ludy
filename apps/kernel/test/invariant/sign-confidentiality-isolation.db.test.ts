@@ -138,7 +138,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
   });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -247,9 +247,9 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
     const appUrl = login('ludy_app', 'conf-app-pw');
     const workerUrl = login('ludy_worker', 'conf-worker-pw');
 
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
     workerDb = createDb(workerPool);
 
     const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });

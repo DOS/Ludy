@@ -61,7 +61,7 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
   const userIds = new Map<string, string>();
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -237,7 +237,7 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     const db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),
@@ -438,7 +438,7 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
   });
 
   it('carries the entity on the channel for an entity-scoped row and nothing more for an org-wide one', async () => {
-    const listener = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const listener = createDbClient({ connectionString: adminUrl }, dbIds);
     await listener.connect();
     const payloads: string[] = [];
     listener.on('notification', (m) => {

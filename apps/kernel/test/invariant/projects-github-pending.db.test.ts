@@ -60,7 +60,7 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
   let ownerId = '';
 
   const withRole = async <T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> => {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -146,7 +146,6 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
 
       const allDefiners = [...WORKER_ONLY_DEFINERS, ...APP_ONLY_DEFINERS, ...TENANT_DEFINERS];
       for (const logicalSig of allDefiners) {
-        const activeSig = dbIds.rewriteSql(logicalSig);
         const { rows: fnRows } = await c.query<{
           prosecdef: boolean;
           proconfig: string[] | null;
@@ -154,7 +153,7 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
           `SELECT p.prosecdef, p.proconfig
              FROM pg_catalog.pg_proc p
             WHERE p.oid = pg_catalog.to_regprocedure($1)`,
-          [activeSig],
+          [logicalSig],
         );
         expect(fnRows[0]?.prosecdef, `${logicalSig} SECURITY DEFINER`).toBe(true);
         expect(fnRows[0]?.proconfig, `${logicalSig} pinned search_path`).toContain(SEARCH_PATH);
@@ -164,7 +163,7 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
              FROM pg_catalog.pg_roles r
             WHERE (r.rolname LIKE 'ludy\\_%' OR r.rolname LIKE 'crove\\_%' OR r.rolname IN ('anon', 'authenticated', 'service_role'))
               AND pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($1), 'EXECUTE')`,
-          [activeSig],
+          [logicalSig],
         );
         const granted = grantRows.map((g) => g.rolname);
         if ((WORKER_ONLY_DEFINERS as readonly string[]).includes(logicalSig)) {
@@ -185,19 +184,19 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
   it('denies cross-role calls and rejects pending claim/done inside tenant or system contexts', async () => {
     await withRole(appUrl, async (c) => {
       await expect(
-        c.query(dbIds.rewriteSql('SELECT * FROM ludy_projects.github_webhook_pending_claim(10, 60)')),
+        c.query('SELECT * FROM ludy_projects.github_webhook_pending_claim(10, 60)'),
       ).rejects.toThrow(/permission denied/);
       await expect(
-        c.query(dbIds.rewriteSql('SELECT ludy_projects.github_webhook_sweep()')),
+        c.query('SELECT ludy_projects.github_webhook_sweep()'),
       ).rejects.toThrow(/permission denied/);
       await expect(
-        c.query(dbIds.rewriteSql('SELECT * FROM ludy_projects.github_webhook_pending')),
+        c.query('SELECT * FROM ludy_projects.github_webhook_pending'),
       ).rejects.toThrow(/permission denied/);
 
       await c.query('BEGIN');
       await enterUser(c, ownerId, orgId);
       await expect(
-        c.query(dbIds.rewriteSql('SELECT * FROM ludy_projects.github_webhook_pending_claim(10, 60)')),
+        c.query('SELECT * FROM ludy_projects.github_webhook_pending_claim(10, 60)'),
       ).rejects.toThrow(/permission denied/);
       await c.query('ROLLBACK');
     });
@@ -205,24 +204,22 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
     await withRole(workerUrl, async (c) => {
       await expect(
         c.query(
-          dbIds.rewriteSql(
-            `SELECT ludy_projects.github_webhook_pending_enqueue('d1', 'issues', 'sha256=${'a'.repeat(64)}', 1, '\\x7b7d'::bytea)`,
-          ),
+          `SELECT ludy_projects.github_webhook_pending_enqueue('d1', 'issues', 'sha256=${'a'.repeat(64)}', 1, '\\x7b7d'::bytea)`,
         ),
       ).rejects.toThrow(/permission denied/);
 
       // Cannot claim/done while inside a system context.
       await c.query('BEGIN');
-      await c.query(dbIds.rewriteSql('SELECT ludy_kernel.enter_system_context($1::uuid)'), [orgId]);
+      await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
       await expect(
-        c.query(dbIds.rewriteSql('SELECT * FROM ludy_projects.github_webhook_pending_claim(10, 60)')),
+        c.query('SELECT * FROM ludy_projects.github_webhook_pending_claim(10, 60)'),
       ).rejects.toMatchObject({ code: '42501' });
       await c.query('ROLLBACK');
 
       await c.query('BEGIN');
-      await c.query(dbIds.rewriteSql('SELECT ludy_kernel.enter_system_context($1::uuid)'), [orgId]);
+      await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
       await expect(
-        c.query(dbIds.rewriteSql('SELECT ludy_projects.github_webhook_pending_done(1)')),
+        c.query('SELECT ludy_projects.github_webhook_pending_done(1)'),
       ).rejects.toMatchObject({ code: '42501' });
       await c.query('ROLLBACK');
     });
@@ -231,9 +228,7 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
   it('enforces 10m expiry, poison cap (attempts >= 5), and clean claim/done deletion on pending rows', async () => {
     const seq1 = await withRole(appUrl, async (c) => {
       const { rows } = await c.query<{ seq: string }>(
-        dbIds.rewriteSql(
-          `SELECT ludy_projects.github_webhook_pending_enqueue($1, 'issues', $2, 123, $3) AS seq`,
-        ),
+        `SELECT ludy_projects.github_webhook_pending_enqueue($1, 'issues', $2, 123, $3) AS seq`,
         [`del-${randomUUID()}`, `sha256=${'b'.repeat(64)}`, Buffer.from('{"action":"opened"}', 'utf8')],
       );
       return Number(rows[0]?.seq ?? 0);
@@ -243,9 +238,7 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
     // Simulate poison row (attempts = 5) and expired row (> 10 minutes old).
     const seqStale = await withRole(appUrl, async (c) => {
       const { rows } = await c.query<{ seq: string }>(
-        dbIds.rewriteSql(
-          `SELECT ludy_projects.github_webhook_pending_enqueue($1, 'issues', $2, 123, $3) AS seq`,
-        ),
+        `SELECT ludy_projects.github_webhook_pending_enqueue($1, 'issues', $2, 123, $3) AS seq`,
         [`del-stale-${randomUUID()}`, `sha256=${'c'.repeat(64)}`, Buffer.from('{"action":"closed"}', 'utf8')],
       );
       return Number(rows[0]?.seq ?? 0);
@@ -253,25 +246,25 @@ suite('ludy_projects github webhook pending & definer invariants (#5158)', () =>
 
     await withRole(adminUrl, async (c) => {
       await c.query(
-        dbIds.rewriteSql(`UPDATE ludy_projects.github_webhook_pending SET attempts = 5 WHERE seq = $1`),
+        `UPDATE ludy_projects.github_webhook_pending SET attempts = 5 WHERE seq = $1`,
         [seq1],
       );
       await c.query(
-        dbIds.rewriteSql(`UPDATE ludy_projects.github_webhook_pending SET received_at = clock_timestamp() - interval '11 minutes' WHERE seq = $1`),
+        `UPDATE ludy_projects.github_webhook_pending SET received_at = clock_timestamp() - interval '11 minutes' WHERE seq = $1`,
         [seqStale],
       );
     });
 
     await withRole(workerUrl, async (c) => {
       const { rows } = await c.query<{ seq: string; dropped: boolean; reason: string | null }>(
-        dbIds.rewriteSql('SELECT seq, dropped, reason FROM ludy_projects.github_webhook_pending_claim(50, 60)'),
+        'SELECT seq, dropped, reason FROM ludy_projects.github_webhook_pending_claim(50, 60)',
       );
       // Stale row was deleted upfront by sweep; poison row (seq1) is deleted and reported dropped='poison'.
       expect(rows.some((r) => Number(r.seq) === seqStale)).toBe(false);
       expect(rows.find((r) => Number(r.seq) === seq1)).toMatchObject({ dropped: true, reason: 'poison' });
 
       const { rows: left } = await c.query<{ ready: boolean }>(
-        dbIds.rewriteSql('SELECT ludy_projects.github_webhook_has_work() AS ready'),
+        'SELECT ludy_projects.github_webhook_has_work() AS ready',
       );
       expect(left[0]?.ready).toBe(false);
     });

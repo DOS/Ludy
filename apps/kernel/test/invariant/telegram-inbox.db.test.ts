@@ -96,7 +96,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
     app.request(`${BASE}/${hook}`, { method: 'POST', headers: { 'content-type': 'application/json', ...signed(hook) }, body });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -200,10 +200,10 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       return u.toString();
     };
     const appUrl = login('ludy_app', 'test-app-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(appPool);
     appDb = createDb(appPool);
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     pools.push(workerPool);
     workerDb = createDb(workerPool);
 
@@ -322,7 +322,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
       for (const [signature, allowed] of expectedGrants) {
         const proc = await c.query<{ secdef: boolean; config: string[] | null }>(
           `SELECT p.prosecdef AS secdef, p.proconfig AS config FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
-          [dbIds.rewriteSql(signature)],
+          [signature],
         );
         expect(proc.rows, `${signature} exists`).toHaveLength(1);
         expect(proc.rows[0]?.secdef).toBe(true);
@@ -337,7 +337,7 @@ suite('Telegram inbox, cross-org displacement, hook uniqueness, and redaction in
               AND a.privilege_type = 'EXECUTE'
               AND a.grantee <> p.proowner
             ORDER BY 1`,
-          [dbIds.rewriteSql(signature)],
+          [signature],
         );
         expect(acl.rows.map((r) => [r.grantee, r.grantable])).toEqual([...allowed].map((role) => [dbIds.roleName(role), false]));
 

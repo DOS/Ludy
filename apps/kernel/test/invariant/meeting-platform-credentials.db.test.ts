@@ -88,7 +88,7 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
   let dbIds: DbIdentifiers | undefined;
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -196,7 +196,7 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(role) : role;
       url.password = password;
-      const client = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+      const client = createDbClient({ connectionString: url.toString() }, dbIds);
       await client.connect();
       try {
         for (const statement of [

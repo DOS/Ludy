@@ -36,7 +36,7 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const rows = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return (await c.query<T>(text, params)).rows;
@@ -92,8 +92,8 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
       u.password = password;
       return u.toString();
     };
-    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     const registered = { commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] };
     rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registered);

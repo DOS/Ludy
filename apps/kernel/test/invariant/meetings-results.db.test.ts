@@ -36,7 +36,7 @@ suite('meeting summary and action item writes on PostgreSQL (#2580, ADR-0047)', 
   const ids = { draftItem: randomUUID(), publishedItem: randomUUID(), draftResult: randomUUID(), publishedResult: randomUUID(), task: randomUUID() };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -50,7 +50,7 @@ suite('meeting summary and action item writes on PostgreSQL (#2580, ADR-0047)', 
 
   // Runs sql as an actor, always rolled back; reports the error code or the rows affected.
   async function attempt(actor: Actor, text: string, params: unknown[] = []): Promise<{ code: string | null; rows: number }> {
-    const c = createDbClient({ connectionString: actor.url() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: actor.url() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -92,7 +92,7 @@ suite('meeting summary and action item writes on PostgreSQL (#2580, ADR-0047)', 
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });
@@ -200,7 +200,7 @@ suite('meeting summary and action item writes on PostgreSQL (#2580, ADR-0047)', 
     expect((await accept(asUser('attendee'), ids.draftItem)).code).toBe('42501');
     expect((await accept(asUser('recorder'), ids.draftItem)).code).toBeNull();
     // Twice is refused: one task per item. (A rolled-back accept above leaves the item suggested, so mark it first.)
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');

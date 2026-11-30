@@ -86,7 +86,7 @@ suite('marketplace settlement security invariants (#3098, #3106)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -154,7 +154,7 @@ suite('marketplace settlement security invariants (#3098, #3106)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands.filter((c) => notMarketplace(c.name)), ...createMarketplaceSettlementCommands({ maps: confirmedMaps() }).commands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
@@ -281,7 +281,7 @@ suite('marketplace settlement security invariants (#3098, #3106)', () => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'test-app-pw';
-      return createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+      return createDbClient({ connectionString: url.toString() }, dbIds);
     };
 
     const approvedProposal = (command: string, entityId: string | null = null, decider = o.owner) =>

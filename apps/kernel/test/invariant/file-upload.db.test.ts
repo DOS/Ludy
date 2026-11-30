@@ -45,7 +45,7 @@ suite('evidence integrity on PostgreSQL (ADR-0013, issue #109)', () => {
   });
 
   async function connect(url: string) {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     return client;
   }
@@ -102,10 +102,10 @@ suite('evidence integrity on PostgreSQL (ADR-0013, issue #109)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     const register = (target: Db) =>
       new Runtime(target, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     workerRuntime = register(createDb(workerPool));
     for (const name of Object.keys(users) as Array<keyof typeof users>) {
       users[name] = await upsertIdentity(db, { issuer: 'test', subject: `evidence-${name}`, email: `evidence-${name}@example.com`, name: null });

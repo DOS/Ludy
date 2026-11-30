@@ -287,7 +287,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read']): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -334,7 +334,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     // No session source: a grant's standing is checked whatever the deployment's session mode.
@@ -472,7 +472,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   });
 
   it('lets the API login reach the grant tables and the authorization storage only through the definers, and the worker not at all', async () => {
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       for (const table of ['ludy_kernel.agent_grant', 'ludy_kernel.oauth_record']) {

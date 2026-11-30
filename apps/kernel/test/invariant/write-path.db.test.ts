@@ -60,7 +60,7 @@ suite('one write path on PostgreSQL (#680)', () => {
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 2 }, dbIds);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, writingCommand], queries: [...kernelQueries({ inboundDomain: null }), writingQuery] });
     owner = await upsertIdentity(db, { issuer: 'write-path.test', subject: randomUUID(), email: `owner-${randomUUID()}@write-path.test`, name: null });
@@ -77,7 +77,7 @@ suite('one write path on PostgreSQL (#680)', () => {
   });
 
   it('lets login roles write only tables under row-level security, and pg-boss for the worker', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       const { rows: roles } = await admin.query<{ rolname: string }>(`SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])`, [LOGIN_ROLES]);
@@ -124,7 +124,7 @@ suite('one write path on PostgreSQL (#680)', () => {
   it('runs a query READ ONLY: a query that writes is refused, the same write in a command commits', async () => {
     const actor = { type: 'user' as const, userId: owner, aal: 'aal1' as const };
     const count = async () => {
-      const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const admin = createDbClient({ connectionString: adminUrl }, dbIds);
       await admin.connect();
       try {
         return (await admin.query<{ n: number }>(`SELECT pg_catalog.count(*)::int AS n FROM ludy_kernel.party WHERE org_id = $1`, [orgId])).rows[0]?.n;

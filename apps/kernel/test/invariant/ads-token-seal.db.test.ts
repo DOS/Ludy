@@ -83,7 +83,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
   let worker: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -210,8 +210,8 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     const registry = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry).register({ commands: [orgPurgeCommand({ store: noBlobs })] });
@@ -917,7 +917,7 @@ suite('the sealed copy of a closed ads connection token (#2296, W2-1)', () => {
     {
       const org = await makeOrg();
       const conn = await connection(org, { provider: 'metawrite_ads' });
-      const closing = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const closing = createDbClient({ connectionString: adminUrl }, dbIds);
       await closing.connect();
       try {
         await closing.query('BEGIN');

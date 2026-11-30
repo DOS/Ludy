@@ -44,7 +44,7 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
   let extraDir = '';
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -94,7 +94,7 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     workerDb = createDb(workerPool);
     // Every migration plus one more that changes the schema, applied by the runner after the watch is installed.
     extraDir = mkdtempSync(join(tmpdir(), 'ludy-ddlwatch-'));

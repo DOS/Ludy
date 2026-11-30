@@ -38,7 +38,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -96,8 +96,8 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     setTranscribeEnabled(true);
     const register = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
@@ -128,7 +128,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   // The file ids this run's member-scoped context reads of the four test files (every file row of the org is asked for by id).
   async function seenBy(who: string): Promise<string[]> {
     const run = runs[who] as { agentId: string; runId: string };
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -167,7 +167,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
 
   // The set form the file policy reads once per statement: the segment file ids of the run's own meeting, an empty set for everything else.
   async function mediaFiles(enter: (c: pg.Client) => Promise<unknown>, url: string = workerUrl): Promise<string[]> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -198,7 +198,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   it('member_vy_media_files is empty once the run\'s agent is no longer active, even with a running transcribe result', async () => {
     // The context cannot be entered for an inactive agent (AGENT_NOT_ACTIVE), so the agent is paused after the entry, in the same transaction, as the superuser (whose login passes the worker check). The helper checks the status and so does audio_for_member_vy behind it: this case pins the two together.
     const run = runs.recorder as { agentId: string; runId: string };
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -219,7 +219,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   });
 
   it('a member-Vy context of one org reads none of another org\'s media file rows, whatever the statement touches', async () => {
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -242,7 +242,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   it('a login that is not a ludy_worker member is refused the member-Vy context entry, and even with a valid sealed context the helper answers it an empty set, not an error', async () => {
     const run = runs.recorder as { agentId: string; runId: string };
     // (a) The app login cannot enter the context at all (no EXECUTE on the entry function), and with no context the helper answers an empty set.
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -256,7 +256,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     }
     // (b) A valid sealed context (entered by a worker-capable session) read by the app login: audio_for_member_vy refuses a login that is not a worker (MEETINGS_WORKER_ONLY), and the helper
     // turns that refusal into an empty set instead of an error. The seal is transaction-local, so it survives the change of session authorization (agents.db.test.ts does the same).
-    const d = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const d = createDbClient({ connectionString: adminUrl }, dbIds);
     await d.connect();
     try {
       await d.query('BEGIN');
@@ -271,7 +271,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   });
 
   it('the file policy runs the helper once per statement: one function scan, hashed, not a call per row', async () => {
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');

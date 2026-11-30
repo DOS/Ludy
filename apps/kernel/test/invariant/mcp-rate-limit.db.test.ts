@@ -57,10 +57,10 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminClient.connect();
-    appPool = createRawPool({ connectionString: appUrl, max: 16 }, dbIds, { canonicalizeCatalog: false });
-    workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    appPool = createRawPool({ connectionString: appUrl, max: 16 }, dbIds);
+    workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await workerClient.connect();
   }, 120_000);
 

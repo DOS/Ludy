@@ -60,7 +60,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -136,7 +136,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     rt = new Runtime(createDb(pool), {
       manifests: TEST_MANIFESTS,
       subjectVault: new SubjectVault(new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO)),
@@ -235,7 +235,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName(who.kind === 'user' ? 'ludy_app' : 'ludy_worker') : (who.kind === 'user' ? 'ludy_app' : 'ludy_worker');
     url.password = who.kind === 'user' ? 'test-app-pw' : 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -411,7 +411,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'test-app-pw';
-      return createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+      return createDbClient({ connectionString: url.toString() }, dbIds);
     };
     const approvedPostingProposal = (entityId: string | null = null, decider = o.owner) =>
       withAdmin(

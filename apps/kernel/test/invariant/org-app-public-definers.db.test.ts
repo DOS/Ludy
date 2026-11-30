@@ -109,7 +109,7 @@ suite('the public definers carry the app check (ADR-0053, C2)', () => {
   });
 
   it('asks org_app_on for its own app in every function that finds the org of a public address', async () => {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       for (const [fn, app] of CHECKED) {

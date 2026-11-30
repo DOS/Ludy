@@ -67,7 +67,7 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
   }) as CommandDef<unknown, unknown>;
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -108,8 +108,8 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
       url.password = password;
       return url.toString();
     };
-    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 3 }, dbIds);
     appRt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, subjectVault: vaultOf(rootOld) }).register({ commands: [...kernelCommands, SEAL], queries: kernelQueries({ inboundDomain: null }) });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);

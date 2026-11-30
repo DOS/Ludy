@@ -200,7 +200,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
   const asSystem = { type: 'system' as const, component: 'sign-worker' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -330,8 +330,8 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     const appUrl = login('ludy_app', 'v1-app-pw');
     const workerUrl = login('ludy_worker', 'v1-worker-pw');
 
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: workerUrl, max: 3 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 3 }, dbIds);
 
     const appDb = createDb(pool);
     workerDb = createDb(workerPool);

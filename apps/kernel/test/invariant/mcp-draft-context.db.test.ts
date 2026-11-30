@@ -36,7 +36,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
   const users = { owner: '', admin: '', member: '', other: '' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -48,7 +48,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     return c;
   };
@@ -106,7 +106,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });
@@ -348,7 +348,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
 
   it('does not deadlock when a draft enters while a demotion of its grantor commits: it waits, then is refused', async () => {
     const g = await grant(orgId, users.admin);
-    const demote = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const demote = createDbClient({ connectionString: adminUrl }, dbIds);
     await demote.connect();
     const c = await asApp();
     try {

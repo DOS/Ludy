@@ -38,7 +38,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
   const otherMeetingId = randomUUID();
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -50,7 +50,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
 
   // Runs sql in a transaction that is always rolled back, as the recorder (the app login in their context) or as the superuser; reports the error code or the rows.
   async function attempt(who: 'recorder' | 'superuser', text: string, params: unknown[] = []): Promise<{ code: string | null; message: string; rows: number }> {
-    const c = createDbClient({ connectionString: who === 'recorder' ? appUrl : adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: who === 'recorder' ? appUrl : adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -69,7 +69,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
 
   // Runs fn as the recorder in a transaction that is COMMITTED (a review is meant to stay).
   async function withRecorder<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -86,7 +86,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
   }
   // As another member (the owner) or with no context at all, rolled back.
   async function attemptAs(who: 'owner' | 'none', text: string, params: unknown[]): Promise<{ code: string | null }> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -119,7 +119,7 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
@@ -243,7 +243,10 @@ suite('transcript taint on PostgreSQL (#2941, ADR-0047)', () => {
           if (/\bludy_meetings\./.test(sql) || /\bALTER\s+SCHEMA\b/i.test(sql)) {
             await rawQuery(c, sql);
           } else {
-            await c.query(sql);
+            const replaySql = sql
+              .replace(/\bcrove_(kernel|meetings)\b/g, 'ludy_$1')
+              .replace(/\bcrove_(app|worker|tenant|prober|reporter|auth_reader|auth_reader_select|definer_tenant|definer_einvoice|definer_system)\b/g, 'ludy_$1');
+            await c.query(replaySql);
           }
         }
         await c.query('COMMIT');

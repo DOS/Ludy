@@ -58,7 +58,7 @@ suite('proposal status transitions on PostgreSQL (#1707)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -81,7 +81,7 @@ suite('proposal status transitions on PostgreSQL (#1707)', () => {
   ];
 
   async function as<T>(writer: Writer, fn: (c: pg.Client) => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; code: string | undefined; message: string }> {
-    const c = createDbClient({ connectionString: writer.url() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: writer.url() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -147,7 +147,7 @@ suite('proposal status transitions on PostgreSQL (#1707)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
         commands: [...kernelCommands, ...financeCommands],
@@ -291,7 +291,7 @@ suite('proposal status transitions on PostgreSQL (#1707)', () => {
     // transaction cannot be had (the stamp writes the context's actor), so the earlier one is the case to check.
     const approved = await proposal('approved');
     const [ownerWriter, memberWriter] = writers() as [Writer, Writer];
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -388,7 +388,7 @@ suite('proposal status transitions on PostgreSQL (#1707)', () => {
 
   it('keeps an agent context from writing any proposal, and leaves staff unchecked', async () => {
     const pending = await proposal('pending');
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');

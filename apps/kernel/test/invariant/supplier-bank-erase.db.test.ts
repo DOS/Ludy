@@ -64,7 +64,7 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -112,11 +112,11 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     worker.username = dbIds.roleName('ludy_worker');
     worker.password = 'test-worker-pw';
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminClient.connect();
-    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerClient = createDbClient({ connectionString: worker.toString() }, dbIds, { canonicalizeCatalog: false });
+    appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds);
+    runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds);
+    workerClient = createDbClient({ connectionString: worker.toString() }, dbIds);
     await workerClient.connect();
 
     db = createDb(runtimePool);
@@ -139,8 +139,6 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     await rootClient.end();
   });
 
-  const resolved = (signature: string): string => dbIds.rewriteSql(signature);
-
   it('pins search_path and SECURITY DEFINER on the erase tombstone definer and grants EXECUTE only to the app role', async () => {
     const checkList: Array<[string, boolean]> = [
       [TOMBSTONE_FN, true],
@@ -149,7 +147,7 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
     for (const [signature, secdef] of checkList) {
       const { rows: proc } = await adminClient.query<{ secdef: boolean; config: string[] | null }>(
         'SELECT p.prosecdef AS secdef, p.proconfig AS config FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid',
-        [resolved(signature)],
+        [signature],
       );
       expect(proc, `${signature} exists`).toHaveLength(1);
       expect(proc[0]?.secdef, `${signature} prosecdef`).toBe(secdef);
@@ -164,7 +162,7 @@ describe.skipIf(!ADMIN)('supplier bank erase tombstone privileges, constraints, 
            LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
           WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
           ORDER BY 1`,
-        [resolved(signature)],
+        [signature],
       );
       return acl.map((r) => r.grantee);
     };

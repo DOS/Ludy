@@ -34,7 +34,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
   const users = { owner: '', admin: '', member: '' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -84,7 +84,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     const app = new URL(adminUrl);
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
-    appPool = createDbPool({ connectionString: app.toString(), max: 12 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: app.toString(), max: 12 }, dbIds);
     pools.push(appPool);
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] });
@@ -319,7 +319,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
       expect((await q(`SELECT proconfig, prosecdef FROM pg_proc WHERE oid = '${fn}'::regprocedure`)).rows[0]).toEqual({ proconfig: ['search_path=pg_catalog, pg_temp'], prosecdef: true });
     }
     // The tables behind them stay closed to the API login: it reaches the store only through definers.
-    const app = createDbClient({ connectionString: new URL(appPool.options.connectionString as string).toString() }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: new URL(appPool.options.connectionString as string).toString() }, dbIds);
     await app.connect();
     try {
       await expect(app.query(`SELECT 1 FROM ludy_kernel.oauth_record LIMIT 1`)).rejects.toMatchObject({ code: '42501' });

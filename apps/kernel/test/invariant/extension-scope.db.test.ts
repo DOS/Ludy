@@ -80,7 +80,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -131,7 +131,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     // No session source: an extension actor's standing is checked whatever the deployment's session mode.

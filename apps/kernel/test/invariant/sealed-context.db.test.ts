@@ -39,14 +39,14 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -193,7 +193,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     users.owner = await upsertIdentity(db, { issuer: 'test', subject: 'seal-owner', email: 'owner@seal.test', name: null });
@@ -591,9 +591,13 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       expect(before.rows).toHaveLength(1);
       // Applied files are idempotent: running this one again keeps the key.
       const file = readdirSync(MIGRATIONS).find((n) => n.endsWith('_crove_kernel_sealed_context.sql')) as string;
+      const replaySql = readFileSync(join(MIGRATIONS, file), 'utf8')
+        .replace(/\bcrove_kernel\b/g, 'ludy_kernel')
+        .replace(/\bcrove_(app|worker|tenant|prober|reporter|auth_reader|auth_reader_select|definer_tenant|definer_einvoice|definer_system)\b/g, 'ludy_$1')
+        .replace(/\bcrove\.(ctx|ctx_seal|org_id|user_id)(?!\.)\b/g, 'ludy.$1');
       await a.query('BEGIN');
       try {
-        await a.query(readFileSync(join(MIGRATIONS, file), 'utf8'));
+        await a.query(replaySql);
         const after = await a.query<{ k: string }>(`SELECT encode(k_ipad || k_opad, 'hex') AS k FROM ludy_kernel.context_key`);
         expect(after.rows).toEqual(before.rows);
         // Without the key nothing can be sealed: entering fails instead of writing an unsealed context.
@@ -658,7 +662,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     const pid = async (c: pg.PoolClient) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
 
     // Without the reset (a plain pg.Pool), one session-level setting denies every later transaction on the backend.
-    const plain = createRawPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const plain = createRawPool({ connectionString: appUrl, max: 1 }, dbIds);
     try {
       const first = await plain.connect();
       await first.query(POISON[0] as string);
@@ -675,7 +679,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     }
 
     // createPool resets on release: the same backend (max 1) enters normally after each kind of leftover state.
-    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     try {
       for (const poison of [...POISON, POISON.join('; ')]) {
         const first = await pooled.connect();
@@ -731,7 +735,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
 
   it('closes a pooled connection whose reset fails or that a late BEGIN left in a transaction (#117)', async () => {
     const pid = async (c: pg.PoolClient) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
-    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     try {
       // The backend dies while the reset waits behind a running query: the reset fails, the client is destroyed,
       // and the lost connection does not surface as an unhandled 'error' event (vitest fails the run on one).
@@ -772,7 +776,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   it('closes a connection that hit a context error instead of pooling it, with the reset turned off (#117)', async () => {
     const pid = async (c: pg.PoolClient) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const pooled = createDbPool({ connectionString: appUrl, max: 1, resetOnRelease: false }, dbIds, { canonicalizeCatalog: false });
+    const pooled = createDbPool({ connectionString: appUrl, max: 1, resetOnRelease: false }, dbIds);
     const poison = async (statement = POISON[0] as string) => {
       const c = await pooled.connect();
       const backend = await pid(c);

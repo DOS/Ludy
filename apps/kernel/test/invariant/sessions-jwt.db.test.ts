@@ -59,7 +59,7 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
   const member = account('member');
 
   async function sql(text: string, params: unknown[] = []) {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await client.query(text, params);
@@ -133,7 +133,7 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
     // No AUTH_SESSION_CHECK and no AUTH_UPSTREAM_URL: the Cloud default.
     const config = loadConfig({

@@ -52,7 +52,7 @@ suite('ledger proposals executed only with their effect (#1842)', () => {
   let otherOrg = '';
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -63,7 +63,7 @@ suite('ledger proposals executed only with their effect (#1842)', () => {
 
   // One transaction as ludy_app in the owner's context; committed when commit is set, else rolled back.
   async function asOwner<T>(fn: (c: pg.Client) => Promise<T>, commit = false): Promise<{ ok: true; value: T } | { ok: false; code: string | undefined; message: string }> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -159,7 +159,7 @@ suite('ledger proposals executed only with their effect (#1842)', () => {
     worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     const db = createDb(pool);
     const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'owner@ledger-effect.test', name: null });
@@ -236,7 +236,7 @@ suite('ledger proposals executed only with their effect (#1842)', () => {
     // The system context may change a pending proposal's command (the worker revises what it extracted); executing one
     // under another command would check the old command's row and effect, not the new one's.
     const asSystem = async (fn: (c: pg.Client) => Promise<unknown>) => {
-      const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: workerUrl }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');

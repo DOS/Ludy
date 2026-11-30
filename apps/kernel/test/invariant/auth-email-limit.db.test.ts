@@ -40,7 +40,7 @@ suite('auth email budget (#190)', () => {
   };
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
@@ -65,7 +65,7 @@ suite('auth email budget (#190)', () => {
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw', ludy_prober: 'test-prober-pw' }, dbIds);
     admin = await connect(adminUrl);
-    app = createRawPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 8 }, dbIds, { canonicalizeCatalog: false });
+    app = createRawPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 8 }, dbIds);
   });
 
   afterAll(async () => {

@@ -46,7 +46,7 @@ suite('idempotent posting under concurrency (#1283)', () => {
   let orgId = '';
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -72,11 +72,11 @@ suite('idempotent posting under concurrency (#1283)', () => {
   // waits on it. Each client commits as soon as its call returns. Returns each call's id or error.
   async function race(sourceId: string, linesFor: (i: number) => Line[]): Promise<Array<{ id: string } | { error: { code?: string; message: string } }>> {
     const clients: pg.Client[] = [];
-    const gate = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const gate = createDbClient({ connectionString: adminUrl }, dbIds);
     await gate.connect();
     try {
       for (let i = 0; i < CLIENTS; i++) {
-        const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+        const c = createDbClient({ connectionString: appUrl }, dbIds);
         await c.connect();
         clients.push(c);
         await c.query('BEGIN');
@@ -132,7 +132,7 @@ suite('idempotent posting under concurrency (#1283)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'source-lock', email: 'lock@source.test', name: null });
@@ -335,7 +335,7 @@ suite('idempotent posting under concurrency (#1283)', () => {
       { fn: 'ludy_finance.journal_payload_sha256(date,text,uuid,jsonb)', owner: expect.any(String), definer: false, config: ['search_path=pg_catalog, pg_temp'], public: false },
       { fn: POST_7, owner: 'ludy_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
     ]);
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       await expect(app.query(`SELECT ludy_finance.journal_payload_sha256(current_date, 'VND', NULL, '[]'::jsonb)`)).rejects.toThrow(/permission denied/);

@@ -54,12 +54,12 @@ suite('WORM verifier after a restore on PostgreSQL (#2020)', () => {
   const APP: [string, string] = ['ludy_app', 'test-app-pw'];
   const WORKER: [string, string] = ['ludy_worker', 'test-worker-pw'];
   function dbFor(name: string, user: [string, string]): Db {
-    const pool = createDbPool({ connectionString: urlOf(name, user), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: urlOf(name, user), max: 2 }, dbIds);
     pools.push(pool);
     return createDb(pool);
   }
   async function client<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);

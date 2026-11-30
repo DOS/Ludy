@@ -104,7 +104,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -125,7 +125,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     fn: (c: pg.Client) => Promise<T>,
     commit = false,
   ): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query("BEGIN");
@@ -222,7 +222,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
     appUrl = login("ludy_app", "test-app-pw");
     workerUrl = login("ludy_worker", "test-worker-pw");
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -1593,8 +1593,8 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       });
       return { promise, resolve };
     };
-    const notesPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const holdPool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const notesPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const holdPool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     try {
       const notesDb = createDb(notesPool);
       const notesRt = new Runtime(notesDb, { manifests: TEST_MANIFESTS }).register({
@@ -1660,7 +1660,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         { title: "Ghi chú khóa xóa trước (invariant)", body: "Nội dung dùng chung.", visibility: "org" },
         { actor: asUser(users.owner), orgId },
       );
-      const delClientA = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const delClientA = createDbClient({ connectionString: adminUrl }, dbIds);
       await delClientA.connect();
       let runStartSettled = false;
       let startPromise: Promise<unknown> | null = null;
@@ -1751,7 +1751,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         queries: [...kernelQueries({ inboundDomain: "in.test" }), ...notesQueries],
       });
 
-      const delClientB = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const delClientB = createDbClient({ connectionString: adminUrl }, dbIds);
       await delClientB.connect();
       const holdPromise = holdRt.execute<{ runId: string }>(
         "kernel.test_invariant_hold_note_vy_start",
@@ -1934,7 +1934,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           return { runId: run.id };
         },
       });
-      const oldKernelPool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+      const oldKernelPool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
       try {
         const oldRt = new Runtime(createDb(oldKernelPool), { manifests: TEST_MANIFESTS }).register({
           commands: [...kernelCommands, ...notesCommands, oldKernelStartCmd],
@@ -1953,7 +1953,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           { noteId: oldSupersededNote.noteId, hold: false },
           { actor: asUser(lockMember), orgId },
         );
-        const delClientC1a = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+        const delClientC1a = createDbClient({ connectionString: adminUrl }, dbIds);
         await delClientC1a.connect();
         let oldSupersedePromise: Promise<{ runId: string }> | null = null;
         let delPromiseC1a: Promise<unknown> | null = null;
@@ -2065,7 +2065,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           { title: "Ghi chú kiểm tra kernel cũ xóa trước", body: "Trigger DB phải chặn.", visibility: "org" },
           { actor: asUser(users.owner), orgId },
         );
-        const delClientC1b = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+        const delClientC1b = createDbClient({ connectionString: adminUrl }, dbIds);
         await delClientC1b.connect();
         let oldStartSettledC1b = false;
         let oldStartPromiseC1b: Promise<unknown> | null = null;
@@ -2132,7 +2132,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
           { title: "Ghi chú kiểm tra kernel cũ chạy trước", body: "Trigger DB phải giữ khóa đến commit.", visibility: "org" },
           { actor: asUser(users.owner), orgId },
         );
-        const delClientC2 = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+        const delClientC2 = createDbClient({ connectionString: adminUrl }, dbIds);
         await delClientC2.connect();
         const oldHoldPromise = oldRt.execute<{ runId: string }>(
           "kernel.test_invariant_old_note_vy_start",

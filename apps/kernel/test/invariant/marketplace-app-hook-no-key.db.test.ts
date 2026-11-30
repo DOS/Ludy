@@ -48,7 +48,7 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
   let hookId = '';
 
   async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -78,7 +78,7 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    appPool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     appDb = createDb(appPool);
     const apiRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
     ownerId = await upsertIdentity(appDb, { issuer: 'test', subject: `mkt-app-hook-nokey-${randomUUID()}`, email: 'mkt-app-hook-nokey@example.test', name: null });

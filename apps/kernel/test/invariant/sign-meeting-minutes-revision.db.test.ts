@@ -120,8 +120,8 @@ suite('eSign meeting minutes are bound to the minutes by the server (#4532)', ()
     loginUrl.username = 'ludy_app';
     loginUrl.password = 'mtg-rev-app-pw';
 
-    adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids, { canonicalizeCatalog: false });
-    appPool = createDbPool({ connectionString: loginUrl.toString(), max: 4 }, ids, { canonicalizeCatalog: false });
+    adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids);
+    appPool = createDbPool({ connectionString: loginUrl.toString(), max: 4 }, ids);
     appDb = createDb(appPool);
 
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS })

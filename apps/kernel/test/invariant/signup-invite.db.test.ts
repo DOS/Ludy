@@ -39,7 +39,7 @@ suite('invite-only sign-up check (#350)', () => {
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -76,7 +76,7 @@ suite('invite-only sign-up check (#350)', () => {
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   });
@@ -111,7 +111,7 @@ suite('invite-only sign-up check (#350)', () => {
     const workerUrl = new URL(adminUrl);
     workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
-    const worker = createDbClient({ connectionString: workerUrl.toString() }, dbIds, { canonicalizeCatalog: false });
+    const worker = createDbClient({ connectionString: workerUrl.toString() }, dbIds);
     await worker.connect();
     try {
       await expect(worker.query(`SELECT ludy_kernel.signup_invite_valid('a@b.test')`)).rejects.toMatchObject({ code: '42501' });

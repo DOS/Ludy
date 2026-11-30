@@ -5688,7 +5688,7 @@ async function prepare() {
     await migrate({ adminUrl, dir: MIGRATIONS });
     const dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
-    admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     AI_RUN_FEATURE = (await aiRunFeature(admin)).cols ? { feature: 'notes.summary' } : {};
     const { rows } = await admin.query<Relation>(
@@ -5780,7 +5780,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   const privileges = new Map<string, Map<string, Set<Op>>>();
 
   async function connect(url: string) {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
@@ -5964,7 +5964,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       url.password = password;
       return url.toString();
     };
-    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 2 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });

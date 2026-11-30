@@ -44,7 +44,7 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
   const channel: Record<string, string> = {};
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -64,7 +64,7 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
   const person = (org: string, who: string): Sealed => ({ v: 1, org, actor: 'user', user: users[who], role: roles[who] ?? 'member', le_scope: ['*'], flags: [] });
 
   async function asSealed<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -98,7 +98,7 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
@@ -364,7 +364,7 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     const through = async (entry: string, grantId: string): Promise<{ conversations: string[]; refused: boolean }> => {
-      const c = createDbClient({ connectionString: app.toString() }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: app.toString() }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
@@ -413,7 +413,6 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
   it('keeps the member function to the tenant role and its members, a definer with a pinned search path, answering false to every context but a member grant\'s and reading no kind by name', async () => {
     const fn = 'ludy_kernel.conversation_access_mcp_member(text, uuid)';
     await admin(async (c) => {
-      const activeFn = dbIds ? dbIds.rewriteSql(fn) : fn;
       const activeTenant = dbIds ? dbIds.role('tenant') : 'ludy_tenant';
       const logins = (
         await rawQuery<{ rolname: string; ok: boolean; tenant: boolean }>(
@@ -424,7 +423,7 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
            FROM pg_catalog.pg_roles r
            WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND NOT r.rolsuper
            ORDER BY r.rolname`,
-          [activeFn, activeTenant],
+          [fn, activeTenant],
         )
       ).rows;
       expect(logins.length).toBeGreaterThan(0);

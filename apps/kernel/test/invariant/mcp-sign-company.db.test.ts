@@ -234,7 +234,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
   const asSystem = { type: 'system' as const, component: 'sign-worker' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -283,7 +283,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
   });
 
   async function asSealed<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -395,8 +395,8 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
       return url.toString();
     };
 
-    const appPool = createDbPool({ connectionString: login('ludy_app', 'mcp-sign-app-pw'), max: 5 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'mcp-sign-worker-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'mcp-sign-app-pw'), max: 5 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'mcp-sign-worker-pw'), max: 3 }, dbIds);
     pools.push(appPool, workerPool);
 
     const appDb = createDb(appPool);

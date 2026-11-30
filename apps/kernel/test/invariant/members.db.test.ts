@@ -50,7 +50,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
   const account = (name: string): Account => ({ subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@members.test`, session: randomUUID(), userId: '' });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -154,7 +154,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     db = createDb(pool);
     // Session check "off" still checks Crove's own session record and membership in the request transaction.
     const config = loadConfig({
@@ -319,7 +319,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
           : rpc('org/removeMember', token, { userId: target.userId, idempotencyKey: randomUUID() }, slug);
 
       // Hold both owner rows so the two commands are certainly in flight together, then let them race.
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
       await holder.connect();
       await holder.query('BEGIN');
       await holder.query("SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' FOR UPDATE", [orgId]);
@@ -346,7 +346,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
         [z, 'owner'],
       ]);
       const [tokenX, tokenY] = await Promise.all([tokenFor(x, { mfa: true }), tokenFor(y, { mfa: true })]);
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
       await holder.connect();
       await holder.query('BEGIN');
       await holder.query("SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' FOR UPDATE", [orgId]);
@@ -385,7 +385,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
     expect(invited.status).toBe(200);
     const token = String(invited.body?.acceptPath).split('#')[1];
     // The other membership, inserted and not yet committed, from a separate connection.
-    const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const holder = createDbClient({ connectionString: adminUrl }, dbIds);
     await holder.connect();
     await holder.query('BEGIN');
     await holder.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, target.userId]);
@@ -496,8 +496,8 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
   it('serializes the owner check: two transactions demoting the two owners at once leave exactly one', async () => {
     const { x, y } = await signInAll('x', 'y');
     const { orgId } = await orgWith(x, [[y, 'owner']]);
-    const tx = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
-    const ty = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const tx = createDbClient({ connectionString: adminUrl }, dbIds);
+    const ty = createDbClient({ connectionString: adminUrl }, dbIds);
     await Promise.all([tx.connect(), ty.connect()]);
     try {
       // Each transaction demotes a different owner, so neither waits on the other's row, and each still sees the
@@ -507,7 +507,7 @@ suite('member role changes and removal on PostgreSQL (issue #36)', () => {
       await ty.query('BEGIN');
       await ty.query("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [orgId, y.userId]);
       // Hold the org's check so both commits are certainly checking at the same time.
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
       await holder.connect();
       await holder.query('BEGIN');
       await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('kernel.tenant_member.owner:' || $1::text, 0))", [orgId]);
