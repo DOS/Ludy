@@ -36,13 +36,13 @@ const PAYOUT: MarketplacePayoutToMatch = {
 interface RequestCall {
   command: string;
   idempotencyKey: string;
-  input: { settlementId: string; bankLineId: string };
+  input: { settlementId: string; bankLineId: string; adjustments?: unknown[] };
 }
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   requests: [] as RequestCall[],
-  nextResults: [] as Array<{ ok: true; proposalId: string } | { ok: false; error: Error }>,
+  nextResults: [] as Array<{ ok: true; proposalId: string } | { ok: false; error: Error } | { promise: Promise<{ proposalId: string }> }>,
 }));
 
 vi.mock('@tanstack/react-router', async () => {
@@ -80,8 +80,12 @@ vi.mock('../src/lib/api.ts', async () => {
         request: async (req: RequestCall) => {
           testState.requests.push(req);
           const next = testState.nextResults.shift();
-          if (next && !next.ok) throw next.error;
-          return { proposalId: next?.proposalId ?? proposalId };
+          if (next) {
+            if ('promise' in next) return await next.promise;
+            if (!next.ok) throw next.error;
+            return { proposalId: next.proposalId };
+          }
+          return { proposalId };
         },
       },
       marketplace: {
@@ -115,6 +119,16 @@ function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: Error) => void } {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
   for (let i = 0; i < maxAttempts; i += 1) {
     if (predicate()) return;
@@ -139,7 +153,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     await domHarness.teardownScopedDom();
   });
 
-  async function mountRow(locale: 'vi' | 'en' = 'en'): Promise<FakeDomNode> {
+  async function mountRow(locale: 'vi' | 'en' = 'en', payout: MarketplacePayoutToMatch = PAYOUT): Promise<FakeDomNode> {
     const body = domHarness.installScopedDom();
     setActiveLocale(locale);
     const container = new FakeDomNode(1, 'div');
@@ -151,7 +165,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
         <I18nProvider>
           <table>
             <tbody>
-              <PayoutRow p={PAYOUT} open />
+              <PayoutRow p={payout} open />
             </tbody>
           </table>
         </I18nProvider>
@@ -170,6 +184,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     expect(enSelect.value).toBe('');
     expect(enSelect.getAttribute('aria-label')).toBe(en.marketplaceActions.pickLine);
     expect(enSelect.className).toContain('max-md:min-h-11');
+    expect(enSubmit.className).toContain('max-md:min-h-11');
     expect(enSelect.options.map((o) => [o.value, o.textContent])[0]).toEqual(['', en.marketplaceActions.chooseLine]);
     expect(enSubmit.disabled).toBe(true);
 
@@ -213,6 +228,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
       clickNode(submit);
     });
     await waitUntil(() => root.querySelector('[data-testid="marketplace-record-error"]') !== null, 'first failure shown');
+    expect(root.querySelector('[data-testid="marketplace-record-error"]')?.getAttribute('role')).toBe('alert');
     expect(testState.requests).toHaveLength(1);
     const key1 = testState.requests[0]!.idempotencyKey;
     expect(testState.requests[0]!.input.bankLineId).toBe(lineA);
@@ -234,6 +250,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
       clickNode(submit);
     });
     await waitUntil(() => root.querySelector('[data-testid="marketplace-record-error"]') !== null, 'second failure shown');
+    expect(root.querySelector('[data-testid="marketplace-record-error"]')?.getAttribute('role')).toBe('alert');
     expect(testState.requests).toHaveLength(3);
     const key2 = testState.requests[2]!.idempotencyKey;
     expect(key2).not.toBe(key1);
@@ -255,5 +272,66 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     expect(testState.requests[3]!.input.bankLineId).toBe(lineA);
     expect(select.disabled).toBe(true);
     expect(root.querySelector('[data-testid="marketplace-record-done"]')?.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${proposalId}`);
+  });
+
+  it('disables bank-line and adjustment inputs while a payout request is pending, resets on failure, and locks after success', async () => {
+    const root = await mountRow('en', {
+      ...PAYOUT,
+      adjustable: [{ lineId: lineA, source: 'other', amount: '6000', suggestedCostAmount: '4000' }],
+    });
+    const lineSelect = root.querySelector('select[data-testid="marketplace-line-select"]')!;
+    const kindSelect = root.querySelector('select[data-testid="marketplace-adjustment-kind"]')!;
+    const submit = root.querySelector('button[data-testid="marketplace-record"]')!;
+
+    await act(async () => {
+      setSelectValue(lineSelect, lineA);
+      setSelectValue(kindSelect, 'carrier_compensation');
+    });
+    const costInput = root.querySelector('input[data-testid="marketplace-adjustment-cost"]')!;
+    expect(submit.className).toContain('max-md:min-h-11');
+    expect(lineSelect.disabled).toBe(false);
+    expect(kindSelect.disabled).toBe(false);
+    expect(costInput.disabled).toBe(false);
+    expect(submit.disabled).toBe(false);
+
+    const first = deferred<{ proposalId: string }>();
+    const second = deferred<{ proposalId: string }>();
+    testState.nextResults.push({ promise: first.promise }, { promise: second.promise });
+
+    await act(async () => {
+      clickNode(submit);
+    });
+    await waitUntil(() => testState.requests.length === 1 && submit.disabled, 'first request in flight');
+    expect(submit.disabled).toBe(true);
+    expect(lineSelect.disabled).toBe(true);
+    expect(kindSelect.disabled).toBe(true);
+    expect(costInput.disabled).toBe(true);
+
+    await act(async () => {
+      first.reject(new Error('Temporary conflict'));
+    });
+    await waitUntil(() => root.querySelector('[data-testid="marketplace-record-error"]') !== null, 'pending error alert shown');
+    expect(root.querySelector('[data-testid="marketplace-record-error"]')?.getAttribute('role')).toBe('alert');
+    expect(submit.disabled).toBe(false);
+    expect(lineSelect.disabled).toBe(false);
+    expect(kindSelect.disabled).toBe(false);
+    expect(costInput.disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(submit);
+    });
+    await waitUntil(() => testState.requests.length === 2 && submit.disabled, 'second request in flight');
+    expect(submit.disabled).toBe(true);
+    expect(lineSelect.disabled).toBe(true);
+    expect(kindSelect.disabled).toBe(true);
+    expect(costInput.disabled).toBe(true);
+
+    await act(async () => {
+      second.resolve({ proposalId });
+    });
+    await waitUntil(() => root.querySelector('[data-testid="marketplace-record-done"]') !== null, 'submitted proposal shown');
+    expect(lineSelect.disabled).toBe(true);
+    expect(kindSelect.disabled).toBe(true);
+    expect(costInput.disabled).toBe(true);
   });
 });

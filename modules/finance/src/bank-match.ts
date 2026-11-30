@@ -53,6 +53,13 @@ import { latestRevision, reversedSource } from './source-entry.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+// Commands whose pending proposals hold a bank line from being open or matched again.
+const BANK_LINE_PENDING_COMMANDS: readonly string[] = [
+  VOUCHER_COMMAND,
+  PAYROLL_PAYMENT_COMMAND,
+  MARKETPLACE_PAYOUT_COMMAND,
+  SUPPLIER_PAYMENT_SETTLE_COMMAND,
+];
 // The reasons strong enough to ask for vouchers in bulk: what the description itself names.
 const STRONG_REASONS: readonly BankMatchReason[] = ['tax_code', 'invoice'];
 // The most lines finance.bank.suggestions reads at once (a busy month of one account).
@@ -145,7 +152,7 @@ export async function bankLineStates(ctx: QueryContext, ids: readonly string[]):
     .where('org_id', '=', ctx.orgId)
     // A payment voucher of a pay run (#2532) settles a bank line too, so its pending proposal counts as proposed.
     // A supplier payment's settlement (#3700 S3c) holds its line too: a second voucher for the same line cannot be requested while it waits, so the one approved first cannot starve the other.
-    .where('command', 'in', [VOUCHER_COMMAND, PAYROLL_PAYMENT_COMMAND, MARKETPLACE_PAYOUT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND])
+    .where('command', 'in', BANK_LINE_PENDING_COMMANDS)
     .where('status', '=', 'pending')
     .where(sql<string>`pg_catalog.lower(payload->>'bankLineId')`, 'in', lowerIds)
     .orderBy('created_at')
@@ -408,9 +415,10 @@ export const bankOpenLines = defineQuery({
             selectFrom('ludy_kernel.proposal as p')
               .select('p.id')
               .whereRef('p.org_id', '=', 'l.org_id')
-              .where('p.command', 'in', [VOUCHER_COMMAND, PAYROLL_PAYMENT_COMMAND, SUPPLIER_PAYMENT_SETTLE_COMMAND])
+              .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
               .where('p.status', '=', 'pending')
-              .where(sql`p.payload->>'bankLineId'`, '=', sql`l.id::text`),
+              // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
+              .where(sql`pg_catalog.lower(p.payload->>'bankLineId')`, '=', sql`pg_catalog.lower(l.id::text)`),
           ),
         ),
       )

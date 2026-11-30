@@ -14,7 +14,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import { normalizeStatementAmount, type BankStatementRow } from '@ludy/kernel-contract';
+import { MARKETPLACE_PAYOUT_COMMAND, normalizeStatementAmount, type BankStatementRow } from '@ludy/kernel-contract';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -422,5 +422,33 @@ suite('bank statement lines to bank vouchers (#326)', () => {
     expect(await attempt({ org: other.orgId, line: lineId.FT103, type: 'bank_debit', amount: '11000', date: '2026-10-03' })).toMatch(/cash_voucher_bank_line_fk/);
     // A line that fits passes this check (and then needs its journal entry by commit, as every voucher does).
     expect(await attempt({ line: lineId.FT103, type: 'bank_debit', amount: '11000', date: '2026-10-03' })).toBe('inserted');
+  });
+
+  it('excludes a bank line named by a pending marketplace payout proposal (case-insensitively) from openLines', async () => {
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
+    });
+    const [payoutProposal] = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.proposal (org_id, legal_entity_id, kind, command, title, payload, eligible_approvers, authors)
+             SELECT org_id, legal_entity_id, 'finance.journal_voucher', $2, 'Marketplace payout', jsonb_build_object('bankLineId', $3::text), eligible_approvers, authors
+             FROM ludy_kernel.proposal
+             WHERE id = $1
+             RETURNING id`,
+            [receiptProposal, MARKETPLACE_PAYOUT_COMMAND, (lineId.FT103 as string).toUpperCase()],
+          )
+        ).rows,
+    );
+    expect(payoutProposal?.id).toBeTruthy();
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 1, ambiguous: 0, oldest: '2026-10-04' }],
+    });
+    const rejected = await rpc('inbox/reject', await tokenFor(owner), { id: String(payoutProposal?.id), reason: 'Wrong line' });
+    expect(rejected.status).toBe(200);
+    expect((await rpc('bank/openLines', await tokenFor(viewer), undefined)).body).toEqual({
+      accounts: [{ bankAccount: '1121', open: 2, ambiguous: 0, oldest: '2026-10-03' }],
+    });
   });
 });
