@@ -79,8 +79,9 @@ export const adsManifest = defineModule({
       // The sealed copy of that token, kept at most 7 days and opened by the revoke worker alone: definer-only machinery, no grant to any role.
       ad_token_seal: columns(['org_id', 'revoke_id', 'key_id', 'sealed_at', 'lease_until', 'lease_token'], { envelope: 'sensitive' }),
       // Meta's data deletion requests (plan section 9): a global machinery table, no org_id and nothing about an org; only the
-      // definers touch it. user_hash is the keyed hash of the Meta user who asked, never the id.
-      deletion_request: columns(['code', 'requested_at', 'completed_at', 'accounts', 'next_attempt_at'], { user_hash: 'pii' }),
+      // definers touch it. user_hash is the keyed hash of the Meta user who asked, never the id;
+      // request_hash is a keyed hash of the signed request (replay refusal, #2312), classed like it.
+      deletion_request: columns(['code', 'requested_at', 'completed_at', 'accounts', 'next_attempt_at'], { user_hash: 'pii', request_hash: 'pii' }),
     },
   },
   // It owns no permission: access comes from the base role (owners and admins connect and configure, members refresh,

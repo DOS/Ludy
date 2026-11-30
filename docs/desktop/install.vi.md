@@ -104,6 +104,10 @@ Màu sắc biểu tượng:
 
 Mã đăng nhập chỉ được lưu dưới dạng dữ liệu đã mã hóa bởi hệ điều hành (`safeStorage`: Windows DPAPI hoặc macOS Keychain) trong tệp `session.bin` (`%APPDATA%\ludy-desktop\session.bin` trên Windows, `~/Library/Application Support/ludy-desktop/session.bin` trên macOS). Mã không bao giờ lưu dạng văn bản thường và không bao giờ ghi vào nhật ký. Nếu hệ điều hành không mã hóa được thì phiên chỉ giữ trong bộ nhớ tới khi thoát ứng dụng.
 
+### Kiểm soát kênh kiểm thử smoke trong bản phát hành
+
+Bản phát hành vẫn giữ mô-đun điều khiển kiểm thử cục bộ (`apps/desktop/src/smoke.ts`) thay vì tách bản dựng riêng, để bộ kiểm thử Windows (kể cả `--expect-signed`) chạy trực tiếp trên đúng tệp nhị phân đã ký gửi tới người dùng. Khi dùng thực tế, kênh này luôn tắt theo hai lớp chặn: chỉ bật khi **đồng thời** đặt `LUDY_DESKTOP_SMOKE_DIR` là thư mục tuyệt đối cục bộ (không phải đường dẫn mạng UNC) **và** `LUDY_URL` dùng đúng tên máy loopback (`localhost`, `127.0.0.1` hoặc `[::1]`). Ngay cả khi bật, `state.json` không bao giờ ghi mã đăng nhập hay bí mật.
+
 ## Ngắt kết nối thiết bị
 
 Trong Ludy web, mở **Cài đặt -> Thiết bị đã kết nối**: máy tính để bàn hiện cạnh các tiện ích trình duyệt kèm thời gian dùng gần nhất. Bấm **Ngắt kết nối** để thu hồi; ứng dụng tự đăng xuất ở lần kiểm tra kế tiếp (tối đa 15 phút hoặc ngay khi mở lại). Chủ sở hữu và quản trị viên có thể thu hồi thiết bị của thành viên khác.
@@ -118,6 +122,6 @@ Khi đã cấu hình `LUDY_DESKTOP_UPDATE_URL`:
 
 ## Gỡ cài đặt
 
-- **Windows:** Mở **Settings -> Apps -> Ludy Desktop -> Uninstall**.
+- **Windows:** Mở **Settings -> Apps -> Ludy Desktop -> Uninstall** (`Update.exe --uninstall` xóa lối tắt, mục trong Apps & features và hẹn xóa `%LOCALAPPDATA%\LudyDesktop`). Tương tự macOS, quá trình gỡ cài đặt vẫn **giữ lại** `%APPDATA%\ludy-desktop` (`config.json`, `session.bin` đã mã hóa DPAPI và `Local State`) để lần cài lại giữ nguyên cấu hình máy chủ và phiên đã mã hóa. Bạn có thể tự xóa `%APPDATA%\ludy-desktop` nếu muốn dọn sạch dữ liệu cục bộ (ví dụ trước khi bàn giao máy).
 - **macOS:** Thoát Ludy Desktop từ thanh menu, kéo **Ludy Desktop.app** từ `/Applications` vào **Trash** (Thùng rác), và có thể xóa thêm `~/Library/Application Support/ludy-desktop` nếu muốn dọn cấu hình.
-- Nhớ vào **Cài đặt -> Thiết bị đã kết nối** trên Ludy web để thu hồi thiết bị đã gỡ cài đặt.
+- **Luôn vào Cài đặt -> Thiết bị đã kết nối trên Ludy web để thu hồi thiết bị dù giữ hay xóa tệp cục bộ**, vì việc gỡ cài đặt không báo cho máy chủ.

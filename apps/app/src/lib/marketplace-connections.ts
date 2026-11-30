@@ -28,7 +28,10 @@ const OWN_WORDS: Readonly<Record<string, { test: string; poll: string; authorize
   shopee: { test: 'testStatesShopee', poll: 'pollStatesShopee', authorize: 'authorizeStatesShopee' },
 };
 const OWN_TEST_STATES: readonly MarketplaceConnectionState[] = ['wrong_credentials', 'api_not_enabled'];
-export const testStateKey = (adapterId: string, state: MarketplaceConnectionState): string => {
+// `partnerAppChanged` (#5500): a connection made on Ludy's own partner app whose app is no longer the deployment's. A partner seller has no key to fix, so a refusal reads "Ludy's app has changed, connect again" and never
+// "wrong key"; a connection the seller made with their own app keeps the wrong-key words.
+export const testStateKey = (adapterId: string, state: MarketplaceConnectionState, partnerAppChanged = false): string => {
+  if (partnerAppChanged && state === 'wrong_credentials') return 'partnerAppChanged.test';
   const own = OWN_WORDS[adapterId];
   return own && OWN_TEST_STATES.includes(state) ? `${own.test}.${state}` : TEST_STATE_KEYS[state];
 };
@@ -41,7 +44,8 @@ export const authorizeStateKey = (adapterId: string, state: 'pending' | 'authori
 };
 
 // The words for how a poll ended. A poll of an authorized adapter refused as `credentials` whose last test said the app is not authorized yet reads as that (not as a refused login); everything else is generic.
-export const pollStateKey = (connection: Pick<MarketplaceConnection, 'provider' | 'lastTestState'>, state: MarketplacePollState): string => {
+export const pollStateKey = (connection: Pick<MarketplaceConnection, 'provider' | 'lastTestState' | 'partnerAppChanged'>, state: MarketplacePollState): string => {
+  if (state === 'credentials' && connection.partnerAppChanged === true) return 'partnerAppChanged.poll';
   const own = OWN_WORDS[adapterIdOf(connection)];
   return state === 'credentials' && own && connection.lastTestState === 'api_not_enabled' ? `${own.poll}.not_authorized` : POLL_STATE_KEYS[state];
 };
@@ -55,7 +59,7 @@ export const INCOME_POLL_STATE_KEYS = {
   not_recognized: 'incomePollStates.not_recognized',
 } as const satisfies Record<MarketplacePollState, string>;
 
-export const incomePollStateKey = (state: MarketplacePollState): string => INCOME_POLL_STATE_KEYS[state];
+export const incomePollStateKey = (state: MarketplacePollState, partnerAppChanged = false): string => (partnerAppChanged && state === 'credentials' ? 'partnerAppChanged.poll' : INCOME_POLL_STATE_KEYS[state]);
 
 export const PLATFORM_KEYS = { shopee: 'platforms.shopee', tiktok_shop: 'platforms.tiktok_shop', lazada: 'platforms.lazada' } as const;
 
@@ -73,11 +77,13 @@ export const canPollNow = (connection: Pick<MarketplaceConnection, 'provider' | 
 // Whether the screen offers "Authorize": the connection is live and its adapter is authorized on the platform's own page (Lazada). The adapter list does not say so, so the one adapter that has the step is named here;
 // the server refuses the start for any other (MARKETPLACE_AUTHORIZE_UNSUPPORTED).
 export const AUTHORIZED_ADAPTERS: readonly string[] = ['lazada', 'tiktok_shop', 'shopee'];
-export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
-  connection.status === 'active' && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
+// A partner connection whose Ludy app changed (`partnerAppChanged`, #5565) is not offered it either (and so no Shopee key retype step): the server refuses it (MARKETPLACE_PARTNER_APP_CHANGED), the only way out is to
+// disconnect and connect again, which the card says.
+export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status' | 'partnerAppChanged'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
+  connection.status === 'active' && connection.partnerAppChanged !== true && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
 
 // Whether Authorize of this connection signs Shopee's consent address in this browser (the seller types the partner key again, #5471): a Shopee connection that is NOT on Ludy's own partner app. One on the partner app
-// (the API says so per connection, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.
+// (the API says so per connection, from the public id the server picks the consent address by, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.
 export const signsShopeeInBrowser = (connection: Pick<MarketplaceConnection, 'provider' | 'partnerApp'>): boolean => adapterIdOf(connection) === 'shopee' && connection.partnerApp !== true;
 
 // The notice on a connection whose seller authorization is running out (#4240 S3b): `soon` from this many days before `reauthorizeBy` (the end of the refresh token, a date the server keeps in the clear),
@@ -97,8 +103,10 @@ export const disconnectInput = (connection: Pick<MarketplaceConnection, 'id' | '
   discard && connection.ordersWaiting > 0 ? { id: connection.id, deleteStaged: true } : { id: connection.id };
 
 // The words of the notice: a connection the seller can authorize again says so; one that cannot (it has stopped, so the button is not offered, or the adapter is off) says to connect again.
-export const reauthorizeNoticeKey = (notice: ReauthorizeNotice, canAuthorizeAgain: boolean): 'reauthorizeSoon' | 'reauthorizeEnded' | 'reauthorizeReconnect' =>
-  canAuthorizeAgain ? (notice === 'soon' ? 'reauthorizeSoon' : 'reauthorizeEnded') : 'reauthorizeReconnect';
+// A partner connection whose Ludy app changed (#5565) has no key to re-enter, and its only way out is to disconnect and connect again, so it has its own words: the generic reconnect words tell the seller to re-enter
+// an App Key and Secret and say there is no need to disconnect, which is wrong for it.
+export const reauthorizeNoticeKey = (notice: ReauthorizeNotice, canAuthorizeAgain: boolean, partnerAppChanged = false): 'reauthorizeSoon' | 'reauthorizeEnded' | 'reauthorizeReconnect' | 'reauthorizePartnerChanged' =>
+  partnerAppChanged ? 'reauthorizePartnerChanged' : canAuthorizeAgain ? (notice === 'soon' ? 'reauthorizeSoon' : 'reauthorizeEnded') : 'reauthorizeReconnect';
 
 // The platforms a connect can name: those an adapter serves.
 export const connectablePlatforms = (platforms: readonly MarketplacePlatformInfo[]): MarketplacePlatformInfo[] => platforms.filter((p) => p.adapter);

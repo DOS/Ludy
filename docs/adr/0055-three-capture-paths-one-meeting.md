@@ -107,6 +107,8 @@ Reused: B1's match and its unique link, the extension token and its scopes, the 
 
 ## 4. "Ludy Desktop": one shell, meeting capture first
 
+> **Amended by [ADR-0059](0059-ludy-mobile-and-desktop-client-roadmap.md):** macOS (`D4`) follows right after the signed Windows build (`D2`), and OS notifications plus one global Quick Add hotkey (`D3`) follow `D2` (`D2`, `D3`, `D4` in [desktop-mobile-apps.md](../plan/desktop-mobile-apps.md)).
+
 The desktop app is **a general Ludy client owned by the Platform line**, not a Meetings-only app, the same way the extension is "a small shell, meetings its first feature" ([meetings.md](../plan/meetings.md) section 5.6). Meeting capture is its first capability. Room is kept, without building, for: a global Quick Add hotkey, tray notifications (the app has no push outside Social), the chat module if the owner adds it later, and USB-token signing (the Sign line's later need).
 
 Responsibilities of the shell, in order of first use: sign-in as the member (the extension's sign-in flow with PKCE and a scoped token, ADR-0032 once accepted; a desktop token is one org, one member and the scopes of the features turned on, kept in the OS keychain, listed and revocable under "thiết bị đã kết nối"), auto-update, a tray with an always-visible recording indicator, and one capture module behind a narrow interface (`start(source, meetingKey)`, `pieces`, `stop`), so the shell and the audio core can change independently.

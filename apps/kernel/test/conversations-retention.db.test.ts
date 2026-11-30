@@ -576,6 +576,28 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect((await app.request(`/api/ads/meta/data-deletion?code=${'0'.repeat(32)}`)).status).toBe(404);
     });
 
+    it('mounts the callback for a Threads-only deployment and verifies the Threads app’s secret (#3138)', async () => {
+      const config = loadConfig({ DATABASE_URL: appUrl, AUTH_JWT_SECRET: 'x'.repeat(40), AUTH_ISSUER: 'https://issuer.test', AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
+      const THREADS_SECRET = 'threads-app-secret-0123456789abcdef';
+      const app = createHttpApp({
+        config,
+        runtime: rt,
+        store: new MemoryStore(),
+        authenticate: createAuthenticator(config, db),
+        pool,
+        aiEnabled: false,
+        conversationsDeletion: { threadsAppSecret: THREADS_SECRET },
+      });
+      const post = (body: string) => app.request('/api/ads/meta/data-deletion', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
+      // The Pages app's secret does not sign for a deployment that holds only the Threads app's.
+      expect((await post(form(signed('9002', SECRET)))).status).toBe(401);
+      const ok = await post(form(signed('9002', THREADS_SECRET)));
+      expect(ok.status).toBe(200);
+      const body = (await ok.json()) as { confirmation_code: string };
+      // The request is queued under the hash a Threads connection carries: keyed with the Threads app's secret.
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request WHERE code = $1 AND user_hash = $2', [body.confirmation_code, platformUserHash(THREADS_SECRET, '9002')])).toHaveLength(1);
+    });
+
     it('keeps the deletion tables out of every tenant role’s reach, and the worker’s definers off the API login', async () => {
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_request')).rejects.toMatchObject({ code: '42501' });
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_claim(10)')).rejects.toMatchObject({ code: '42501' });

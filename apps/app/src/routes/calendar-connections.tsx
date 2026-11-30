@@ -4,16 +4,19 @@
 // OAuth app configured no connect button is shown and the card says so in a line. A viewer has no
 // calendar of their own to connect.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { CalendarConnectionView, CalendarOAuthProvider } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { FormDialog } from '../components/form-dialog.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
-import { ErrorText } from '../components/ui.tsx';
+import { ErrorText, Field } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { adminConsentLink, oauthProviderOf, rememberAdminLink } from '../lib/calendar-oauth.ts';
+import { adminConsentLink, oauthProviderOf, offersWriteBack, rememberAdminLink } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 
 // The longer words of an option, folded behind "Tìm hiểu thêm" (#3650): one short line shows, the permissions and what is kept are one click away.
@@ -47,12 +50,14 @@ function ConnectionRow({
   const disconnect = useMutation(orpc.calendar.disconnect.mutationOptions({ onSuccess: refresh }));
   const writeBack = useMutation(orpc.calendar.setWriteBack.mutationOptions({ onSuccess: refresh }));
   const readEvents = useMutation(orpc.meetings.agenda.setReadEvents.mutationOptions({ onSuccess: refreshAgenda }));
-  // Writing appointments is offered for a Google or Microsoft connection, to a member who edits, on a connection that works.
-  const offerWriteBack = canEdit && oauthProviderOf(connection.provider) !== null && connection.status === 'active';
+  // Writing appointments: for a member who edits, on a connection that works; a CalDAV one only when it may write (it has no grant to reconnect for).
+  const offerWriteBack = offersWriteBack(connection, canEdit);
   // Reading the names and times of the member's own meetings (B1, B3): offered with the meetings module, for a Google or Microsoft connection that works. Off until the member ticks it; Google
   // asks its own consent for it, Microsoft's carries it from the connect.
   const offerReadEvents = canEdit && oauthProviderOf(connection.provider) !== null && connection.status === 'active' && meetingsInstalled();
   const microsoft = connection.provider === 'microsoft';
+  const caldav = connection.provider === 'caldav';
+  const writeBackHint = caldav ? t('externalWriteBackHintCaldav') : microsoft ? t('externalWriteBackHintMicrosoft') : t('externalWriteBackHint');
   const note =
     connection.status === 'expired'
       ? t('externalExpired')
@@ -92,7 +97,7 @@ function ConnectionRow({
             {/* Outside the label, so opening the words never ticks the box. */}
             <div className="ml-6">
               <More>
-                <p>{microsoft ? t('externalWriteBackHintMicrosoft') : t('externalWriteBackHint')}</p>
+                <p>{writeBackHint}</p>
               </More>
             </div>
           </div>
@@ -100,7 +105,7 @@ function ConnectionRow({
           <div className="mt-1 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">{t('externalWriteBack')}</p>
             <More>
-              <p>{microsoft ? t('externalWriteBackHintMicrosoft') : t('externalWriteBackHint')}</p>
+              <p>{writeBackHint}</p>
             </More>
             <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onAllowWriteBack}>
               {t('externalAllowWriteBack')}
@@ -133,6 +138,11 @@ function ConnectionRow({
           </div>
         ))}
       {readEvents.error && <ErrorText>{errorMessage(readEvents.error)}</ErrorText>}
+      {caldav && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="calendar-caldav-note">
+          {t('externalCaldavNote')}
+        </p>
+      )}
       {microsoft && (
         <div data-testid="calendar-microsoft-note">
           <More>
@@ -150,10 +160,60 @@ function keepOf(rows: readonly CalendarConnectionView[], provider: 'google' | 'm
   return { ...(own?.canWriteBack ? { writeBack: true } : {}), ...(own?.canReadEvents ? { readEvents: true } : {}) };
 }
 
+// Connecting a CalDAV calendar (C6d, #2126): no OAuth dialog, so the member types the address of the calendar (or of the server), the account's user name and an app password. The password
+// lives in this form's state until the request and is cleared right after it; the server checks it, seals it and never reads it back.
+function CaldavDialog({ onClose }: { onClose: () => void }) {
+  const t = useTranslations('workingHours');
+  const [serverUrl, setServerUrl] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const connect = useMutation({
+    mutationFn: (v: { serverUrl: string; username: string; password: string }) => client.calendar.connectCaldav(v),
+    onSuccess: async () => {
+      setPassword('');
+      await refresh();
+      onClose();
+    },
+    onError: () => setPassword(''),
+  });
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!serverUrl.trim() || !username.trim() || !password) return;
+    connect.mutate({ serverUrl: serverUrl.trim(), username: username.trim(), password });
+  }
+  return (
+    <FormDialog
+      title={t('caldavTitle')}
+      description={t('caldavHint')}
+      testId="calendar-caldav-dialog"
+      busy={connect.isPending}
+      dirty={serverUrl.trim() !== '' || username.trim() !== '' || password !== ''}
+      submitLabel={t('caldavSubmit')}
+      submitDisabled={!serverUrl.trim() || !username.trim() || !password}
+      onClose={onClose}
+      onSubmit={submit}
+    >
+      <Field label={t('caldavUrl')}>
+        {(control) => <Input {...control} required type="url" inputMode="url" maxLength={500} autoComplete="off" placeholder="https://cloud.example.com/remote.php/dav/calendars/ten/lich/" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} />}
+      </Field>
+      <Field label={t('caldavUsername')}>
+        {(control) => <Input {...control} required maxLength={200} autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />}
+      </Field>
+      <Field label={t('caldavPassword')}>
+        {(control) => <Input {...control} required type="password" maxLength={500} autoComplete="off" data-1p-ignore data-lpignore="true" name="caldav-app-secret" value={password} onChange={(e) => setPassword(e.target.value)} />}
+      </Field>
+      {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
+    </FormDialog>
+  );
+}
+
 export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
   const t = useTranslations('workingHours');
   const providers = useQuery(orpc.calendar.providers.queryOptions());
+  const caldavAvailable = useQuery(orpc.calendar.caldavAvailable.queryOptions());
   const connections = useQuery(orpc.calendar.connections.queryOptions());
+  const [caldavOpen, setCaldavOpen] = useState(false);
+  const caldavOn = caldavAvailable.data === true;
   const start = useMutation({
     // A connect again grants exactly the scopes asked that time, so asking for one capability keeps the other the connection already has.
     mutationFn: (v: { provider: CalendarOAuthProvider; writeBack?: boolean; readEvents?: boolean }) =>
@@ -172,8 +232,8 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
   const rows = connections.data ?? [];
   // Nothing to connect and nothing connected: the feature is not on here, which the card says in one line instead of vanishing (#3650).
   // While the two reads are on their way, or one failed, the card does not claim the feature is off.
-  if (providers.isPending || connections.isPending) return null;
-  if (offered.length === 0 && rows.length === 0 && !providers.error && !connections.error) {
+  if (providers.isPending || connections.isPending || caldavAvailable.isPending) return null;
+  if (offered.length === 0 && !caldavOn && rows.length === 0 && !providers.error && !connections.error) {
     return (
       <div className="mt-4" aria-label={t('externalTitle')}>
         <p className="text-xs font-medium text-muted-foreground">{t('externalTitle')}</p>
@@ -204,15 +264,21 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
           ))}
         </ul>
       )}
-      {canEdit && offered.length > 0 && (
+      {canEdit && (offered.length > 0 || caldavOn) && (
         <div className="mt-2 flex flex-wrap gap-2">
           {offered.map((p) => (
             <Button key={p} loading={start.isPending && start.variables?.provider === p} type="button" variant="outline" size="sm" disabled={start.isPending} onClick={() => start.mutate({ provider: p, ...keepOf(rows, p === 'google_calendar' ? 'google' : 'microsoft') })}>
               {t('externalConnect', { provider: t(`externalProviders.${p}`) })}
             </Button>
           ))}
+          {caldavOn && (
+            <Button type="button" variant="outline" size="sm" disabled={start.isPending} onClick={() => setCaldavOpen(true)}>
+              {t('externalConnect', { provider: t('externalProviders.caldav') })}
+            </Button>
+          )}
         </div>
       )}
+      {caldavOpen && <CaldavDialog onClose={() => setCaldavOpen(false)} />}
       {(start.error ?? connections.error) && <ErrorText>{errorMessage(start.error ?? connections.error)}</ErrorText>}
     </div>
   );

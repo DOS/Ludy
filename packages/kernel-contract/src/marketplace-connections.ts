@@ -59,9 +59,12 @@ export const zMarketplaceConnection = z.object({
   refreshNextAt: z.iso.datetime({ offset: true }).nullable().optional(),
   // The public id of the app the connection runs on, kept in the clear beside the sealed secret (Lazada's App Key, TikTok Shop's Service ID, Shopee's Partner ID); never a secret.
   appKey: z.string().nullable().optional(),
-  // True when the connection runs on Ludy's OWN partner app (#5491) on this deployment: its public id is the deployment's. The API sets it, so the card can tell it from a connection the seller made with their own app
-  // (which keeps its own flow, for Shopee the key retyped in the browser to sign the consent address).
+  // True when the connection's public id is the deployment's own partner app (#5491): the API compares the id kept in the clear, the same comparison that picks the consent address, so the card draws the same flow the server
+  // starts (for Shopee, no key retyped in the browser). A connection the seller made with their own app keeps its own flow.
   partnerApp: z.boolean().optional(),
+  // WORDING only (#5500): the connection was made on Ludy's own partner app (the `partner_app` column the connect command wrote) and its public id is no longer the deployment's current one, or the deployment dropped its
+  // partner app. A partner seller has no key to fix, so the card tells them to disconnect and connect again. Never from a secret.
+  partnerAppChanged: z.boolean().optional(),
 });
 export type MarketplaceConnection = z.infer<typeof zMarketplaceConnection>;
 
@@ -148,6 +151,8 @@ export type MarketplaceAuthorizeReturn = z.infer<typeof zMarketplaceAuthorizeRet
 
 // The marketplaces whose platform pushes (webhooks) a seller's own app to Ludy (#4348, S3b of #4315): the adapters the push route (POST /api/marketplace/<adapter>/webhook/<hookKey>) and the worker's verifiers know.
 export const MARKETPLACE_PUSH_ADAPTERS = ['tiktok_shop', 'shopee', 'lazada'] as const;
+// The adapters whose pushes the app-level route (POST /api/marketplace/<adapter>/webhook, #5491 slice 4) can verify for Ludy's own partner app. Another adapter on a partner app has no push yet (its connection is read every 15 minutes).
+export const MARKETPLACE_APP_PUSH_ADAPTERS = ['lazada'] as const;
 export const MARKETPLACE_HOOK_KEY_LENGTH = 22;
 
 // The push address of one marketplace connection. `pushHookSet` makes the address or replaces it (the old one stops at once) and answers the address ONCE: it holds a key of 128 random bits, of which only the SHA-256
@@ -174,6 +179,13 @@ export const marketplaceHookAddress = (publicUrl: string, adapter: string, key: 
   let end = publicUrl.length;
   while (end > 0 && publicUrl.charCodeAt(end - 1) === 0x2f) end -= 1;
   return `${publicUrl.slice(0, end)}/api/marketplace/${adapter}/webhook/${key}`;
+};
+
+// The ONE callback address of Ludy's own partner app for an adapter (#5491, slice 4): the same base without a key. Registered once on the platform's app; Shopee signs this exact string.
+export const marketplaceAppHookAddress = (publicUrl: string, adapter: string): string => {
+  let end = publicUrl.length;
+  while (end > 0 && publicUrl.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return `${publicUrl.slice(0, end)}/api/marketplace/${adapter}/webhook`;
 };
 
 // Whether the API's configured public URL can carry a push address (#4348): an https URL with a host a platform can reach (not the localhost default, not a loopback address) and no query or fragment, which the address

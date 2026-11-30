@@ -19,6 +19,30 @@ export type QueueFilter = 'all' | 'finance' | 'hr' | 'social' | 'engage';
 const BLOCKING_CHECK_ID_SET = new Set(['currency', 'lines_sum', 'total', 'amount_scale']);
 
 const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
+  financeProposalsVendor: {
+    vi: '{count} hóa đơn của {party} chờ bạn duyệt',
+    en: '{count} invoice(s) from {party} waiting for your approval',
+  },
+  financeProposalsCustomer: {
+    vi: '{count} hóa đơn bán cho {party} chờ bạn duyệt',
+    en: '{count} invoice(s) to {party} waiting for your approval',
+  },
+  financeProposalsOther: {
+    vi: '{count} chứng từ chờ bạn duyệt',
+    en: '{count} document(s) waiting for your approval',
+  },
+  financeProposalsMore: {
+    vi: '{count} chứng từ khác của các nhà cung cấp còn lại chờ bạn duyệt',
+    en: '{count} more document(s) from other vendors waiting for approval',
+  },
+  financeChecksFailed: {
+    vi: '{count} chứng từ có kiểm tra không đạt, cần xem lại',
+    en: '{count} document(s) have a failed check to look at',
+  },
+  financeChecksWarn: {
+    vi: '{count} chứng từ có cảnh báo cần xem',
+    en: '{count} document(s) have a warning to look at',
+  },
   financeEinvoiceAttention: {
     vi: '{count} hóa đơn bán hàng cần kiểm tra lại (bị từ chối, lỗi gửi hoặc chưa có phản hồi)',
     en: '{count} sales invoice(s) need attention (rejected, failed or unanswered)',
@@ -55,6 +79,150 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Khóa sổ kỳ {period} trước ngày {date}',
     en: 'Lock books of {period} before {date}',
   },
+  'signals.wonDealNoInvoice': {
+    vi: 'Deal đã thắng {days} ngày trước mà chưa có hóa đơn bán hàng cho khách này',
+    en: 'A deal won {days} day(s) ago has no sales invoice for this customer yet',
+  },
+  'signals.wonDealNoInvoiceMore': {
+    vi: '{count} deal khác đã thắng mà chưa có hóa đơn bán hàng',
+    en: '{count} more deal(s) won with no sales invoice',
+  },
+  'signals.overdueReceivableOpenDeal': {
+    vi: 'Khách này có công nợ quá hạn {days} ngày mà vẫn còn deal đang mở',
+    en: 'Customer has a receivable {days} day(s) overdue and still has an open deal',
+  },
+  'signals.overdueReceivableOpenDealMore': {
+    vi: '{count} khách khác có công nợ quá hạn mà vẫn còn deal đang mở',
+    en: '{count} more customer(s) have an overdue receivable and an open deal',
+  },
+  'signals.supplierBankChanged': {
+    vi: 'Nhà cung cấp đã đổi tài khoản ngân hàng {days} ngày trước và có {count} khoản chi đang chờ: kiểm tra lại tài khoản trước khi trả',
+    en: 'Supplier changed bank account {days} day(s) ago with {count} payment(s) waiting: verify account before paying',
+  },
+  'signals.supplierBankChangedMore': {
+    vi: '{count} nhà cung cấp khác đã đổi tài khoản ngân hàng và có khoản chi đang chờ',
+    en: '{count} more supplier(s) changed bank account and have a payment waiting',
+  },
+  'signals.supplierBankChangedUnchecked': {
+    vi: '{count} nhà cung cấp đã đổi tài khoản ngân hàng gần đây; hãy tự xem các khoản chi đang chờ trước khi trả',
+    en: '{count} supplier(s) changed bank account recently; check waiting payments before paying',
+  },
+  'signals.supplierBankChangedPartial': {
+    vi: 'Bạn chỉ xem được một phần dữ liệu nhà cung cấp; hãy tự kiểm tra các khoản chi đang chờ trước khi trả',
+    en: 'You can see only part of supplier data; check waiting payments yourself before paying',
+  },
+  'signals.conversationUnanswered': {
+    vi: 'Khách này nhắn đã {hours} giờ chưa được trả lời và vẫn còn deal đang mở',
+    en: 'Customer wrote {hours} hour(s) ago without a reply and still has an open deal',
+  },
+  'signals.conversationUnansweredMore': {
+    vi: '{count} khách khác nhắn quá 24 giờ chưa được trả lời và vẫn còn deal đang mở',
+    en: '{count} more customer(s) waited over 24 hours without a reply and still have an open deal',
+  },
+  'signals.contactAttention.quoteViewed': {
+    vi: 'Khách vừa xem báo giá',
+    en: 'Contact viewed a quote',
+  },
+  'signals.contactAttention.quoteExpiring': {
+    vi: 'Báo giá sắp hết hạn',
+    en: 'Quote is expiring soon',
+  },
+  'signals.contactAttention.quoteUnanswered': {
+    vi: 'Báo giá đã gửi quá 7 ngày chưa có trả lời',
+    en: 'Sent quote has no reply after 7 days',
+  },
+  'signals.contactAttention.customerReplied': {
+    vi: 'Khách nhắn lại sau thời gian dài',
+    en: 'Contact replied after a quiet spell',
+  },
+  'signals.contactAttention.envelopeOpened': {
+    vi: 'Người ký vừa mở hồ sơ ký',
+    en: 'Signer opened the signing envelope',
+  },
+  'signals.contactAttention.invoiceOverdue': {
+    vi: 'Hóa đơn quá hạn {days} ngày',
+    en: 'Invoice overdue by {days} day(s)',
+  },
+  'projects.taskOverdue': {
+    vi: 'Một việc dự án của bạn đã quá hạn',
+    en: 'A project task for you is overdue',
+  },
+  'projects.taskOverdueDays': {
+    vi: 'Một việc dự án của bạn đã quá hạn {days} ngày',
+    en: 'A project task for you is {days} day(s) overdue',
+  },
+  'projects.taskDueToday': {
+    vi: 'Một việc dự án của bạn đến hạn hôm nay',
+    en: 'A project task for you is due today',
+  },
+  'projects.ownerTaskOverdue': {
+    vi: 'Một việc trong dự án bạn phụ trách đã quá hạn',
+    en: 'A task in a project you own is overdue',
+  },
+  'projects.ownerTaskOverdueDays': {
+    vi: 'Một việc trong dự án bạn phụ trách đã quá hạn {days} ngày',
+    en: 'A task in a project you own is {days} day(s) overdue',
+  },
+  'projects.vacantSeat': {
+    vi: 'Một việc trong dự án bạn phụ trách đang giao cho vị trí trống',
+    en: 'A task in a project you own is assigned to a vacant seat',
+  },
+  'projects.waitingStuck': {
+    vi: 'Một việc trong dự án bạn phụ trách đang chờ {days} ngày chưa có cập nhật',
+    en: 'A task in a project you own has waited {days} day(s) without an update',
+  },
+  'projects.blockingTasks': {
+    vi: 'Một việc bạn phụ trách trong dự án đang chặn {count} việc mở',
+    en: 'A task you own in a project is blocking {count} open task(s)',
+  },
+  'projects.more': {
+    vi: '{count} việc dự án khác cần bạn xem',
+    en: '{count} more project task(s) need your attention',
+  },
+  'sign.envelopeDeclinedToday': {
+    vi: 'Một hồ sơ ký kết vừa bị từ chối hôm nay',
+    en: 'A signing envelope was declined today',
+  },
+  'sign.envelopeDeclinedDays': {
+    vi: 'Một hồ sơ ký kết đã bị từ chối {days} ngày trước',
+    en: 'A signing envelope was declined {days} day(s) ago',
+  },
+  'sign.envelopeExpiringHours': {
+    vi: 'Một hồ sơ ký kết sẽ hết hạn trong {hours} giờ tới',
+    en: 'A signing envelope expires in {hours} hour(s)',
+  },
+  'sign.more': {
+    vi: '{count} hồ sơ ký kết khác cần bạn xem',
+    en: '{count} more signing envelope(s) need your attention',
+  },
+  'sign.obligationExpiryToday': {
+    vi: 'Một hợp đồng đã ký hết hạn hôm nay',
+    en: 'A signed contract expires today',
+  },
+  'sign.obligationRenewalWindowOpen': {
+    vi: 'Một hợp đồng đã ký đang trong thời hạn báo trước gia hạn (còn {days} ngày)',
+    en: 'A signed contract is in its renewal notice window ({days} day(s) left)',
+  },
+  'sign.obligationRenewalSoon': {
+    vi: 'Một hợp đồng đã ký còn {days} ngày đến hạn báo trước gia hạn',
+    en: 'A signed contract reaches its renewal notice date in {days} day(s)',
+  },
+  'sign.obligationOverdueDays': {
+    vi: 'Một nghĩa vụ hợp đồng đã quá hạn {days} ngày',
+    en: 'A contract obligation is {days} day(s) overdue',
+  },
+  'sign.obligationDueToday': {
+    vi: 'Một nghĩa vụ hợp đồng đến hạn hôm nay',
+    en: 'A contract obligation is due today',
+  },
+  'sign.obligationDueSoon': {
+    vi: 'Một nghĩa vụ hợp đồng đến hạn trong {days} ngày',
+    en: 'A contract obligation is due in {days} day(s)',
+  },
+  'sign.obligationMore': {
+    vi: '{count} hợp đồng gia hạn hoặc nghĩa vụ khác cần bạn xem',
+    en: '{count} more contract renewal(s) or obligation(s) need your review',
+  },
   'hr.probationEnding': {
     vi: '{count} nhân sự sắp hết thử việc trong 7 ngày tới',
     en: '{count} employee(s) nearing end of probation in 7 days',
@@ -79,9 +247,45 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Báo cáo lao động 01/PLI kỳ {period} cần nộp trước {date}',
     en: 'Labor report 01/PLI for {period} due before {date}',
   },
+  'hr.leaveApprovalsPending': {
+    vi: '{count} đơn xin nghỉ phép đang chờ duyệt',
+    en: '{count} leave request(s) waiting for approval',
+  },
+  'hr.deptLeave': {
+    vi: '{count} đơn xin nghỉ phép của bộ phận đang chờ bạn duyệt',
+    en: '{count} department leave request(s) waiting for your review',
+  },
+  'hr.salaryAdvancePendingFinal': {
+    vi: '{count} đơn tạm ứng lương đang chờ duyệt chính thức',
+    en: '{count} salary advance request(s) waiting for final approval',
+  },
+  'hr.businessTripPendingFinal': {
+    vi: '{count} đơn công tác đang chờ duyệt chính thức',
+    en: '{count} business trip request(s) waiting for final approval',
+  },
   'hr.payrollAdjustmentsPending': {
     vi: '{count} khoản truy lĩnh hoặc bù trừ lương đang chờ duyệt',
     en: '{count} payroll adjustment(s) waiting for approval',
+  },
+  'hr.deptSalaryAdvances': {
+    vi: '{count} đơn tạm ứng lương của bộ phận đang chờ bạn duyệt cấp 1',
+    en: '{count} department salary advance request(s) waiting for L1 review',
+  },
+  'hr.deptBusinessTrips': {
+    vi: '{count} đơn công tác của bộ phận đang chờ bạn duyệt cấp 1',
+    en: '{count} department business trip request(s) waiting for L1 review',
+  },
+  'hr.teamBirthdays': {
+    vi: '{count} đồng nghiệp có sinh nhật sắp tới (gần nhất ngày {date})',
+    en: '{count} teammate(s) have upcoming birthdays (next on {date})',
+  },
+  'hr.teamAnniversaries': {
+    vi: '{count} đồng nghiệp tròn kỷ niệm làm việc từ 1 năm trở lên (gần nhất ngày {date})',
+    en: '{count} teammate(s) reach a 1+ year work anniversary (next on {date})',
+  },
+  'social.review': {
+    vi: '{count} bài đang chờ bạn duyệt',
+    en: '{count} post(s) waiting for your approval',
   },
   'social.channels': {
     vi: '{count} kênh mạng xã hội cần kết nối lại',
@@ -118,6 +322,22 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
   'ads.paceAccount': {
     vi: 'Với tốc độ hiện tại, {account} sẽ vượt hạn mức tháng',
     en: 'At this pace {account} passes its monthly spend cap',
+  },
+  'ads.dayOrgDaily': {
+    vi: 'Tổ chức đã chi gấp {ratio} lần phần của một ngày theo hạn mức ngày vào {day}',
+    en: 'The org spent {ratio}x its share of the daily spend cap on {day}',
+  },
+  'ads.dayOrgMonthly': {
+    vi: 'Tổ chức đã chi gấp {ratio} lần phần của một ngày theo hạn mức tháng vào {day}',
+    en: 'The org spent {ratio}x its share of the monthly spend cap on {day}',
+  },
+  'ads.dayAccountDaily': {
+    vi: '{account} đã chi gấp {ratio} lần phần của một ngày theo hạn mức ngày vào {day}',
+    en: '{account} spent {ratio}x its share of the daily spend cap on {day}',
+  },
+  'ads.dayAccountMonthly': {
+    vi: '{account} đã chi gấp {ratio} lần phần của một ngày theo hạn mức tháng vào {day}',
+    en: '{account} spent {ratio}x its share of the monthly spend cap on {day}',
   },
   'ads.cpr': {
     vi: '{campaign} ({account}): chi phí mỗi kết quả gấp {ratio} lần mức thường thấy',
@@ -159,14 +379,53 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Lịch hẹn ngày mai lúc {time}',
     en: 'Appointment tomorrow at {time}',
   },
+  'wake.unanswered': {
+    vi: '{count}{plus} hội thoại đã chờ quá {hours} giờ chưa được trả lời',
+    en: '{count}{plus} conversation(s) waited over {hours} hour(s) without a reply',
+  },
+  'wake.replyWindow': {
+    vi: '{count}{plus} hội thoại sắp hết thời hạn trả lời (trong {hours} giờ)',
+    en: '{count}{plus} conversation(s) nearing reply window limit (within {hours} hour(s))',
+  },
+  'wake.postComments': {
+    vi: '{count}{plus} bình luận mới dưới bài đã đăng chưa được trả lời',
+    en: '{count}{plus} new comment(s) on a published post without a reply',
+  },
   'conversations.unanswered': {
     vi: '{count} tin nhắn khách hàng đang chờ trả lời',
     en: '{count} customer message(s) waiting for reply',
   },
   'conversations.oneUnanswered': {
-    vi: 'Một khách hàng đang chờ bạn trả lời',
-    en: 'A customer is waiting for your reply',
+    vi: 'Một khách hàng ({provider}) đang chờ bạn trả lời',
+    en: 'A customer ({provider}) is waiting for your reply',
   },
+};
+
+const CHANNEL_LABELS: Record<string, { vi: string; en: string }> = {
+  facebook_page: { vi: 'Facebook', en: 'Facebook' },
+  instagram: { vi: 'Instagram', en: 'Instagram' },
+  zalo_oa: { vi: 'Zalo OA', en: 'Zalo OA' },
+  telegram: { vi: 'Telegram', en: 'Telegram' },
+  whatsapp: { vi: 'WhatsApp', en: 'WhatsApp' },
+};
+
+const TODAY_FALLBACK_KIND_LABELS: Record<CachedTodayNotice['kind'], { vi: string; en: string }> = {
+  flag: { vi: 'Cảnh báo cần xem', en: 'Warning needs review' },
+  proposal: { vi: 'Đề xuất chờ duyệt', en: 'Proposal awaiting approval' },
+  message: { vi: 'Tin nhắn chờ trả lời', en: 'Message awaiting reply' },
+  deadline: { vi: 'Mục sắp đến hạn', en: 'Upcoming deadline' },
+};
+
+const TODAY_APP_LABELS: Record<string, { vi: string; en: string }> = {
+  finance: { vi: 'Tài chính', en: 'Finance' },
+  hr: { vi: 'Nhân sự', en: 'HR' },
+  crm: { vi: 'CRM', en: 'CRM' },
+  social: { vi: 'Mạng xã hội', en: 'Social' },
+  ads: { vi: 'Quảng cáo', en: 'Ads' },
+  conversations: { vi: 'Hội thoại', en: 'Inbox' },
+  projects: { vi: 'Dự án', en: 'Projects' },
+  sign: { vi: 'Ký số', en: 'eSign' },
+  notes: { vi: 'Ghi chú', en: 'Notes' },
 };
 
 export function filterGroupForSummary(item: CachedApprovalSummary): Exclude<QueueFilter, 'all'> {
@@ -187,24 +446,36 @@ export function filterQueueItems(
 }
 
 export function formatTodayNoticeTitle(notice: CachedTodayNotice, locale: Locale = 'vi'): string {
-  const entry = TODAY_KEY_TEMPLATES[notice.titleKey];
+  const normalizedKey = notice.titleKey.replace(/^today\.items\./, '');
+  const entry = TODAY_KEY_TEMPLATES[normalizedKey];
   if (entry) {
+    if (normalizedKey === 'conversations.oneUnanswered' && !notice.titleParams?.provider) {
+      return locale === 'vi'
+        ? 'Một khách hàng đang chờ bạn trả lời'
+        : 'A customer is waiting for your reply';
+    }
     const template = entry[locale];
     if (!notice.titleParams) return template;
     return template.replace(/\{(\w+)\}/g, (match, name: string) => {
+      if (name === 'provider') {
+        const rawProvider = String(notice.titleParams?.provider ?? '');
+        const mapped = CHANNEL_LABELS[rawProvider]?.[locale];
+        if (mapped) return mapped;
+        return rawProvider || (locale === 'vi' ? 'kênh khác' : 'channel');
+      }
       const val = notice.titleParams?.[name];
-      return val !== undefined ? String(val) : match;
+      return val !== undefined ? String(val) : name === 'plus' ? '' : match;
     });
   }
-  // Readable fallback for unrecognized keys (split camelCase and dots).
-  const readable = notice.titleKey
-    .replace(/^today\.items\./, '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[._]+/g, ' ')
-    .trim();
-  if (!notice.titleParams) return readable || notice.titleKey;
-  const details = Object.values(notice.titleParams).map(String).join(', ');
-  return details ? `${readable}: ${details}` : readable;
+  // Localized fallback for future non-core modules: keep message readable in the viewer's language without raw dotted keys.
+  const kindLabel = TODAY_FALLBACK_KIND_LABELS[notice.kind][locale];
+  const appLabel = TODAY_APP_LABELS[notice.app]?.[locale] ?? notice.app;
+  const baseLabel = appLabel ? `${appLabel}: ${kindLabel}` : kindLabel;
+  const countVal = notice.titleParams?.count ?? notice.count;
+  if (countVal !== null && countVal !== undefined) {
+    return `${baseLabel} (${String(countVal)})`;
+  }
+  return baseLabel;
 }
 
 export function isRevenueAccountCode(code: string): boolean {
@@ -278,7 +549,7 @@ export function resolveInboxActionGuards(
     purchase?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_ID_SET.has(c.id)) ?? false;
   const hasUnclassifiedLines = detail.unclassifiedLines > 0;
   const missingForeignRate = Boolean(
-    detail.kind === 'finance.purchase' &&
+    (detail.kind === 'finance.purchase' || detail.kind === 'finance.sale') &&
       purchase &&
       purchase.invoice.currency.toUpperCase() !== 'VND' &&
       !purchase.invoice.foreign,
@@ -295,6 +566,8 @@ export function resolveInboxActionGuards(
     payloadReady = detail.reversal !== null && options.journalLoaded === true;
   } else if (detail.kind === 'finance.einvoice_issue') {
     payloadReady = options.einvoiceLoaded === true;
+  } else if (detail.kind === 'finance.supplier_payment') {
+    payloadReady = detail.supplierPayment != null;
   } else if (isAdsProposalKind(detail.kind)) {
     payloadReady = options.adsLoaded === true;
   } else {

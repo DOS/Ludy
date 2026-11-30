@@ -466,6 +466,72 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
     expect(await files({ kind: 'begin' })).toMatchObject({ ok: false, signedFileId: null });
   });
 
+  it('backs off an issued invoice whose files cannot be fetched on the three paths that set no wait: an adapter switched off, a ledger key closed, a store that throws (#2619 L4)', async () => {
+    const o = await org();
+    const draftId = await submitted(o);
+    const { provider } = createSandboxEInvoiceProvider();
+    expect(await run(o, draftId, provider)).toEqual({ action: 'issue', state: 'issued' });
+    const key = (await draftRow(o, draftId)).idempotency_key;
+    const sweep = async () => (await rows<{ draft_id: string }>('SELECT draft_id FROM ludy_finance.einvoice_due(NULL, NULL, 100) WHERE org_id = $1', [o.orgId])).map((r) => r.draft_id);
+    // The evidence was stored; take it away again, as if the fetch had never succeeded, and age the invoice so the sweep sees it. Nothing sets a wait yet.
+    const reset = async (age: string) => {
+      await fixture(`UPDATE ludy_finance.einvoice_draft SET signed_file_id = NULL, pdf_file_id = NULL, error_code = NULL, next_check_at = NULL, issued_at = pg_catalog.now() - interval '${age}' WHERE org_id = $1 AND id = $2`, [o.orgId, draftId]);
+      await fixture('DELETE FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `einvoice:files:${key}`]);
+    };
+    // The wait the draft now has, in seconds from now.
+    const waitSeconds = async () => {
+      const at = (await draftRow(o, draftId)).next_check_at;
+      expect(at).not.toBeNull();
+      return ((at as Date).getTime() - Date.now()) / 1000;
+    };
+    const near = (seconds: number, expected: number) => {
+      expect(seconds).toBeGreaterThan(expected - 120);
+      expect(seconds).toBeLessThan(expected + 120);
+    };
+
+    // (b) The adapter is switched off on this deployment while the connection is active.
+    await reset('1 hour');
+    expect(await sweep()).toContain(draftId);
+    expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: {} }, { orgId: o.orgId, draftId })).toEqual({ action: 'files', state: 'provider_off' });
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'issued', error_code: 'PROVIDER_UNAVAILABLE', signed_file_id: null });
+    near(await waitSeconds(), 900);
+    expect(await sweep()).not.toContain(draftId);
+
+    // The same on an old invoice waits longer: 6 hours after the first day.
+    await reset('2 days');
+    expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: {} }, { orgId: o.orgId, draftId })).toEqual({ action: 'files', state: 'provider_off' });
+    near(await waitSeconds(), 21_600);
+    expect(await sweep()).not.toContain(draftId);
+
+    // (c) The ledger closed the key after 1000 calls: it records nothing and fetches nothing, and the wait is set all the same.
+    await reset('7 hours');
+    await worker.execute('finance.einvoice.job_files', { draftId, step: { kind: 'begin' } }, { actor: { type: 'system', component: 'finance.einvoice' }, orgId: o.orgId });
+    await fixture("UPDATE ludy_kernel.external_call SET calls = 1000, state = 'ambiguous' WHERE org_id = $1 AND key = $2", [o.orgId, `einvoice:files:${key}`]);
+    await due(o, draftId);
+    expect(await sweep()).toContain(draftId);
+    const fetching = createSandboxEInvoiceProvider();
+    expect(await run(o, draftId, fetching.provider)).toEqual({ action: 'files', state: 'issued' });
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'issued', error_code: 'FILES_UNAVAILABLE', signed_file_id: null });
+    near(await waitSeconds(), 3600);
+    expect(await sweep()).not.toContain(draftId);
+
+    // (d) Storing the evidence throws after the fetch began: the error still goes up, and the draft is not taken again at once.
+    await reset('1 hour');
+    class FullStore extends MemoryStore {
+      override async put(): Promise<string> {
+        throw new Error('disk full');
+      }
+    }
+    await expect(runEInvoiceIssue({ runtime: worker, broker, store: new FullStore(), providers: { sandbox: provider } }, { orgId: o.orgId, draftId })).rejects.toThrow('disk full');
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'issued', error_code: 'FILES_UNAVAILABLE', signed_file_id: null });
+    near(await waitSeconds(), 900);
+    expect(await sweep()).not.toContain(draftId);
+    // The queue's retry finds it not due, and the sweep takes it again once the wait has passed.
+    expect(await run(o, draftId, provider)).toEqual({ action: 'none', state: 'NOT_DUE' });
+    await due(o, draftId);
+    expect(await sweep()).toContain(draftId);
+  });
+
   it('leaves a send that started a moment ago alone (it is in flight) and asks about it once it is old enough', async () => {
     const o = await org();
     const draftId = await submitted(o);

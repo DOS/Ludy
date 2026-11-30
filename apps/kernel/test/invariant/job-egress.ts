@@ -909,10 +909,6 @@ const NOT_RUNS: ReadonlySet<string> = new Set([
   // AsyncLocalStorage.run in the structured logger (#2181).
   'apps/kernel/src/log.ts: store.run',
 ]);
-// Temporary tolerance until Step 1b (#2181) switches apps/kernel/src/log.ts from store['run'] to store.run.
-const NOT_RUN_ALIASES: Readonly<Record<string, string>> = {
-  "apps/kernel/src/log.ts: store['run']": 'apps/kernel/src/log.ts: store.run',
-};
 // Non-call `.run` property reads that are not command contexts, by '<file>: <member>'.
 const NOT_RUN_VALUES: ReadonlySet<string> = new Set([
   // HrRunSheet['run'] header object in the payroll coworker read (#2534).
@@ -1278,7 +1274,10 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
     const state = outerState ?? { seen: new Set<N>(), cycled: false };
     const e = unwrapCallee(expr);
     if (e.type === 'AwaitExpression') return isContextExpr(e.argument, state);
-    if (e.type === 'AssignmentExpression' && ['=', '??=', '||=', '&&='].includes(e.operator)) return isContextExpr(e.right, state);
+    if (e.type === 'AssignmentExpression') {
+      if (e.operator === '=' || e.operator === '&&=') return isContextExpr(e.right, state);
+      if (e.operator === '||=' || e.operator === '??=') return isContextExpr(e.left, state) || isContextExpr(e.right, state);
+    }
     if (e.type === 'ConditionalExpression') return isContextExpr(e.consequent, state) || isContextExpr(e.alternate, state);
     if (e.type === 'LogicalExpression') {
       if (e.operator === '&&') return isContextExpr(e.right, state);
@@ -1315,8 +1314,7 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
     each(sources.get(file).program, (node) => {
       if (isNestedRun(node)) {
         const site = `${file}: ${textOf(unwrapCallee(node.callee))}`;
-        const allowlisted = NOT_RUNS.has(site) ? site : Object.hasOwn(NOT_RUN_ALIASES, site) ? NOT_RUN_ALIASES[site] : undefined;
-        if (allowlisted) usedNotRuns.add(allowlisted);
+        if (NOT_RUNS.has(site)) usedNotRuns.add(site);
         else nested(node);
         return;
       }
@@ -1337,20 +1335,22 @@ export function emittersOf(events: readonly string[], sources: Sources, known: K
         problems.push(`${at(node)}: computed member access ${textOf(node)} on a command or runtime context`);
         return;
       }
-      if (
-        node.type === 'CallExpression' &&
-        node.callee.type === 'MemberExpression' &&
-        unwrapCallee(node.callee.object).type === 'Identifier' &&
-        unwrapCallee(node.callee.object).name === 'Reflect' &&
-        memberName(node.callee) === 'get' &&
-        node.arguments.length >= 2 &&
-        isContextExpr(node.arguments[0] as N)
-      ) {
-        const keyArg = node.arguments[1] as N;
-        const staticKey = staticKeyName(keyArg, true);
-        if (staticKey === null || RUNS.has(staticKey) || staticKey === 'emit') {
-          problems.push(`${at(node)}: Reflect.get on a command or runtime context`);
-          return;
+      if (node.type === 'CallExpression') {
+        const reflectCallee = unwrapCallee(node.callee);
+        if (
+          reflectCallee.type === 'MemberExpression' &&
+          unwrapCallee(reflectCallee.object).type === 'Identifier' &&
+          unwrapCallee(reflectCallee.object).name === 'Reflect' &&
+          memberName(reflectCallee) === 'get' &&
+          node.arguments.length >= 2 &&
+          isContextExpr(node.arguments[0] as N)
+        ) {
+          const keyArg = node.arguments[1] as N;
+          const staticKey = staticKeyName(keyArg, true);
+          if (staticKey === null || RUNS.has(staticKey) || staticKey === 'emit') {
+            problems.push(`${at(node)}: Reflect.get on a command or runtime context`);
+            return;
+          }
         }
       }
       const member = memberName(node);

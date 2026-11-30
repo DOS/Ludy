@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createSessionManager, REFRESH_MARGIN_MS, type SessionManager } from '../src/auth/session.ts';
 import { createVault, SESSION_KEY } from '../src/auth/vault.ts';
 import { REDIRECT_URI } from '../src/config.ts';
-import { accessToken, callbackFor, CLIENT_ID, ENDPOINTS, fakeBrowser, fakeLocalAuth, jsonResponse, memoryStore, nodeCrypto, scriptedFetch, SERVER, tokenResponse } from './helpers.ts';
+import { accessToken, callbackFor, CLIENT_ID, ENDPOINTS, fakeBrowser, fakeLocalAuth, jsonResponse, jwt, memoryStore, nodeCrypto, scriptedFetch, SERVER, tokenResponse } from './helpers.ts';
 
 const CONFIG_URL = `${SERVER}/api/config`;
 const config = () =>
@@ -307,5 +307,172 @@ describe('sign out and revocation', () => {
     await manager.setOrg('acme');
     expect(manager.state()).toEqual({ status: 'active', serverUrl: SERVER, orgSlug: 'acme' });
     expect(stored(store)?.orgSlug).toBe('acme');
+  });
+});
+
+describe('in-session OAuth MFA step-up', () => {
+  it('re-authenticates in the system browser with prompt=login, max_age=0, fresh nonce, and same-account binding', async () => {
+    const stepUpToken = jwt({ sub: 'u1', client_id: CLIENT_ID, exp: exp(3600), aal: 'aal2', amr: [{ method: 'totp', timestamp: Math.floor(clock / 1000) }] });
+    const { manager, store, browser } = await signedIn({
+      [ENDPOINTS.tokenUrl]: [tokenResponse({ access: stepUpToken, refresh: 'refresh-mfa' })],
+    });
+    const res = await manager.stepUpMfa();
+    expect(res).toEqual({ ok: true });
+    expect(browser.opened).toHaveLength(2);
+    const stepUrl = new URL(browser.opened[1] ?? '');
+    expect(stepUrl.searchParams.get('prompt')).toBe('login');
+    expect(stepUrl.searchParams.get('max_age')).toBe('0');
+    expect(stepUrl.searchParams.get('nonce')).toBeTruthy();
+    expect(stepUrl.searchParams.get('state')).not.toBe(new URL(browser.opened[0] ?? '').searchParams.get('state'));
+    expect(await manager.accessToken()).toBe(stepUpToken);
+    expect(stored(store)?.refreshToken).toBe('refresh-mfa');
+  });
+
+  it('refuses account-mismatch when browser step-up returns tokens for a different user, preserving original session', async () => {
+    const wrongUserToken = jwt({ sub: 'u2', client_id: CLIENT_ID, exp: exp(3600), aal: 'aal2' });
+    const { manager, store } = await signedIn({
+      [ENDPOINTS.tokenUrl]: [tokenResponse({ access: wrongUserToken, refresh: 'refresh-wrong' })],
+    });
+    const beforeAccess = await manager.accessToken();
+    const res = await manager.stepUpMfa();
+    expect(res).toEqual({ ok: false, reason: 'account-mismatch' });
+    expect(await manager.accessToken()).toBe(beforeAccess);
+    expect(stored(store)?.refreshToken).toBe('refresh-1');
+  });
+
+  it('handles cancellation, inactive state, and lock during stepUpMfa cleanly', async () => {
+    let resolveBrowser: (v: { type: 'success'; url: string } | { type: 'cancel' }) => void = () => undefined;
+    const ctx = build({
+      script: { [CONFIG_URL]: [config()], [ENDPOINTS.tokenUrl]: [later('refresh-1'), later('refresh-2')] },
+      browserResult: (url) => {
+        if (new URL(url).searchParams.get('prompt') === 'login') {
+          return new Promise((resolve) => (resolveBrowser = resolve));
+        }
+        return Promise.resolve({ type: 'success', url: callbackFor(url) });
+      },
+    });
+    await ctx.manager.start();
+    expect(await ctx.manager.stepUpMfa()).toEqual({ ok: false, reason: 'inactive' });
+    expect(await ctx.manager.signIn(SERVER)).toEqual({ ok: true });
+
+    const pending = ctx.manager.stepUpMfa();
+    await vi.waitFor(() => expect(ctx.browser.opened).toHaveLength(2));
+    expect(await ctx.manager.stepUpMfa()).toEqual({ ok: false, reason: 'busy' });
+    const stepUrl = ctx.browser.opened[1] ?? '';
+    ctx.manager.lock();
+    resolveBrowser({ type: 'success', url: callbackFor(stepUrl) });
+    expect(await pending).toEqual({ ok: false, reason: 'inactive' });
+    expect(ctx.manager.state().status).toBe('locked');
+  });
+
+  it('bumps epoch and clears in-flight refresh when stepUpMfa succeeds so a stale refresh cannot clobber or sign out', async () => {
+    let resolveStaleRefresh: (res: Response) => void = () => undefined;
+    let resolveBrowser: (v: { type: 'success'; url: string } | { type: 'cancel' }) => void = () => undefined;
+    let tokenCalls = 0;
+    const stepUpToken = jwt({ sub: 'u1', client_id: CLIENT_ID, exp: exp(3600) + 7200, aal: 'aal2' });
+    const ctx = build({
+      script: {
+        [CONFIG_URL]: [config()],
+        [ENDPOINTS.tokenUrl]: [
+          () => later('refresh-1')(),
+          () =>
+            new Promise((resolve) => {
+              tokenCalls += 1;
+              resolveStaleRefresh = resolve;
+            }),
+          () => tokenResponse({ access: stepUpToken, refresh: 'refresh-mfa' }),
+        ],
+      },
+      browserResult: (url) => {
+        if (new URL(url).searchParams.get('prompt') === 'login') {
+          return new Promise((resolve) => (resolveBrowser = resolve));
+        }
+        return Promise.resolve({ type: 'success', url: callbackFor(url) });
+      },
+    });
+    await ctx.manager.start();
+    expect(await ctx.manager.signIn(SERVER)).toEqual({ ok: true });
+
+    // Advance clock near expiry so accessToken() starts an in-flight refreshNow().
+    clock += 3600 * 1000 - REFRESH_MARGIN_MS + 1000;
+    const staleRefreshCall = ctx.manager.accessToken();
+    await vi.waitFor(() => expect(tokenCalls).toBe(1));
+
+    // Complete stepUpMfa() before the stale refresh returns.
+    const stepUpCall = ctx.manager.stepUpMfa();
+    await vi.waitFor(() => expect(ctx.browser.opened).toHaveLength(2));
+    resolveBrowser({ type: 'success', url: callbackFor(ctx.browser.opened[1] ?? '') });
+    expect(await stepUpCall).toEqual({ ok: true });
+
+    // Now the stale refresh returns invalid_grant: epoch bump must keep the fresh MFA session intact.
+    resolveStaleRefresh(jsonResponse(400, { error: 'invalid_grant' }));
+    expect(await staleRefreshCall).toBeNull();
+    expect(ctx.manager.state()).toEqual({ status: 'active', serverUrl: SERVER, orgSlug: null });
+    expect(await ctx.manager.accessToken()).toBe(stepUpToken);
+    expect(stored(ctx.store)?.refreshToken).toBe('refresh-mfa');
+  });
+});
+
+describe('narrow offline read-only unlock and online reconnect', () => {
+  it('requires bound org and userId, enforces biometric, blocks tokens/mutations in read-only mode, and unlocks full access only after online refreshNow()', async () => {
+    const initial = await signedIn();
+    await initial.manager.setOrg('acme');
+    // Before userId is bound, offline unlock is unavailable.
+    const ctxNoUser = build({ store: initial.store, script: { [ENDPOINTS.tokenUrl]: [new Error('offline')] } });
+    await ctxNoUser.manager.start();
+    expect(ctxNoUser.manager.canUnlockOffline()).toBe(false);
+    expect(await ctxNoUser.manager.unlockOfflineReadOnly()).toEqual({ ok: false, reason: 'no-cache-scope' });
+
+    // Bind userId while online.
+    await initial.manager.bindUser('kernel-user-1');
+    const ctxOffline = build({
+      store: initial.store,
+      local: fakeLocalAuth({ answers: [true, false, true] }),
+      script: { [ENDPOINTS.tokenUrl]: [new Error('offline'), new Error('still offline'), later('refresh-2')] },
+    });
+    await ctxOffline.manager.start();
+    expect(ctxOffline.manager.canUnlockOffline()).toBe(true);
+    expect(ctxOffline.manager.boundUserId()).toBe('kernel-user-1');
+
+    // Normal unlock fails offline, leaving state locked.
+    expect(await ctxOffline.manager.unlock()).toEqual({ ok: false, reason: 'offline' });
+    expect(ctxOffline.manager.state().status).toBe('locked');
+
+    // Refused biometric cannot unlock offline read-only mode.
+    expect(await ctxOffline.manager.unlockOfflineReadOnly()).toEqual({ ok: false, reason: 'cancelled' });
+    expect(ctxOffline.manager.state().status).toBe('locked');
+
+    // Confirmed biometric unlocks strictly read-only mode with null accessToken().
+    expect(await ctxOffline.manager.unlockOfflineReadOnly()).toEqual({ ok: true });
+    expect(ctxOffline.manager.state()).toEqual({ status: 'active', serverUrl: SERVER, orgSlug: 'acme', readOnly: true });
+    expect(await ctxOffline.manager.accessToken()).toBeNull();
+    expect(await ctxOffline.manager.stepUpMfa()).toEqual({ ok: false, reason: 'offline' });
+
+    // Failed reconnect stays in read-only mode with null accessToken().
+    expect(await ctxOffline.manager.reconnect()).toEqual({ ok: false, reason: 'offline' });
+    expect(ctxOffline.manager.state()).toEqual({ status: 'active', serverUrl: SERVER, orgSlug: 'acme', readOnly: true });
+    expect(await ctxOffline.manager.accessToken()).toBeNull();
+
+    // Online reconnect runs refreshNow(), rotates refresh token, and promotes to active non-read-only session.
+    expect(await ctxOffline.manager.reconnect()).toEqual({ ok: true });
+    expect(ctxOffline.manager.state()).toEqual({ status: 'active', serverUrl: SERVER, orgSlug: 'acme' });
+    expect(await ctxOffline.manager.accessToken()).toBeTruthy();
+    expect(stored(initial.store)?.refreshToken).toBe('refresh-2');
+  });
+
+  it('signs out cleanly if reconnect receives invalid_grant', async () => {
+    const initial = await signedIn();
+    await initial.manager.setOrg('acme');
+    await initial.manager.bindUser('kernel-user-1');
+
+    const ctx = build({
+      store: initial.store,
+      script: { [ENDPOINTS.tokenUrl]: [jsonResponse(400, { error: 'invalid_grant' })] },
+    });
+    await ctx.manager.start();
+    expect(await ctx.manager.unlockOfflineReadOnly()).toEqual({ ok: true });
+    expect(await ctx.manager.reconnect()).toEqual({ ok: false, reason: 'signed-out' });
+    expect(ctx.manager.state()).toEqual({ status: 'signed-out', notice: 'expired' });
+    expect(initial.store.data.size).toBe(0);
   });
 });

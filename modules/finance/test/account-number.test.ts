@@ -2,7 +2,7 @@
 // The number of a bank account as the books keep it (#2183): digits only, 6 to 20, however the bank groups them, and the
 // mask shown where the whole number must not be.
 import { describe, expect, it } from 'vitest';
-import { accountNumberDigits, feedAccountDigits, maskAccountNumber } from '../src/account-number.ts';
+import { accountNumberDigits, feedAccountDigits, feedAccountNumber, listedAccountNumber, maskAccountNumber } from '../src/account-number.ts';
 
 describe('feedAccountDigits', () => {
   it('drops every non-digit, as the statement path does, and gives an empty string for an id with none', () => {
@@ -10,6 +10,30 @@ describe('feedAccountDigits', () => {
     expect(feedAccountDigits('1988 0001 234')).toBe('19880001234');
     expect(feedAccountDigits('VCB/0123.456.789')).toBe('0123456789');
     expect(feedAccountDigits('SBX-ABC')).toBe('');
+  });
+});
+
+// A provider that names its accounts by an opaque id (SePay's UUID) reports the number apart; the books keep that, never the digits of the id (#5492, #2183).
+describe('the number of a feed account', () => {
+  it('stores nothing when the listing says nothing, the digits when the provider reports 1 to 32 of them, and an empty string for anything else', () => {
+    expect(listedAccountNumber(undefined)).toBeNull();
+    expect(listedAccountNumber('0011223344')).toBe('0011223344');
+    expect(listedAccountNumber('1')).toBe('1');
+    expect(listedAccountNumber('1'.repeat(32))).toBe('1'.repeat(32));
+    // A separator, a letter, nothing at all or more than 32 digits: no number (the adapter strips the grouping before it gets here).
+    for (const none of ['', '0011 223 344', '0011-223-344', 'abc', '0011/223/344', '+84123456789', '1'.repeat(33)]) expect(listedAccountNumber(none), none).toBe('');
+  });
+
+  it('is the stored number, else the digits of the id, and none when the provider reported none', () => {
+    // Nothing stored: the id is the number (the test feed, Tingee), as before.
+    expect(feedAccountNumber(null, 'SBX-7770001111', 'bank_tingee')).toBe('7770001111');
+    expect(feedAccountNumber(null, 'SBX-ABC', 'bank_tingee')).toBeNull();
+    // Stored: the id (a UUID with digits in it) is never read.
+    expect(feedAccountNumber('0011223344', '5d3c8a1e-0000-4000-8000-0000000000aa', 'bank_sepay')).toBe('0011223344');
+    expect(feedAccountNumber('0011223344', 'sepay-acct-5550006666', 'bank_sepay')).toBe('0011223344');
+    expect(feedAccountNumber('', 'sepay-acct-5550006666', 'bank_sepay')).toBeNull();
+    // A row from before the column existed, on a provider with an opaque id: no number, the digits of the id are never read.
+    expect(feedAccountNumber(null, '5d3c8a1e-0000-4000-8000-1234567890ab', 'bank_sepay')).toBeNull();
   });
 });
 

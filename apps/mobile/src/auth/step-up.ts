@@ -10,7 +10,7 @@
 //    factor on the phone belongs to the approvals issue (#4881), which is the first screen that runs R3 commands.
 // Pure over LocalAuthPort and a clock, so it is unit tested.
 import { isMfaRequired, isStepUpRequired } from '@ludy/client';
-import type { LocalAuthPort } from './session.ts';
+import type { LocalAuthPort, StepUpMfaResult } from './session.ts';
 
 export const STEP_UP_FRESH_MS = 30_000;
 
@@ -19,18 +19,30 @@ export type StepUpOutcome<T> =
   // The person cancelled or failed the biometric: the action was not run.
   | { ok: false; reason: 'biometric' }
   // The action ran and the kernel refused it for want of a second factor: nothing was changed.
-  | { ok: false; reason: 'kernel-step-up' };
+  | { ok: false; reason: 'kernel-step-up' }
+  // The person cancelled the in-session OAuth MFA browser prompt.
+  | { ok: false; reason: 'server-mfa-cancelled' }
+  // The browser sign-in completed under a different account than the active session.
+  | { ok: false; reason: 'server-mfa-account-mismatch' }
+  // Server MFA step-up failed due to network, exchange, or storage refusal.
+  | { ok: false; reason: 'server-mfa-failed' };
 
 export interface StepUpGate {
   // Asks for the biometric unless one was confirmed a moment ago; true when the person is confirmed.
   confirm(prompt: string): Promise<boolean>;
-  // Runs `action` only after confirm(); maps the kernel's step-up refusal to an outcome instead of an error. Any other error is the caller's.
+  // Runs `action` only after confirm(); when kernel refuses for stale/missing MFA and `serverStepUp` is configured,
+  // performs in-session OAuth MFA step-up, re-checks biometric freshness, and retries `action` once.
   run<T>(prompt: string, action: () => Promise<T>): Promise<StepUpOutcome<T>>;
   // Forgets the confirmation (the app locked, or the person signed out).
   reset(): void;
 }
 
-export function createStepUpGate(deps: { localAuth: LocalAuthPort; now: () => number; freshMs?: number }): StepUpGate {
+export function createStepUpGate(deps: {
+  localAuth: LocalAuthPort;
+  now: () => number;
+  freshMs?: number;
+  serverStepUp?: () => Promise<StepUpMfaResult>;
+}): StepUpGate {
   const freshMs = deps.freshMs ?? STEP_UP_FRESH_MS;
   let confirmedAt: number | null = null;
   let asking: Promise<boolean> | null = null;
@@ -59,12 +71,29 @@ export function createStepUpGate(deps: { localAuth: LocalAuthPort; now: () => nu
   return {
     confirm,
     async run(prompt, action) {
+      const startedIn = generation;
       if (!(await confirm(prompt))) return { ok: false, reason: 'biometric' };
       try {
         return { ok: true, value: await action() };
       } catch (error) {
-        if (isStepUpRequired(error) || isMfaRequired(error)) return { ok: false, reason: 'kernel-step-up' };
-        throw error;
+        if (!isStepUpRequired(error) && !isMfaRequired(error)) throw error;
+        if (!deps.serverStepUp) return { ok: false, reason: 'kernel-step-up' };
+        const mfa = await deps.serverStepUp();
+        if (generation !== startedIn) return { ok: false, reason: 'biometric' };
+        if (!mfa.ok) {
+          if (mfa.reason === 'cancelled') return { ok: false, reason: 'server-mfa-cancelled' };
+          if (mfa.reason === 'account-mismatch') return { ok: false, reason: 'server-mfa-account-mismatch' };
+          return { ok: false, reason: 'server-mfa-failed' };
+        }
+        if (!(await confirm(prompt))) return { ok: false, reason: 'biometric' };
+        try {
+          return { ok: true, value: await action() };
+        } catch (retryError) {
+          if (isStepUpRequired(retryError) || isMfaRequired(retryError)) {
+            return { ok: false, reason: 'kernel-step-up' };
+          }
+          throw retryError;
+        }
       }
     },
     reset() {
