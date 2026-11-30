@@ -97,11 +97,12 @@ function hasControlChar(value: string): boolean {
 export function resolveNotificationUrl(ludyUrl: string, path: string): string | null {
   const checkedBase = parseLudyUrl(ludyUrl);
   if (!checkedBase.ok) return null;
-  if (!path.startsWith('/o/') || path.includes('\\') || hasControlChar(path)) return null;
+  if (typeof path !== 'string' || !path.startsWith('/o/') || path.includes('\\') || hasControlChar(path)) return null;
   try {
     const resolved = new URL(path, checkedBase.url);
     const baseOrigin = new URL(checkedBase.url).origin;
     if (resolved.origin !== baseOrigin) return null;
+    if (!resolved.pathname.startsWith('/o/')) return null;
     if (resolved.username !== '' || resolved.password !== '') return null;
     return resolved.toString();
   } catch {

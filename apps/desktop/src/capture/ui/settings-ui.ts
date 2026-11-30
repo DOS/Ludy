@@ -52,6 +52,7 @@ export function bootSettingsUi(): void {
   let busy = false;
   let signedIn = false;
 
+  const headingEl = document.getElementById('settings-heading') as HTMLHeadingElement;
   const accountEl = document.getElementById('settings-account')!;
   const reconnectBox = document.getElementById('settings-reconnect-box')!;
   const reconnectBtn = document.getElementById('settings-reconnect-btn') as HTMLButtonElement;
@@ -167,7 +168,13 @@ export function bootSettingsUi(): void {
 
   void bridge.settingsInit().then((state) => {
     renderState(state);
-    notifyToggle.focus();
+    if (!notifyToggle.disabled) {
+      notifyToggle.focus();
+    } else if (!reconnectBox.classList.contains('hidden') && !reconnectBtn.disabled) {
+      reconnectBtn.focus();
+    } else {
+      headingEl.focus();
+    }
   });
 }
 

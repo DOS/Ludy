@@ -53,7 +53,16 @@ export function parseQuickAddTags(raw: string): string[] {
 
 /** Validates user input before sending a note clip or quick to-do. */
 export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
-  const title = (draft.title ?? '').replace(/\s+/g, ' ').trim();
+  if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
+    return { ok: false, error: 'Dữ liệu lưu nhanh không hợp lệ.' };
+  }
+  if (draft.kind !== 'note' && draft.kind !== 'todo') {
+    return { ok: false, error: 'Loại mục lưu nhanh không hợp lệ.' };
+  }
+  if (typeof draft.title !== 'string') {
+    return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
+  }
+  const title = draft.title.replace(/\s+/g, ' ').trim();
   if (title.length === 0) {
     return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
   }
@@ -61,10 +70,16 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
     return { ok: false, error: `Tiêu đề tối đa ${QUICK_ADD_TITLE_MAX} ký tự.` };
   }
 
+  if (draft.body !== undefined && typeof draft.body !== 'string') {
+    return { ok: false, error: 'Nội dung không hợp lệ.' };
+  }
   const rawText = (draft.body ?? '').replace(/\r\n?/g, '\n').replaceAll('\u0000', '').trim();
   if (draft.kind === 'note') {
     if (rawText.length > QUICK_ADD_BODY_MAX) {
       return { ok: false, error: `Nội dung ghi chú tối đa ${QUICK_ADD_BODY_MAX} ký tự.` };
+    }
+    if (draft.tags !== undefined && typeof draft.tags !== 'string') {
+      return { ok: false, error: 'Thẻ không hợp lệ.' };
     }
     const tags = parseQuickAddTags(draft.tags ?? '');
     return { ok: true, kind: 'note', title, body: rawText, tags };
@@ -74,6 +89,20 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
     return { ok: false, error: `Chi tiết việc cần làm tối đa ${QUICK_ADD_DETAILS_MAX} ký tự.` };
   }
   const todoDraft = draft as QuickAddTodoDraft;
+  if (todoDraft.dueOn !== undefined && todoDraft.dueOn !== null && typeof todoDraft.dueOn !== 'string') {
+    return { ok: false, error: 'Ngày hạn không hợp lệ.' };
+  }
+  if (todoDraft.dueTime !== undefined && todoDraft.dueTime !== null && typeof todoDraft.dueTime !== 'string') {
+    return { ok: false, error: 'Giờ hạn không hợp lệ.' };
+  }
+  let timeZone: string | undefined;
+  if (todoDraft.timeZone !== undefined) {
+    if (typeof todoDraft.timeZone !== 'string' || todoDraft.timeZone.length > 64) {
+      return { ok: false, error: 'Múi giờ không hợp lệ.' };
+    }
+    const trimmedTz = todoDraft.timeZone.trim();
+    if (trimmedTz.length > 0) timeZone = trimmedTz;
+  }
   const dueOnRaw = typeof todoDraft.dueOn === 'string' ? todoDraft.dueOn.trim() : '';
   const dueTimeRaw = typeof todoDraft.dueTime === 'string' ? todoDraft.dueTime.trim() : '';
   if (dueOnRaw.length > 0 && !DATE_RE.test(dueOnRaw)) {
@@ -94,7 +123,7 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
     details: rawText,
     dueOn: dueOnRaw.length > 0 ? dueOnRaw : null,
     dueTime: dueTimeRaw.length > 0 ? dueTimeRaw : null,
-    ...(todoDraft.timeZone ? { timeZone: todoDraft.timeZone } : {}),
+    ...(timeZone !== undefined ? { timeZone } : {}),
   };
 }
 

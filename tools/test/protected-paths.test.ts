@@ -127,6 +127,7 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/src/pkce.ts',
       'apps/desktop/src/capture/preload.cjs',
       'apps/desktop/src/capture/ui-bundle.ts',
+      'apps/desktop/src/capture/session-handlers.ts',
       'apps/desktop/entitlements/darwin.plist',
       'apps/desktop/entitlements/darwin-helper.plist',
       'apps/desktop/scripts/package.mjs',

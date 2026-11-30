@@ -29,12 +29,12 @@ export const zExtensionCodeIssue = z
     scopes: zExtensionAuthorize.shape.scopes,
     deviceName: zExtensionAuthorize.shape.deviceName,
     // The extension the member approved (#2850): the code is bound to it and only that extension can exchange it. Required: no code is made
-    // without it (the unbound 5-argument definer is gone, step 2 #2855). DESKTOP_CLIENT_ID is Ludy Desktop (#4515/#4516): none or meetings/agenda, never notes.
+    // without it (the unbound 5-argument definer is gone, step 2 #2855). DESKTOP_CLIENT_ID is Ludy Desktop (#4515/#4516/#4886): none or meetings/agenda/notes/notifications.
     extensionId: zExtensionAuthorize.shape.extensionId,
   })
   .refine((input) => extensionClientAllowsScopes(input.extensionId === DESKTOP_CLIENT_ID ? 'desktop' : 'extension', input.scopes), {
     path: ['scopes'],
-    message: 'the extension needs a scope, Ludy Desktop holds only meetings or agenda',
+    message: 'the browser extension needs meetings/agenda/notes scopes; Ludy Desktop holds meetings, agenda, notes or notifications',
   });
 
 // The errors the extension definers raise, as domain errors; anything else goes through the runtime's mapping.

@@ -71,6 +71,8 @@ describe('describeDesktopNotification and resolveNotificationUrl', () => {
     expect(resolveNotificationUrl(LUDY, 'https://evil.example/phish')).toBeNull();
     expect(resolveNotificationUrl(LUDY, '//evil.example/phish')).toBeNull();
     expect(resolveNotificationUrl(LUDY, '/o/acme/inbox\\bad')).toBeNull();
+    expect(resolveNotificationUrl(LUDY, '/o/../../admin')).toBeNull();
+    expect(resolveNotificationUrl(LUDY, '/o/acme/../../login')).toBeNull();
   });
 });
 

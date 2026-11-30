@@ -64,6 +64,35 @@ describe('desktop prefs store', () => {
     const store2 = createPrefsStore({ file: 'prefs.json', io: io2 });
     expect(await store2.get('k')).toEqual(DEFAULT_DESKTOP_PREFS);
   });
+
+  it('guards profile lookups and writes against prototype keys such as __proto__ and constructor', async () => {
+    const { io, files } = memoryIo();
+    const store = createPrefsStore({ file: 'prefs.json', io });
+
+    expect(await store.get('__proto__')).toEqual(DEFAULT_DESKTOP_PREFS);
+    expect(await store.get('constructor')).toEqual(DEFAULT_DESKTOP_PREFS);
+    expect(await store.get('toString')).toEqual(DEFAULT_DESKTOP_PREFS);
+
+    await store.set('__proto__', {
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+    });
+    expect(({} as Record<string, unknown>).notificationsEnabled).toBeUndefined();
+    expect(await store.get('__proto__')).toEqual({
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+    });
+
+    const reloaded = createPrefsStore({ file: 'prefs.json', io: { ...io, read: async (p) => files.get(p) ?? null } });
+    expect(await reloaded.get('__proto__')).toEqual({
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+    });
+    expect(await reloaded.get('constructor')).toEqual(DEFAULT_DESKTOP_PREFS);
+  });
 });
 
 describe('validateAccelerator and formatAcceleratorLabel', () => {
@@ -75,6 +104,9 @@ describe('validateAccelerator and formatAcceleratorLabel', () => {
     expect(validateAccelerator('Ctrl+Shift').ok).toBe(false);
     expect(validateAccelerator('Ctrl+A+B').ok).toBe(false);
     expect(validateAccelerator('').ok).toBe(false);
+    expect(validateAccelerator('constructor+L').ok).toBe(false);
+    expect(validateAccelerator('__proto__+L').ok).toBe(false);
+    expect(validateAccelerator('toString+L').ok).toBe(false);
   });
 
   it('formats labels differently for macOS vs Windows', () => {

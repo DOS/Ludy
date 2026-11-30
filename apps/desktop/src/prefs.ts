@@ -84,8 +84,8 @@ export function validateAccelerator(raw: string): AcceleratorCheck {
 
   for (const token of tokens) {
     const lower = token.toLowerCase();
-    const mod = MODIFIER_ALIASES[lower];
-    if (mod) {
+    if (Object.hasOwn(MODIFIER_ALIASES, lower)) {
+      const mod = MODIFIER_ALIASES[lower]!;
       if (!seenModifiers.has(mod)) {
         seenModifiers.add(mod);
         modifiers.push(mod);
@@ -160,27 +160,29 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
   const { file, io } = options;
   let cache: Record<string, DesktopPrefs> | null = null;
 
+  const emptyMap = (): Record<string, DesktopPrefs> => Object.create(null) as Record<string, DesktopPrefs>;
+
   async function loadAll(): Promise<Record<string, DesktopPrefs>> {
     if (cache !== null) return cache;
     const rawBytes = await io.read(file).catch(() => null);
     if (rawBytes === null) {
-      cache = {};
+      cache = emptyMap();
       return cache;
     }
     try {
       const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as { v?: unknown; profiles?: unknown };
       if (parsed.v !== PREFS_VERSION || parsed.profiles === null || typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles)) {
-        cache = {};
+        cache = emptyMap();
         return cache;
       }
-      const next: Record<string, DesktopPrefs> = {};
+      const next = emptyMap();
       for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
         if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
       }
       cache = next;
       return cache;
     } catch {
-      cache = {};
+      cache = emptyMap();
       return cache;
     }
   }
@@ -188,7 +190,7 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
   return {
     async get(key) {
       const all = await loadAll();
-      const hit = all[key];
+      const hit = Object.hasOwn(all, key) ? all[key] : undefined;
       return hit ? { ...hit } : { ...DEFAULT_DESKTOP_PREFS };
     },
     async set(key, next) {
