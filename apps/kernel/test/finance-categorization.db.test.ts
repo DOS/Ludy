@@ -583,8 +583,8 @@ suite('learned account rules with provenance (#1399)', () => {
   it('stores learned rules on the kept canonical party when approving on a merged duplicate and suggests symmetrically (#5349)', async () => {
     const keptId = randomUUID();
     const dupId = randomUUID();
-    const keptTaxCode = '0102000016';
-    const dupTaxCode = '0102000023';
+    const keptTaxCode = '0102000019';
+    const dupTaxCode = '0102000029';
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
@@ -631,8 +631,8 @@ suite('learned account rules with provenance (#1399)', () => {
   it('keeps pre-merge rules on a duplicate party suggesting on the kept party and canonicalizes create (#5349)', async () => {
     const preKeptId = randomUUID();
     const preDupId = randomUUID();
-    const preKeptTaxCode = '0102000030';
-    const preDupTaxCode = '0102000048';
+    const preKeptTaxCode = '0102000039';
+    const preDupTaxCode = '0102000049';
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
@@ -1186,8 +1186,8 @@ suite('learned account rules with provenance (#1399)', () => {
     it('canonicalizes merged duplicate customers across learn, create, and suggest (#1452, #5349)', async () => {
       const saleKeptId = randomUUID();
       const saleDupId = randomUUID();
-      const saleKeptTaxCode = '0102000055';
-      const saleDupTaxCode = '0102000062';
+      const saleKeptTaxCode = '0102000059';
+      const saleDupTaxCode = '0102000069';
       await admin((c) =>
         c.query(
           `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code, source_trust)
