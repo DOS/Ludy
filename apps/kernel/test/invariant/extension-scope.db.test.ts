@@ -50,14 +50,13 @@ const REACHABLE = [
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
+  // Self-revoke on sign-out (#4586): scope is null on the command so even a zero-scope desktop token may revoke strictly itself.
+  'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 1 of #4586: allow the token self-revoke command (scope: null, reachable by any extension or desktop token,
-// including a zero-scope desktop token) to land in Step 2; graduated into REACHABLE once Step 2 lands.
 // Step 1 of #4886: allow the desktop notification feed metadata query (scope: notifications, no titles/content)
 // to land in Step 2; graduated into REACHABLE once Step 2 lands.
 const PENDING_REACHABLE = [
-  'kernel.extension.token.revoke_self:null',
   'kernel.notification.desktop_feed:notifications',
 ];
 
@@ -87,12 +86,12 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     }
   }
 
-  async function insertToken(orgId: string, userId: string, id: string, extra = '', scopes: readonly string[] = ['meetings']) {
+  async function insertToken(orgId: string, userId: string, id: string, extra = '', scopes: readonly string[] = ['meetings'], client: 'extension' | 'desktop' = 'extension') {
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
-         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], now() ${extra}, now() ${extra} + interval '30 days', $3)`,
-        [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), [...scopes]],
+        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by, client)
+         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], now() ${extra}, now() ${extra} + interval '30 days', $3, $6)`,
+        [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), [...scopes], client],
       ),
     );
   }
@@ -181,8 +180,11 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
   it('refuses a scope the registry does not know and an extension on a command that no token may run', () => {
     const base = { input: kernelCommands[0]!.input, risk: 'R1' as const, sideEffect: 'internal' as const, handler: async () => null };
+    const queryBase = { input: kernelCommands[0]!.input, handler: async () => null };
     const fresh = () => new Runtime(createDb(pools[0]!), { manifests: TEST_MANIFESTS });
     expect(() => fresh().register({ commands: [{ ...base, name: 'kernel.x.a', access: ['owner'] as never, extension: { scope: 'nope' as never } }] })).toThrow(/scope is one of/);
+    expect(() => fresh().register({ commands: [{ ...base, name: 'kernel.x.s', access: ['owner'] as never, extension: { scope: 'null' as never } }] })).toThrow(/scope is one of/);
+    expect(() => fresh().register({ queries: [{ ...queryBase, name: 'kernel.x.q', access: ['owner'] as never, extension: { scope: null as never } }] })).toThrow(/scope is one of/);
     expect(() => fresh().register({ commands: [{ ...base, name: 'kernel.x.b', access: 'system' as never, extension: { scope: 'meetings' } }] })).toThrow(/role list/);
     expect(() => fresh().register({ commands: [{ ...base, name: 'kernel.x.c', access: ['owner'] as never, risk: 'R3' as const, sideEffect: 'financial' as const, extension: { scope: 'meetings' } }] })).toThrow(/below R3/);
   });
@@ -459,5 +461,32 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       expect(err.code).toBe('FORBIDDEN');
       expect(err.details?.rule).toBe('extension_scope');
     }
+  });
+
+  it('lets a zero-scope desktop token revoke strictly itself and refuses browser sessions on revoke_self (#4586)', async () => {
+    const desktopOne = randomUUID();
+    const desktopTwo = randomUUID();
+    await insertToken(orgA, users.member, desktopOne, '', [], 'desktop');
+    await insertToken(orgA, users.member, desktopTwo, '', [], 'desktop');
+    const actorOne: UserActor = { type: 'user', userId: users.member, aal: 'aal1', mfaAt: null, extension: { tokenId: desktopOne, scopes: [], client: 'desktop' } };
+    const actorTwo: UserActor = { type: 'user', userId: users.member, aal: 'aal1', mfaAt: null, extension: { tokenId: desktopTwo, scopes: [], client: 'desktop' } };
+
+    // Zero-scope desktop tokens stay refused on scoped commands and arbitrary token revocation, and browser sessions cannot call revoke_self.
+    expect((await refusal(runtime.execute('meetings.meeting.create', CREATE, { actor: actorOne, orgId: orgA }))).details?.rule).toBe('extension_scope');
+    expect((await refusal(runtime.execute('kernel.extension.token.revoke', { tokenId: desktopTwo }, { actor: actorOne, orgId: orgA }))).details?.rule).toBe('extension_scope');
+    expect((await refusal(runtime.execute('kernel.extension.token.revoke_self', {}, { actor: browser(users.member), orgId: orgA }))).code).toBe('FORBIDDEN');
+
+    const res = await runtime.execute<{ tokenId: string; revoked: true }>('kernel.extension.token.revoke_self', {}, { actor: actorOne, orgId: orgA });
+    expect(res).toEqual({ tokenId: desktopOne, revoked: true });
+
+    const rows = await admin(async (c) =>
+      (await c.query<{ id: string; revoked_at: Date | null }>('SELECT id, revoked_at FROM crove_kernel.extension_token WHERE id = ANY($1::uuid[])', [[desktopOne, desktopTwo]])).rows,
+    );
+    expect(rows.find((r) => r.id === desktopOne)?.revoked_at).not.toBeNull();
+    expect(rows.find((r) => r.id === desktopTwo)?.revoked_at).toBeNull();
+
+    // Immediately invalid after self-revoke, while the second desktop token stays active.
+    expect((await refusal(runtime.execute('kernel.extension.token.revoke_self', {}, { actor: actorOne, orgId: orgA }))).code).toBe('EXTENSION_TOKEN_INVALID');
+    await expect(runtime.execute('kernel.extension.token.revoke_self', {}, { actor: actorTwo, orgId: orgA })).resolves.toEqual({ tokenId: desktopTwo, revoked: true });
   });
 });

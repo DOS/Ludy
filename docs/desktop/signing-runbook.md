@@ -8,6 +8,7 @@
 |---|---|---|
 | Unsigned CI build and A-to-B install smoke | Automated | [.github/workflows/desktop-build.yml](../../.github/workflows/desktop-build.yml) |
 | Signed build script and Authenticode verifier | Ready in repo | `apps/desktop/scripts/package.mjs --sign` + `apps/desktop/scripts/signing.mjs` |
+| Electron security fuses and ASAR integrity | Automated | Flipped during packaging before signing via `apps/desktop/scripts/fuses.mjs` and verified after packaging (`RunAsNode=off`, `EnableNodeOptionsEnvironmentVariable=off`, `EnableNodeCliInspectArguments=off`, `OnlyLoadAppFromAsar=on`, `EnableEmbeddedAsarIntegrityValidation=on`) |
 | Release workflow (dry-run and secret-gated signed release) | Ready in repo | [.github/workflows/desktop-package.yml](../../.github/workflows/desktop-package.yml) (`workflow_dispatch` on `main`) |
 | Update feed manifest and shell verification | Ready in repo | `RELEASES` + `release-manifest.json` + Authenticode-signed `release-manifest.ps1` + `SHA256SUMS.txt`; HTTPS, DNS-pinned fetch, SSRF, origin pinning, and Windows Authenticode checks in `apps/desktop/src/update-feed.ts` and `apps/desktop/src/authenticode.ts` |
 | Windows code-signing certificate secrets in `desktop-release` environment | Owner action | Never store certificates, passwords, or private keys in the repository |
@@ -58,7 +59,7 @@ Set **one** of the following in the `desktop-release` environment:
 Before touching secrets or tagging a release, verify packaging and manifest generation on `main`:
 
 1. Trigger `desktop-package.yml` manually on `main` with `mode=dry-run` and `version=0.1.0` (matches `apps/desktop/package.json`).
-2. Confirm the `build-dry-run` job passes typecheck, unit tests, Win32 native build, and produces `LudyDesktop-Setup.exe`, `RELEASES`, `*-full.nupkg`, `release-manifest.json` (`signed: false`), and `SHA256SUMS.txt`.
+2. Confirm the `build-dry-run` job passes typecheck, unit tests, Win32 native build, Electron fuse flipping and verification (`apps/desktop/scripts/fuses.mjs`: `RunAsNode` off, `EnableNodeOptionsEnvironmentVariable` off, `EnableNodeCliInspectArguments` off, `OnlyLoadAppFromAsar` on, `EnableEmbeddedAsarIntegrityValidation` on), and produces `LudyDesktop-Setup.exe`, `RELEASES`, `*-full.nupkg`, `release-manifest.json` (`signed: false`), and `SHA256SUMS.txt`.
 
 ## Step 4. Cut and verify a signed release (owner-approved run)
 
@@ -66,9 +67,10 @@ Before touching secrets or tagging a release, verify packaging and manifest gene
 2. Create and push tag `desktop-vX.Y.Z` on that commit of `main`, then trigger **desktop-package** (`desktop-package.yml`) via **Run workflow** on branch `main` with `mode=signed` and `tag=desktop-vX.Y.Z`. (`desktop-package.yml` runs strictly on `refs/heads/main`, verifies the tag points to an ancestor of `origin/main` matching `apps/desktop/package.json`, confirms green CI check-runs on that commit, and re-verifies the live tag commit SHA before creating the draft release.)
 3. Approve the pending `desktop-release` environment gate in GitHub Actions.
 4. Confirm `build-signed` passes all checks:
+   - Before `@electron/packager` signs `ludy-desktop.exe`, `apps/desktop/scripts/package.mjs` flips the Electron fuses during extraction (`apps/desktop/scripts/fuses.mjs`: `RunAsNode=off`, `EnableNodeOptionsEnvironmentVariable=off`, `EnableNodeCliInspectArguments=off`, `OnlyLoadAppFromAsar=on`, `EnableEmbeddedAsarIntegrityValidation=on`), embeds the `ELECTRONASAR` integrity resource, and verifies the fuse wire on `ludy-desktop.exe` after packaging without modifying the signed binary.
    - `package.mjs --sign` verifies `Get-AuthenticodeSignature` (`Status: Valid`, matching signer thumbprint, attached RFC 3161 timestamp), CMS `SignedCms` SHA-256 digest + RFC 3161 OID (`1.3.6.1.4.1.311.3.3.1`), and `signtool verify /pa /v` (`Hash of file (sha256)`) across `LudyDesktop-Setup.exe`, `ludy-desktop.exe`, `ludy-wasapi-loopback.exe`, unpacked `.nupkg` binaries including `Squirrel.exe` (`Update.exe`), and the signed `release-manifest.ps1`.
    - `release` re-verifies that `desktop-vX.Y.Z` still points to the validated commit SHA, verifies `sha256sum --check SHA256SUMS.txt`, and creates a **draft** GitHub release (`--draft --latest=false`) containing `LudyDesktop-Setup.exe`, `RELEASES`, `*-full.nupkg`, `release-manifest.json` (`signed: true`), `release-manifest.ps1`, and `SHA256SUMS.txt`.
-5. Download the draft artifacts to a clean Windows machine and complete the signed verification checklist in [windows-smoke.md](windows-smoke.md) (SmartScreen publisher display, `Get-AuthenticodeSignature`, and A-to-B update).
+5. Download the draft artifacts to a clean Windows machine and complete the signed verification checklist in [windows-smoke.md](windows-smoke.md) (SmartScreen publisher display, `Get-AuthenticodeSignature`, and A-to-B update). Also confirm `ELECTRON_RUN_AS_NODE=1`, `NODE_OPTIONS=--inspect`, and `--inspect` on the installed `ludy-desktop.exe` are ignored and do not open Node or a debugger.
 
 ## Step 5. Host the HTTPS update feed and publish
 

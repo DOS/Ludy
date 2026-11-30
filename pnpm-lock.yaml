@@ -182,6 +182,9 @@ catalogs:
     '@base-ui/react':
       specifier: 1.8.0
       version: 1.8.0
+    '@electron/fuses':
+      specifier: 2.1.3
+      version: 2.1.3
     '@electron/packager':
       specifier: 20.3.0
       version: 20.3.0
@@ -493,6 +496,9 @@ importers:
 
   apps/desktop:
     devDependencies:
+      '@electron/fuses':
+        specifier: 'catalog:'
+        version: 2.1.3
       '@electron/packager':
         specifier: 'catalog:'
         version: 20.3.0(supports-color@7.2.0)
@@ -1721,6 +1727,11 @@ packages:
 
   '@electron/asar@4.3.2':
     resolution: {integrity: sha512-2nwyO3OgmLgkYQe6TzB8FmyrBKGgmXzSO51ozoG2BpHOLPTPdQpBt/zD0MdPkhQr4UqVgw3u09y4uYxgZKhmtg==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
+
+  '@electron/fuses@2.1.3':
+    resolution: {integrity: sha512-LoKJUXNiJ4JM8IIrUltSHI+8pkogaGj5wmJx81jE/Wk3g2w1/kfMbTEKNoY5kitGE8hiC12h32R/1SlywFtxXg==}
     engines: {node: '>=22.12.0'}
     hasBin: true
 
@@ -7362,6 +7373,8 @@ snapshots:
     dependencies:
       glob: 14.0.6
       minimatch: 11.0.9
+
+  '@electron/fuses@2.1.3': {}
 
   '@electron/get@5.1.0(supports-color@7.2.0)':
     dependencies:

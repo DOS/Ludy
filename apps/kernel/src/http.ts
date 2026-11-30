@@ -408,8 +408,9 @@ export interface HttpDeps {
   // The marketplaces whose push (webhook) the route takes (TikTok Shop, Shopee, Lazada; #4346, S2 of #4315): POST /api/marketplace/<adapter>/webhook/<hookKey> exists for these alone, with finance installed, and only where
   // the deployment runs the adapter (MARKETPLACE_PROVIDERS) and holds a credential broker (the worker's relay opens the connection's secret). Unset or empty: the route does not exist.
   // `apps` (#5491, slice 4): the adapters this deployment runs on Ludy's OWN partner app, with the app (its key and secret, from the environment): each gets ONE callback address without a hook key, verified here
-  // with the deployment's secret. `appBudget`: the pushes the whole app takes a minute for one adapter (tests pass their own).
-  marketplacePush?: { adapters: readonly string[]; limit?: RateLimiter; budget?: RateLimiter; apps?: Readonly<Record<string, PartnerApp>>; appBudget?: RateLimiter };
+  // with the deployment's secret. `appLimit`: requests a minute per client address to that route, counted ahead of the signature (its own limit, not `limit`'s); `appBudget`: the VERIFIED pushes the whole app takes a minute
+  // for one adapter, charged only after the signature checks out (#5550; tests pass their own).
+  marketplacePush?: { adapters: readonly string[]; limit?: RateLimiter; budget?: RateLimiter; apps?: Readonly<Record<string, PartnerApp>>; appLimit?: RateLimiter; appBudget?: RateLimiter };
   // MISA AMIS's callback with the result of a save (#3903): the route exists only where the deployment holds the ClientID (the HMAC key of the signature); without it the path is not served.
   // The HMAC keys of the callback's signature: one ClientID (MISA AMIS's), or one per product the deployment holds (MISA AMIS and MISA ASP, #4103), tried all, never told apart.
   misaAmisCallback?: { clientId: string } | { keys: readonly AmisCallbackKey[] };
@@ -1215,6 +1216,8 @@ export function createHttpApp(deps: HttpDeps) {
       brandName: config.BRAND_NAME,
       // The Ludy extension ids that may sign in (EXTENSION_IDS, #2740); the connect page refuses any other.
       extensionIds: allowedExtensionIds,
+      // Ludy Desktop sign-in (#4586): on by default; off refuses desktop sign-in codes and exchanges.
+      desktopSignIn: config.DESKTOP_SIGN_IN === 'on',
       // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded.
       meetingsDesktopCapture: config.MEETINGS_DESKTOP_CAPTURE === 'on',
       // The terms and privacy notice linked at sign-up and invite acceptance (#688); null hides each link.
@@ -1552,22 +1555,22 @@ export function createHttpApp(deps: HttpDeps) {
       },
     );
     // The ONE callback address of Ludy's own partner app for an adapter (#5491, slice 4), `POST /api/marketplace/<adapter>/webhook`: no hook key, the platform signs with the DEPLOYMENT's app secret, so this process checks the
-    // signature itself, BEFORE any database work (acceptMarketplaceAppPush). In order: the adapter must be one the deployment runs on its own app (else a 404 and nothing is read), the per-address limit and the per-provider
-    // budget (both ahead of the body, so a flood costs only a counter; empty 2xx when over, never a 429), the 16 KB cap, then the signature and the seller's own budget. Every answer is an empty 2xx or a bare 404;
-    // nothing of the header, the body, the seller or the secret is logged or answered.
+    // signature itself, BEFORE any database work (acceptMarketplaceAppPush). In order: the adapter must be one the deployment runs on its own app (else a 404 and nothing is read), the route's OWN per-address limit
+    // (ahead of the body, so a flood from one address costs only a counter; empty 2xx when over, never a 429), the 16 KB cap, then the signature, and only then the seller's and the provider's budgets: they are charged by
+    // verified pushes alone, so junk cannot spend what the platform's genuine pushes use (#5550, M1). Every answer is an empty 2xx or a bare 404; nothing of the header, the body, the seller or the secret is logged or answered.
     const partnerApps = marketplacePush.apps;
     if (partnerApps && Object.keys(partnerApps).length > 0) {
+      const appAddressLimit = marketplacePush.appLimit ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSHES_PER_MINUTE });
       const appBudget = marketplacePush.appBudget ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSHES_PER_MINUTE });
       app.post(
         '/api/marketplace/:adapter/webhook',
         async (c, next) => {
           const adapter = c.req.param('adapter');
           if (!Object.hasOwn(partnerApps, adapter) || !marketplacePush.adapters.includes(adapter)) return c.json({ code: 'NOT_FOUND' }, 404);
-          if (!pushAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))).allowed) {
+          if (!appAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))).allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             return c.body(null, 200);
           }
-          if (!appBudget.take(adapter).allowed) return c.body(null, 200);
           await next();
         },
         bodyLimit({ maxSize: MAX_MARKETPLACE_PUSH_BYTES, onError: (c) => c.body(null, 200) }),
@@ -1579,7 +1582,7 @@ export function createHttpApp(deps: HttpDeps) {
               adapter,
               partnerApps[adapter] as PartnerApp,
               { authorization: c.req.header('authorization'), body: new Uint8Array(await c.req.arrayBuffer()) },
-              pushBudget,
+              { seller: pushBudget, provider: appBudget },
               config.PUBLIC_URL,
             );
             return outcome.status === 404 ? c.json({ code: 'NOT_FOUND' }, 404) : c.body(null, 200);
@@ -3639,8 +3642,14 @@ export function createHttpApp(deps: HttpDeps) {
       // answer as a wrong code, and the code is not spent. Defence in depth only: a client outside the browser can set any Origin, so PKCE
       // and the allow-list stay the primary protection.
       // Ludy Desktop (#4515) sends no Origin and says client "desktop": the code must then be the one made for the reserved desktop id.
+      // When DESKTOP_SIGN_IN is off (#4586), desktop exchanges are refused alike without spending any code.
       const extensionId = exchangeClientId(c.req.header('origin'), input.client);
-      if (extensionId === null || (extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(extensionId))) return refused();
+      if (
+        extensionId === null ||
+        (extensionId === DESKTOP_CLIENT_ID ? config.DESKTOP_SIGN_IN !== 'on' : !allowedExtensionIds.includes(extensionId))
+      ) {
+        return refused();
+      }
       const done = await runtime.orgless((db) => exchangeExtensionCode(db, code, verifier, extensionId));
       if (!done) return refused();
       // The audit row of the exchange (the definer has no member context to write one): as the member, with the new token.
@@ -3805,8 +3814,11 @@ export function createHttpApp(deps: HttpDeps) {
       if (!parsed.success) throw new DomainError('INVALID', 422, 'Yêu cầu kết nối tiện ích không hợp lệ');
       const input = parsed.data;
       // Only an extension this deployment lists may receive a code (EXTENSION_IDS, #2740); the app checks the same list. Ludy Desktop (#4515/#4516)
-      // is the one client that is not an extension: DESKTOP_CLIENT_ID is always allowed, and non-empty scopes require MEETINGS_DESKTOP_CAPTURE=on.
+      // is the one client that is not an extension: DESKTOP_CLIENT_ID is allowed when DESKTOP_SIGN_IN is on (#4586), and non-empty scopes require MEETINGS_DESKTOP_CAPTURE=on.
       if (input.extensionId !== DESKTOP_CLIENT_ID && !allowedExtensionIds.includes(input.extensionId)) throw new DomainError('FORBIDDEN', 403, 'Tiện ích này không được phép kết nối với Ludy', { rule: 'extension_id' });
+      if (input.extensionId === DESKTOP_CLIENT_ID && config.DESKTOP_SIGN_IN !== 'on') {
+        throw new DomainError('FORBIDDEN', 403, 'Đăng nhập từ Ludy Desktop đã bị tắt trên máy chủ này', { rule: 'desktop_sign_in_off' });
+      }
       if (input.extensionId === DESKTOP_CLIENT_ID && input.scopes.length > 0 && config.MEETINGS_DESKTOP_CAPTURE !== 'on') {
         throw new DomainError('FORBIDDEN', 403, 'Ghi âm cuộc họp từ Ludy Desktop chưa được bật trên máy chủ này', { rule: 'desktop_capture_off' });
       }
@@ -3854,6 +3866,24 @@ export function createHttpApp(deps: HttpDeps) {
           notes: extension.client !== 'desktop' && extension.scopes.includes('notes') && notesOn,
         },
       });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Ends the calling extension or desktop token itself on sign-out (#4586): revokes strictly the bearer token of this
+  // request via kernel.extension.token.revoke_self, so a zero-scope desktop token cuts off server-side access immediately.
+  app.post('/api/extension/revoke', bodyLimit({ maxSize: 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (!user.extension) throw new DomainError('FORBIDDEN', 403, 'Đường này chỉ dành cho tiện ích Ludy', { rule: 'extension_only' });
+      const result = await runtime.execute<{ tokenId: string; revoked: true }>(
+        'kernel.extension.token.revoke_self',
+        {},
+        { actor: actorOf(user), orgId: user.extension.orgId },
+      );
+      return c.json(result);
     } catch (error) {
       return problem(c, error);
     }
