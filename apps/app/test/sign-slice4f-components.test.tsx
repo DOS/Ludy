@@ -347,6 +347,8 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
     qc.setQueryData(['sign', 'templates', 'list', 'all', ''], { items: [] });
 
     const envelopesHtml = renderLocale(<SignEnvelopesPage />, 'vi', qc);
+    expect(envelopesHtml).toContain('Xác minh tệp');
+    expect(envelopesHtml).toContain('href="/o/acme/sign/verify"');
     expect(envelopesHtml).toContain('So sánh bản sửa đổi');
     expect(envelopesHtml).toContain('Soạn hợp đồng mẫu');
     expect(envelopesHtml).toContain('sign-open-version-diff-btn');

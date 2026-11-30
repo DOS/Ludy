@@ -85,7 +85,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S24');
 
     await page.getByRole('navigation').getByRole('link', { name: 'eSign', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
+    await page.getByRole('list', { name: 'Các thẻ của màn hình' }).getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/templates`));
 
     const templateTitle = `Service Addendum Template ${Date.now()}`;
@@ -265,8 +265,9 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect(session?.access_token).toBeTruthy();
 
     // 1. eSign Settings: Playbook rules, scoped API key, and HMAC webhook validation.
-    await page.getByRole('navigation').getByRole('link', { name: 'eSign', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
+    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Ứng dụng', exact: true }).click();
+    await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
 
     // Verify 6 VN SME default playbook rules and add a custom keyword rule.

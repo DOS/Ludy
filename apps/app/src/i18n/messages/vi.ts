@@ -13106,6 +13106,7 @@ export const vi = {
     dataRecords: 'Dữ liệu cá nhân và nhật ký',
     dataRecordsHint: 'Mở dữ liệu cá nhân mà tổ chức đang giữ và nhật ký ghi lại ai đã làm gì.',
     dataOwnerOnly: 'Chỉ chủ sở hữu mới xóa được tổ chức.',
+    signSettingsHint: 'Thiết lập chữ ký số CA, con dấu công ty, quy tắc rà soát, khóa API và tài khoản nhận đặt cọc.',
     org: 'Tổ chức',
     name: 'Tên',
     slug: 'Mã rút gọn',

@@ -233,14 +233,14 @@ export const PROJECTS_SCREENS = {
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
 
-// eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
+// eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820, #4797): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
 export const SIGN_SCREENS = {
   routes: [
     { path: 'sign/envelopes' },
     { path: 'sign/envelopes/$id', app: 'sign' },
-    { path: 'sign/templates' },
-    { path: 'sign/verify' },
-    { path: 'sign/settings' },
+    { path: 'sign/templates', app: 'sign', find: 'signTemplates' },
+    { path: 'sign/verify', app: 'sign' },
+    { path: 'sign/settings', app: 'sign', find: 'signSettings' },
   ],
   outside: [
     { path: '/-/sign', public: true },
@@ -249,9 +249,7 @@ export const SIGN_SCREENS = {
   ],
   nav: [
     { app: 'sign', group: 'sign', path: 'sign/envelopes', label: 'signEnvelopes' },
-    { app: 'sign', group: 'sign', path: 'sign/templates', label: 'signTemplates' },
-    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify' },
-    { app: 'sign', group: 'sign', path: 'sign/settings', label: 'signSettings' },
+    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify', more: true },
   ],
 } as const satisfies ModuleScreens;
 

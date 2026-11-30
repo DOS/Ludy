@@ -112,8 +112,18 @@ describe('which cards each tab of Settings holds', () => {
     expect(html.indexOf('Nhắc duyệt đề xuất')).toBeGreaterThan(html.indexOf('data-card="members"'));
   });
 
-  it('Ứng dụng: the switches, the retention of conversations and the minutes templates', () => {
+  it('Ứng dụng: the switches, the retention of conversations, the minutes templates, and the eSign link when sign runs', () => {
     expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps', 'conversation-retention', 'minutes-templates']);
+    expect(render('SettingsAppsPage')).not.toContain('href="/o/$slug/sign/settings"');
+    modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings', 'sign'];
+    try {
+      const withSign = render('SettingsAppsPage');
+      expect(withSign).toContain('href="/o/$slug/sign/settings"');
+      expect(withSign).toContain('Chữ ký số &amp; con dấu');
+      expect(render('SettingsAppsPage', 'owner', 'en')).toContain('CA &amp; stamps');
+    } finally {
+      modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
+    }
   });
 
   it('Lịch hẹn: the working hours and the booking event types', () => {

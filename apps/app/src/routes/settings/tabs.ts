@@ -58,6 +58,7 @@ export const SETTINGS_CARD = {
   salesProcess: 'sales-process',
   notifications: 'notification-settings',
   todayMail: 'daily-brief-mail',
+  signSettings: 'sign-settings',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -81,6 +82,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.salesProcess]: 'sales',
   [SETTINGS_CARD.notifications]: 'notifications',
   [SETTINGS_CARD.todayMail]: 'notifications',
+  [SETTINGS_CARD.signSettings]: 'apps',
 };
 
 // Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with

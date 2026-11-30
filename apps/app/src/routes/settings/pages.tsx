@@ -122,8 +122,10 @@ export function SettingsMembersPage() {
   );
 }
 
-// Ứng dụng: which apps the company uses (ADR-0053, #3312; every member sees the list, owners and admins switch it), then the retention of Engage's conversations and the meetings' minutes templates.
+// Ứng dụng: which apps the company uses (ADR-0053, #3312; every member sees the list, owners and admins switch it), then the retention of Engage's conversations, the meetings' minutes templates, and the link to eSign's setup (#4797).
 export function SettingsAppsPage() {
+  const t = useTranslations('settings');
+  const root = useTranslations();
   return (
     <SettingsFrame>
       {({ org, canManage, modules }) => (
@@ -135,6 +137,25 @@ export function SettingsAppsPage() {
           {modules.includes('meetings') && canManage && <MinutesTemplatesCard key={`minutes-templates:${org.slug}`} />}
           {/* The org's own terms (#4043): owners and admins keep them; nobody else reads the list. */}
           {modules.includes('meetings') && canManage && <GlossaryCard key={`glossary:${org.slug}`} />}
+          {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}
+          {modules.includes('sign') && (
+            <Anchor id={SETTINGS_CARD.signSettings}>
+              <Card className="flex flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-sign-card">
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-medium text-muted-foreground">{root('nav.apps.sign')}</p>
+                  <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
+                </div>
+                <Link
+                  to="/o/$slug/sign/settings"
+                  params={{ slug: org.slug }}
+                  className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                  data-testid="settings-sign-link"
+                >
+                  {root('nav.signSettings')}
+                </Link>
+              </Card>
+            </Anchor>
+          )}
         </>
       )}
     </SettingsFrame>
