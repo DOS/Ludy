@@ -12,8 +12,11 @@ import { createTranslator, deviceLocale } from './i18n.ts';
 import { systemBrowser } from './platform/browser.ts';
 import { deviceCrypto } from './platform/crypto.ts';
 import { deviceLocalAuth } from './platform/local-auth.ts';
+import { deviceReceiptBlobPort } from './platform/media.ts';
 import { secureKeyValue } from './platform/secure-store.ts';
 import { createApprovalsCache, type ApprovalsCache } from './screens/approvals/cache.ts';
+import { createCaptureQueueStore, type CaptureQueueStore } from './screens/capture/queue.ts';
+import { createCaptureQueueController, type CaptureQueueController } from './screens/capture/uploader.ts';
 import { createContactsCache, type ContactsCache } from './screens/contacts/cache.ts';
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
 
@@ -22,6 +25,7 @@ export const t = createTranslator(locale);
 export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValue);
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
+export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
 
 // Inlined by Expo at build time; public settings, never secrets (config.ts serverPolicy).
 export const SERVER_POLICY = serverPolicy(process.env['EXPO_PUBLIC_LUDY_URL'], process.env['EXPO_PUBLIC_LUDY_CUSTOM_SERVER']);
@@ -46,6 +50,26 @@ export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,
   now: () => Date.now(),
   serverStepUp: () => session.stepUpMfa(),
+});
+
+export const captureController: CaptureQueueController = createCaptureQueueController({
+  store: captureQueueStore,
+  crypto: deviceCrypto,
+  blobPort: deviceReceiptBlobPort,
+  fetchFn: (input, init) => fetch(input, init),
+  getAccessToken: () => session.accessToken(),
+  now: () => Date.now(),
+  onKernelError: (error) => {
+    void session.reportKernelError(error);
+  },
+  isScopeActive: (scope) => {
+    const cur = session.state();
+    if (cur.status !== 'active' || cur.serverUrl !== scope.serverUrl || cur.orgSlug !== scope.orgSlug) {
+      return false;
+    }
+    const bound = session.boundUserId();
+    return bound === null || bound === scope.userId;
+  },
 });
 
 // A request refused because the session is over signs the phone out; the other refusals are the screen's to show.

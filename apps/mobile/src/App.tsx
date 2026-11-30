@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
-import { approvalsCache, contactsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
+import { approvalsCache, captureController, contactsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
@@ -49,6 +49,7 @@ export default function App() {
       void approvalsCache.clear();
       void contactsCache.clear();
       void conversationsCache.clear();
+      void captureController.clearAll();
       clearDeploymentAiCache();
     }
   }, [state.status, activeScope]);
