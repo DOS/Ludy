@@ -125,6 +125,7 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/src/server-api.ts',
       'apps/desktop/src/smoke.ts',
       'apps/desktop/src/pkce.ts',
+      'apps/desktop/src/prefs.ts',
       'apps/desktop/src/capture/preload.cjs',
       'apps/desktop/src/capture/ui-bundle.ts',
       'apps/desktop/src/capture/session-handlers.ts',
@@ -148,6 +149,9 @@ describe('protected-path detection (G6)', () => {
     expect(paths(classify(protectedFiles))).toEqual(protectedFiles);
     expect(classify(['apps/kernel/src/minutes-link.ts'])).toEqual([
       { path: 'apps/kernel/src/minutes-link.ts', reason: 'public-link capability resolver' },
+    ]);
+    expect(classify(['apps/desktop/src/prefs.ts'])).toEqual([
+      { path: 'apps/desktop/src/prefs.ts', reason: 'desktop credential, config, and update trust boundary' },
     ]);
   });
 

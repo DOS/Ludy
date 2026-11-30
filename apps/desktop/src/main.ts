@@ -35,7 +35,13 @@ import { createCaptureController, type CaptureDraft, type ConsentWindowViewState
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
-import { isExpectedUiOrigin, isWindowMainFrameSender, resolveUiBundleFile, UI_CSP } from './capture/ui-bundle.ts';
+import {
+  isActiveWorkerMainFrameSender,
+  isExpectedUiOrigin,
+  isWindowMainFrameSender,
+  resolveUiBundleFile,
+  UI_CSP,
+} from './capture/ui-bundle.ts';
 import type { QuickAddViewState } from './capture/ui/quick-add-ui.ts';
 import type { SettingsViewState } from './capture/ui/settings-ui.ts';
 import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
@@ -118,7 +124,13 @@ async function main(): Promise<void> {
   });
 
   let activeWorkerWebContentsId: number | null = null;
+  let workerWindow: BrowserWindow | null = null;
   let systemFallbackArmed = false;
+
+  const clearActiveWorker = (win: BrowserWindow, workerId: number): void => {
+    if (activeWorkerWebContentsId === workerId) activeWorkerWebContentsId = null;
+    if (workerWindow === win) workerWindow = null;
+  };
 
   installCaptureSessionHandlers(session.defaultSession, CAPTURE_UI_SPECS.origin, {
     getActiveWorkerId: () => activeWorkerWebContentsId,
@@ -353,6 +365,9 @@ async function main(): Promise<void> {
     void pillWindow.loadURL(`${CAPTURE_UI_SPECS.origin}/pill.html`);
   };
 
+  const isWorkerSender = (ev: IpcMainEvent): boolean =>
+    isActiveWorkerMainFrameSender(ev, workerWindow, activeWorkerWebContentsId, CAPTURE_UI_SPECS.origin);
+
   const workerBridge: ElectronWorkerBridge = {
     async openWorkerWindow() {
       const win = new BrowserWindow({
@@ -361,10 +376,17 @@ async function main(): Promise<void> {
       });
       const workerId = win.webContents.id;
       activeWorkerWebContentsId = workerId;
+      workerWindow = win;
       win.on('closed', () => {
-        if (activeWorkerWebContentsId === workerId) activeWorkerWebContentsId = null;
+        clearActiveWorker(win, workerId);
       });
-      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/worker.html`);
+      try {
+        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/worker.html`);
+      } catch (error) {
+        clearActiveWorker(win, workerId);
+        if (!win.isDestroyed()) win.destroy();
+        throw error;
+      }
       return {
         webContentsId: workerId,
         sendStart: (cfg) => {
@@ -377,7 +399,7 @@ async function main(): Promise<void> {
           if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-pcm', buf);
         },
         close: () => {
-          if (activeWorkerWebContentsId === workerId) activeWorkerWebContentsId = null;
+          clearActiveWorker(win, workerId);
           if (!win.isDestroyed()) win.destroy();
         },
       };
@@ -390,7 +412,7 @@ async function main(): Promise<void> {
     },
     onWorkerReady(cb) {
       const handler = (ev: IpcMainEvent, res: { ok: boolean; error?: string; micMissing?: boolean }) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(res);
       };
       ipcMain.on('desktop-capture:worker-ready', handler);
@@ -398,7 +420,7 @@ async function main(): Promise<void> {
     },
     onWorkerStopped(cb) {
       const handler = (ev: IpcMainEvent) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb();
       };
       ipcMain.on('desktop-capture:worker-stopped', handler);
@@ -406,7 +428,7 @@ async function main(): Promise<void> {
     },
     onWorkerChunk(cb) {
       const handler = (ev: IpcMainEvent, chunk: { kind: 'main' | 'live'; seq: number; bytes: ArrayBuffer; mimeType: string; offsetMs: number; durationMs: number }) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(chunk);
       };
       ipcMain.on('desktop-capture:worker-chunk', handler);
@@ -414,7 +436,7 @@ async function main(): Promise<void> {
     },
     onWorkerLevels(cb) {
       const handler = (ev: IpcMainEvent, levels: { loopbackRms: number; micRms: number }) => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(levels);
       };
       ipcMain.on('desktop-capture:worker-levels', handler);
@@ -422,7 +444,7 @@ async function main(): Promise<void> {
     },
     onWorkerEnded(cb) {
       const handler = (ev: IpcMainEvent, reason: 'device_lost' | 'unknown') => {
-        if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return;
+        if (!isWorkerSender(ev)) return;
         cb(reason);
       };
       ipcMain.on('desktop-capture:worker-ended', handler);
