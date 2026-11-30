@@ -11,7 +11,7 @@ import type { Database } from './schema.ts';
 // before `Transaction<Database>`, triggering TS2590 on `$omitTables` / `$pickTables` / `withTables` / `$extendTables` and the
 // `withPlugin` / `withoutPlugins` / `withSchema` methods returning `Kysely<Database>`. Omitting those unused handle-rebuilding
 // methods keeps both `Transaction<Database>` and `Kysely<Database>` assignable without crossing the union-complexity limit.
-type KyselyDb = Omit<
+export type KyselyDb = Omit<
   Kysely<Database>,
   '$omitTables' | '$pickTables' | '$extendTables' | 'withTables' | 'withPlugin' | 'withoutPlugins' | 'withSchema'
 >;

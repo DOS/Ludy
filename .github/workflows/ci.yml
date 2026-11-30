@@ -65,9 +65,14 @@ jobs:
       # makes a stall fail here, by name, instead of using up the job's 25 minutes.
       - name: Typecheck
         timeout-minutes: 12
+        run: pnpm typecheck
+
+      - name: Measure apps/kernel typecheck memory
+        timeout-minutes: 5
         run: |
-          /usr/bin/time -v pnpm typecheck
-          for cfg in tsconfig.json tsconfig.load.json tsconfig.test.json tsconfig.test-invariant.json tsconfig.test-db.json; do
+          echo "=== apps/kernel tsconfig.dts.json ==="
+          /usr/bin/time -v ./node_modules/.bin/tsc --extendedDiagnostics -p apps/kernel/tsconfig.dts.json
+          for cfg in tsconfig.src.json tsconfig.load.json tsconfig.test.json tsconfig.test-invariant.json tsconfig.test-db.json; do
             echo "=== apps/kernel $cfg ==="
             /usr/bin/time -v ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p "apps/kernel/$cfg"
           done
