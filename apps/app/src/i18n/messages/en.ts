@@ -4817,6 +4817,8 @@ export const en = {
     filteredEmpty: 'No rules for this vendor yet.',
     filteredEmptyCustomer: 'No rules for this customer yet.',
     filteredEmptyParty: 'No rules for this party yet.',
+    filteredEmptyPurchase: 'No purchase rules yet.',
+    filteredEmptySale: 'No sales rules yet.',
     kindDescription: 'Same item',
     kindKeyword: 'Keyword',
     toAccount: 'Posts to account {code}',

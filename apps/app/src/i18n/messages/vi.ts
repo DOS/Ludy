@@ -4815,6 +4815,8 @@ export const vi = {
     filteredEmpty: 'Chưa có quy tắc nào cho nhà cung cấp này.',
     filteredEmptyCustomer: 'Chưa có quy tắc nào cho khách hàng này.',
     filteredEmptyParty: 'Chưa có quy tắc nào cho đối tác này.',
+    filteredEmptyPurchase: 'Chưa có quy tắc mua hàng nào.',
+    filteredEmptySale: 'Chưa có quy tắc bán hàng nào.',
     kindDescription: 'Cùng mặt hàng',
     kindKeyword: 'Từ khóa',
     toAccount: 'Ghi vào TK {code}',
