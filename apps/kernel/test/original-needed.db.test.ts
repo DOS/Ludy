@@ -11,7 +11,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, receiveInbound, upsertIdentity } from '@ludy/kernel';
+import { ORIGINAL_ITEMS_MAX, createOrg, kernelCommands, kernelQueries, receiveInbound, upsertIdentity } from '@ludy/kernel';
 import { Runtime, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
@@ -338,6 +338,7 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     );
 
     // Defense-in-depth on read: a pre-existing row with an untrusted URL never surfaces its link through kernel.inbox.originals.
+    const beforeLegacy = await originals(users.owner);
     const legacyBadOnly = randomUUID();
     const legacyWithCode = randomUUID();
     await admin((c) =>
@@ -360,6 +361,8 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
       const readBack = await originals(users.owner);
       expect(readBack.items.find((i) => i.id === legacyBadOnly)).toBeUndefined();
       expect(readBack.items.find((i) => i.id === legacyWithCode)).toMatchObject({ provider: 'misa', url: null, code: 'LEGCODE12' });
+      expect(readBack.items).toHaveLength(beforeLegacy.items.length + 1);
+      expect(readBack.total).toBe(readBack.items.length);
     } finally {
       await admin((c) => c.query(`DELETE FROM ludy_kernel.inbox_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, [legacyBadOnly, legacyWithCode]]));
     }
@@ -461,5 +464,89 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     await expect(receive(hintMail)).resolves.toMatchObject({ duplicate: false, fileIds: [] });
     const xmlMail = await mail(`declared-writes-xml-${randomUUID()}`, 'Hoa don XML', { xml: true });
     await expect(receive(xmlMail)).resolves.toMatchObject({ duplicate: false, fileIds: [expect.any(String)] });
+  });
+
+  it('excludes dropped untrusted-URL-only hints from kernel.inbox.originals total within and past ORIGINAL_ITEMS_MAX (#2319)', async () => {
+    const legacyBadOnly = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.inbox_item (org_id, id, kind, dedupe_key, detail)
+         VALUES ($1, $2, 'finance.invoice.original_needed', $3, $4)`,
+        [
+          orgId,
+          legacyBadOnly,
+          `legacy-count:${legacyBadOnly}`,
+          JSON.stringify({ provider: 'misa', url: 'https://legacy-evil.test/only', code: null }),
+        ],
+      ),
+    );
+    try {
+      const listed = await originals(users.owner);
+      expect(listed.items.find((i) => i.id === legacyBadOnly)).toBeUndefined();
+      expect(listed.total).toBe(listed.items.length);
+    } finally {
+      await admin((c) => c.query(`DELETE FROM ludy_kernel.inbox_item WHERE org_id = $1 AND id = $2`, [orgId, legacyBadOnly]));
+    }
+
+    const emptyBadOnly = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.inbox_item (org_id, id, kind, dedupe_key, detail)
+         VALUES ($1, $2, 'finance.invoice.original_needed', $3, $4)`,
+        [
+          otherOrgId,
+          emptyBadOnly,
+          `legacy-empty:${emptyBadOnly}`,
+          JSON.stringify({ provider: 'misa', url: 'https://legacy-evil.test/empty', code: null }),
+        ],
+      ),
+    );
+    try {
+      expect(await originals(users.outsider, otherOrgId)).toEqual({ items: [], total: 0 });
+      const todayItems = await rt.query<Array<{ id: string }>>('finance.today', {}, { actor: asUser(users.outsider), orgId: otherOrgId });
+      expect(todayItems.find((i) => i.id === 'originals-needed')).toBeUndefined();
+    } finally {
+      await admin((c) => c.query(`DELETE FROM ludy_kernel.inbox_item WHERE org_id = $1 AND id = $2`, [otherOrgId, emptyBadOnly]));
+    }
+
+    const cappedIds: string[] = [];
+    const baseMs = Date.parse('2026-11-28T00:00:00.000Z');
+    await admin(async (c) => {
+      for (let i = 0; i < ORIGINAL_ITEMS_MAX; i += 1) {
+        const id = randomUUID();
+        cappedIds.push(id);
+        await c.query(
+          `INSERT INTO ludy_kernel.inbox_item (org_id, id, kind, dedupe_key, detail, raised_at)
+           VALUES ($1, $2, 'finance.invoice.original_needed', $3, $4, $5::timestamptz)`,
+          [
+            otherOrgId,
+            id,
+            `legacy-cap-valid:${i}`,
+            JSON.stringify({ provider: null, url: null, code: `VALID${String(i).padStart(3, '0')}` }),
+            new Date(baseMs + i * 1000).toISOString(),
+          ],
+        );
+      }
+      const newestBadId = randomUUID();
+      cappedIds.push(newestBadId);
+      await c.query(
+        `INSERT INTO ludy_kernel.inbox_item (org_id, id, kind, dedupe_key, detail, raised_at)
+         VALUES ($1, $2, 'finance.invoice.original_needed', $3, $4, $5::timestamptz)`,
+        [
+          otherOrgId,
+          newestBadId,
+          'legacy-cap-bad',
+          JSON.stringify({ provider: 'misa', url: 'https://legacy-evil.test/capped', code: null }),
+          new Date(baseMs + ORIGINAL_ITEMS_MAX * 1000).toISOString(),
+        ],
+      );
+    });
+    try {
+      const capped = await originals(users.outsider, otherOrgId);
+      expect(capped.items).toHaveLength(ORIGINAL_ITEMS_MAX - 1);
+      expect(capped.total).toBe(ORIGINAL_ITEMS_MAX);
+    } finally {
+      await admin((c) => c.query(`DELETE FROM ludy_kernel.inbox_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [otherOrgId, cappedIds]));
+    }
   });
 });

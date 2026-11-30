@@ -360,7 +360,7 @@ async function hydrateFileStatusRows(ctx: QueryContext, rows: readonly FileStatu
   });
 }
 
-async function countStagedStatements(ctx: QueryContext): Promise<number> {
+export async function countStagedStatements(ctx: QueryContext): Promise<number> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.file as f')
     .leftJoinLateral(

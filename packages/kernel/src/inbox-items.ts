@@ -330,7 +330,6 @@ export const originalsList = defineQuery({
     if ((await offAppsOf(ctx.trx, ctx.orgId)).includes('finance')) return { items: [], total: 0 };
     const open = ctx.trx.selectFrom('ludy_kernel.inbox_item').where('org_id', '=', ctx.orgId).where('kind', '=', ORIGINAL_NEEDED_KIND).where('dismissed_at', 'is', null);
     const rows = await open.select(['id', 'detail', 'raised_at']).orderBy('raised_at', 'desc').orderBy('id', 'desc').limit(ORIGINAL_ITEMS_MAX).execute();
-    const { total } = await open.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
     const items: OriginalNeededItem[] = [];
     for (const row of rows) {
       const parsed = zOriginalHint.safeParse(row.detail);
@@ -341,7 +340,12 @@ export const originalsList = defineQuery({
       if (!hint) continue;
       items.push({ id: row.id, ...hint, raisedAt: row.raised_at.toISOString() });
     }
-    return { items, total: Number(total) };
+    // Below ORIGINAL_ITEMS_MAX every open row is already in hand so items.length is exact; at the cap, subtract rows
+    // dropped from the fetched window so hidden untrusted or invalid rows never inflate total (#2319).
+    if (rows.length < ORIGINAL_ITEMS_MAX) return { items, total: items.length };
+    const { total } = await open.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
+    const dropped = rows.length - items.length;
+    return { items, total: Math.max(items.length, Number(total) - dropped) };
   },
 });
 
