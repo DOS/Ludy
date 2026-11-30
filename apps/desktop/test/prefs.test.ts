@@ -212,6 +212,77 @@ describe('desktop prefs store', () => {
       quickAddAccelerator: 'Control+Shift+B',
     });
   });
+
+  it('deduplicates cold-cache loads and preserves FIFO order for concurrent Promise.all set() calls', async () => {
+    const files = new Map<string, Uint8Array>();
+    const readGate = createDeferred<Uint8Array | null>();
+    let readCalls = 0;
+    const writeKeySnapshots: string[][] = [];
+
+    const io: FileIO = {
+      read: async () => {
+        readCalls += 1;
+        return readGate.promise;
+      },
+      write: async (path, data) => {
+        files.set(path, data);
+        const parsed = JSON.parse(Buffer.from(data).toString('utf8')) as { profiles: Record<string, DesktopPrefs> };
+        writeKeySnapshots.push(Object.keys(parsed.profiles));
+      },
+      remove: async (path) => void files.delete(path),
+    };
+
+    const store = createPrefsStore({ file: 'prefs.json', io });
+    const keyA = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-a' });
+    const keyB = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-b' });
+    const prefsA: DesktopPrefs = { notificationsEnabled: true, quickAddEnabled: false, quickAddAccelerator: 'Control+Shift+A' };
+    const prefsB: DesktopPrefs = { notificationsEnabled: false, quickAddEnabled: true, quickAddAccelerator: 'Control+Shift+B' };
+
+    const both = Promise.all([store.set(keyA, prefsA), store.set(keyB, prefsB)]);
+    readGate.resolve(null);
+    await both;
+
+    expect(readCalls).toBe(1);
+    expect(writeKeySnapshots).toEqual([[keyA], [keyA, keyB]]);
+    expect(await store.get(keyA)).toEqual(prefsA);
+    expect(await store.get(keyB)).toEqual(prefsB);
+
+    const reloaded = createPrefsStore({ file: 'prefs.json', io: { ...io, read: async (p) => files.get(p) ?? null } });
+    expect(await reloaded.get(keyA)).toEqual(prefsA);
+    expect(await reloaded.get(keyB)).toEqual(prefsB);
+  });
+
+  it('never lets a concurrent cold-cache get() overwrite cache with a stale pre-write map', async () => {
+    const keyA = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-a' });
+    const oldPrefs: DesktopPrefs = { notificationsEnabled: false, quickAddEnabled: false, quickAddAccelerator: 'Control+Shift+O' };
+    const newPrefs: DesktopPrefs = { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'Control+Shift+N' };
+    const initialBytes = Buffer.from(JSON.stringify({ v: 1, profiles: { [keyA]: oldPrefs } }), 'utf8');
+
+    const files = new Map<string, Uint8Array>([['prefs.json', initialBytes]]);
+    const readGate = createDeferred<Uint8Array | null>();
+    let readCalls = 0;
+
+    const io: FileIO = {
+      read: async () => {
+        readCalls += 1;
+        return readGate.promise;
+      },
+      write: async (path, data) => void files.set(path, data),
+      remove: async (path) => void files.delete(path),
+    };
+
+    const store = createPrefsStore({ file: 'prefs.json', io });
+    const readPromise = store.get(keyA);
+    const writePromise = store.set(keyA, newPrefs);
+    readGate.resolve(initialBytes);
+    await Promise.all([readPromise, writePromise]);
+
+    expect(readCalls).toBe(1);
+    expect(await store.get(keyA)).toEqual(newPrefs);
+
+    const reloaded = createPrefsStore({ file: 'prefs.json', io: { ...io, read: async (p) => files.get(p) ?? null } });
+    expect(await reloaded.get(keyA)).toEqual(newPrefs);
+  });
 });
 
 describe('validateAccelerator and formatAcceleratorLabel', () => {
@@ -514,5 +585,56 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
     expect(controller.activeKey()).toBe(prefsKeyFor({ ludyUrl: sessionB.ludyUrl, orgId: sessionB.orgId ?? null, userId: sessionB.userId ?? null }));
     expect(controller.current()).toEqual(DEFAULT_DESKTOP_PREFS);
     expect(applyCount).toBe(applyBeforeReject);
+  });
+
+  it('restores lastPersistedPrefs when two overlapping saves on the same account both fail disk writes', async () => {
+    const persistedP0: DesktopPrefs = {
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+P',
+    };
+    const fail1 = createDeferred<DesktopPrefs>();
+    const fail2 = createDeferred<DesktopPrefs>();
+    let setCalls = 0;
+    const store: PrefsStore = {
+      get: async () => ({ ...persistedP0 }),
+      set: async () => {
+        setCalls += 1;
+        return setCalls === 1 ? fail1.promise : fail2.promise;
+      },
+    };
+
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
+      store,
+      applyCapabilities: () => ({ shortcutError: null }),
+      buildState: (): DesktopPrefs => controller.current(),
+    });
+
+    await controller.syncSession(sessionA);
+    expect(controller.current()).toEqual(persistedP0);
+
+    // Save 1 sets optimistic P1, then Save 2 overlaps with optimistic P2 before Save 1 settles.
+    const save1 = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: false, quickAddAccelerator: 'Control+Shift+1' },
+      sessionA,
+    );
+    const save2 = controller.saveSettings(
+      { notificationsEnabled: true, quickAddEnabled: true, quickAddAccelerator: 'Control+Shift+2' },
+      sessionA,
+    );
+
+    fail1.reject(new Error('ENOSPC-1'));
+    const res1 = await save1;
+    expect(res1.ok).toBe(false);
+    expect('stale' in res1 && res1.stale).toBe(true);
+
+    fail2.reject(new Error('ENOSPC-2'));
+    const res2 = await save2;
+    expect(res2).toEqual({
+      ok: false,
+      error: 'Không lưu được cài đặt.',
+      state: persistedP0,
+    });
+    expect(controller.current()).toEqual(persistedP0);
   });
 });

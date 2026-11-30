@@ -159,33 +159,43 @@ const PREFS_VERSION = 1;
 export function createPrefsStore(options: { file: string; io: FileIO }): PrefsStore {
   const { file, io } = options;
   let cache: Record<string, DesktopPrefs> | null = null;
+  let loadPromise: Promise<Record<string, DesktopPrefs>> | null = null;
   let writeChain: Promise<void> = Promise.resolve();
 
   const emptyMap = (): Record<string, DesktopPrefs> => Object.create(null) as Record<string, DesktopPrefs>;
 
-  async function loadAll(): Promise<Record<string, DesktopPrefs>> {
-    if (cache !== null) return cache;
-    const rawBytes = await io.read(file).catch(() => null);
-    if (rawBytes === null) {
-      cache = emptyMap();
-      return cache;
-    }
-    try {
-      const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as { v?: unknown; profiles?: unknown };
-      if (parsed.v !== PREFS_VERSION || parsed.profiles === null || typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles)) {
-        cache = emptyMap();
-        return cache;
+  function loadAll(): Promise<Record<string, DesktopPrefs>> {
+    if (cache !== null) return Promise.resolve(cache);
+    if (loadPromise !== null) return loadPromise;
+    const pending = (async (): Promise<Record<string, DesktopPrefs>> => {
+      try {
+        const rawBytes = await io.read(file).catch(() => null);
+        if (rawBytes === null) {
+          cache = emptyMap();
+          return cache;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as { v?: unknown; profiles?: unknown };
+          if (parsed.v !== PREFS_VERSION || parsed.profiles === null || typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles)) {
+            cache = emptyMap();
+            return cache;
+          }
+          const next = emptyMap();
+          for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
+            if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
+          }
+          cache = next;
+          return cache;
+        } catch {
+          cache = emptyMap();
+          return cache;
+        }
+      } finally {
+        if (loadPromise === pending) loadPromise = null;
       }
-      const next = emptyMap();
-      for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
-        if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
-      }
-      cache = next;
-      return cache;
-    } catch {
-      cache = emptyMap();
-      return cache;
-    }
+    })();
+    loadPromise = pending;
+    return pending;
   }
 
   return {
@@ -195,9 +205,9 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
       return hit ? { ...hit } : { ...DEFAULT_DESKTOP_PREFS };
     },
     async set(key, next) {
-      const all = await loadAll();
       const clean = sanitizePrefs(next);
       const runWrite = async (): Promise<void> => {
+        const all = await loadAll();
         const candidate = emptyMap();
         for (const [k, v] of Object.entries(all)) {
           candidate[k] = v;
@@ -248,6 +258,7 @@ export interface DesktopPrefsControllerDeps<TState> {
 export function createDesktopPrefsController<TState>(deps: DesktopPrefsControllerDeps<TState>): DesktopPrefsController<TState> {
   let activePrefsKey: string | null = null;
   let currentPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
+  let lastPersistedPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
   let prefsLoadSeq = 0;
 
   const keyForSession = (session: DesktopPrefsSessionInfo): string =>
@@ -272,6 +283,7 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       }
       activePrefsKey = nextKey;
       currentPrefs = { ...DEFAULT_DESKTOP_PREFS };
+      lastPersistedPrefs = { ...DEFAULT_DESKTOP_PREFS };
       if (nextKey === null) {
         prefsLoadSeq += 1;
         deps.onSignedOut?.();
@@ -287,7 +299,8 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
         return;
       }
       if (seq !== prefsLoadSeq || activePrefsKey !== nextKey) return;
-      currentPrefs = loaded;
+      currentPrefs = { ...loaded };
+      lastPersistedPrefs = { ...loaded };
       deps.applyCapabilities();
     },
     async saveSettings(patch, session) {
@@ -317,7 +330,6 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
         quickAddEnabled: typedPatch.quickAddEnabled,
         quickAddAccelerator: accCheck.accelerator,
       };
-      const previousPrefs: DesktopPrefs = { ...currentPrefs };
       const saveSeq = ++prefsLoadSeq;
       const savedKey = activePrefsKey;
       currentPrefs = nextPrefs;
@@ -331,14 +343,15 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
         if (saveSeq !== prefsLoadSeq || activePrefsKey !== savedKey) {
           return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
         }
-        currentPrefs = previousPrefs;
+        currentPrefs = { ...lastPersistedPrefs };
         deps.applyCapabilities();
         return { ok: false, error: 'Không lưu được cài đặt.', state: deps.buildState() };
       }
       if (saveSeq !== prefsLoadSeq || activePrefsKey !== savedKey) {
         return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
       }
-      currentPrefs = persisted;
+      currentPrefs = { ...persisted };
+      lastPersistedPrefs = { ...persisted };
       deps.applyCapabilities();
       if (regError !== null) {
         return { ok: false, error: regError, state: deps.buildState() };
