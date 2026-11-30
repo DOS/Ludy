@@ -33,10 +33,13 @@ interface Gate {
   // The statements that switch the gate off and back on for one org (run by the superuser, as staff).
   off: string;
   on: string;
+  // Offboarding an org is audited by a deferred constraint trigger (tenant_offboarding_requires_audit) that has no exemption for a superuser: it wants the owner's `kernel.org.offboard` audit row of the same transaction. The
+  // tests only need the state, so, as the other tests that set 'offboarding' do, the update runs in a transaction with triggers off (session_replication_role = replica).
+  replica?: boolean;
 }
 const GATES: readonly Gate[] = [
   { name: 'Finance switched off', off: "UPDATE ludy_kernel.tenant SET apps_off = '{finance}' WHERE org_id = $1", on: "UPDATE ludy_kernel.tenant SET apps_off = '{}' WHERE org_id = $1" },
-  { name: 'tenant offboarding', off: "UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", on: "UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1" },
+  { name: 'tenant offboarding', off: "UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", on: "UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1", replica: true },
   { name: 'tenant closed', off: "UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1", on: "UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1" },
 ];
 
@@ -60,6 +63,24 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
     }
   }
   const rows = <T extends pg.QueryResultRow = Record<string, unknown>>(text: string, values: unknown[] = []) => admin(async (client) => (await client.query<T>(text, values)).rows);
+
+  // Switches a gate off or on for one org (the superuser; see `Gate.replica`).
+  const setGate = (gate: Gate, orgId: string, open: boolean) =>
+    admin(async (client) => {
+      if (!gate.replica) {
+        await client.query(open ? gate.on : gate.off, [orgId]);
+        return;
+      }
+      await client.query('BEGIN');
+      try {
+        await client.query('SET LOCAL session_replication_role = replica');
+        await client.query(open ? gate.on : gate.off, [orgId]);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+    });
 
   // The push, through the API login: how many connections it was stored for.
   const put = async (seller: string, dedupe: string) => {
@@ -136,14 +157,14 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
       const waiting = await noticesOf(org.pass1);
       expect(waiting).toEqual([sha('waiting-on-the-key-hook')]);
 
-      await rows(gate.off, [org.pass1]);
+      await setGate(gate, org.pass1, false);
       // Closed: nothing stored, the hook is the very same row (kind, key, generation, rotation time) and what waited on its key is still there.
       expect(await put(seller, `${gate.name}-closed`)).toBe(0);
       expect(await hookOf(org.pass1)).toEqual(before);
       expect(await noticesOf(org.pass1)).toEqual(waiting);
 
       // Open again: the same seller's push now converts the hook (no key, a new generation, the old pushes gone) and is stored once.
-      await rows(gate.on, [org.pass1]);
+      await setGate(gate, org.pass1, true);
       expect(await put(seller, `${gate.name}-open`)).toBe(1);
       const after = await hookOf(org.pass1);
       expect(after).toHaveLength(1);
@@ -159,12 +180,12 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
       const seller = await sellerOf(org.pass2);
       expect(await hookOf(org.pass2)).toEqual([]);
 
-      await rows(gate.off, [org.pass2]);
+      await setGate(gate, org.pass2, false);
       expect(await put(seller, `${gate.name}-pass2-closed`)).toBe(0);
       expect(await hookOf(org.pass2)).toEqual([]);
       expect(await noticesOf(org.pass2)).toEqual([]);
 
-      await rows(gate.on, [org.pass2]);
+      await setGate(gate, org.pass2, true);
       expect(await put(seller, `${gate.name}-pass2-open`)).toBe(1);
       const made = await hookOf(org.pass2);
       expect(made).toHaveLength(1);
@@ -186,7 +207,7 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
       const before = await hookOf(org.pass1);
       const waiting = await noticesOf(org.pass1);
       for (const gate of GATES) {
-        await rows(gate.off, [org.pass1]);
+        await setGate(gate, org.pass1, false);
         // One connection reached: the open org's. The gated org's key hook and what waits on it are exactly as they were.
         expect(await put(shared, `shared-${gate.name}`), gate.name).toBe(1);
         expect(await hookOf(org.pass1), gate.name).toEqual(before);
@@ -195,7 +216,7 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
         expect(reached, gate.name).toHaveLength(1);
         expect(reached[0], gate.name).toMatchObject({ kind: 'app', key_sha256: null });
         expect(await noticesOf(org.other), gate.name).toContain(sha(`shared-${gate.name}`));
-        await rows(gate.on, [org.pass1]);
+        await setGate(gate, org.pass1, true);
       }
     } finally {
       await setSeller(org.pass1, originalSellers.pass1);

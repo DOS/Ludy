@@ -136,14 +136,12 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
       await client.query('BEGIN');
       await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(ownerId, orgId)]);
       const set = await client.query<{ set: boolean }>('SELECT crove_finance.marketplace_hook_set($1::uuid, $2) AS set', [connectionId, NEW_KEY]);
-      // The connection already had a hook (the app hook), so it is not new: it became a key hook with the new key.
+      // The connection already had a hook (the app hook), so it is not new: it became a key hook with the new key (the table itself is definer-only, so the proof is the lookup below: the new key finds it).
       expect(set.rows[0]?.set).toBe(false);
       const found = await client.query<{ hook_id: string; standing: string }>("SELECT hook_id, standing FROM crove_finance.marketplace_hook_lookup('lazada', $1)", [NEW_KEY]);
       expect(found.rows).toEqual([{ hook_id: hookId, standing: 'ok' }]);
       const old = await client.query("SELECT hook_id FROM crove_finance.marketplace_hook_lookup('lazada', $1)", [OLD_KEY]);
       expect(old.rows).toEqual([]);
-      const kind = await client.query<{ kind: string; key_sha256: string | null }>('SELECT kind, key_sha256 FROM crove_finance.marketplace_hook WHERE id = $1', [hookId]);
-      expect(kind.rows[0]).toEqual({ kind: 'key', key_sha256: NEW_KEY });
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
       client.release();
