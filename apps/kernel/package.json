@@ -10,7 +10,7 @@
     "start": "node src/main.ts all",
     "migrate": "node --env-file-if-exists=../../.env src/main.ts migrate",
     "auth-grants": "node --env-file-if-exists=../../.env src/main.ts auth-grants",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc -b tsconfig.dts.json && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.load.json && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.test-invariant.json && tsc --noEmit -p tsconfig.test-db.json",
     "vendor:pgboss": "node src/vendor-pgboss.ts"
   },
   "dependencies": {

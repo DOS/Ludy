@@ -1,0 +1,26 @@
+{
+  "extends": "../../tsconfig.dts.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2024",
+      "DOM"
+    ],
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "tsBuildInfoFile": ".tsbuild/tsconfig.dts.tsbuildinfo"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/l10n-vn/tsconfig.dts.json"
+    },
+    {
+      "path": "../../apps/extract/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/extract-contract/tsconfig.dts.json"
+    }
+  ]
+}

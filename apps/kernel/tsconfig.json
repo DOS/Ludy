@@ -1,5 +1,92 @@
 {
   "extends": "../../tsconfig.lib.json",
-  "compilerOptions": { "lib": ["ES2024", "DOM"] },
-  "include": ["src", "test", "load"]
+  "compilerOptions": {
+    "lib": [
+      "ES2024",
+      "DOM"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/l10n-vn/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/db/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/kernel-contract/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/extract-contract/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/media-contract/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/mail/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/bank-feed/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/channel/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/einvoice/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/github/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/misa-amis/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/sign/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/ad-platform/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/kernel-runtime/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/kernel/tsconfig.dts.json"
+    },
+    {
+      "path": "../../apps/extract/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/agent/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/ads/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/crm/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/hr/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/meetings/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/notes/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/projects/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/sign/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/social/tsconfig.dts.json"
+    },
+    {
+      "path": "../../modules/finance/tsconfig.dts.json"
+    }
+  ]
 }
