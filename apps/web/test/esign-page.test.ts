@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109):
-// verifies Slices 1 through 6d coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583):
+// verifies Slices 1 through 7a coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109)', () => {
-  it('covers Slices 1 through 6d capabilities in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
+  it('covers Slices 1 through 7a capabilities in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 

@@ -26,7 +26,7 @@ export const esignEn: EsignCopy = {
     steps: [
       {
         name: 'Prepare & prefill templates',
-        body: 'Upload PDFs or Word (.docx up to 10 MB, converted offline to A4 PDFs with Be Vietnam Pro and signing tags preserved, rejecting unaccepted Track Changes), save reusable 1-5 file template bundles (25 MB, 200 pages), prefill {{var_key}} values 1-by-1 from Ludy CRM/sales orders or Vy suggestions, draft from 5 VN starters or hand off from Engage, Meetings, Projects and HR.',
+        body: `Upload PDFs or Word (.docx up to 10 MB, converted offline to A4 PDFs with Be Vietnam Pro and signing tags preserved, rejecting unaccepted Track Changes), save reusable 1-5 file template bundles (25 MB, 200 pages), prefill {{var_key}} values 1-by-1 from Ludy CRM/sales orders or ${N.gm} suggestions, draft from 5 VN starters or hand off from Engage, Meetings, Projects and HR.`,
         outcome: 'Packet passed',
         tone: 'neutral',
       },
@@ -60,7 +60,7 @@ export const esignEn: EsignCopy = {
         lead: 'Start from an uploaded PDF, a Word (.docx) template with {{var_key}} placeholders auto-filled from Ludy CRM/sales orders, a reusable 1-5 file template bundle with annexes or 5 Vietnamese SME starters inside an isolated zero-egress sandbox.',
         points: [
           'Zero-egress pure-JS sandbox converts native Word (.docx up to 10 MB) into A4 PDFs preserving {{signature, r1}} signing-field placeholders with embedded Be Vietnam Pro fonts for preview and signing (zero LibreOffice, zero external binaries; the signed output is always PDF, so review the converted PDF preview before sending if the source had images, headers or complex layout), rejects unaccepted Track Changes, hidden text, legacy .doc files and encrypted or scripted PDFs, and keeps eSign storage isolated from Finance invoice OCR',
-          'Word (.docx) merge variables & 1-by-1 Ludy CRM auto-fill: detects up to 40 {{var_key}} placeholders even across split Word XML runs, pre-fills each agreement 1-by-1 from Ludy CRM contacts, organizations or sales orders (with 100% manual input when CRM/AI are off) plus optional Vy prefill (sign.template_prefill), neutralizes {{ / }} against tag injection, blocks public direct links on variable templates and requires draft PDF review before sending (never bulk CSV mail-merge spam)',
+          `Word (.docx) merge variables & 1-by-1 Ludy CRM auto-fill: detects up to 40 {{var_key}} placeholders even across split Word XML runs, pre-fills each agreement 1-by-1 from Ludy CRM contacts, organizations or sales orders (with 100% manual input when CRM/AI are off) plus optional ${N.gm} prefill (sign.template_prefill), neutralizes {{ / }} against tag injection, blocks public direct links on variable templates and requires draft PDF review before sending (never bulk CSV mail-merge spam)`,
           'Reusable multi-document template bundles & signing packets (1-5 PDF or .docx files within 25 MiB and 200 pages total): group recurring packets (such as Main Contract + Pricing Annex + NDA) into one template, add, remove and reorder documents, place per-document fields once and instantiate atomically into a multi-document envelope with one unified consent; 2-5 PDF packets seal into one bookmarked PDF with a unified per-document SHA-256 audit certificate, deterministic missing-signature checks and optional AI cross-doc consistency review (sign.packet_consistency)',
           'Offline Vietnamese and bilingual starter contract drafter (Mutual NDA, Service Agreement, Acceptance Minutes, Liquidation Minutes, Freelancer Contract) generating A4 PDFs with {{signature, r1}} and {{date, r1}} signing-field placeholders, plus optional AI clause drafts as proposals',
           'Reusable template library supporting Signer, Approver and CC roles, with deterministic PDF text tag parsing ({{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}}) inside the sandbox with zero AI needed (permanent direct links stay supported for single-document templates with zero merge variables)',
@@ -246,7 +246,7 @@ export const esignEn: EsignCopy = {
     },
     templatesAndDrafting: {
       title: 'CRM-filled .docx variables, 1-5 file template bundles, tags & revision diff',
-      sub: 'Conversion, CRM mapping, bundles, annex checks & diff run AI-off · Vy prefill & cross-doc review optional',
+      sub: `Conversion, CRM mapping, bundles, annex checks & diff run AI-off · ${N.gm} prefill & cross-doc review optional`,
       docxTitle: 'Word (.docx <= 10 MB) to A4 PDF & merge variable scan',
       docxCode: '.docx -> PDF A4',
       docxNote: 'Be Vietnam Pro fonts · Zero LibreOffice · Keeps {{signature, r1}} tags · Rejects Track Changes & hidden text',
@@ -431,7 +431,7 @@ export const esignEn: EsignCopy = {
         id: 'docx-multi-doc',
         label: 'Word .docx, CRM variables & multi-doc bundles',
         values: [
-          'Pure-JS sandbox (zero LibreOffice) converts .docx to tagged A4 PDF with Be Vietnam Pro fonts, extracts {{var_key}} placeholders for 1-by-1 Ludy CRM/sales-order auto-fill (plus optional Vy prefill) and reuses 1-5 PDF/.docx template bundles (up to 200 pages) with a unified SHA-256 certificate.',
+          `Pure-JS sandbox (zero LibreOffice) converts .docx to tagged A4 PDF with Be Vietnam Pro fonts, extracts {{var_key}} placeholders for 1-by-1 Ludy CRM/sales-order auto-fill (plus optional ${N.gm} prefill) and reuses 1-5 PDF/.docx template bundles (up to 200 pages) with a unified SHA-256 certificate.`,
           'Server-side LibreOffice conversion for .docx uploads plus multi-document templates and envelopes (without built-in CRM merge tables).',
           'Native Word .docx intake, Document Generation merge on higher plans and multi-document envelope bundling.',
           'Word .docx to PDF conversion, multi-document template packs and batch packet signing.',

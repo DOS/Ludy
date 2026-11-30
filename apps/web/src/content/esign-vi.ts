@@ -30,7 +30,7 @@ export const esignVi = {
     steps: [
       {
         name: 'Chuẩn bị & điền biến mẫu',
-        body: 'Tải PDF hay tệp Word (.docx tối đa 10 MB, tự chuyển sang PDF A4 dùng phông Be Vietnam Pro và chặn Track Changes chưa duyệt), lưu bộ mẫu dùng lại 1-5 tài liệu (tối đa 25 MB, 200 trang), điền biến {{var_key}} từng hồ sơ từ Ludy CRM/đơn bán hàng hoặc nhờ Vy gợi ý, soạn từ 5 mẫu VN hay chuyển từ Engage, Cuộc họp, Dự án, Nhân sự.',
+        body: `Tải PDF hay tệp Word (.docx tối đa 10 MB, tự chuyển sang PDF A4 dùng phông Be Vietnam Pro và chặn Track Changes chưa duyệt), lưu bộ mẫu dùng lại 1-5 tài liệu (tối đa 25 MB, 200 trang), điền biến {{var_key}} từng hồ sơ từ Ludy CRM/đơn bán hàng hoặc nhờ ${N.gm} gợi ý, soạn từ 5 mẫu VN hay chuyển từ Engage, Cuộc họp, Dự án, Nhân sự.`,
         outcome: 'Hồ sơ đạt chuẩn',
         tone: 'neutral',
       },
@@ -64,7 +64,7 @@ export const esignVi = {
         lead: 'Bắt đầu từ PDF, tệp Word (.docx) chứa biến trộn điền sẵn từ Ludy CRM/đơn bán hàng, bộ mẫu dùng lại 1-5 tệp gắn kèm phụ lục hoặc 5 mẫu hợp đồng Việt Nam, luôn qua hộp cát không ra mạng.',
         points: [
           'Hộp cát thuần JS không ra mạng chuyển tệp Word (.docx tối đa 10 MB) thành PDF A4 chuẩn dấu tiếng Việt với bộ phông Be Vietnam Pro nhúng sẵn để xem trước và ký (không dùng LibreOffice hay phần mềm ngoài; bản niêm phong luôn là PDF, nên kiểm tra bản xem trước PDF trước khi gửi nếu tệp gốc có ảnh, đầu trang hoặc bảng phức tạp), từ chối tệp còn Track Changes chưa chấp nhận, văn bản ẩn, tệp .doc cũ hay PDF mã hoá/script, đồng thời tách lưu trữ khỏi luồng OCR hoá đơn Ludy Tài chính',
-          'Biến trộn trên mẫu Word (.docx) & điền sẵn từ Ludy CRM (1-by-1 SME): tự tách tối đa 40 biến {{var_key}} ngay cả khi Word chia thẻ qua nhiều đoạn XML, điền sẵn từng hồ sơ từ khách hàng, công ty hoặc đơn bán hàng trong Ludy CRM (hoặc nhập tay hoàn toàn khi tắt CRM/AI), tuỳ chọn nhờ Vy gợi ý (sign.template_prefill), vô hiệu hoá ký tự {{ / }} chống chèn thẻ giả, khoá link trực tiếp công khai với mẫu có biến và yêu cầu người gửi xem lại bản nháp PDF trước khi bấm Gửi (không dùng để gửi trộn CSV hàng loạt)',
+          `Biến trộn trên mẫu Word (.docx) & điền sẵn từ Ludy CRM (1-by-1 SME): tự tách tối đa 40 biến {{var_key}} ngay cả khi Word chia thẻ qua nhiều đoạn XML, điền sẵn từng hồ sơ từ khách hàng, công ty hoặc đơn bán hàng trong Ludy CRM (hoặc nhập tay hoàn toàn khi tắt CRM/AI), tuỳ chọn nhờ ${N.gm} gợi ý (sign.template_prefill), vô hiệu hoá ký tự {{ / }} chống chèn thẻ giả, khoá link trực tiếp công khai với mẫu có biến và yêu cầu người gửi xem lại bản nháp PDF trước khi bấm Gửi (không dùng để gửi trộn CSV hàng loạt)`,
           'Bộ mẫu và hồ sơ ký nhiều tài liệu (1-5 PDF hoặc .docx trong giới hạn tổng 25 MiB và 200 trang): lưu sẵn bộ tài liệu dùng lại (ví dụ Hợp đồng chính + Phụ lục báo giá + NDA), thêm, gỡ, sắp xếp thứ tự và đặt ô theo từng tệp một lần rồi khởi tạo đồng bộ thành hồ sơ ký; người ký chỉ xác nhận đồng ý 1 lần cho cả bộ; với bộ từ 2-5 PDF, hệ thống xuất một PDF niêm phong kèm mục lục, chứng chỉ SHA-256 liệt kê phạm vi trang từng tệp và kiểm tra phụ lục thiếu ô ký, còn đồng nghiệp AI đề xuất rà lệch tổng tiền, ngày hay tên pháp nhân kèm trích dẫn trang (sign.packet_consistency) để người gửi tự đối chiếu',
           'Soạn hợp đồng mẫu tiếng Việt và song ngữ ngoại tuyến (NDA 2 chiều, Hợp đồng dịch vụ, Biên bản nghiệm thu, Biên bản thanh lý, Hợp đồng cộng tác viên) xuất PDF khổ A4 kèm sẵn thẻ {{signature, r1}}, {{date, r1}}, tuỳ chọn nhờ đồng nghiệp AI soạn thêm điều khoản ở dạng Đề xuất',
           'Thư viện mẫu tài liệu dùng lại với ba vai trò Người ký, Người duyệt và Nhận bản sao (CC), tự động nhận diện thẻ văn bản {{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}} trong hộp cát ngay cả khi tắt AI (liên kết trực tiếp 1 người dùng lại cho mẫu 1 tài liệu không chứa biến trộn)',
@@ -251,7 +251,7 @@ export const esignVi = {
     },
     templatesAndDrafting: {
       title: 'Biến Word (.docx) từ CRM, bộ mẫu 1-5 tệp, thẻ văn bản & so sánh sửa đổi',
-      sub: 'Chuyển đổi, ánh xạ CRM, bộ mẫu, kiểm ô ký & so sánh chạy khi tắt AI · Vy điền biến & rà chéo tuỳ chọn',
+      sub: `Chuyển đổi, ánh xạ CRM, bộ mẫu, kiểm ô ký & so sánh chạy khi tắt AI · ${N.gm} điền biến & rà chéo tuỳ chọn`,
       docxTitle: 'Chuyển Word (.docx <= 10 MB) sang PDF A4 & tách biến trộn',
       docxCode: '.docx -> PDF A4',
       docxNote: 'Phông Be Vietnam Pro · Không LibreOffice · Giữ thẻ {{signature, r1}} · Chặn Track Changes & chữ ẩn',
@@ -436,7 +436,7 @@ export const esignVi = {
         id: 'docx-multi-doc',
         label: 'Word (.docx), biến CRM & bộ mẫu nhiều tệp',
         values: [
-          'Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4 dùng phông Be Vietnam Pro, tách biến {{var_key}} điền sẵn từng hồ sơ từ Ludy CRM/đơn hàng (kèm gợi ý Vy) và lưu bộ mẫu dùng lại 1-5 PDF/.docx (tối đa 200 trang) kèm mục lục SHA-256.',
+          `Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4 dùng phông Be Vietnam Pro, tách biến {{var_key}} điền sẵn từng hồ sơ từ Ludy CRM/đơn hàng (kèm gợi ý ${N.gm}) và lưu bộ mẫu dùng lại 1-5 PDF/.docx (tối đa 200 trang) kèm mục lục SHA-256.`,
           'Chuyển .docx phía máy chủ qua LibreOffice, hỗ trợ mẫu và hồ sơ nhiều tài liệu (không có bảng biến trộn CRM tích hợp sẵn).',
           'Hỗ trợ tải tệp Word .docx, trộn dữ liệu mẫu (Document Generation) và ghép hồ sơ nhiều tài liệu theo gói cao.',
           'Chuyển đổi Word .docx sang PDF, hỗ trợ mẫu nhiều tài liệu và ký theo lô.',
