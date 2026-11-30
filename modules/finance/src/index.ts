@@ -227,7 +227,15 @@ export {
   type PortalAnswer,
   type PortalQuery,
 } from './domain/portal-api.ts';
-export { xmlCallKey, PORTAL_SYNC_TARGET, PORTAL_WRONG_PASSWORD_LIMIT, type PortalCallError, type PortalXmlItem, type PortalXmlPlan } from './portal-sync.ts';
+export {
+  xmlCallKey,
+  PORTAL_SYNC_TARGET,
+  PORTAL_WRONG_PASSWORD_LIMIT,
+  type PortalCallError,
+  type PortalSyncCallResult,
+  type PortalXmlItem,
+  type PortalXmlPlan,
+} from './portal-sync.ts';
 export {
   MISSING_INVOICE_ACTOR,
   MISSING_INVOICE_REMIND_SOURCE,

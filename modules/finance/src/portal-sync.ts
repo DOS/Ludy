@@ -20,6 +20,7 @@ import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { parseTaxCode } from '@ludy/l10n-vn';
 import { portalPeriodLock, reconcilePeriod } from './portal-list.ts';
 import { defaultLegalEntityId, legalEntityNotAllowed } from './legal-entity.ts';
+import { loadOwnTaxCodes, type OwnTaxCodes } from './own-tax-code.ts';
 import { PORTAL_SYNC_CONTENT_TYPE, XML_CHECK_RESULT } from './domain/portal-api.ts';
 import { vatPeriod } from './domain/vat-return.ts';
 
@@ -64,6 +65,13 @@ const zInvoiceKey = z.object({
   number: z.string().regex(/^[0-9]{1,20}$/),
 });
 
+export interface PortalSyncCallResult {
+  key: string;
+  taxCode: string;
+  legalEntityId?: string;
+  ownTaxCodes?: OwnTaxCodes;
+}
+
 export const portalSyncCall = defineCommand({
   name: 'finance.portal_sync.call',
   input: z.discriminatedUnion('step', [
@@ -78,7 +86,7 @@ export const portalSyncCall = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: EDITORS,
-  handler: async (ctx, input) => {
+  handler: async (ctx, input): Promise<PortalSyncCallResult> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới lấy được dữ liệu từ cổng thuế');
     const userId = ctx.actor.userId;
     // The portal user name is the client's tax code; a purchase list is also told apart by it (checkPortalList).
@@ -93,6 +101,14 @@ export const portalSyncCall = defineCommand({
     } else {
       vatPeriod(input.period);
       key = `${KEY_PREFIX}${input.step}:${input.period}:${userId}:${randomUUID()}`;
+    }
+    let listOwner: { legalEntityId: string; ownTaxCodes: OwnTaxCodes } | undefined;
+    if (input.step === 'list') {
+      // Synced lists belong to the default legal entity (#1280) just like finance.portal_sync.list, so return that
+      // entity and all visible own tax codes so the API pre-check matches importPortalList.
+      const legalEntityId = await defaultLegalEntityId(ctx);
+      if (legalEntityId === null) throw legalEntityNotAllowed();
+      listOwner = { legalEntityId, ownTaxCodes: await loadOwnTaxCodes(ctx) };
     }
     if (input.step === 'login') {
       // Serializes the org's logins, so two at once cannot both pass the count below.
@@ -152,7 +168,7 @@ export const portalSyncCall = defineCommand({
         .executeTakeFirst();
       if (!again) throw new DomainError('PORTAL_CALL_DONE', 409, 'Hóa đơn này đã được tải trong lượt lấy dữ liệu này');
     }
-    return { key, taxCode };
+    return listOwner ? { key, taxCode, ...listOwner } : { key, taxCode };
   },
 });
 
