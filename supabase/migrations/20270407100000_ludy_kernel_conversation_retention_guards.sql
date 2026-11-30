@@ -86,12 +86,13 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_actor text := ludy_kernel.ctx_actor_type();
 BEGIN
-  IF v_actor IS NULL OR v_actor = 'system' THEN
+  -- No sealed context at all (a migration, the operator) is not restricted, as the other write guards; a context without an actor is not that case.
+  IF ludy_kernel.ctx_verified() IS NULL OR v_actor = 'system' THEN
     RETURN NEW;
   END IF;
   IF v_actor = 'user' AND EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m
-    WHERE m.org_id = NEW.org_id AND m.user_id = ludy_kernel.ctx_user_id() AND m.role IN ('owner', 'admin')
+    WHERE m.org_id = NEW.org_id AND NEW.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id() AND m.role IN ('owner', 'admin')
   ) THEN
     RETURN NEW;
   END IF;

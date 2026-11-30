@@ -27,7 +27,6 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 const SECRET = 'meta-pages-app-secret-for-the-test';
 
-
 class MemoryStore implements BlobStore {
   private readonly blobs = new Map<string, Uint8Array>();
   async put(key: string, bytes: Uint8Array) {
@@ -641,6 +640,10 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect(await tombstone()).toBe(true);
       await clear();
       await expect(write(person(randomUUID(), 'admin'))).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      // An admin of this org acting in the context of another org (the context's org is not the row's) is refused too.
+      const elsewhere = await org();
+      await expect(write({ ...person(o.admin, 'admin'), org: elsewhere.orgId })).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      expect(await tombstone()).toBe(false);
       // No context at all (a migration, the operator) is not restricted, as the other write guards.
       await write(null);
       expect(await tombstone()).toBe(true);
