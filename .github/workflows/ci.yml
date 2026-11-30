@@ -66,6 +66,25 @@ jobs:
       # machine peaks at about 14.6 GB used while apps/kernel is checked (apps/app: 8 GB), so the headroom is thin
       # (#4062) and this must not go back to parallel. It takes about the same time (4 to 5 minutes). The step limit
       # makes a stall fail here, by name, instead of using up the job's 25 minutes.
+      - name: TEMPORARY typecheck memory diagnostics
+        timeout-minutes: 12
+        run: |
+          measure() {
+            local label="$1"; shift
+            echo "=== $label ==="
+            /usr/bin/time -v "$@" 2>&1 || true
+          }
+          measure "apps/kernel baseline (tsconfig.json)" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.json
+          measure "apps/kernel src" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.src.json
+          measure "apps/kernel load" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.load.json
+          measure "apps/kernel test-unit" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-unit.json
+          measure "apps/kernel test-invariant" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-invariant.json
+          measure "apps/kernel test-db" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-db.json
+          measure "apps/kernel test-db-1" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-db-1.json
+          measure "apps/kernel test-db-2" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/kernel/tsconfig.test-db-2.json
+          measure "apps/app src" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/app/tsconfig.json
+          measure "apps/app test" ./node_modules/.bin/tsc --noEmit --extendedDiagnostics -p apps/app/tsconfig.test.json
+
       - name: Typecheck
         timeout-minutes: 12
         run: pnpm typecheck
