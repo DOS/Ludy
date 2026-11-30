@@ -175,7 +175,7 @@ import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
-import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
+import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import {
   GITHUB_DELIVERY_HEADER,
@@ -1558,7 +1558,7 @@ export function createHttpApp(deps: HttpDeps) {
     // verified pushes alone, so junk cannot spend what the platform's genuine pushes use (#5550, M1). Every answer is an empty 2xx or a bare 404; nothing of the header, the body, the seller or the secret is logged or answered.
     const partnerApps = marketplacePush.apps;
     if (partnerApps && Object.keys(partnerApps).length > 0) {
-      const appAddressLimit = marketplacePush.appLimit ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE });
+      const appAddressLimit = marketplacePush.appLimit ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSHES_PER_MINUTE });
       const appBudget = marketplacePush.appBudget ?? new RateLimiter({ perMinute: MARKETPLACE_APP_PUSHES_PER_MINUTE });
       app.post(
         '/api/marketplace/:adapter/webhook',

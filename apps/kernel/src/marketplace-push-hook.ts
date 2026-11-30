@@ -91,13 +91,12 @@ export async function acceptMarketplacePush(
   return put === 'gone' ? { status: 404 } : { status: 200 };
 }
 
-// Verified pushes the whole of Ludy's own app takes a minute for one adapter (all its sellers): more are answered with an empty 2xx and dropped, never a 429. It is charged only AFTER the signature checks out (#5550, M1),
-// so unsigned or forged traffic can never spend what the platform's genuine pushes use.
+// Two limits of Ludy's own app route, one number (6000 a minute), both answered with an empty 2xx and a drop, never a 429:
+//  - the VERIFIED pushes the whole app takes for one adapter (all its sellers), charged only AFTER the signature checks out (#5550, M1), so unsigned or forged traffic can never spend what the platform's genuine pushes use;
+//  - the requests ONE client address sends to the route, counted ahead of the signature (the cost of junk is bounded here, per address). It is the app route's own limit, not the key route's 1200 that the platform's few
+//    egress addresses would hit long before the provider budget; it equals the provider budget on purpose, so no genuine egress address (or every platform address behind a proxy that is not counted, one bucket) is
+//    limited before the whole app is.
 export const MARKETPLACE_APP_PUSHES_PER_MINUTE = 6000;
-// Requests one client address sends a minute to the app route, counted for every request ahead of the signature (the cost of junk is bounded here, per address, not by the provider's budget). It is the app route's own limit,
-// not the key route's: the platform pushes for all its sellers from a few egress addresses, so the key route's 1200 would bind long before the provider budget does. It equals the provider's budget on purpose: no single
-// genuine egress address (or every platform address behind a proxy that is not counted, one bucket) is limited before the whole app is. Over it: an empty 2xx, never a 429.
-export const MARKETPLACE_APP_PUSH_ADDRESS_PER_MINUTE = MARKETPLACE_APP_PUSHES_PER_MINUTE;
 
 // The API's half of a push to Ludy's OWN partner app (#5491, slice 4): the one callback address of the app, no hook key. The platform signs with the DEPLOYMENT's app secret, which is not a tenant credential and is
 // in this process's environment, so the signature is checked HERE, before any database work: a forged, stale or unreadable push is answered with an EMPTY 2xx and nothing is stored or counted, so a stranger who
