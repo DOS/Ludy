@@ -508,6 +508,57 @@ suite('sales e-invoice drafts (#2500)', () => {
     for (const [state, id] of Object.entries(drafts)) expect(await row(id)).toEqual({ state, created_by: null, buyer_party_id: null });
   });
 
+  it('stamps who made a draft and when on insert: the acting user and now, whatever the statement names, and nobody for the system (#2561)', async () => {
+    const o = await org();
+    const [series] = (await sync(o)).series;
+    async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await enterUser(c, who, o.orgId);
+        return await fn(c);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        c.release();
+      }
+    }
+    type Stamp = { created_by: string | null; created_at: Date; updated_at: Date };
+    const OLD = '2001-02-03T04:05:06Z';
+    // The statement names another member, an old time, or nobody: the row comes back with the acting user and the database's time.
+    const insert = (columns: string, values: string) =>
+      `INSERT INTO ludy_finance.einvoice_draft (org_id, ${columns}invoice_date, buyer_kind, subtotal, vat_amount, total) VALUES ($1, ${values}current_date, 'consumer', 0, 0, 0) RETURNING created_by, created_at, updated_at`;
+    const near = (at: Date) => expect(Math.abs(Date.now() - new Date(at).getTime())).toBeLessThan(5 * 60_000);
+    for (const who of [o.member, o.admin, o.owner]) {
+      const other = who === o.owner ? o.member : o.owner;
+      for (const [columns, values] of [
+        ['created_by, created_at, updated_at, ', `'${other}', '${OLD}', '${OLD}', `],
+        ['created_by, ', 'NULL, '],
+        ['', ''],
+      ] as const) {
+        const row = await inContext(who, async (c) => (await c.query<Stamp>(insert(columns, values), [o.orgId])).rows[0] as Stamp);
+        expect(row.created_by).toBe(who);
+        near(row.created_at);
+        near(row.updated_at);
+      }
+    }
+    // The job (the system context) has no user to name: whatever the statement says, `created_by` is empty and the times are now.
+    const system = (await asJob(o, insert('created_by, created_at, updated_at, ', `'${o.member}', '${OLD}', '${OLD}', `), [o.orgId])).rows[0] as Stamp;
+    expect(system.created_by).toBeNull();
+    near(system.created_at);
+    near(system.updated_at);
+    // The command still records the acting user, and the times are the database's: nothing changed for a person who saves a draft.
+    const saved = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null), o.member);
+    const stored = await admin(async (c) => (await c.query<Stamp>('SELECT created_by, created_at, updated_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, saved.id])).rows[0] as Stamp);
+    expect(stored.created_by).toBe(o.member);
+    near(stored.created_at);
+    // A later edit still moves `updated_at` (the commands set it) and never `created_at`.
+    const edited = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { draftId: saved.id }), o.member);
+    const after = await admin(async (c) => (await c.query<Stamp>('SELECT created_by, created_at, updated_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, edited.id])).rows[0] as Stamp);
+    expect(after.created_by).toBe(o.member);
+    expect(new Date(after.created_at).getTime()).toBe(new Date(stored.created_at).getTime());
+    expect(new Date(after.updated_at).getTime()).toBeGreaterThanOrEqual(new Date(stored.updated_at).getTime());
+  });
+
   it('refuses amounts the database cannot hold, in words, and saves the same series reads from two syncs once', async () => {
     const o = await org();
     const [series] = (await sync(o)).series;
