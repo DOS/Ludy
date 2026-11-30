@@ -1070,4 +1070,100 @@ suite('marketplace order reports (#2515)', () => {
     expect(await onHand(o, item)).toBe('-10');
     expect(await moves(o, item)).toHaveLength(10);
   });
+
+  it('confirms overlapping brand-new orders and lines concurrently in opposite row orders without deadlocking (Refs #5600)', async () => {
+    const o = await org();
+    const itemA = await makeItem(o, 'QC-A');
+    const itemB = await makeItem(o, 'QC-B');
+    const itemBase = await makeItem(o, 'QC-BASE');
+
+    const settleWithRetry = async (pairs: ReadonlyArray<readonly [fileId: string, user: string]>) => {
+      const settled = await Promise.allSettled(pairs.map(([fileId, user]) => confirm(o, fileId, user)));
+      const outcomes: Array<{ newLines: number; updatedLines: number; duplicateLines: number; stockMoves: number }> = [];
+      for (const [index, result] of settled.entries()) {
+        if (result.status === 'fulfilled') {
+          outcomes.push(result.value);
+          continue;
+        }
+        expect(result.reason).toMatchObject({ code: 'MARKETPLACE_BUSY', status: 409 });
+        const [fileId, user] = pairs[index]!;
+        outcomes.push(await confirm(o, fileId, user));
+      }
+      return outcomes.sort((a, b) => b.newLines - a.newLines);
+    };
+
+    // 1) Initial confirms for shared brand-new orders (N1, N2) and multi-line order N1 in opposite row orders:
+    // canonical (orderNo, lineKey) ordering avoids 40P01 deadlocks on channel_order_no_uq and channel_order_line_key_uq.
+    const fwdNew = await read(
+      o,
+      report(row('N1', 'Đang giao', 'QC-A', 1), row('N1', 'Đang giao', 'QC-B', 1), row('N2', 'Đang giao', 'QC-A', 2)),
+    );
+    const revNew = await read(
+      o,
+      report(row('N2', 'Đang giao', 'QC-A', 2), row('N1', 'Đang giao', 'QC-B', 1), row('N1', 'Đang giao', 'QC-A', 1)),
+    );
+    expect(await settleWithRetry([[fwdNew.fileId, o.member], [revNew.fileId, o.owner]])).toEqual([
+      { newLines: 3, updatedLines: 0, duplicateLines: 0, stockMoves: 3 },
+      { newLines: 0, updatedLines: 0, duplicateLines: 3, stockMoves: 0 },
+    ]);
+
+    // 2) Concurrent confirms for shared brand-new orders (N5, N6) with disjoint line keys in opposite row order:
+    // canonical orderNo ordering serializes ensureOrder(N5) cleanly so both confirms succeed with zero MARKETPLACE_BUSY or 40P01.
+    const disjointFwd = await read(o, report(row('N5', 'Đang giao', 'QC-A', 1), row('N6', 'Đang giao', 'QC-B', 1)));
+    const disjointRev = await read(o, report(row('N6', 'Đang giao', 'QC-A', 1), row('N5', 'Đang giao', 'QC-B', 1)));
+    const [disjointResA, disjointResB] = await Promise.all([confirm(o, disjointFwd.fileId, o.member), confirm(o, disjointRev.fileId, o.owner)]);
+    expect(disjointResA).toEqual({ newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 });
+    expect(disjointResB).toEqual({ newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 });
+
+    // 3) Existing parent order (N3) with concurrent brand-new overlapping lines only (no shared existing line in these reports):
+    // canonical (orderNo, lineKey) ordering contends directly on channel_order_line_key_uq in deterministic QC-A -> QC-B order.
+    const seed = await read(o, report(row('N3', 'Chờ xác nhận', 'QC-BASE', 1)));
+    expect(await confirm(o, seed.fileId)).toEqual({ newLines: 1, updatedLines: 0, duplicateLines: 0, stockMoves: 0 });
+    const sameOrderFwd = await read(o, report(row('N3', 'Đang giao', 'QC-A', 1), row('N3', 'Đang giao', 'QC-B', 1)));
+    const sameOrderRev = await read(o, report(row('N3', 'Đang giao', 'QC-B', 1), row('N3', 'Đang giao', 'QC-A', 1)));
+    expect(await settleWithRetry([[sameOrderFwd.fileId, o.member], [sameOrderRev.fileId, o.owner]])).toEqual([
+      { newLines: 2, updatedLines: 0, duplicateLines: 0, stockMoves: 2 },
+      { newLines: 0, updatedLines: 0, duplicateLines: 2, stockMoves: 0 },
+    ]);
+
+    // 4) Mixed existing (N3/QC-BASE) + brand-new order/lines (N4/QC-A, N4/QC-B) in opposite row orders:
+    // upfront FOR UPDATE on N3/QC-BASE plus canonical (orderNo, lineKey) new inserts settle cleanly without 40P01.
+    const mixedFwd = await read(
+      o,
+      report(row('N3', 'Đang giao', 'QC-BASE', 1), row('N4', 'Đang giao', 'QC-A', 1), row('N4', 'Đang giao', 'QC-B', 1)),
+    );
+    const mixedRev = await read(
+      o,
+      report(row('N4', 'Đang giao', 'QC-B', 1), row('N4', 'Đang giao', 'QC-A', 1), row('N3', 'Đang giao', 'QC-BASE', 1)),
+    );
+    expect(await settleWithRetry([[mixedFwd.fileId, o.member], [mixedRev.fileId, o.owner]])).toEqual([
+      { newLines: 2, updatedLines: 1, duplicateLines: 0, stockMoves: 3 },
+      { newLines: 0, updatedLines: 0, duplicateLines: 3, stockMoves: 0 },
+    ]);
+
+    const stored = await rows<{ order_no: string; line_key: string; stage: string; quantity: string }>(
+      'SELECT o.order_no, l.line_key, l.stage, l.quantity::text FROM ludy_finance.channel_order_line l JOIN ludy_finance.channel_order o ON o.org_id = l.org_id AND o.id = l.order_id WHERE l.org_id = $1 ORDER BY o.order_no, l.line_key',
+      [o.orgId],
+    );
+    expect(stored).toEqual([
+      { order_no: 'N1', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N1', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N2', line_key: 'QC-A', stage: 'shipped', quantity: '2.000000' },
+      { order_no: 'N3', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N3', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N3', line_key: 'QC-BASE', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N4', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N4', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N5', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N5', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N6', line_key: 'QC-A', stage: 'shipped', quantity: '1.000000' },
+      { order_no: 'N6', line_key: 'QC-B', stage: 'shipped', quantity: '1.000000' },
+    ]);
+    expect(await onHand(o, itemA)).toBe('-7');
+    expect(await onHand(o, itemB)).toBe('-5');
+    expect(await onHand(o, itemBase)).toBe('-1');
+    expect(await moves(o, itemA)).toHaveLength(6);
+    expect(await moves(o, itemB)).toHaveLength(5);
+    expect(await moves(o, itemBase)).toHaveLength(1);
+  });
 });

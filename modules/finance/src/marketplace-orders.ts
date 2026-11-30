@@ -166,6 +166,7 @@ const notStaged = () => new DomainError('MARKETPLACE_NOT_STAGED', 409, 'Báo cá
 type OrderKey = { platform: Platform; orderNo: string; lineKey: string };
 type KnownLine = { id: string; stage: Stage; lostParcel: boolean; quantity: string; sku: string | null; shippedAt: string | null; deliveredAt: string | null; orderedAt: string | null; attempt: number };
 const keyOf = (k: OrderKey) => `${k.platform}\u0000${k.orderNo}\u0000${k.lineKey}`;
+const compareCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 // The lines of this entity the report names, as the org holds them now, by (platform, order number, line).
 async function knownLines(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string, platform: Platform, orderNos: readonly string[]) {
@@ -449,60 +450,73 @@ export const marketplaceConfirm = defineCommand({
           was.attempt = r.attempt;
         }
       }
+      const pendingNewLines: StagedLine[] = [];
       for (const line of staged.lines) {
         const key = keyOf({ platform, orderNo: line.orderNo, lineKey: line.lineKey });
         const was = known.get(key);
-        if (was) {
-          // The delivery day is kept only for a delivery that happened: a line reported completed, or one that was completed and then came back. A line that goes from shipped to returned
-          // is a failed delivery (the parcel came back to the seller): whatever day the platform gives it, none is written.
-          const progress = lineProgress(was, line);
-          const deliveredAt = was.deliveredAt === null && line.deliveredAt !== null && (progress.nextStage === 'completed' || (progress.nextStage === 'returned' && was.stage === 'completed')) ? line.deliveredAt : null;
-          if (progress.advance) {
-            // The shipping day and the delivery day are set once; a later report can give them, never change them.
-            await ctx.trx
-              .updateTable('ludy_finance.channel_order_line')
-              .set({
-                stage: progress.nextStage,
-                ...(progress.nextLostParcel !== was.lostParcel ? { lost_parcel: progress.nextLostParcel } : {}),
-                ...(was.shippedAt === null && line.shippedAt !== null ? { shipped_at: line.shippedAt } : {}),
-                // coalesce: another confirmation that stored a day first keeps its day (the table refuses a change, which would fail this whole confirm).
-                ...(deliveredAt !== null ? { delivered_at: sql<string>`coalesce(delivered_at, ${deliveredAt}::date)` } : {}),
-                updated_at: ctx.now,
-              })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', was.id)
-              .execute();
-            updatedLines += 1;
-            was.stage = progress.nextStage;
-            was.lostParcel = progress.nextLostParcel;
-            if (was.shippedAt === null && line.shippedAt !== null) was.shippedAt = line.shippedAt;
-            if (deliveredAt !== null && was.deliveredAt === null) was.deliveredAt = deliveredAt;
-            touched.push({ id: was.id, stage: progress.nextStage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
-          } else {
-            // A line that is already completed and has no delivery day yet takes it from a report that says it is completed (the earlier file had no completion column).
-            if (was.deliveredAt === null && line.deliveredAt !== null && was.stage === 'completed' && line.stage === 'completed') {
-              await ctx.trx
-                .updateTable('ludy_finance.channel_order_line')
-                .set({ delivered_at: line.deliveredAt, updated_at: ctx.now })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', was.id)
-                // A day another confirmation stored first is kept.
-                .where('delivered_at', 'is', null)
-                .execute();
-              updatedLines += 1;
-              was.deliveredAt = line.deliveredAt;
-              touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
-              continue;
-            }
-            duplicateLines += 1;
-            // A line known and unchanged may still have stock to move (the item was assigned since).
-            touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
-          }
+        if (!was) {
+          pendingNewLines.push(line);
           continue;
         }
+        // The delivery day is kept only for a delivery that happened: a line reported completed, or one that was completed and then came back. A line that goes from shipped to returned
+        // is a failed delivery (the parcel came back to the seller): whatever day the platform gives it, none is written.
+        const progress = lineProgress(was, line);
+        const deliveredAt = was.deliveredAt === null && line.deliveredAt !== null && (progress.nextStage === 'completed' || (progress.nextStage === 'returned' && was.stage === 'completed')) ? line.deliveredAt : null;
+        if (progress.advance) {
+          // The shipping day and the delivery day are set once; a later report can give them, never change them.
+          await ctx.trx
+            .updateTable('ludy_finance.channel_order_line')
+            .set({
+              stage: progress.nextStage,
+              ...(progress.nextLostParcel !== was.lostParcel ? { lost_parcel: progress.nextLostParcel } : {}),
+              ...(was.shippedAt === null && line.shippedAt !== null ? { shipped_at: line.shippedAt } : {}),
+              // coalesce: another confirmation that stored a day first keeps its day (the table refuses a change, which would fail this whole confirm).
+              ...(deliveredAt !== null ? { delivered_at: sql<string>`coalesce(delivered_at, ${deliveredAt}::date)` } : {}),
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', was.id)
+            .execute();
+          updatedLines += 1;
+          was.stage = progress.nextStage;
+          was.lostParcel = progress.nextLostParcel;
+          if (was.shippedAt === null && line.shippedAt !== null) was.shippedAt = line.shippedAt;
+          if (deliveredAt !== null && was.deliveredAt === null) was.deliveredAt = deliveredAt;
+          touched.push({ id: was.id, stage: progress.nextStage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+          continue;
+        }
+        // A line that is already completed and has no delivery day yet takes it from a report that says it is completed (the earlier file had no completion column).
+        if (was.deliveredAt === null && line.deliveredAt !== null && was.stage === 'completed' && line.stage === 'completed') {
+          await ctx.trx
+            .updateTable('ludy_finance.channel_order_line')
+            .set({ delivered_at: line.deliveredAt, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', was.id)
+            // A day another confirmation stored first is kept.
+            .where('delivered_at', 'is', null)
+            .execute();
+          updatedLines += 1;
+          was.deliveredAt = line.deliveredAt;
+          touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+          continue;
+        }
+        duplicateLines += 1;
+        // A line known and unchanged may still have stock to move (the item was assigned since).
+        touched.push({ id: was.id, stage: was.stage, quantity: was.quantity, shippedAt: was.shippedAt, orderedAt: was.orderedAt ?? line.orderedAt, sku: was.sku, attempt: was.attempt });
+      }
+      // Insert brand-new orders and lines in deterministic canonical (orderNo, lineKey) ascending order so concurrent initial
+      // confirms never contend in opposite order on channel_order_no_uq or channel_order_line_key_uq.
+      pendingNewLines.sort((a, b) => compareCodeUnits(a.orderNo, b.orderNo) || compareCodeUnits(a.lineKey, b.lineKey) || a.rowNo - b.rowNo);
+      const orderedAtByOrderNo = new Map<string, string | null>();
+      for (const line of pendingNewLines) {
+        if (!orderedAtByOrderNo.has(line.orderNo) || orderedAtByOrderNo.get(line.orderNo) === null) {
+          orderedAtByOrderNo.set(line.orderNo, line.orderedAt);
+        }
+      }
+      for (const line of pendingNewLines) {
         let orderId = orderIds.get(line.orderNo);
         if (!orderId) {
-          orderId = await ensureOrder(ctx, legalEntityId, platform, line.orderNo, line.orderedAt);
+          orderId = await ensureOrder(ctx, legalEntityId, platform, line.orderNo, orderedAtByOrderNo.get(line.orderNo) ?? null);
           orderIds.set(line.orderNo, orderId);
         }
         const row = await ctx.trx
@@ -527,16 +541,17 @@ export const marketplaceConfirm = defineCommand({
           .returning('id')
           .executeTakeFirstOrThrow();
         newLines += 1;
-        touched.push({ id: row.id, stage: line.stage, quantity: line.quantity, shippedAt: line.shippedAt, orderedAt: line.orderedAt, sku: line.sku, attempt: 1 });
+        touched.push({ id: row.id, stage: line.stage, quantity: line.quantity, shippedAt: line.shippedAt, orderedAt: orderedAtByOrderNo.get(line.orderNo) ?? line.orderedAt, sku: line.sku, attempt: 1 });
       }
       // Stock: the lines that move it and name an item, each once.
       // The lines are held, in order, and their live attempt read again: a line taken back from its item since the report was read is at its next attempt now (#2633).
       if (touched.length > 0) {
+        const touchedIds = [...new Set(touched.map((l) => l.id))].sort();
         const live = await ctx.trx
           .selectFrom('ludy_finance.channel_order_line')
           .select(['id', 'attempt'])
           .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', touched.map((l) => l.id))
+          .where(sql<boolean>`id = ANY(${sql.val(touchedIds)}::uuid[])`)
           .orderBy('id')
           .forUpdate()
           .execute();
