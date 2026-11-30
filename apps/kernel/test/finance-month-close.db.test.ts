@@ -266,6 +266,7 @@ suite('the month-close checklist', () => {
       ).rows[0]?.id;
       await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 10000, 0), ($1, $2, 2, '511', 0, 10000)", [o.orgId, e]);
       await a.query('COMMIT');
+      return e as string;
     });
   const bankLineId = async (value: string) =>
     String(
@@ -486,5 +487,29 @@ suite('the month-close checklist', () => {
     const line = await bankLineId('2026-04-25');
     await voucherOf(payable, { bankLineId: line });
     expect(count(await close('2026-04'), 'marketplace')).toBe(0);
+  });
+
+  it('excludes a bank line named in uppercase by a pending payout proposal, and reopens a line whose payout voucher was reversed', async () => {
+    const proposedLine = await bankLineId('2026-01-10');
+    const paidLine = await bankLineId('2026-01-15');
+    expect(count(await close('2026-01'), 'bank')).toBe(2);
+
+    await proposal('finance.marketplace_payout.record', 'finance.journal_voucher', { bankLineId: proposedLine.toUpperCase() }, '2026-01-20T03:00:00Z');
+    expect(count(await close('2026-01'), 'bank')).toBe(1);
+
+    await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'rejected' WHERE org_id = $1 AND pg_catalog.lower(payload->>'bankLineId') = $2`, [o.orgId, proposedLine.toLowerCase()]));
+    expect(count(await close('2026-01'), 'bank')).toBe(2);
+
+    const payoutEntry = await voucherOf(randomUUID(), { bankLineId: paidLine });
+    expect(count(await close('2026-01'), 'bank')).toBe(1);
+
+    const revProposal = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.journal.reverse', input: { entryId: payoutEntry, entryDate: '2026-11-11', reason: 'Đảo khoản sàn trả' } },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: revProposal.proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('kernel.proposal.approve', { id: revProposal.proposalId, revision: detail.revision }, { actor: asMfa(o.owner), orgId: o.orgId });
+    expect(count(await close('2026-01'), 'bank')).toBe(2);
   });
 });

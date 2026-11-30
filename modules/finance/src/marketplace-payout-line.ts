@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What a platform's payout makes of a bank line (#2516): a bank line of the platform's transfer settles at most one payout, and a line a payout has posted or proposed is not free for a bank voucher.
 // Apart from bank-match.ts (which imports this file, not the other way) because the bank voucher's check and the payout's own check ask the same question.
-import { sql } from 'kysely';
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import { MARKETPLACE_PAYOUT_COMMAND } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { reversedSource } from './source-entry.ts';
+
+// True when a posted, unreversed marketplace payout voucher names the bank line `lineAlias` (table alias with org_id and id).
+export function unreversedPayoutForLine(lineAlias: string): RawBuilder<SqlBool> {
+  const col = (name: string) => sql.ref(`${lineAlias}.${name}`);
+  return sql<SqlBool>`EXISTS (
+    SELECT 1 FROM ludy_finance.journal_voucher j
+    WHERE j.org_id = ${col('org_id')} AND j.payout_bank_line_id = ${col('id')}
+      AND NOT ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
+  )`;
+}
 
 export type PayoutOfLine = { state: 'posted'; voucherId: string } | { state: 'proposed'; proposalId: string } | null;
 
