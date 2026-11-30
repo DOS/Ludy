@@ -2,7 +2,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FuseState, FuseV1Options, FuseVersion, SENTINEL, getCurrentFuseWire } from '@electron/fuses';
+import { FuseState, FuseV1Options, FuseVersion, getCurrentFuseWire } from '@electron/fuses';
+
+// Upstream Electron fuse sentinel string from @electron/fuses (not re-exported on package root).
+const FUSE_SENTINEL = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DESKTOP_FUSE_CONFIG,
@@ -32,7 +35,7 @@ function writeSyntheticElectronBinary(dir: string): string {
     FuseState.DISABLE,
   ]);
   const header = Buffer.from([Number(FuseVersion.V1), initialWire.length]);
-  const payload = Buffer.concat([Buffer.from('MZ-stub-prefix'), Buffer.from(SENTINEL), header, initialWire, Buffer.from('-suffix')]);
+  const payload = Buffer.concat([Buffer.from('MZ-stub-prefix'), Buffer.from(FUSE_SENTINEL), header, initialWire, Buffer.from('-suffix')]);
   writeFileSync(target, payload);
   return target;
 }
