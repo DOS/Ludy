@@ -302,6 +302,25 @@ export async function loadContactLookupDetail(
  * or `notes.summarize`. Never creates public links, mutates tenant records, or sends outbound messages;
  * fails closed when AI is off, offline, or caller is a viewer.
  */
+function mapVyErrorCodeOutcome(errorCode: string | null | undefined): ContactActionOutcome<VyDraftSummaryContent> {
+  if (errorCode === 'AI_OFF' || errorCode === 'BRIEF_OFF') {
+    return { ok: false, reason: 'ai-off', code: errorCode };
+  }
+  if (errorCode === 'AI_PAUSED' || errorCode === 'AI_STOPPED') {
+    return { ok: false, reason: 'ai-paused', code: errorCode };
+  }
+  if (errorCode === 'AI_BUDGET_EXHAUSTED') {
+    return { ok: false, reason: 'ai-budget', code: errorCode };
+  }
+  if (errorCode === 'VY_NOT_ALLOWED') {
+    return { ok: false, reason: 'ai-forbidden', code: errorCode };
+  }
+  if (errorCode === 'AI_BUSY' || errorCode === 'BRIEF_BUSY') {
+    return { ok: false, reason: 'rate-limited', code: errorCode };
+  }
+  return { ok: false, reason: 'empty', code: errorCode ?? null };
+}
+
 export async function requestContactVySummary(
   deps: ContactsActionDeps,
   input: {
@@ -322,19 +341,7 @@ export async function requestContactVySummary(
         agendaId: null,
       });
       if (answer.state !== 'written' || answer.sentences.length === 0) {
-        if (answer.errorCode === 'AI_OFF' || answer.errorCode === 'BRIEF_OFF') {
-          return { ok: false, reason: 'ai-off', code: answer.errorCode };
-        }
-        if (answer.errorCode === 'AI_PAUSED' || answer.errorCode === 'AI_STOPPED') {
-          return { ok: false, reason: 'ai-paused', code: answer.errorCode };
-        }
-        if (answer.errorCode === 'AI_BUDGET_EXHAUSTED') {
-          return { ok: false, reason: 'ai-budget', code: answer.errorCode };
-        }
-        if (answer.errorCode === 'AI_BUSY' || answer.errorCode === 'BRIEF_BUSY') {
-          return { ok: false, reason: 'rate-limited', code: answer.errorCode };
-        }
-        return { ok: false, reason: 'empty', code: answer.errorCode };
+        return mapVyErrorCodeOutcome(answer.errorCode);
       }
       const lines = answer.sentences.map((s) => s.text.trim()).filter((line) => line.length > 0);
       if (lines.length === 0) return { ok: false, reason: 'empty' };
@@ -355,7 +362,7 @@ export async function requestContactVySummary(
       language: input.locale,
     });
     if (result.state !== 'ready' || !result.summary.trim()) {
-      return { ok: false, reason: 'empty', code: result.errorCode };
+      return mapVyErrorCodeOutcome(result.errorCode);
     }
     return {
       ok: true,

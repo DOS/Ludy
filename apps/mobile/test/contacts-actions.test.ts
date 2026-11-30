@@ -288,6 +288,28 @@ describe('requestContactVySummary draft-only AI guardrails', () => {
         { source: { kind: 'meeting-brief', meetingId: MEETING_ID, label: 'Họp' }, role: 'member', aiEnabled: true, locale: 'vi' },
       ),
     ).toMatchObject({ ok: false, reason: 'rate-limited', code: 'BRIEF_BUSY' });
+
+    const pausedNoteClient = {
+      notes: {
+        summarize: async () => ({
+          state: 'failed',
+          runId: 'r2',
+          noteId: NOTE_ID,
+          noteRevision: 1,
+          stale: false,
+          summary: '',
+          bullets: [],
+          dropped: 0,
+          errorCode: 'AI_BUDGET_EXHAUSTED',
+        }),
+      },
+    } as unknown as LudyClient;
+    expect(
+      await requestContactVySummary(
+        { client: pausedNoteClient },
+        { source: { kind: 'note-summary', noteId: NOTE_ID, label: 'Ghi chú' }, role: 'member', aiEnabled: true, locale: 'vi' },
+      ),
+    ).toMatchObject({ ok: false, reason: 'ai-budget', code: 'AI_BUDGET_EXHAUSTED' });
   });
 });
 
