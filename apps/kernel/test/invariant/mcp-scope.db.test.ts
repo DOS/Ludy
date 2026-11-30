@@ -127,6 +127,10 @@ const SIGNALS = [
   'finance.signals.supplier_payments_waiting:ludy.read',
   'crm.signals.won_deals:ludy.read',
   'crm.signals.open_deals:ludy.read',
+  // Step 0 before v0.3.15 promotion (#4994 SG2 Home contact attention): IDs, enum kind, and timestamps only.
+  'kernel.signals.contact_attention:ludy.read',
+  'crm.signals.attention:ludy.read',
+  'sign.signals.opened:ludy.read',
   // The one query behind the `ludy_signals` tool (step S4): it runs the three rules above as the grant and returns their items.
   'kernel.mcp.signals:ludy.read',
 ];
@@ -136,10 +140,16 @@ const SIGNALS = [
 // does not require it). A name outside this list still fails, and so do the checks below on every query that carries `mcp`: never sensitive, streamed, role-less or open to member mode or an extension token.
 // Must never be returned by any of them (each tool PR pins it under test/invariant/): a customer's email or phone, the org's bank account numbers or holders (the reminder read leaves out `payTo`), the lines of an invoice, anything from a query that is `sensitive`.
 const FINANCE_READS: readonly string[] = [
+  // Step 0 before v0.3.15 promotion (#5346 / #5350): cash forecast and month-close MCP reads landing from dev.
+  'finance.mcp.cash_forecast:ludy.read',
+  'finance.mcp.month_close:ludy.read',
 ];
 
 // Graduated into REACHABLE in #4441 (Slice 5c).
 const SIGN_READS: readonly string[] = [];
+
+// Step 0 before v0.3.15 promotion (#3250): Social channel list MCP read landing from dev.
+const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read'];
 
 // The one command an MCP grant may run (#3227, step 3, owner decision 2026-11-14: one new write scope and exactly one command, "create a draft post for a person to review"). Exactly this one,
 // with exactly this scope: a second command that carries `mcp`, or this one with another scope, fails, and so does its absence.
@@ -229,7 +239,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);

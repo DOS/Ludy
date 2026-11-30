@@ -101,6 +101,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #5158 Slice 1 (Projects GitHub Integration, ADR-0060): App webhook drops off/unentitled orgs in worker; PAT :hookKey gates via definer + entitlement -> opaque 404.
   '/api/projects/github/webhook': { app: 'projects', gate: 'dropped', why: 'GitHub App webhook verifies raw-byte HMAC first and drops off/unentitled orgs in the worker handler (#5158)' },
   '/api/projects/github/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#5158)' },
+  // #5491 (Finance marketplace partner app push): pending on main before v0.3.15 promotion (Step 1 moves to 'sql').
+  '/api/marketplace/:adapter/webhook': { app: 'finance', gate: 'pending', why: 'crove_finance.marketplace_app_push_put asks org_app_on for finance, pending on main before v0.3.15 promotion (#5491)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

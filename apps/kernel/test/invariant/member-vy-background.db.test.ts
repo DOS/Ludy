@@ -154,6 +154,12 @@ const BRIEFING_SEALED_CLOSED_POLICIES = [
   { t: "crove_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
   { t: "crove_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
 ] as const;
+const MEMBER_VY_SEALED_CLOSED_POLICIES = [
+  { t: "crove_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
+  { t: "crove_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
+  { t: "crove_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
+  { t: "crove_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, expectedCount: 2 },
+] as const;
 const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
   "crove_meetings.action_item",
   "crove_meetings.calendar_agenda",
@@ -212,6 +218,8 @@ const MCP_PREFIX_CLOSED =
   /"?left"?\(\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\)\s*->>\s*'kind'::text\),\s*4\)\s+IS\s+DISTINCT\s+FROM\s+'mcp_'::text/g;
 const BRIEFING_SEALED_CLOSED =
   /(?:\(\s*SELECT\s*\(\s*(?:crove|ludy)_kernel\.ctx_verified\(\)\s*->>\s*'kind'::text\s*\)\s*\)|\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\s*\)\s*->>\s*'kind'::text\))\s+IS\s+DISTINCT\s+FROM\s+'member_briefing'::text/g;
+const MEMBER_VY_SEALED_CLOSED =
+  /(?:\(\s*SELECT\s*\(\s*(?:crove|ludy)_kernel\.ctx_verified\(\)\s*->>\s*'kind'::text\s*\)\s*\)|\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\s*\)\s*->>\s*'kind'::text\))\s+IS\s+DISTINCT\s+FROM\s+'member_vy'::text/g;
 const CONVERSATION_REPLY_PRED = /source\s*=\s*'kernel\.conversation\.reply'::text/g;
 const ROLE_LIST = /ARRAY\['owner'::text, 'admin'::text, 'member'::text\]/g;
 const ACTING_USER_RE = /\bctx_acting_user_id\b/i;
@@ -595,6 +603,8 @@ function readsSealedMember(
       if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
       const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
+      const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
       const fnHit = (p.taintedFnDeps ?? []).some((fn) => !(briefingOk && fn === "crove_kernel.ctx_briefing_user_id()"));
       return (
         viewHit ||
@@ -644,6 +654,8 @@ function hasForbiddenSealedRead(
   if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
   const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
+  const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
   const extraFnHit = (p.taintedFnDeps ?? []).some(
     (fn) =>
       !(isMemberPolicy && canonicalizeRelName(fn) === "crove_kernel.ctx_acting_user_id()") &&
@@ -1905,6 +1917,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       `(?:\\(\\s*SELECT\\s*\\(\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)\\s*->>\\s*'kind'::text\\s*\\)\\s*\\)|\\(\\(\\s*SELECT\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)(?:\\s+AS\\s+ctx_verified)?\\s*\\)\\s*->>\\s*'kind'::text\\))\\s+IS\\s+DISTINCT\\s+FROM\\s+'member_briefing'::text`,
       "g",
     );
+    const activeMemberVySealedClosed = new RegExp(
+      `(?:\\(\\s*SELECT\\s*\\(\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)\\s*->>\\s*'kind'::text\\s*\\)\\s*\\)|\\(\\(\\s*SELECT\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)(?:\\s+AS\\s+ctx_verified)?\\s*\\)\\s*->>\\s*'kind'::text\\))\\s+IS\\s+DISTINCT\\s+FROM\\s+'member_vy'::text`,
+      "g",
+    );
     expect(
       found.readers,
       "functions that call ctx_acting_user_id (a wrapper, or a definer that gates on it)",
@@ -1973,6 +1989,24 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const entry = BRIEFING_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(BRIEFING_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected briefing_sealed_closed checks`).toBe(entry.expectedCount);
       expect([...p.rawText.matchAll(activeBriefingSealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
+        entry.expectedCount,
+      );
+      expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
+    }
+    // Step 0 before v0.3.15 promotion (#5540): when member_vy_sealed_closed policies exist on mail tables, verify all four match the exact shape.
+    const memberVyClosedPolicies = found.policies.filter((x) =>
+      MEMBER_VY_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+    );
+    if (memberVyClosedPolicies.length > 0) {
+      expect(
+        memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
+        "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed once present",
+      ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+    }
+    for (const p of memberVyClosedPolicies) {
+      const entry = MEMBER_VY_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      expect([...p.text.matchAll(MEMBER_VY_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected member_vy_sealed_closed checks`).toBe(entry.expectedCount);
+      expect([...p.rawText.matchAll(activeMemberVySealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
         entry.expectedCount,
       );
       expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
