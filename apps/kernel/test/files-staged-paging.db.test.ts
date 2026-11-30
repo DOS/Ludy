@@ -540,9 +540,9 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
 
     // Verify countOnly executes only the count query and skips buildFileStatusQuery + hydrateFileStatusRows.
     const executedSql: string[] = [];
-    const origConnect = pool.connect;
+    const origConnect = pool.connect.bind(pool) as unknown as () => Promise<pg.PoolClient>;
     Reflect.set(pool, 'connect', async () => {
-      const client = await (origConnect.call(pool) as Promise<pg.PoolClient>);
+      const client = await origConnect();
       const origQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
       const origRelease = client.release.bind(client);
       Reflect.set(client, 'query', (...args: unknown[]) => {
