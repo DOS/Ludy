@@ -4,7 +4,7 @@
 // number than its last four characters.
 import { describe, expect, it } from 'vitest';
 import { descriptionRuleText } from '@ludy/l10n-vn';
-import { AMOUNT_MIN_HISTORY, amountCheck, anomalyChecks, anomalyPriceKey, bankAccountCheck, maskBankAccount, normalizeBankAccount, priceCheck } from '../src/domain/anomaly.ts';
+import { AMOUNT_MIN_HISTORY, amountCheck, anomalyChecks, anomalyPriceKey, bankAccountCheck, isPositiveAmount, maskBankAccount, normalizeBankAccount, priceCheck } from '../src/domain/anomaly.ts';
 
 describe('bank account', () => {
   it('flags an account the vendor never used before, naming the last one by its last four characters', () => {
@@ -94,6 +94,19 @@ describe('amount', () => {
   it('ignores earlier totals that are not amounts', () => {
     expect(amountCheck('9000000', ['x', 'y', '', '0', '-5'])).toBeNull();
   });
+
+  it('distinguishes strictly positive finite amounts via Decimal', () => {
+    expect(isPositiveAmount('0.0001')).toBe(true);
+    expect(isPositiveAmount('1980000')).toBe(true);
+    expect(isPositiveAmount('0')).toBe(false);
+    expect(isPositiveAmount('-0')).toBe(false);
+    expect(isPositiveAmount('-110000')).toBe(false);
+    expect(isPositiveAmount(null)).toBe(false);
+    expect(isPositiveAmount('')).toBe(false);
+    expect(isPositiveAmount('abc')).toBe(false);
+    expect(isPositiveAmount('NaN')).toBe(false);
+    expect(isPositiveAmount('Infinity')).toBe(false);
+  });
 });
 
 describe('unit price', () => {
@@ -171,6 +184,41 @@ describe('unit price', () => {
       code: 'anomaly_price.jump',
       params: { usual: '60000', current: '90000', percent: '50' },
     });
+  });
+
+  it('strips sentence-ending periods and compact date ranges while preserving embedded SKU codes (#2424)', () => {
+    expect(anomalyPriceKey('Cước internet 10/2026.')).toBe('cuoc internet');
+    expect(anomalyPriceKey('Cước internet tháng 10/2026.')).toBe('cuoc internet thang');
+    expect(anomalyPriceKey('01/10/2026.')).toBeNull();
+    expect(anomalyPriceKey('Phí ngày 01/10/2026.')).toBe('phi ngay');
+    expect(anomalyPriceKey('Cước internet 10/2026. Phí duy trì')).toBe('cuoc internet phi duy tri');
+    expect(anomalyPriceKey('01/10/2026-31/10/2026')).toBeNull();
+    expect(anomalyPriceKey('10/2026-12/2026')).toBeNull();
+    expect(anomalyPriceKey('Cước internet 01/10/2026-31/10/2026')).toBe('cuoc internet');
+    expect(anomalyPriceKey('Cước internet 10/2026-12/2026.')).toBe('cuoc internet');
+    expect(anomalyPriceKey('Dịch vụ 2026-10-01-2026-10-31')).toBe('dich vu');
+
+    // Hyphenated SKUs, model codes, versioned dots, and digit-bearing variants remain distinct.
+    expect(anomalyPriceKey('SN-05/2025-A')).toBe('sn 05 2025 a');
+    expect(anomalyPriceKey('Model-10/2026-v2')).toBe('model 10 2026 v2');
+    expect(anomalyPriceKey('SN-05/2025')).toBe('sn 05 2025');
+    expect(anomalyPriceKey('05/2025-A')).toBe('05 2025 a');
+    expect(anomalyPriceKey('SN-01/10/2026-31/10/2026')).toBe('sn 01 10 2026 31 10 2026');
+    expect(anomalyPriceKey('01/10/2026-31/10/2026-A')).toBe('01 10 2026 31 10 2026 a');
+    expect(anomalyPriceKey('Phí 10/2026.5')).toBe('phi 10 2026 5');
+    expect(anomalyPriceKey('Phí 10/2026.v2')).toBe('phi 10 2026 v2');
+    expect(anomalyPriceKey('Laptop Dell 5420')).toBe('laptop dell 5420');
+    expect(anomalyPriceKey('T8')).toBe('t8');
+
+    const periodHistory = [
+      { documentId: 'doc-1', description: 'Cước internet 01/09/2026-30/09/2026.', unitPrice: '1000000' },
+      { documentId: 'doc-2', description: 'Thiết bị SN-05/2025-A', unitPrice: '500000' },
+    ];
+    expect(priceCheck([{ description: 'Cước internet 01/10/2026-31/10/2026.', unitPrice: '1400000' }], periodHistory)).toMatchObject({
+      code: 'anomaly_price.jump',
+      params: { usual: '1000000', current: '1400000', percent: '40' },
+    });
+    expect(priceCheck([{ description: 'Thiết bị Model-10/2026-v2', unitPrice: '900000' }], periodHistory)).toBeNull();
   });
 
   it('takes at most one price per earlier invoice (up to 3) and skips multi-line keys on an invoice (#2424)', () => {
