@@ -197,10 +197,15 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
     async set(key, next) {
       const all = await loadAll();
       const clean = sanitizePrefs(next);
-      all[key] = clean;
       const runWrite = async (): Promise<void> => {
-        const encoded = Buffer.from(`${JSON.stringify({ v: PREFS_VERSION, profiles: all }, null, 2)}\n`, 'utf8');
+        const candidate = emptyMap();
+        for (const [k, v] of Object.entries(all)) {
+          candidate[k] = v;
+        }
+        candidate[key] = clean;
+        const encoded = Buffer.from(`${JSON.stringify({ v: PREFS_VERSION, profiles: candidate }, null, 2)}\n`, 'utf8');
         await io.write(file, encoded);
+        all[key] = clean;
       };
       const pending = writeChain.then(runWrite, runWrite);
       writeChain = pending.catch(() => undefined);

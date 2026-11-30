@@ -144,9 +144,21 @@ describe('UI bundle allowlist, CSP, contrast & strict origin matching', () => {
     expect(isWindowMainFrameSender({ sender: { id: 999 }, senderFrame: consent.mainFrame }, consent.win, CAPTURE_UI_SPECS.origin)).toBe(false);
     expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: pill.mainFrame }, pill.win, CAPTURE_UI_SPECS.origin)).toBe(false);
 
-    // Missing senderFrame (navigated/destroyed frame) is rejected.
+    // Missing senderFrame (navigated/destroyed frame) or null mainFrame is rejected.
     expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: null }, consent.win, CAPTURE_UI_SPECS.origin)).toBe(false);
     expect(isWindowMainFrameSender({ sender: { id: 22 }, senderFrame: null }, pill.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+    const nullMainFrameWin: IpcTargetWindowLike = {
+      isDestroyed: () => false,
+      webContents: { id: 23, mainFrame: null },
+    };
+    expect(isWindowMainFrameSender({ sender: { id: 23 }, senderFrame: null }, nullMainFrameWin, CAPTURE_UI_SPECS.origin)).toBe(false);
+    expect(
+      isWindowMainFrameSender(
+        { sender: { id: 23 }, senderFrame: { url: `${CAPTURE_UI_SPECS.origin}/consent.html` } },
+        nullMainFrameWin,
+        CAPTURE_UI_SPECS.origin,
+      ),
+    ).toBe(false);
 
     // Subframe (different frame object, even with identical expected-origin URL) is rejected.
     const consentSubframe: IpcFrameLike = { url: `${CAPTURE_UI_SPECS.origin}/consent.html` };

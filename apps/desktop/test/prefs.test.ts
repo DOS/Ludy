@@ -9,6 +9,7 @@ import {
   prefsKeyFor,
   validateAccelerator,
   type DesktopPrefs,
+  type DesktopPrefsController,
   type DesktopPrefsSessionInfo,
   type PrefsStore,
 } from '../src/prefs.ts';
@@ -97,6 +98,120 @@ describe('desktop prefs store', () => {
     });
     expect(await reloaded.get('constructor')).toEqual(DEFAULT_DESKTOP_PREFS);
   });
+
+  it('serializes concurrent set() writes so neither write overlaps or drops the other profile', async () => {
+    const files = new Map<string, Uint8Array>();
+    const firstWriteStarted = createDeferred<void>();
+    const releaseFirstWrite = createDeferred<void>();
+    let activeWrites = 0;
+    let maxConcurrentWrites = 0;
+    let writeCalls = 0;
+
+    const io: FileIO = {
+      read: async (path) => files.get(path) ?? null,
+      write: async (path, data) => {
+        writeCalls += 1;
+        activeWrites += 1;
+        maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites);
+        try {
+          if (writeCalls === 1) {
+            firstWriteStarted.resolve();
+            await releaseFirstWrite.promise;
+          }
+          files.set(path, data);
+        } finally {
+          activeWrites -= 1;
+        }
+      },
+      remove: async (path) => void files.delete(path),
+    };
+
+    const store = createPrefsStore({ file: 'prefs.json', io });
+    const keyA = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-a' });
+    const keyB = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-b' });
+
+    const writeA = store.set(keyA, {
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: 'Control+Shift+A',
+    });
+    await firstWriteStarted.promise;
+
+    const writeB = store.set(keyB, {
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+B',
+    });
+    expect(writeCalls).toBe(1);
+
+    releaseFirstWrite.resolve();
+    await Promise.all([writeA, writeB]);
+
+    expect(maxConcurrentWrites).toBe(1);
+    expect(writeCalls).toBe(2);
+
+    const reloaded = createPrefsStore({ file: 'prefs.json', io: { ...io, read: async (p) => files.get(p) ?? null } });
+    expect(await reloaded.get(keyA)).toEqual({
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: 'Control+Shift+A',
+    });
+    expect(await reloaded.get(keyB)).toEqual({
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+B',
+    });
+  });
+
+  it('does not poison cached or persisted profiles when io.write fails and recovers on subsequent writes', async () => {
+    const files = new Map<string, Uint8Array>();
+    let shouldFail = true;
+    const io: FileIO = {
+      read: async (path) => files.get(path) ?? null,
+      write: async (path, data) => {
+        if (shouldFail) throw new Error('ENOSPC');
+        files.set(path, data);
+      },
+      remove: async (path) => void files.delete(path),
+    };
+
+    const store = createPrefsStore({ file: 'prefs.json', io });
+    const keyA = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-a' });
+    const keyB = prefsKeyFor({ ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-b' });
+
+    await expect(
+      store.set(keyA, {
+        notificationsEnabled: true,
+        quickAddEnabled: true,
+        quickAddAccelerator: 'Control+Shift+A',
+      }),
+    ).rejects.toThrow('ENOSPC');
+
+    // Failed write must not leave unpersisted prefs in the in-memory cache.
+    expect(await store.get(keyA)).toEqual(DEFAULT_DESKTOP_PREFS);
+
+    // Subsequent write for another account succeeds and does not persist keyA's failed value.
+    shouldFail = false;
+    await store.set(keyB, {
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+B',
+    });
+    expect(await store.get(keyA)).toEqual(DEFAULT_DESKTOP_PREFS);
+    expect(await store.get(keyB)).toEqual({
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+B',
+    });
+
+    const reloaded = createPrefsStore({ file: 'prefs.json', io: { ...io, read: async (p) => files.get(p) ?? null } });
+    expect(await reloaded.get(keyA)).toEqual(DEFAULT_DESKTOP_PREFS);
+    expect(await reloaded.get(keyB)).toEqual({
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'Control+Shift+B',
+    });
+  });
 });
 
 describe('validateAccelerator and formatAcceleratorLabel', () => {
@@ -151,13 +266,16 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
     let nextShortcutError: string | null = null;
     const appliedSnapshots: DesktopPrefs[] = [];
 
-    const controller = createDesktopPrefsController({
+    const controller: DesktopPrefsController<{ prefs: DesktopPrefs; activeKey: string | null }> = createDesktopPrefsController({
       store,
       applyCapabilities: () => {
         appliedSnapshots.push(controller.current());
         return { shortcutError: nextShortcutError };
       },
-      buildState: () => ({ prefs: controller.current(), activeKey: controller.activeKey() }),
+      buildState: (): { prefs: DesktopPrefs; activeKey: string | null } => ({
+        prefs: controller.current(),
+        activeKey: controller.activeKey(),
+      }),
     });
 
     await controller.syncSession(sessionA);
@@ -202,13 +320,13 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
       set: async () => setGate.promise,
     };
 
-    const controller = createDesktopPrefsController({
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
       store,
       applyCapabilities: () => {
         applyCount += 1;
         return { shortcutError: null };
       },
-      buildState: () => {
+      buildState: (): DesktopPrefs => {
         buildStateCount += 1;
         return controller.current();
       },
@@ -261,13 +379,13 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
       set: async () => setGate.promise,
     };
 
-    const controller = createDesktopPrefsController({
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
       store,
       applyCapabilities: () => {
         applyCount += 1;
         return { shortcutError: null };
       },
-      buildState: () => controller.current(),
+      buildState: (): DesktopPrefs => controller.current(),
     });
 
     await controller.syncSession(sessionA);
@@ -309,10 +427,10 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
       },
     };
 
-    const controller = createDesktopPrefsController({
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
       store,
       applyCapabilities: () => ({ shortcutError: shortcutErr }),
-      buildState: () => controller.current(),
+      buildState: (): DesktopPrefs => controller.current(),
     });
 
     await controller.syncSession(sessionA);
@@ -362,13 +480,13 @@ describe('createDesktopPrefsController post-await settings-save race guards', ()
     };
 
     let applyCount = 0;
-    const controller = createDesktopPrefsController({
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
       store,
       applyCapabilities: () => {
         applyCount += 1;
         return { shortcutError: null };
       },
-      buildState: () => controller.current(),
+      buildState: (): DesktopPrefs => controller.current(),
     });
 
     await controller.syncSession(sessionA);
