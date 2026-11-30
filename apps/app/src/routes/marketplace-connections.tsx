@@ -189,7 +189,7 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       {connection.authorizeState && <p role="status" className="mt-1 text-sm text-muted-foreground">{t(authorizeStateKey(adapterIdOf(connection), connection.authorizeState) as never)}{connection.authorizeState === 'authorized' && connection.reauthorizeBy ? ` · ${t('reauthorizeBy', { when: f.dateTime(connection.reauthorizeBy) })}` : ''}</p>}
       {notice && connection.reauthorizeBy && (
         <p role="status" className="mt-1 text-sm font-medium" data-testid="reauthorize-notice">
-          {t(reauthorizeNoticeKey(notice, canAuthorize(connection, adapters)), { when: f.dateTime(connection.reauthorizeBy) })}
+          {t(reauthorizeNoticeKey(notice, canAuthorize(connection, adapters), connection.partnerAppChanged === true), { when: f.dateTime(connection.reauthorizeBy) })}
         </p>
       )}
       {test.error && <ErrorText>{errorMessage(test.error)}</ErrorText>}

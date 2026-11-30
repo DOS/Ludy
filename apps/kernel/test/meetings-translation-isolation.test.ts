@@ -170,6 +170,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_template_document.sql',
       // #5427 (Step 1): org_purge restates the full table list with ludy_finance.bank_account_rule added.
       'ludy_finance_bank_account_rule.sql',
+      // #2209: org_purge restates the full table list to delete ludy_kernel.file before ludy_kernel.inbound_message.
+      'ludy_kernel_file_link_guard_system_only.sql',
     ]);
   });
 });

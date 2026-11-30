@@ -77,8 +77,10 @@ export const canPollNow = (connection: Pick<MarketplaceConnection, 'provider' | 
 // Whether the screen offers "Authorize": the connection is live and its adapter is authorized on the platform's own page (Lazada). The adapter list does not say so, so the one adapter that has the step is named here;
 // the server refuses the start for any other (MARKETPLACE_AUTHORIZE_UNSUPPORTED).
 export const AUTHORIZED_ADAPTERS: readonly string[] = ['lazada', 'tiktok_shop', 'shopee'];
-export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
-  connection.status === 'active' && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
+// A partner connection whose Ludy app changed (`partnerAppChanged`, #5565) is not offered it either (and so no Shopee key retype step): the server refuses it (MARKETPLACE_PARTNER_APP_CHANGED), the only way out is to
+// disconnect and connect again, which the card says.
+export const canAuthorize = (connection: Pick<MarketplaceConnection, 'provider' | 'status' | 'partnerAppChanged'>, adapters: readonly MarketplaceAdapterInfo[]): boolean =>
+  connection.status === 'active' && connection.partnerAppChanged !== true && AUTHORIZED_ADAPTERS.includes(adapterIdOf(connection)) && adapters.some((a) => a.id === adapterIdOf(connection) && !a.offline);
 
 // Whether Authorize of this connection signs Shopee's consent address in this browser (the seller types the partner key again, #5471): a Shopee connection that is NOT on Ludy's own partner app. One on the partner app
 // (the API says so per connection, from the public id the server picks the consent address by, #5491) has an address that needs no signature and no key to type; one the seller made with their own app keeps the retype step even on a deployment that has a partner app.
@@ -101,8 +103,10 @@ export const disconnectInput = (connection: Pick<MarketplaceConnection, 'id' | '
   discard && connection.ordersWaiting > 0 ? { id: connection.id, deleteStaged: true } : { id: connection.id };
 
 // The words of the notice: a connection the seller can authorize again says so; one that cannot (it has stopped, so the button is not offered, or the adapter is off) says to connect again.
-export const reauthorizeNoticeKey = (notice: ReauthorizeNotice, canAuthorizeAgain: boolean): 'reauthorizeSoon' | 'reauthorizeEnded' | 'reauthorizeReconnect' =>
-  canAuthorizeAgain ? (notice === 'soon' ? 'reauthorizeSoon' : 'reauthorizeEnded') : 'reauthorizeReconnect';
+// A partner connection whose Ludy app changed (#5565) has no key to re-enter, and its only way out is to disconnect and connect again, so it has its own words: the generic reconnect words tell the seller to re-enter
+// an App Key and Secret and say there is no need to disconnect, which is wrong for it.
+export const reauthorizeNoticeKey = (notice: ReauthorizeNotice, canAuthorizeAgain: boolean, partnerAppChanged = false): 'reauthorizeSoon' | 'reauthorizeEnded' | 'reauthorizeReconnect' | 'reauthorizePartnerChanged' =>
+  partnerAppChanged ? 'reauthorizePartnerChanged' : canAuthorizeAgain ? (notice === 'soon' ? 'reauthorizeSoon' : 'reauthorizeEnded') : 'reauthorizeReconnect';
 
 // The platforms a connect can name: those an adapter serves.
 export const connectablePlatforms = (platforms: readonly MarketplacePlatformInfo[]): MarketplacePlatformInfo[] => platforms.filter((p) => p.adapter);
