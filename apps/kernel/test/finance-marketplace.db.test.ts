@@ -935,4 +935,139 @@ suite('marketplace order reports (#2515)', () => {
     expect(stored[0]?.t).not.toContain('Nguyễn Văn Thử');
     expect(stored[0]?.t).not.toContain('0901234567');
   });
+
+  it('confirms overlapping reports concurrently without deadlocking or regressing line stages (#5454, #2635)', async () => {
+    const o = await org();
+    const item = await makeItem(o, 'QC-LOCK');
+
+    // Initial confirm creates placed lines so later overlapping confirms contend on existing channel_order_line rows.
+    const initial = await read(
+      o,
+      report(
+        row('L1', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L2', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L3', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L4', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L5', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L6', 'Chờ xác nhận', 'QC-LOCK', 1),
+      ),
+    );
+    expect(await confirm(o, initial.fileId)).toEqual({ newLines: 6, updatedLines: 0, duplicateLines: 0, stockMoves: 0 });
+
+    // 1) Mixed advance + unchanged across two reports in opposite row order: locking all matched lines up front avoids deadlock with final touched locking.
+    const fwdMixed = await read(
+      o,
+      report(
+        row('L1', 'Đang giao', 'QC-LOCK', 1),
+        row('L2', 'Đang giao', 'QC-LOCK', 1),
+        row('L3', 'Đang giao', 'QC-LOCK', 1),
+        row('L4', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L5', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L6', 'Chờ xác nhận', 'QC-LOCK', 1),
+      ),
+    );
+    const revMixed = await read(
+      o,
+      report(
+        row('L6', 'Đang giao', 'QC-LOCK', 1),
+        row('L5', 'Đang giao', 'QC-LOCK', 1),
+        row('L4', 'Đang giao', 'QC-LOCK', 1),
+        row('L3', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L2', 'Chờ xác nhận', 'QC-LOCK', 1),
+        row('L1', 'Chờ xác nhận', 'QC-LOCK', 1),
+      ),
+    );
+    const [resA, resB] = await Promise.all([confirm(o, fwdMixed.fileId, o.member), confirm(o, revMixed.fileId, o.owner)]);
+    expect(resA).toEqual({ newLines: 0, updatedLines: 3, duplicateLines: 3, stockMoves: 3 });
+    expect(resB).toEqual({ newLines: 0, updatedLines: 3, duplicateLines: 3, stockMoves: 3 });
+    expect(await onHand(o, item)).toBe('-6');
+
+    // 2) Concurrent overlapping advances to different target stages (completed with deliveredAt vs returned) in opposite row order:
+    // regardless of lock winner, stages only move forward, delivered_at is set once, and no CHANNEL_ORDER_STAGE error or deadlock occurs.
+    const headWithDelivered: XlsxCell[] = [
+      'Mã đơn hàng',
+      'Ngày đặt hàng',
+      'Thời gian hoàn thành đơn hàng',
+      'Trạng Thái Đơn Hàng',
+      'SKU phân loại hàng',
+      'Tên sản phẩm',
+      'Giá ưu đãi',
+      'Số lượng',
+      'Tổng giá bán (sản phẩm)',
+    ];
+    const rowDelivered = (order: string, delivered: string, status: string): XlsxCell[] => [order, '2026-10-30 14:05', delivered, status, 'QC-LOCK', 'Sản phẩm QC-LOCK', 50000, 1, 50000];
+    const rDone = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('L1', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L2', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L3', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L4', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L5', '2026-11-05', 'Hoàn thành'),
+        rowDelivered('L6', '2026-11-05', 'Hoàn thành'),
+      ]),
+    );
+    const rRet = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('L6', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L5', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L4', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L3', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L2', '2026-11-06', 'Đã hoàn trả'),
+        rowDelivered('L1', '2026-11-06', 'Đã hoàn trả'),
+      ]),
+    );
+    const [doneRes, retRes] = await Promise.all([confirm(o, rDone.fileId, o.member), confirm(o, rRet.fileId, o.owner)]);
+    expect(retRes).toEqual({ newLines: 0, updatedLines: 6, duplicateLines: 0, stockMoves: 0 });
+    expect(doneRes.newLines).toBe(0);
+    expect(doneRes.updatedLines + doneRes.duplicateLines).toBe(6);
+    expect(doneRes.stockMoves).toBe(0);
+
+    // 3) Concurrent delivered_at backfill on completed lines without delivery date, in opposite row order: only one sets delivered_at without conflict.
+    const initCompleted = await read(
+      o,
+      report(
+        row('C1', 'Hoàn thành', 'QC-LOCK', 1),
+        row('C2', 'Hoàn thành', 'QC-LOCK', 1),
+        row('C3', 'Hoàn thành', 'QC-LOCK', 1),
+        row('C4', 'Hoàn thành', 'QC-LOCK', 1),
+      ),
+    );
+    expect(await confirm(o, initCompleted.fileId)).toEqual({ newLines: 4, updatedLines: 0, duplicateLines: 0, stockMoves: 4 });
+    const backfillA = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('C1', '2026-11-08', 'Hoàn thành'),
+        rowDelivered('C2', '2026-11-08', 'Hoàn thành'),
+        rowDelivered('C3', '2026-11-08', 'Hoàn thành'),
+        rowDelivered('C4', '2026-11-08', 'Hoàn thành'),
+      ]),
+    );
+    const backfillB = await read(
+      o,
+      buildXlsx([
+        headWithDelivered,
+        rowDelivered('C4', '2026-11-09', 'Hoàn thành'),
+        rowDelivered('C3', '2026-11-09', 'Hoàn thành'),
+        rowDelivered('C2', '2026-11-09', 'Hoàn thành'),
+        rowDelivered('C1', '2026-11-09', 'Hoàn thành'),
+      ]),
+    );
+    const [bfA, bfB] = await Promise.all([confirm(o, backfillA.fileId, o.member), confirm(o, backfillB.fileId, o.owner)]);
+    expect(bfA.updatedLines + bfB.updatedLines).toBe(4);
+    expect(bfA.duplicateLines + bfB.duplicateLines).toBe(4);
+
+    const finalRows = await rows<{ order_no: string; stage: string; delivered_at: string | null }>(
+      "SELECT o.order_no, l.stage, l.delivered_at::text AS delivered_at FROM ludy_finance.channel_order_line l JOIN ludy_finance.channel_order o ON o.org_id = l.org_id AND o.id = l.order_id WHERE l.org_id = $1 AND o.order_no ~ '^[LC][0-9]+$' ORDER BY o.order_no",
+      [o.orgId],
+    );
+    expect(finalRows.filter((r) => r.order_no.startsWith('L')).every((r) => r.stage === 'returned')).toBe(true);
+    expect(finalRows.filter((r) => r.order_no.startsWith('C')).every((r) => r.stage === 'completed' && (r.delivered_at === '2026-11-08' || r.delivered_at === '2026-11-09'))).toBe(true);
+    expect(await onHand(o, item)).toBe('-10');
+    expect(await moves(o, item)).toHaveLength(10);
+  });
 });
