@@ -14,7 +14,7 @@ export { zProposalPolicy } from './contract-core.ts';
 export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 
 // The org for org-scoped procedures comes from the `x-ludy-org` header (slug), never from input.
-export interface ContractRouter {
+export type ContractRouter = {
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
@@ -88,7 +88,7 @@ export interface ContractRouter {
   tasks: typeof inboxContractParts.tasks;
   projects: typeof projectsContract;
   sign: typeof signContract;
-}
+};
 
 export const contract: ContractRouter = {
   me: coreContractParts.me,

@@ -7,7 +7,15 @@ import type { Database } from './schema.ts';
 // N * N unions, which passes the compiler's 100000 limit at 317 tables (TS2590, #5026). Written as this union, a transaction is
 // identical to one member and no comparison runs; the inherited methods have the same type on both members, so calls behave as before.
 // A signature that asks for `Kysely<Database>` alone and is handed a transaction brings the comparison back: take `Db` instead.
-export type Db = Transaction<Database> | Kysely<Database>;
+// Under composite `.d.ts` imports, TypeScript 7 canonicalizes unions by internal type ID and may evaluate `Kysely<Database>`
+// before `Transaction<Database>`, triggering TS2590 on `$omitTables` / `$pickTables` / `withTables` / `$extendTables` and the
+// `withPlugin` / `withoutPlugins` / `withSchema` methods returning `Kysely<Database>`. Omitting those unused handle-rebuilding
+// methods keeps both `Transaction<Database>` and `Kysely<Database>` assignable without crossing the union-complexity limit.
+type KyselyDb = Omit<
+  Kysely<Database>,
+  '$omitTables' | '$pickTables' | '$extendTables' | 'withTables' | 'withPlugin' | 'withoutPlugins' | 'withSchema'
+>;
+export type Db = Transaction<Database> | KyselyDb;
 
 // Cell-ready connection resolution (plan Decision 14, §3.6). A cell is one database holding the tenant data of
 // some orgs; the control plane holds identity, the tenant directory, staff and sessions. Every tenant
