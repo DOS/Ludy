@@ -195,7 +195,11 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'not-found' || outcome.reason === 'auth') {
+        const isScopeRevocation =
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          (!pageParam && outcome.reason === 'not-found');
+        if (isScopeRevocation) {
           void contactsCache.clearScope({ serverUrl, orgSlug, userId });
           qc.removeQueries({ queryKey: ['contacts', 'detail', serverUrl, orgSlug] });
           if (mountedRef.current && scopeRef.current === activeScope) {

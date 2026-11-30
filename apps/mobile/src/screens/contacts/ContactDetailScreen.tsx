@@ -297,7 +297,7 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
         ? 'conversation'
         : null
     : null;
-  const isWaitingForNoteLiveSync = liveDetail === null && !isOfflineMode && role !== 'viewer';
+  const isWaitingForNoteLiveSync = liveDetail === null && !isOfflineMode && !isLoadFailure && role !== 'viewer';
 
   async function handleOpenWeb() {
     if (!contact) return;
@@ -799,6 +799,13 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
                     {isOfflineMode ? (
                       <Banner tone="warn">
                         <Body tone="warning">{t('contacts.detail.noteOfflineHint')}</Body>
+                      </Banner>
+                    ) : isLoadFailure && liveDetail === null ? (
+                      <Banner tone="danger">
+                        <Body tone="danger">{t('contacts.detail.loadError')}</Body>
+                        {!isReadOnly ? (
+                          <SecondaryButton label={t('home.retry')} onPress={() => void detailQuery.refetch()} />
+                        ) : null}
                       </Banner>
                     ) : isWaitingForNoteLiveSync ? (
                       <Banner tone="info">
