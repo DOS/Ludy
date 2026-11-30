@@ -81,6 +81,16 @@ jobs:
       - name: Typecheck every package with typescript@next
         run: pnpm -r --workspace-concurrency=1 --filter="!@ludy/web" exec "$RUNNER_TEMP/ts-next/node_modules/.bin/tsc" --noEmit -p tsconfig.json
 
+      # apps/kernel/tsconfig.json covers src only (#4062); build .tsbuild declarations and check the split load/test
+      # configs sequentially so typescript@next still covers the full apps/kernel suite (#5587).
+      - name: Typecheck apps/kernel load and test suites with typescript@next
+        run: |
+          TSC="$RUNNER_TEMP/ts-next/node_modules/.bin/tsc"
+          "$TSC" -b apps/kernel/tsconfig.dts.json
+          for cfg in tsconfig.load.json tsconfig.test.json tsconfig.test-invariant.json tsconfig.test-db.json; do
+            "$TSC" --noEmit -p "apps/kernel/$cfg"
+          done
+
       - name: Lockfile is unchanged
         run: git diff --exit-code -- pnpm-lock.yaml package.json
 

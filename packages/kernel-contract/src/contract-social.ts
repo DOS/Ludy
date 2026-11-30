@@ -111,7 +111,7 @@ import {
   zSocialSavedViewSave,
 } from './schemas.ts';
 
-  export const AI_DRAFT_IMAGES_MAX = 4;
+export const AI_DRAFT_IMAGES_MAX = 4;
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 // Ludy Social (Social plan §3.3), when the deployment runs the social module.
