@@ -131,7 +131,7 @@ async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBoun
 // (finance.marketplace.worklist and .facts) and no cap: the month filter keeps the candidates few. A settlement stands when it is not reversed and not itself a reversal. One already
 // waiting on a pending proposal is left out, because that proposal is counted in the first item. Still to post: no posting voucher, and, as facts reads it, something the record command
 // would post (a delivery month with an entry that is not empty and has its VAT rate) or sales that wait for their delivery day: a settlement of zero net posts nothing and is not one.
-// Still to record: its posting stands (it has vouchers and none is reversed), no payout voucher names it, and the payout command would take it (a receivable above zero, money received above
+// Still to record: its posting stands (it has a live voucher and no reversed month without a live monthly or whole-settlement replacement), no payout voucher names it, and the payout command would take it (a receivable above zero, money received above
 // zero, nothing unexplained that a person cannot classify, and none of the lines it would ask a person to classify holds a fraction of a dong or is too many for one request: the worklist's
 // adjustableOf rule), because it refuses the others and no one can clear them. A proposal's settlement id is compared without case, as the worklist's pendingOf does.
 async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
@@ -182,7 +182,7 @@ async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds
             AND ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
             AND NOT EXISTS (
               SELECT 1 FROM ludy_finance.journal_voucher v2
-              WHERE v2.org_id = j.org_id AND v2.settlement_id = j.settlement_id AND v2.settlement_month = j.settlement_month
+              WHERE v2.org_id = j.org_id AND v2.settlement_id = j.settlement_id AND (v2.settlement_month = j.settlement_month OR v2.settlement_month IS NULL)
                 AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}))
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
         AND ${pending(MARKETPLACE_PAYOUT_COMMAND)}
