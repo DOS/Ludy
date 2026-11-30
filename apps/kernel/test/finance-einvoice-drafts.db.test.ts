@@ -551,12 +551,15 @@ suite('sales e-invoice drafts (#2500)', () => {
     const stored = await admin(async (c) => (await c.query<Stamp>('SELECT created_by, created_at, updated_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, saved.id])).rows[0] as Stamp);
     expect(stored.created_by).toBe(o.member);
     near(stored.created_at);
-    // A later edit still moves `updated_at` (the commands set it) and never `created_at`.
+    // A later edit still moves `updated_at` (the commands set it) and never `created_at`. `updated_at` is first put an hour back (as the database owner, which the draft's
+    // rules allow for a draft), so the edit has a value written before it to move strictly past, whatever the clocks.
+    await admin((c) => c.query("UPDATE ludy_finance.einvoice_draft SET updated_at = pg_catalog.now() - interval '1 hour' WHERE org_id = $1 AND id = $2", [o.orgId, saved.id]));
+    const hourAgo = await admin(async (c) => (await c.query<Stamp>('SELECT created_by, created_at, updated_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, saved.id])).rows[0] as Stamp);
     const edited = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { draftId: saved.id }), o.member);
     const after = await admin(async (c) => (await c.query<Stamp>('SELECT created_by, created_at, updated_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, edited.id])).rows[0] as Stamp);
     expect(after.created_by).toBe(o.member);
     expect(new Date(after.created_at).getTime()).toBe(new Date(stored.created_at).getTime());
-    expect(new Date(after.updated_at).getTime()).toBeGreaterThanOrEqual(new Date(stored.updated_at).getTime());
+    expect(new Date(after.updated_at).getTime()).toBeGreaterThan(new Date(hourAgo.updated_at).getTime());
   });
 
   it('refuses amounts the database cannot hold, in words, and saves the same series reads from two syncs once', async () => {
