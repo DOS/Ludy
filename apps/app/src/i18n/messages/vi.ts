@@ -13324,6 +13324,7 @@ export const vi = {
       meetings: 'Tạo cuộc họp có ghi nhận đồng ý, tải bản ghi âm (và hình nếu bạn chọn) lên cuộc họp đó và xem cuộc họp đã xử lý xong chưa.',
       agenda: 'Xem tên, giờ và nơi họp (Meet, Zoom hay Teams) của tối đa 5 cuộc họp sắp diễn ra trong 30 phút tới trong lịch của bạn, để gợi ý ghi âm. Cần bật "Cho Ludy đọc tên và giờ cuộc họp trong lịch" trong Cài đặt; không xem được địa chỉ vào họp, người được mời hay phần mô tả.',
       notes: 'Lưu ghi chú nhanh, đoạn trích trang web (luôn đặt ở chế độ riêng tư của bạn) và việc cá nhân mới vào tổ chức này; không đọc được ghi chú hay việc đã có.',
+      notifications: 'Kiểm tra thông báo mới của riêng bạn để hiện thông báo trên máy tính (chỉ gồm loại thông báo và mã mục để mở trên trình duyệt, không đọc nội dung hay tiêu đề).',
     },
     // Ứng dụng máy tính Ludy Desktop (ADR-0055, #4515): kết nối bằng cùng cửa sổ này, mã trả về một địa chỉ trên chính máy của bạn.
     desktop: {
@@ -13343,7 +13344,7 @@ export const vi = {
     intro: 'Các trình duyệt dùng tiện ích {brand} và các máy tính dùng ứng dụng {brand} Desktop với tài khoản của bạn trong tổ chức này. Ngắt kết nối một thiết bị thì thiết bị đó bị từ chối ngay từ yêu cầu tiếp theo.',
     none: 'Chưa có thiết bị nào kết nối.',
     client: { extension: 'Tiện ích trình duyệt', desktop: 'Ứng dụng máy tính' },
-    scope: { meetings: 'Ghi âm cuộc họp', agenda: 'Gợi ý cuộc họp sắp tới', notes: 'Lưu nhanh ghi chú & việc' },
+    scope: { meetings: 'Ghi âm cuộc họp', agenda: 'Gợi ý cuộc họp sắp tới', notes: 'Lưu nhanh ghi chú & việc', notifications: 'Thông báo trên máy tính' },
     lastUsed: 'Dùng gần nhất {at}',
     neverUsed: 'Chưa dùng lần nào',
     connectedAt: 'kết nối từ {at}',
@@ -13506,7 +13507,7 @@ export const vi = {
     intro: 'Các trình duyệt dùng tiện ích {brand} và các máy tính dùng ứng dụng {brand} Desktop với tài khoản của một thành viên trong tổ chức này. Ngắt kết nối một thiết bị thì thiết bị đó bị từ chối ngay từ yêu cầu tiếp theo, và thay đổi được ghi vào nhật ký kiểm toán. Thiết bị của chính bạn nằm ở thẻ phía trên.',
     none: 'Chưa có thiết bị nào của thành viên khác đang kết nối.',
     client: { extension: 'Tiện ích trình duyệt', desktop: 'Ứng dụng máy tính' },
-    scope: { meetings: 'Ghi âm cuộc họp', agenda: 'Gợi ý cuộc họp sắp tới', notes: 'Lưu nhanh ghi chú & việc' },
+    scope: { meetings: 'Ghi âm cuộc họp', agenda: 'Gợi ý cuộc họp sắp tới', notes: 'Lưu nhanh ghi chú & việc', notifications: 'Thông báo trên máy tính' },
     lastUsed: 'Dùng gần nhất {at}',
     neverUsed: 'Chưa dùng lần nào',
     connectedAt: 'kết nối từ {at}',
@@ -21611,6 +21612,7 @@ export const vi = {
         unregister: 'Hủy đăng ký thiết bị nhận thông báo đẩy di động',
       },
       notification: {
+        desktop_feed: 'Xem danh sách thông báo rút gọn cho ứng dụng máy tính',
         dispatch: 'Gửi thông báo',
         list: 'Xem thông báo',
         mute: 'Bật hoặc tắt một loại thông báo',

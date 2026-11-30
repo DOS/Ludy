@@ -423,4 +423,49 @@ describe('shell update checks', () => {
     expect(shell.restartForUpdate()).toBe(false);
     shell.stop();
   });
+
+  it('requests notifications and notes scopes cleanly and exposes D3 capability flags on currentSession()', async () => {
+    const t = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/config')) {
+          return json(200, { modules: ['notes'], meetingsDesktopCapture: false, uploads: 'direct' });
+        }
+        if (String(url).endsWith('/api/extension/token')) {
+          return json(200, {
+            token: TOKEN,
+            tokenId: 'tid',
+            orgId: 'oid',
+            userId: 'uid-1',
+            scopes: ['notifications', 'notes'],
+            expiresAt: '2027-02-01T00:00:00.000Z',
+          });
+        }
+        return json(200, {
+          tokenId: 'tid',
+          orgId: 'oid',
+          userId: 'uid-1',
+          client: 'desktop',
+          scopes: ['notifications', 'notes'],
+          expiresAt: '2027-02-01T00:00:00.000Z',
+          features: { meetings: false, agenda: false, notes: true },
+        });
+      },
+    });
+    const pending = t.shell.signIn();
+    await flush();
+    const connectUrl = new URL(t.opened[0]!);
+    expect(connectUrl.searchParams.get('scope')).toBe('notifications notes');
+    t.answer({ code: CODE, org: 'acme' });
+    await pending;
+    expect(t.shell.currentSession()).toMatchObject({
+      orgId: 'oid',
+      userId: 'uid-1',
+      notificationsEnabled: true,
+      notesEnabled: true,
+      d3ReconnectNeeded: false,
+    });
+    await t.shell.checkSessionNow();
+    expect(t.shell.currentSession()?.userId).toBe('uid-1');
+    t.shell.stop();
+  });
 });

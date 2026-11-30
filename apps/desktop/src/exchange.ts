@@ -8,6 +8,7 @@ export interface DesktopToken {
   token: string;
   tokenId: string;
   orgId: string;
+  userId?: string;
   scopes: string[];
   expiresAt: string;
 }
@@ -48,5 +49,6 @@ export async function exchangeCode(fetchImpl: FetchLike, ludyUrl: string, code: 
     throw new ExchangeError('unexpected');
   }
   const scopes = Array.isArray(body.scopes) ? body.scopes.filter((s): s is string => typeof s === 'string') : [];
-  return { token, tokenId: body.tokenId, orgId: body.orgId, scopes, expiresAt: body.expiresAt };
+  const userId = typeof body.userId === 'string' && body.userId.length > 0 ? body.userId : undefined;
+  return { token, tokenId: body.tokenId, orgId: body.orgId, ...(userId ? { userId } : {}), scopes, expiresAt: body.expiresAt };
 }

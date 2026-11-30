@@ -50,15 +50,12 @@ const REACHABLE = [
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
+  'kernel.notification.desktop_feed:notifications',
   // Self-revoke on sign-out (#4586): scope is null on the command so even a zero-scope desktop token may revoke strictly itself.
   'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 1 of #4886: allow the desktop notification feed metadata query (scope: notifications, no titles/content)
-// to land in Step 2; graduated into REACHABLE once Step 2 lands.
-const PENDING_REACHABLE = [
-  'kernel.notification.desktop_feed:notifications',
-];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -74,7 +71,13 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   const tokens = { member: randomUUID(), memberTwo: randomUUID(), other: randomUUID(), memberB: randomUUID() };
 
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
-  const ext = (userId: string, tokenId: string, scopes: readonly string[] = ['meetings']): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes } });
+  const ext = (userId: string, tokenId: string, scopes: readonly string[] = ['meetings'], client: 'extension' | 'desktop' = 'extension'): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal1',
+    mfaAt: null,
+    extension: { tokenId, scopes, client },
+  });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -86,11 +89,18 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     }
   }
 
-  async function insertToken(orgId: string, userId: string, id: string, extra = '', scopes: readonly string[] = ['meetings'], client: 'extension' | 'desktop' = 'extension') {
+  async function insertToken(
+    orgId: string,
+    userId: string,
+    id: string,
+    extra = '',
+    scopes: readonly string[] = ['meetings'],
+    client: 'extension' | 'desktop' = 'extension',
+  ) {
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by, client)
-         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], now() ${extra}, now() ${extra} + interval '30 days', $3, $6)`,
+        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], $6, now() ${extra}, now() ${extra} + interval '30 days', $3)`,
         [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), [...scopes], client],
       ),
     );
@@ -456,6 +466,90 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       () => runtime.execute('notes.todo.create', { title: 'x' }, options),
       () => runtime.execute('meetings.meeting.create', CREATE, options),
       () => runtime.execute('kernel.extension.token.exchanged', { codeId: randomUUID() }, options),
+    ]) {
+      const err = await refusal(attempt());
+      expect(err.code).toBe('FORBIDDEN');
+      expect(err.details?.rule).toBe('extension_scope');
+    }
+  });
+
+  it('lets a notifications-scoped token read content-free unread feed metadata only while keeping full notification reads and push endpoints closed (#4886)', async () => {
+    const notifyToken = randomUUID();
+    await insertToken(orgA, users.member, notifyToken, '', ['notifications'], 'desktop');
+    const actor = ext(users.member, notifyToken, ['notifications'], 'desktop');
+    const options = { actor, orgId: orgA };
+
+    const channelId = randomUUID();
+    const convId = randomUUID();
+    const otherConvId = randomUUID();
+    const convNoticeId = randomUUID();
+    const otherUserNoticeId = randomUUID();
+    const readNoticeId = randomUUID();
+    const staleNoticeId = randomUUID();
+    const mutedNoticeId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by)
+         VALUES ($1, $2, 'desk.agent', $3)`,
+        [orgA, users.member, users.ownerA],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox', 'ext-scope-sandbox', 'Canary OA', $3)`,
+        [orgA, channelId, users.ownerA],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, subject, status, last_message_at, last_inbound_at)
+         VALUES
+           ($1, $2, $4, 'direct', 't1', 'SECRET_CUSTOMER_NAME', 'new', now(), now()),
+           ($1, $3, $4, 'direct', 't2', 'OTHER_CUSTOMER_NAME', 'new', now(), now())`,
+        [orgA, convId, otherConvId, channelId],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, detail, created_at, read_at)
+         VALUES
+           ($1, $2, $3, 'kernel.conversation_new', $10, 'kernel.conversation', $4, '{"title":"SECRET_DETAIL_TEXT"}'::jsonb, now(), NULL),
+           ($1, $5, $6, 'kernel.conversation_new', $11, 'kernel.conversation', $7, '{"title":"OTHER_USER_SECRET"}'::jsonb, now(), NULL),
+           ($1, $8, $3, 'kernel.conversation_new', $12, 'kernel.conversation', $4, '{}'::jsonb, now(), now()),
+           ($1, $9, $3, 'kernel.conversation_new', $13, 'kernel.conversation', $4, '{}'::jsonb, now() - interval '25 hours', NULL)`,
+        [orgA, convNoticeId, users.member, convId, otherUserNoticeId, users.other, otherConvId, readNoticeId, staleNoticeId, `k:${convNoticeId}`, `k:${otherUserNoticeId}`, `k:${readNoticeId}`, `k:${staleNoticeId}`],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'meetings.morning')`,
+        [orgA, users.member],
+      );
+      await c.query(
+        `INSERT INTO crove_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, detail, created_at, read_at)
+         VALUES ($1, $2, $3, 'meetings.morning', $4, NULL, NULL, '{}'::jsonb, now(), NULL)`,
+        [orgA, mutedNoticeId, users.member, `k:${mutedNoticeId}`],
+      );
+    });
+
+    const feed = await runtime.query<{ items: Array<Record<string, unknown>> }>('kernel.notification.desktop_feed', {}, options);
+    expect(feed.items).toHaveLength(1);
+    expect(feed.items[0]).toEqual({
+      id: convNoticeId,
+      kind: 'kernel.conversation_new',
+      subjectType: 'kernel.conversation',
+      subjectId: convId,
+      createdAt: expect.any(String),
+      read: false,
+    });
+    const serialized = JSON.stringify(feed);
+    expect(serialized).not.toContain('SECRET_DETAIL_TEXT');
+    expect(serialized).not.toContain('SECRET_CUSTOMER_NAME');
+    expect(serialized).not.toContain('OTHER_USER_SECRET');
+    expect(Object.keys(feed.items[0]!).sort()).toEqual(['createdAt', 'id', 'kind', 'read', 'subjectId', 'subjectType']);
+
+    for (const attempt of [
+      () => runtime.query('kernel.notification.list', {}, options),
+      () => runtime.execute('kernel.notification.read', { all: true }, options),
+      () => runtime.execute('kernel.notification.mute', { kind: 'kernel.approval_waiting', muted: true }, options),
+      () => runtime.query('kernel.push.devices', { endpoint: null }, options),
+      () => runtime.query('kernel.native_push.devices', {}, options),
+      () => runtime.execute('notes.note.clip', { title: 'x' }, options),
+      () => runtime.execute('meetings.meeting.create', CREATE, options),
     ]) {
       const err = await refusal(attempt());
       expect(err.code).toBe('FORBIDDEN');

@@ -49,6 +49,7 @@ import {
   zNativePushRegister,
   zNativePushStatus,
   zNativePushUnregister,
+  zDesktopNotifications,
   zNotificationKind,
   zNotifications,
   zPushStatus,
@@ -369,6 +370,7 @@ export const inboxContractParts = {
   // In-app notifications of the kernel and finance (#671): each member reads, marks and turns off only their own.
   notifications: {
     list: oc.input(z.object({})).output(zNotifications),
+    desktopFeed: oc.input(z.strictObject({})).output(zDesktopNotifications),
     read: oc.input(z.union([z.strictObject({ ids: z.array(zId).min(1).max(100) }), z.strictObject({ all: z.literal(true) })])).output(z.object({ read: z.number().int() })),
     mute: oc.input(z.strictObject({ kind: zNotificationKind, muted: z.boolean() })).output(z.object({ kind: zNotificationKind, muted: z.boolean() })),
     // Browser push (#1238, the kernel's since #3736), per device: whether the deployment offers it (VAPID keys set) with the key browsers subscribe with, the viewer's devices and whether the asking browser

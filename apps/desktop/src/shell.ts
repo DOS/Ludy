@@ -8,7 +8,7 @@ import { startLoopback, type LoopbackListener, type LoopbackOptions } from './lo
 import { newPkce, type Pkce } from './pkce.ts';
 import { fetchPublicConfig, revokeDesktopToken } from './server-api.ts';
 import { inspectSession } from './session-check.ts';
-import type { AuthState, CaptureTrayState, ShellModel } from './tray-model.ts';
+import type { AuthState, CaptureTrayState, DesktopTrayState, ShellModel } from './tray-model.ts';
 import type { SessionStore } from './token-store.ts';
 import type { UpdaterController } from './updater.ts';
 
@@ -17,11 +17,16 @@ export const SESSION_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 export interface ActiveDesktopSession {
   ludyUrl: string;
   token: string;
+  orgId: string | null;
+  userId: string | null;
   orgSlug: string;
   scopes: readonly string[];
   uploads: 'presigned' | 'direct';
   meetingsEnabled: boolean;
   agendaEnabled: boolean;
+  notificationsEnabled: boolean;
+  notesEnabled: boolean;
+  d3ReconnectNeeded: boolean;
 }
 
 export interface ShellDeps {
@@ -53,6 +58,7 @@ export interface Shell {
   checkSessionNow(): Promise<void>;
   currentSession(): ActiveDesktopSession | null;
   setCaptureState(patch: Partial<CaptureTrayState>): void;
+  setDesktopState(state: DesktopTrayState | undefined): void;
   stop(): void;
 }
 
@@ -90,9 +96,14 @@ export function createShell(deps: ShellDeps): Shell {
   let auth: AuthState = { kind: 'signed-out' };
   let notice: string | null = null;
   let token: string | null = null;
+  let orgId: string | null = null;
+  let userId: string | null = null;
   let sessionScopes: string[] = [];
   let uploadsMode: 'presigned' | 'direct' = 'direct';
+  let notesFeatureOn = false;
+  let serverNotesInstalled = false;
   let capture: CaptureTrayState = { ...INITIAL_CAPTURE };
+  let desktopTray: DesktopTrayState | undefined;
   let pending: LoopbackListener | null = null;
   let timer: unknown;
   let unsubscribeUpdater: (() => void) | undefined;
@@ -104,6 +115,7 @@ export function createShell(deps: ShellDeps): Shell {
     configured: config.ludyUrl !== null,
     notice,
     capture,
+    ...(desktopTray !== undefined ? { desktop: desktopTray } : {}),
   });
   const emit = (): void => {
     const snapshot = model();
@@ -117,7 +129,11 @@ export function createShell(deps: ShellDeps): Shell {
 
   async function signedOut(why: string | null): Promise<void> {
     token = null;
+    orgId = null;
+    userId = null;
     sessionScopes = [];
+    notesFeatureOn = false;
+    serverNotesInstalled = false;
     capture = { ...INITIAL_CAPTURE };
     await store.clear();
     setAuth({ kind: 'signed-out' }, why);
@@ -132,13 +148,17 @@ export function createShell(deps: ShellDeps): Shell {
     // The answer belongs to the token that was checked; ignore stale checks after sign-out or switch.
     if (token !== checkedToken) return;
     uploadsMode = publicCfg.uploads;
+    serverNotesInstalled = publicCfg.modules.includes('notes');
     if (status.status === 'revoked') {
       log('token refused by the server: signed out');
       await signedOut('Phiên đăng nhập không còn hiệu lực (thiết bị đã bị ngắt kết nối hoặc đã hết hạn), hãy đăng nhập lại');
       return;
     }
     if (status.status === 'valid') {
+      orgId = status.me.orgId || orgId;
+      userId = status.me.userId ?? userId;
       sessionScopes = [...status.me.scopes];
+      notesFeatureOn = status.me.features.notes;
       const hasMeetingsScope = status.me.scopes.includes('meetings');
       const hasAgendaScope = status.me.scopes.includes('agenda');
       const meetingsEnabled = publicCfg.meetingsDesktopCapture && status.me.features.meetings && hasMeetingsScope;
@@ -170,8 +190,13 @@ export function createShell(deps: ShellDeps): Shell {
       setAuth(auth.kind === 'signed-in' && token !== null ? auth : { kind: 'signed-out' }, SIGN_IN_FAILURES.desktop_sign_in_off ?? null);
       return;
     }
-    // Request capture scopes only when the deployment has desktop capture enabled (#4516).
-    const requestedScopes = publicCfg.meetingsDesktopCapture ? ['meetings', 'agenda'] : [];
+    serverNotesInstalled = publicCfg.modules.includes('notes');
+    // Request notifications + notes (when installed) + capture scopes when desktop capture is enabled (#4516, #4886).
+    const requestedScopes = [
+      'notifications',
+      ...(serverNotesInstalled ? ['notes'] : []),
+      ...(publicCfg.meetingsDesktopCapture ? ['meetings', 'agenda'] : []),
+    ];
     const pkce = makePkce();
     let listener: LoopbackListener;
     try {
@@ -211,12 +236,16 @@ export function createShell(deps: ShellDeps): Shell {
     try {
       const done = await exchangeCode(deps.fetch, ludyUrl, result.code, pkce.verifier);
       token = done.token;
+      orgId = done.orgId;
+      userId = done.userId ?? null;
       sessionScopes = [...done.scopes];
+      notesFeatureOn = done.scopes.includes('notes');
       const saved = await store.save({
         ludyUrl,
         token: done.token,
         tokenId: done.tokenId,
         orgId: done.orgId,
+        ...(done.userId ? { userId: done.userId } : {}),
         orgSlug: result.org,
         scopes: done.scopes,
         expiresAt: done.expiresAt,
@@ -250,7 +279,10 @@ export function createShell(deps: ShellDeps): Shell {
         const stored = await store.load(config.ludyUrl).catch(() => null);
         if (stored !== null) {
           token = stored.token;
+          orgId = stored.orgId;
+          userId = stored.userId ?? null;
           sessionScopes = [...(stored.scopes ?? [])];
+          notesFeatureOn = sessionScopes.includes('notes');
           setAuth({ kind: 'signed-in', orgSlug: stored.orgSlug, online: true, persisted: true });
           await refreshSession(stored.token);
         }
@@ -290,18 +322,30 @@ export function createShell(deps: ShellDeps): Shell {
     checkSessionNow,
     currentSession() {
       if (config.ludyUrl === null || token === null || auth.kind !== 'signed-in') return null;
+      const notificationsEnabled = sessionScopes.includes('notifications');
+      const notesEnabled = sessionScopes.includes('notes') && notesFeatureOn;
+      const d3ReconnectNeeded = !notificationsEnabled || (serverNotesInstalled && !sessionScopes.includes('notes'));
       return {
         ludyUrl: config.ludyUrl,
         token,
+        orgId,
+        userId,
         orgSlug: auth.orgSlug,
         scopes: sessionScopes,
         uploads: uploadsMode,
         meetingsEnabled: capture.enabled,
         agendaEnabled: capture.agendaEnabled,
+        notificationsEnabled,
+        notesEnabled,
+        d3ReconnectNeeded,
       };
     },
     setCaptureState(patch) {
       capture = { ...capture, ...patch };
+      emit();
+    },
+    setDesktopState(state) {
+      desktopTray = state;
       emit();
     },
     stop() {

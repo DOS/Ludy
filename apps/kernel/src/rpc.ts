@@ -4097,6 +4097,7 @@ export function createRpcHandler(
     },
     notifications: {
       list: os.notifications.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.notification.list', {}, { actor, orgId }))),
+      desktopFeed: os.notifications.desktopFeed.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.notification.desktop_feed', {}, { actor, orgId }))),
       read: os.notifications.read.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.notification.read', input, { actor, orgId }))),
       mute: os.notifications.mute.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.notification.mute', input, { actor, orgId }))),
       // Browser push (#1238, #3736): one subscription per browser serves every app's notices; each member reaches only their own devices.

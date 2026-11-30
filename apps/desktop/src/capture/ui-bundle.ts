@@ -12,6 +12,10 @@ export const UI_BUNDLE_MIME: Readonly<Record<string, string>> = {
   'pill-ui.js': 'application/javascript; charset=utf-8',
   'worker.html': 'text/html; charset=utf-8',
   'worker.js': 'application/javascript; charset=utf-8',
+  'quick-add.html': 'text/html; charset=utf-8',
+  'quick-add-ui.js': 'application/javascript; charset=utf-8',
+  'settings.html': 'text/html; charset=utf-8',
+  'settings-ui.js': 'application/javascript; charset=utf-8',
   'pcm-worklet.js': 'application/javascript; charset=utf-8',
   'styles.css': 'text/css; charset=utf-8',
 };

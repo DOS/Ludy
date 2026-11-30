@@ -30,20 +30,28 @@ describe('extensionClientAllowsScopes and zExtensionAuthorize', () => {
     deviceName: 'Ludy Desktop, Windows',
   };
 
-  it('lets desktop tokens hold none or meetings/agenda, and refuses notes', () => {
+  it('lets desktop tokens hold none or meetings/agenda/notes/notifications, and keeps notifications off browser extensions', () => {
     expect(extensionClientAllowsScopes('desktop', [])).toBe(true);
     expect(extensionClientAllowsScopes('desktop', ['meetings'])).toBe(true);
     expect(extensionClientAllowsScopes('desktop', ['meetings', 'agenda'])).toBe(true);
-    expect(extensionClientAllowsScopes('desktop', ['notes'])).toBe(false);
+    expect(extensionClientAllowsScopes('desktop', ['notes'])).toBe(true);
+    expect(extensionClientAllowsScopes('desktop', ['notifications'])).toBe(true);
+    expect(extensionClientAllowsScopes('desktop', ['notes', 'notifications'])).toBe(true);
+    expect(extensionClientAllowsScopes('desktop', ['meetings', 'agenda', 'notes', 'notifications'])).toBe(true);
     expect(extensionClientAllowsScopes('extension', [])).toBe(false);
     expect(extensionClientAllowsScopes('extension', ['notes'])).toBe(true);
+    expect(extensionClientAllowsScopes('extension', ['notifications'])).toBe(false);
+    expect(extensionClientAllowsScopes('extension', ['meetings', 'notifications'])).toBe(false);
 
     expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: [] }).success).toBe(true);
     expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['meetings'] }).success).toBe(true);
     expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['meetings', 'agenda'] }).success).toBe(true);
     expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['agenda'] }).success).toBe(false);
-    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['notes'] }).success).toBe(false);
-    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['meetings', 'notes'] }).success).toBe(false);
+    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['notes'] }).success).toBe(true);
+    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['notifications'] }).success).toBe(true);
+    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['notes', 'notifications'] }).success).toBe(true);
+    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: DESKTOP_CLIENT_ID, scopes: ['meetings', 'notes'] }).success).toBe(true);
     expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: STORE_ID, scopes: [] }).success).toBe(false);
+    expect(zExtensionAuthorize.safeParse({ ...BASE, extensionId: STORE_ID, scopes: ['notifications'] }).success).toBe(false);
   });
 });
