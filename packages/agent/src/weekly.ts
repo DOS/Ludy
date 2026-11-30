@@ -27,12 +27,14 @@ interface Balance {
 export interface WeeklyFacts {
   language: Language;
   deals: { won: { count: number; amount: string }; open: number | null } | null;
-  money: { cash: Balance; receivables: Balance; payables: Balance } | null;
-  tasks: { late: number } | null;
+  money: { cash: Balance; receivables: Balance; payables: Balance; flows: { in: string; out: string } | null } | null;
+  tasks: { late: number | null; done: number | null } | null;
+  posts: { published: number } | null;
 }
 
 /** True when there is no figure at all to write from (every group is missing): no model is asked and no sentence is written. */
-export const weeklyEmpty = (facts: WeeklyFacts): boolean => facts.deals === null && facts.money === null && facts.tasks === null;
+export const weeklyEmpty = (facts: WeeklyFacts): boolean =>
+  facts.deals === null && facts.money === null && facts.tasks === null && facts.posts === null;
 
 const count = (n: number, language: Language) => amountText(String(n), language);
 const dong = (amount: string, language: Language) => `${amountText(amount, language)} ${language === 'vi' ? 'đồng' : 'dong'}`;
@@ -73,9 +75,61 @@ export function weeklyFactsText(facts: WeeklyFacts): string {
           : `- ${BALANCE_LABEL.en[key]} now: ${dong(b.amount, l)} (7 days ago: ${dong(b.previous, l)}); ${change}`,
       );
     }
+    if (facts.money.flows) {
+      const { in: cashIn, out: cashOut } = facts.money.flows;
+      lines.push(
+        vi
+          ? `- Tiền thu trong 7 ngày qua (111, 112): ${dong(cashIn, l)}; tiền chi trong 7 ngày qua (111, 112): ${dong(cashOut, l)}`
+          : `- Cash received in the last 7 days (111, 112): ${dong(cashIn, l)}; cash paid out in the last 7 days (111, 112): ${dong(cashOut, l)}`,
+      );
+    }
   }
-  if (facts.tasks) lines.push(vi ? `- Việc của người xem đã quá hạn: ${count(facts.tasks.late, l)}` : `- The viewer's own tasks past their due time: ${count(facts.tasks.late, l)}`);
+  if (facts.tasks) {
+    if (facts.tasks.done !== null) {
+      lines.push(vi ? `- Việc của người xem đã xong trong 7 ngày qua: ${count(facts.tasks.done, l)}` : `- The viewer's own tasks completed in the last 7 days: ${count(facts.tasks.done, l)}`);
+    }
+    if (facts.tasks.late !== null) {
+      lines.push(vi ? `- Việc của người xem đã quá hạn: ${count(facts.tasks.late, l)}` : `- The viewer's own tasks past their due time: ${count(facts.tasks.late, l)}`);
+    }
+  }
+  if (facts.posts) {
+    lines.push(vi ? `- Bài đăng đã xuất bản trong 7 ngày qua: ${count(facts.posts.published, l)}` : `- Posts published in the last 7 days: ${count(facts.posts.published, l)}`);
+  }
   return [vi ? 'Số liệu của 7 ngày qua:' : 'Figures for the last 7 days:', ...lines].join('\n');
+}
+
+function templateTasksSentence(tasks: NonNullable<WeeklyFacts['tasks']>, l: Language): string | null {
+  const vi = l === 'vi';
+  const { done, late } = tasks;
+  if (done !== null && late !== null) {
+    if (vi) {
+      const doneText = done > 0 ? `Bạn đã xong ${count(done, l)} việc` : 'Bạn chưa xong việc nào';
+      const lateText = late > 0 ? `còn ${count(late, l)} việc đã quá hạn` : 'không có việc nào quá hạn';
+      return `${doneText} và ${lateText}.`;
+    }
+    const doneText = done > 0 ? `You completed ${count(done, l)} ${done === 1 ? 'task' : 'tasks'}` : 'You completed no tasks';
+    const lateText = late > 0 ? `${count(late, l)} ${late === 1 ? 'is' : 'are'} past due` : 'none is past due';
+    return `${doneText} and ${lateText}.`;
+  }
+  if (late !== null) {
+    return late > 0
+      ? vi
+        ? `Bạn có ${count(late, l)} việc đã quá hạn.`
+        : `${count(late, l)} of your tasks ${late === 1 ? 'is' : 'are'} past due.`
+      : vi
+        ? 'Bạn không có việc nào quá hạn.'
+        : 'None of your tasks is past due.';
+  }
+  if (done !== null) {
+    return done > 0
+      ? vi
+        ? `Bạn đã xong ${count(done, l)} việc.`
+        : `You completed ${count(done, l)} ${done === 1 ? 'task' : 'tasks'}.`
+      : vi
+        ? 'Bạn chưa xong việc nào.'
+        : 'You completed no tasks.';
+  }
+  return null;
 }
 
 /** The plain sentences built from the figures alone: no model, so nothing to check. */
@@ -104,17 +158,27 @@ export function templateWeekly(facts: WeeklyFacts): string[] {
       const label = vi ? { cash: 'tiền mặt và tiền gửi', receivables: 'phải thu', payables: 'phải trả' }[key] : { cash: 'cash and deposits', receivables: 'receivables', payables: 'payables' }[key];
       return `${label} ${dong(b.amount, l)} (${change})`;
     });
-    out.push(vi ? `So với 7 ngày trước: ${parts.join('; ')}.` : `Against 7 days ago: ${parts.join('; ')}.`);
+    const flows = facts.money.flows
+      ? vi
+        ? `; tiền thu ${dong(facts.money.flows.in, l)}, tiền chi ${dong(facts.money.flows.out, l)}`
+        : `; cash in ${dong(facts.money.flows.in, l)}, cash out ${dong(facts.money.flows.out, l)}`
+      : '';
+    out.push(vi ? `So với 7 ngày trước: ${parts.join('; ')}${flows}.` : `Against 7 days ago: ${parts.join('; ')}${flows}.`);
   }
   if (facts.tasks) {
+    const line = templateTasksSentence(facts.tasks, l);
+    if (line !== null) out.push(line);
+  }
+  if (facts.posts) {
+    const { published } = facts.posts;
     out.push(
-      facts.tasks.late > 0
+      published > 0
         ? vi
-          ? `Bạn có ${count(facts.tasks.late, l)} việc đã quá hạn.`
-          : `${count(facts.tasks.late, l)} of your tasks ${facts.tasks.late === 1 ? 'is' : 'are'} past due.`
+          ? `Đã xuất bản ${count(published, l)} bài đăng.`
+          : `${count(published, l)} ${published === 1 ? 'post was' : 'posts were'} published.`
         : vi
-          ? 'Bạn không có việc nào quá hạn.'
-          : 'None of your tasks is past due.',
+          ? 'Chưa có bài đăng nào được xuất bản trong 7 ngày qua.'
+          : 'No posts were published in the last 7 days.',
     );
   }
   return out;
@@ -135,7 +199,7 @@ export function weeklyAsk(facts: WeeklyFacts): { system: string; prompt: string 
 // A number said in words that the shared check of overview.ts does not see because its unit is not one of its own: the week's counts are of deals, tasks, customers and orders ("chín deal", "ba việc",
 // "hai mươi lăm khách"). The Vietnamese words that can only be numbers are refused wherever they stand; the ones that also mean something else (một, ba, năm, tư) only before a unit of the status, so "năm nay"
 // and "một số việc" stay allowed. "một" and "ba" before a unit are numbers too: the model is told the figures as digits and has no need to say one in words.
-const WEEKLY_UNITS = '(?:deal|deals|việc|công việc|khách|khách hàng|đơn|đơn hàng|hợp đồng|cơ hội|khoản|nhiệm vụ|phần trăm|ngày|tuần|tháng|lần|đồng)';
+const WEEKLY_UNITS = '(?:deal|deals|việc|công việc|khách|khách hàng|đơn|đơn hàng|hợp đồng|cơ hội|khoản|nhiệm vụ|bài|bài viết|bài đăng|post|posts|phiếu|giao dịch|phần trăm|ngày|tuần|tháng|lần|đồng)';
 const WEEKLY_NUMBER_WORDS = [
   /(?<![\p{L}])(?:hai|bốn|sáu|bảy|tám|chín|mười|mươi|lăm)(?![\p{L}])/iu,
   new RegExp(`(?<![\\p{L}])(?:một|ba|năm|tư)\\s+${WEEKLY_UNITS}(?![\\p{L}])`, 'iu'),
