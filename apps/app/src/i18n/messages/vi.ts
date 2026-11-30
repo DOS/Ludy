@@ -9181,9 +9181,9 @@ export const vi = {
     reauthorizeEnded: 'Quyền cấp cho sàn đã hết hạn từ {when}, Ludy không lấy được đơn mới. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
     reauthorizeReconnect: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}) và kết nối này không cấp quyền lại ngay được. Hãy nhập lại App Key và Secret, rồi cấp quyền lại: kết nối, đơn và mốc lấy đơn được giữ nguyên, không cần ngắt kết nối.',
     reauthorizePartnerChanged: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}), và ứng dụng của Ludy cho sàn này đã thay đổi nên không cấp quyền lại được cho kết nối này. Hãy ngắt kết nối rồi kết nối lại.',
-    reauthorizePartnerConnect: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}) và kết nối này không cấp quyền lại ngay được. Hãy bấm Kết nối lại (không cần nhập gì), rồi bấm Cấp quyền: kết nối, đơn và mốc lấy đơn được giữ nguyên.',
+    reauthorizePartnerConnect: 'Quyền cấp cho sàn đã hết hạn hoặc sắp hết hạn ({when}) và kết nối này không cấp quyền lại ngay được. Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền: kết nối, đơn và mốc lấy đơn được giữ nguyên.',
     renewalFailingAuthorize: 'Ludy không làm mới được quyền đã cấp cho sàn. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại để đơn hàng tiếp tục về.',
-    renewalFailingConnect: 'Ludy không làm mới được quyền đã cấp cho sàn, và kết nối này chưa cấp quyền lại ngay được. Hãy kết nối lại.',
+    renewalFailingConnect: 'Ludy không làm mới được quyền đã cấp cho sàn, và kết nối này chưa cấp quyền lại ngay được. Chủ sở hữu hoặc quản trị viên hãy kết nối lại.',
     discardWaiting: 'Bỏ luôn các đơn đang chờ xác nhận của kết nối này ({count} đơn): không nhập vào sổ, bản gốc xóa theo thời hạn lưu hiện có',
     authorizeStates: {
       pending: 'Đã nhận quyền từ sàn, hệ thống đang hoàn tất. Vài giây nữa hãy tải lại; sau 15 phút mà chưa xong thì sẽ báo lỗi và bạn bấm Cấp quyền lại.',
@@ -9255,19 +9255,19 @@ export const vi = {
     shopeeCancel: 'Hủy',
     shopeeConsentFailed: 'Không ký được địa chỉ của Shopee. Hãy bấm Hủy, rồi bấm Cấp quyền và thử lại; nếu vẫn lỗi, hãy báo quản trị hệ thống.',
     shopeeNoCrypto: 'Trình duyệt này không ký được địa chỉ vì trang không mở bằng kết nối an toàn (https). Hãy mở Ludy bằng địa chỉ https rồi thử lại.',
-    // A connection made on Ludy's own app, when that app is no longer the one this deployment uses (#5500): there is no key of the seller's to fix.
     // A connection on Ludy's own app has no key, secret or partner key to check or type (#5577): its lines say to authorize again, or to connect again when it cannot be authorized.
     partnerWords: {
       testRefused: {
-        authorize: 'Sàn đã từ chối hoặc đã kết thúc quyền cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
-        connect: 'Sàn đã từ chối hoặc đã kết thúc quyền cấp. Hãy bấm Kết nối lại (không cần nhập gì), rồi bấm Cấp quyền.',
+        authorize: 'Sàn đã từ chối hoặc đã thu hồi quyền cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
+        connect: 'Sàn đã từ chối hoặc đã thu hồi quyền cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền.',
       },
       testNotAuthorizedShopee: 'Ứng dụng chưa được cấp quyền trên Shopee nên chưa đọc được đơn hàng. Bấm Cấp quyền rồi đăng nhập tài khoản người bán trên Shopee.',
       pollRefused: {
         authorize: 'Sàn không còn chấp nhận quyền đã cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Cấp quyền lại.',
-        connect: 'Sàn không còn chấp nhận quyền đã cấp. Hãy bấm Kết nối lại (không cần nhập gì), rồi bấm Cấp quyền.',
+        connect: 'Sàn không còn chấp nhận quyền đã cấp. Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền.',
       },
     },
+    // A connection made on Ludy's own app, when that app is no longer the one this deployment uses (#5500): there is no key of the seller's to fix.
     partnerAppChanged: {
       test: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên kết nối này không còn dùng được. Hãy ngắt kết nối rồi kết nối lại.',
       poll: 'Ứng dụng của Ludy cho sàn này đã thay đổi nên chưa đọc được đơn hàng. Hãy ngắt kết nối này rồi kết nối lại.',

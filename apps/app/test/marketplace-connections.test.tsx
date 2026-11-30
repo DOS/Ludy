@@ -677,6 +677,8 @@ describe('the partner wording of the marketplace card (#5577)', () => {
   it('says a renewal keeps failing from the third failure, "authorize again" or "connect again", for every connection that is not disconnected', () => {
     expect(RENEWAL_FAILURES_NOTICE).toBe(3);
     for (const failures of [undefined, 0, 1, 2]) expect(renewalFailingKey({ status: 'active', refreshFailures: failures }, true), String(failures)).toBeNull();
+    // A connection whose Ludy app changed has its own "disconnect and connect again" words on every other line, so no second instruction here.
+    expect(renewalFailingKey({ status: 'expired', refreshFailures: 9, partnerAppChanged: true }, false)).toBeNull();
     for (const failures of [3, 4, 50]) {
       expect(renewalFailingKey({ status: 'active', refreshFailures: failures }, true)).toBe('renewalFailingAuthorize');
       expect(renewalFailingKey({ status: 'active', refreshFailures: failures }, false)).toBe('renewalFailingConnect');
@@ -689,9 +691,10 @@ describe('the partner wording of the marketplace card (#5577)', () => {
     for (const locale of ['en', 'vi'] as const) {
       it(`${adapter}, ${locale}: a partner connection reads "authorize again" or "connect again" on its test, poll, income and notice lines and no key; an own-app connection keeps its words`, () => {
         const m = mc(locale);
-        const wrongKeyWords = [(m as unknown as Record<string, { wrong_credentials: string }>)[testGroup]?.wrong_credentials, m.pollStates.credentials, m.reauthorizeReconnect];
+        // (The own-app notice `reauthorizeReconnect` holds a `{when}` placeholder that never appears in markup, so it is checked by its sentence below.)
+        const wrongKeyWords = [(m as unknown as Record<string, { wrong_credentials: string }>)[testGroup]?.wrong_credentials, m.pollStates.credentials];
         // The one sentence that tells a partner seller to connect again (nothing to type), and the one that tells an own-app seller to re-enter the key.
-        const connectSentence = locale === 'en' ? 'Press Connect again (there is nothing to type), then Authorize' : 'Hãy bấm Kết nối lại (không cần nhập gì), rồi bấm Cấp quyền';
+        const connectSentence = locale === 'en' ? 'An owner or admin should press Connect (there is nothing to type), then Authorize' : 'Chủ sở hữu hoặc quản trị viên hãy bấm Kết nối (không cần nhập gì), rồi bấm Cấp quyền';
         const reenterSentence = locale === 'en' ? 'Re-enter your App Key and Secret' : 'Hãy nhập lại App Key và Secret';
         // A partner connection that can be authorized: its test and poll lines say authorize again (and the income line too).
         const live = card('owner', { providers, connections: [on(platform, { partnerApp: true, lastTestState: 'wrong_credentials', lastPollState: 'credentials', lastIncomePolledAt: at, lastIncomePollState: 'credentials' })], locale });
@@ -707,8 +710,12 @@ describe('the partner wording of the marketplace card (#5577)', () => {
         expect(gone).toContain(esc(m.partnerWords.testRefused.connect));
         expect(gone).toContain(esc(m.partnerWords.pollRefused.connect));
         expect(gone).toContain('data-testid="reauthorize-notice"');
-        expect(gone).toContain(esc(connectSentence));
         expect(gone).not.toContain(esc(reenterSentence));
+        // The notice by itself (a connection with no test or poll line, so its sentence cannot come from them): connect again, nothing to type, and no key to re-enter.
+        const goneNotice = card('owner', { providers, connections: [on(platform, { partnerApp: true, status: 'expired', authorizeState: 'authorized', reauthorizeBy: days(-2), lastTestState: null, lastPollState: null })], locale });
+        expect(goneNotice).toContain('data-testid="reauthorize-notice"');
+        expect(goneNotice).toContain(esc(connectSentence));
+        expect(goneNotice).not.toContain(esc(reenterSentence));
         for (const words of wrongKeyWords) expect(gone, words).not.toContain(esc(String(words)));
         expect(gone).not.toContain(`>${m.authorize}<`);
         // The connection with the seller's own app keeps today's words, on the same deployment.
@@ -738,6 +745,8 @@ describe('the partner wording of the marketplace card (#5577)', () => {
           const revoked = card('owner', { providers, connections: [on(platform, { ...mode, status: 'revoked', refreshFailures: 5 })], locale });
           expect(revoked).not.toContain('renewal-failing');
         }
+        // A connection whose Ludy app changed shows no renewal line (its other lines already say to disconnect and connect again).
+        expect(card('owner', { providers, connections: [on(platform, { partnerAppChanged: true, status: 'expired', refreshFailures: 5 })], locale })).not.toContain('renewal-failing');
         // A member reads the line too (the failure is not a secret), as for the re-authorize notice.
         expect(card('member', { providers, connections: [on(platform, { refreshFailures: 3 })], locale })).toContain('data-testid="renewal-failing"');
       });

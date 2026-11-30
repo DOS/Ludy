@@ -136,8 +136,9 @@ export const reauthorizeNoticeKey = (
 // A renewal that keeps failing (#5577, D2): the refresh sweep records each failure on the connection (`refreshFailures`) and backs off from the third, so from the third the card says so, before the access token ends and
 // orders stop. Every marketplace connection gets it, partner or not (the line has no key in it): "press Authorize again" while it can be authorized, "connect again" when it cannot. A disconnected one has nothing to renew.
 export const RENEWAL_FAILURES_NOTICE = 3;
-export const renewalFailingKey = (connection: Pick<MarketplaceConnection, 'status' | 'refreshFailures'>, canAuthorizeAgain: boolean): 'renewalFailingAuthorize' | 'renewalFailingConnect' | null =>
-  connection.status !== 'revoked' && (connection.refreshFailures ?? 0) >= RENEWAL_FAILURES_NOTICE ? (canAuthorizeAgain ? 'renewalFailingAuthorize' : 'renewalFailingConnect') : null;
+// A connection whose Ludy app changed has its own words on every other line ("disconnect and connect again"), so it gets no second, different instruction here.
+export const renewalFailingKey = (connection: Pick<MarketplaceConnection, 'status' | 'refreshFailures' | 'partnerAppChanged'>, canAuthorizeAgain: boolean): 'renewalFailingAuthorize' | 'renewalFailingConnect' | null =>
+  connection.status !== 'revoked' && connection.partnerAppChanged !== true && (connection.refreshFailures ?? 0) >= RENEWAL_FAILURES_NOTICE ? (canAuthorizeAgain ? 'renewalFailingAuthorize' : 'renewalFailingConnect') : null;
 
 // The platforms a connect can name: those an adapter serves.
 export const connectablePlatforms = (platforms: readonly MarketplacePlatformInfo[]): MarketplacePlatformInfo[] => platforms.filter((p) => p.adapter);
