@@ -7,6 +7,8 @@
 //   3. when the owner sets a new key the hook is a key hook again: the NEW key finds it and the OLD key still does not;
 //   4. no hook of kind 'app' holds a key hash and every hook of kind 'key' holds one (the CHECK, both ways, seen from the data).
 // The existing invariant file stays as it is. Self-contained under apps/kernel/test/invariant/ (AGENTS.md Protected paths).
+// The fixture's connection has partner_app = false (the column's default) on purpose: test 3 calls marketplace_hook_set on it, and the guard that #5550 L5 (#5570) adds to that function refuses a partner connection, so a
+// partner_app = true fixture would break test 3 once that guard lands. What is under test here is the hook's key, not who the connection belongs to.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -157,6 +159,9 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
       // There is at least one app hook in this database, so the line above looked at something.
       const apps = await c.query<{ n: string }>("SELECT count(*)::text AS n FROM crove_finance.marketplace_hook WHERE kind = 'app'");
       expect(Number(apps.rows[0]?.n)).toBeGreaterThan(0);
+      // The CHECK itself, not only its effect: even the superuser cannot give an app hook a key (23514), so removing the CHECK fails here on its own.
+      await expect(c.query("UPDATE crove_finance.marketplace_hook SET key_sha256 = $1 WHERE id = $2 AND kind = 'app'", [sha('a-key-for-an-app-hook'), hookId])).rejects.toMatchObject({ code: '23514' });
+      expect(await c.query("SELECT 1 FROM crove_finance.marketplace_hook WHERE id = $1 AND kind = 'app' AND key_sha256 IS NULL", [hookId]).then((r) => r.rowCount)).toBe(1);
     });
   });
 });

@@ -158,13 +158,17 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
       expect(waiting).toEqual([sha('waiting-on-the-key-hook')]);
 
       await setGate(gate, org.pass1, false);
-      // Closed: nothing stored, the hook is the very same row (kind, key, generation, rotation time) and what waited on its key is still there.
-      expect(await put(seller, `${gate.name}-closed`)).toBe(0);
-      expect(await hookOf(org.pass1)).toEqual(before);
-      expect(await noticesOf(org.pass1)).toEqual(waiting);
+      try {
+        // Closed: nothing stored, the hook is the very same row (kind, key, generation, rotation time) and what waited on its key is still there.
+        expect(await put(seller, `${gate.name}-closed`)).toBe(0);
+        expect(await hookOf(org.pass1)).toEqual(before);
+        expect(await noticesOf(org.pass1)).toEqual(waiting);
+      } finally {
+        // A failed assertion must not leave the gate closed for the tests that follow.
+        await setGate(gate, org.pass1, true);
+      }
 
       // Open again: the same seller's push now converts the hook (no key, a new generation, the old pushes gone) and is stored once.
-      await setGate(gate, org.pass1, true);
       expect(await put(seller, `${gate.name}-open`)).toBe(1);
       const after = await hookOf(org.pass1);
       expect(after).toHaveLength(1);
@@ -181,11 +185,14 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
       expect(await hookOf(org.pass2)).toEqual([]);
 
       await setGate(gate, org.pass2, false);
-      expect(await put(seller, `${gate.name}-pass2-closed`)).toBe(0);
-      expect(await hookOf(org.pass2)).toEqual([]);
-      expect(await noticesOf(org.pass2)).toEqual([]);
+      try {
+        expect(await put(seller, `${gate.name}-pass2-closed`)).toBe(0);
+        expect(await hookOf(org.pass2)).toEqual([]);
+        expect(await noticesOf(org.pass2)).toEqual([]);
+      } finally {
+        await setGate(gate, org.pass2, true);
+      }
 
-      await setGate(gate, org.pass2, true);
       expect(await put(seller, `${gate.name}-pass2-open`)).toBe(1);
       const made = await hookOf(org.pass2);
       expect(made).toHaveLength(1);
@@ -194,32 +201,46 @@ suite('Marketplace app-level push: the Finance and tenant gates on both passes (
     });
   }
 
-  it('reaches an org that is not gated even when another org of the same seller is: the gated one is untouched on both passes, the other is stored', async () => {
+  it('reaches an org that is not gated even when other orgs of the same seller are gated: a gated org with a key hook (pass 1) and one with an app hook already (pass 2) are untouched, the open one is stored', async () => {
     const shared = 'gate-shared';
     const keyHash = sha(`${KEY}-shared`);
-    // The gated org has a key hook (pass 1) and the open one has none (pass 2), and they share the seller.
+    // Gated org 1 has a KEY hook (what pass 1 would convert); gated org 2 has an APP hook already (what pass 2 would store into); the open org has no hook (pass 2 would make it). All three share the seller.
     await reset(org.pass1, conn.pass1, true, keyHash);
+    await reset(org.pass2, conn.pass2, false, '');
+    await rows("INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, kind) VALUES ($1, $2, 'app')", [org.pass2, conn.pass2]);
     await reset(org.other, conn.other, false, '');
-    const originalSellers = { pass1: await sellerOf(org.pass1), other: await sellerOf(org.other) };
+    const originalSellers = { pass1: await sellerOf(org.pass1), pass2: await sellerOf(org.pass2), other: await sellerOf(org.other) };
     await setSeller(org.pass1, shared);
+    await setSeller(org.pass2, shared);
     await setSeller(org.other, shared);
     try {
-      const before = await hookOf(org.pass1);
-      const waiting = await noticesOf(org.pass1);
+      const keyHook = await hookOf(org.pass1);
+      const keyWaiting = await noticesOf(org.pass1);
+      const appHook = await hookOf(org.pass2);
+      expect(appHook).toHaveLength(1);
+      expect(appHook[0]).toMatchObject({ kind: 'app', key_sha256: null });
       for (const gate of GATES) {
         await setGate(gate, org.pass1, false);
-        // One connection reached: the open org's. The gated org's key hook and what waits on it are exactly as they were.
-        expect(await put(shared, `shared-${gate.name}`), gate.name).toBe(1);
-        expect(await hookOf(org.pass1), gate.name).toEqual(before);
-        expect(await noticesOf(org.pass1), gate.name).toEqual(waiting);
-        const reached = await hookOf(org.other);
-        expect(reached, gate.name).toHaveLength(1);
-        expect(reached[0], gate.name).toMatchObject({ kind: 'app', key_sha256: null });
-        expect(await noticesOf(org.other), gate.name).toContain(sha(`shared-${gate.name}`));
-        await setGate(gate, org.pass1, true);
+        await setGate(gate, org.pass2, false);
+        try {
+          // One connection reached: the open org's. The gated orgs' hooks and what waits on them are exactly as they were.
+          expect(await put(shared, `shared-${gate.name}`), gate.name).toBe(1);
+          expect(await hookOf(org.pass1), gate.name).toEqual(keyHook);
+          expect(await noticesOf(org.pass1), gate.name).toEqual(keyWaiting);
+          expect(await hookOf(org.pass2), gate.name).toEqual(appHook);
+          expect(await noticesOf(org.pass2), gate.name).toEqual([]);
+          const reached = await hookOf(org.other);
+          expect(reached, gate.name).toHaveLength(1);
+          expect(reached[0], gate.name).toMatchObject({ kind: 'app', key_sha256: null });
+          expect(await noticesOf(org.other), gate.name).toContain(sha(`shared-${gate.name}`));
+        } finally {
+          await setGate(gate, org.pass1, true);
+          await setGate(gate, org.pass2, true);
+        }
       }
     } finally {
       await setSeller(org.pass1, originalSellers.pass1);
+      await setSeller(org.pass2, originalSellers.pass2);
       await setSeller(org.other, originalSellers.other);
     }
   });
