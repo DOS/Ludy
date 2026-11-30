@@ -269,7 +269,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],
   // The marketplace provider adapters (channels.marketplaceProviders, modules/finance marketplace-provider.ts): the offline sandbox reaches nothing, a real adapter the hosts it declares, each
-  // through guardedRequest. What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
+  // through hostBoundFetch (backed by allowlistedFetch). What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.marketplacePoll]: ['provider:marketplace'],
   // The MISA AMIS client (channels.misaAmis, @ludy/misa-amis): its transport is bound to developer.misa.vn by the egress guard (guardedRequest, https and that host only). The test job reads a token and the
   // company's information; a later slice's push job declares itself here too.
