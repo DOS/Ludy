@@ -7,7 +7,7 @@ import type { Database } from './schema.ts';
 // N * N unions, which passes the compiler's 100000 limit at 317 tables (TS2590, #5026). Written as this union, a transaction is
 // identical to one member and no comparison runs; the inherited methods have the same type on both members, so calls behave as before.
 // A signature that asks for `Kysely<Database>` alone and is handed a transaction brings the comparison back: take `Db` instead.
-export type Db = Kysely<Database> | Transaction<Database>;
+export type Db = Transaction<Database> | Kysely<Database>;
 
 // Cell-ready connection resolution (plan Decision 14, §3.6). A cell is one database holding the tenant data of
 // some orgs; the control plane holds identity, the tenant directory, staff and sessions. Every tenant

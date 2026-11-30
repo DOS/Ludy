@@ -2,7 +2,8 @@
 // multi-client home's figures (#1261, client-overview.ts) decide it, so a count on the home equals the list it opens.
 // Archived posts (#1299) are left out of every list, the calendar and the board, and are the only ones listed with
 // archived.
-import { sql } from 'kysely';
+import { sql, type SelectQueryBuilder } from 'kysely';
+import type { Database } from '@ludy/db';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { connectionInScope, postInScope, type ChannelScope } from './channel-access.ts';
 import { searchMatch } from './library.ts';
@@ -41,7 +42,7 @@ export async function membersOutside(ctx: Pick<QueryContext, 'trx'>, input: Pick
 // The ids of the posts the filter keeps, unordered and unpaged. A member limited to some channels (#1081) gets the
 // posts with a variant there, and every filter on a variant looks at those variants only. The caller refuses a
 // connectionId outside the scope before (it lists nothing).
-export function postFilterQuery(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>, scope: ChannelScope, input: PostFilter) {
+export function postFilterQuery(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>, scope: ChannelScope, input: PostFilter): SelectQueryBuilder<Database, 'ludy_social.post as p', { id: string }> {
   const mine = connectionInScope(scope, 'v.channel_connection_id');
   let q = ctx.trx
     .selectFrom('ludy_social.post as p')

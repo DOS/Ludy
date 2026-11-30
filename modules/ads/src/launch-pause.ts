@@ -403,7 +403,7 @@ export const adsPauseRecord = defineCommand({
 // pause: this account has more launches than one page (the rest are read next time), or an account the same person granted in this org has a stopped launch that is not
 // paused yet, and the revoke is the person's, for the app: it would cut the token that launch still needs (each account pauses its own with its own copy). The read token's
 // obligation lists none but waits the same way: with the default shared app a switch-off makes both obligations, and its revoke would cut the write copy before it paused.
-interface PausePending {
+export interface PausePending {
   launches: string[];
   blocked: boolean;
   // This try of the obligation is its last (the tenth, or past six of its seven days): the policy gives up after it and wipes the copy without another call, so the revoke

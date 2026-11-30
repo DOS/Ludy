@@ -8,9 +8,9 @@
 // table); an owner or an admin asks for approval; an agent never submits (access lists no agent) and the AI coworker's drafts are written by the system in
 // W1b. The database holds the rest (ludy_ads.campaign_draft_guard): a request waiting for approval freezes its draft, and a draft becomes `approved` only
 // inside the execution of the approved proposal that names it.
-import { sql } from 'kysely';
+import { sql, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import {
   ADS_CAMPAIGN_LAUNCH_COMMAND,
   ADS_CAMPAIGN_LAUNCH_KIND,
@@ -73,9 +73,37 @@ const draftSelect = (db: Db['trx']) =>
       sql<string | null>`d.max_spend::text`.as('max_spend'),
     ]);
 
-export type DraftRow = Awaited<ReturnType<ReturnType<typeof rows>['execute']>>[number];
+export interface DraftRow {
+  id: string;
+  ad_account_id: string;
+  name: string;
+  objective: string;
+  status: string;
+  revision: number;
+  targeting: unknown;
+  link_url: string | null;
+  page_connection_id: string | null;
+  source_post_id: string | null;
+  media_file_id: string | null;
+  variants: unknown;
+  origin: string;
+  ai_fields: string[];
+  proposal_id: string | null;
+  created_at: Date;
+  updated_at: Date;
+  account_name: string;
+  legal_entity_id: string;
+  daily_budget: string | null;
+  start_on: string | null;
+  end_on: string | null;
+  max_spend: string | null;
+}
 // A query for the drafts of the org, optionally one draft or one account's, newest first; `lock` takes the row for the command that changes it.
-export function rows(ctx: Db, where: { id?: string; adAccountId?: string; notDiscarded?: boolean; postIds?: readonly string[] }, lock = false) {
+export function rows(
+  ctx: Db,
+  where: { id?: string; adAccountId?: string; notDiscarded?: boolean; postIds?: readonly string[] },
+  lock = false,
+): SelectQueryBuilder<Database, 'ludy_ads.ad_campaign_draft as d' | 'ludy_ads.ad_account as a', DraftRow> {
   let q = draftSelect(ctx.trx).where('d.org_id', '=', ctx.orgId);
   if (where.id) q = q.where('d.id', '=', where.id);
   if (where.postIds) q = q.where('d.source_post_id', 'in', [...where.postIds]);
