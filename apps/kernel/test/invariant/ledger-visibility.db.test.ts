@@ -19,17 +19,17 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-// Lines with this memo are invisible to every tenant role (crove_app, crove_worker, crove_definer_tenant).
+// Lines with this memo are invisible to every tenant role (ludy_app, ludy_worker, ludy_definer_tenant).
 const HIDDEN = 'outside-legal-entity-scope';
-const CHECKS = ['crove_finance.assert_entry_balanced(uuid,uuid)', 'crove_finance.check_entry_balanced()', 'crove_finance.require_entry_balanced(uuid,uuid)'];
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const CHECKS = ['ludy_finance.assert_entry_balanced(uuid,uuid)', 'ludy_finance.check_entry_balanced()', 'ludy_finance.require_entry_balanced(uuid,uuid)'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 
 type Line = { line_no: number; account_code: string; debit: string; credit: string; memo?: string };
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('ledger checks independent of caller visibility (#76)', () => {
-  const dbName = `crove_test_ledger_vis_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_ledger_vis_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -42,14 +42,14 @@ suite('ledger checks independent of caller visibility (#76)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -58,17 +58,17 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     }
   }
 
-  // Lines of the entry as the admin (sees everything) and as crove_app in the entry's org (sees through RLS).
+  // Lines of the entry as the admin (sees everything) and as ludy_app in the entry's org (sees through RLS).
   async function lineCounts(entryId: string, orgId: string, userId: string) {
     const all = await withAdmin(async (a) => {
-      const { rows } = await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.journal_line WHERE entry_id = $1', [entryId]);
+      const { rows } = await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.journal_line WHERE entry_id = $1', [entryId]);
       return rows[0]?.n;
     });
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-      const { rows } = await app.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.journal_line WHERE entry_id = $1', [entryId]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      const { rows } = await app.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.journal_line WHERE entry_id = $1', [entryId]);
       return { all, visible: rows[0]?.n };
     } finally {
       await app.query('ROLLBACK');
@@ -80,9 +80,9 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
       const { rows } = await app.query<{ id: string }>(
-        `SELECT crove_finance.post_journal_entry('2026-10-01', 'visibility', 'test', $1::uuid, $2::jsonb) AS id`,
+        `SELECT ludy_finance.post_journal_entry('2026-10-01', 'visibility', 'test', $1::uuid, $2::jsonb) AS id`,
         [randomUUID(), JSON.stringify(lines)],
       );
       await app.query('COMMIT');
@@ -93,22 +93,22 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     }
   }
 
-  // Writes an entry and its lines directly as crove_definer_tenant (the role the posting definer runs as), so only
+  // Writes an entry and its lines directly as ludy_definer_tenant (the role the posting definer runs as), so only
   // the deferred triggers check it, at a COMMIT that runs as that role in org A's context.
   async function writeAsDefiner(lines: Line[]): Promise<void> {
     await withAdmin(async (a) => {
       await a.query('BEGIN');
       try {
-        await a.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
-        await a.query('SET LOCAL ROLE crove_definer_tenant');
+        await a.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
+        await a.query('SET LOCAL ROLE ludy_definer_tenant');
         const { rows } = await a.query<{ id: string }>(
-          `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
            VALUES ($1, '2026-10-01', 'direct', 'test', $2) RETURNING id`,
           [orgA, randomUUID()],
         );
         for (const l of lines) {
           await a.query(
-            `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo)
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo)
              VALUES ($1, $2, $3, $4, $5, $6, $7)`,
             [orgA, rows[0]?.id, l.line_no, l.account_code, l.debit, l.credit, l.memo ?? null],
           );
@@ -131,12 +131,12 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     users.a = await upsertIdentity(db, { issuer: 'test', subject: 'ledger-a', email: 'a@ledger.test', name: null });
@@ -146,7 +146,7 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     // Stand-in for a legal-entity policy: tenant roles cannot see lines outside "their" scope. SELECT only, so
     // the posting definer can still write such lines (a caller allowed to post to an entity it cannot list).
     await withAdmin((a) =>
-      a.query(`CREATE POLICY crove_test_le_scope ON crove_finance.journal_line AS RESTRICTIVE FOR SELECT TO crove_tenant
+      a.query(`CREATE POLICY ludy_test_le_scope ON ludy_finance.journal_line AS RESTRICTIVE FOR SELECT TO ludy_tenant
                USING (memo IS DISTINCT FROM '${HIDDEN}')`),
     );
   });
@@ -219,24 +219,24 @@ suite('ledger checks independent of caller visibility (#76)', () => {
          FROM pg_proc p
          JOIN pg_roles r ON r.oid = p.proowner
          CROSS JOIN pg_class c
-         WHERE c.oid = 'crove_finance.journal_line'::regclass AND p.oid = ANY ($1::regprocedure[])
+         WHERE c.oid = 'ludy_finance.journal_line'::regclass AND p.oid = ANY ($1::regprocedure[])
          ORDER BY 1`,
         [CHECKS],
       );
       return { grants, shape };
     });
     // Only the owner of the posting function may call the entry check, and only for the org in its context.
-    expect(rows.grants).toEqual([{ fn: 'crove_finance.assert_entry_balanced(uuid,uuid)', role: 'crove_definer_tenant' }]);
+    expect(rows.grants).toEqual([{ fn: 'ludy_finance.assert_entry_balanced(uuid,uuid)', role: 'ludy_definer_tenant' }]);
     expect(rows.shape).toEqual(
       CHECKS.map((fn) => ({ fn, definer: true, config: ['search_path=pg_catalog, pg_temp'], unfiltered: true, public: false })),
     );
 
     const entryOfB = await withAdmin(async (a) => {
       await a.query('BEGIN');
-      await a.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgB, contextToken(users.b, orgB)]);
-      await a.query('SET LOCAL ROLE crove_definer_tenant');
+      await a.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgB, contextToken(users.b, orgB)]);
+      await a.query('SET LOCAL ROLE ludy_definer_tenant');
       const { rows: r } = await a.query<{ id: string }>(
-        `SELECT crove_finance.post_journal_entry('2026-10-01', 'b', 'test', $1::uuid,
+        `SELECT ludy_finance.post_journal_entry('2026-10-01', 'b', 'test', $1::uuid,
            '[{"line_no":1,"account_code":"6422","debit":"5"},{"line_no":2,"account_code":"331","credit":"5"}]'::jsonb) AS id`,
         [randomUUID()],
       );
@@ -247,10 +247,10 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
       for (const text of [
-        'SELECT crove_finance.assert_entry_balanced($1::uuid, $2::uuid)',
-        'SELECT crove_finance.require_entry_balanced($1::uuid, $2::uuid)',
+        'SELECT ludy_finance.assert_entry_balanced($1::uuid, $2::uuid)',
+        'SELECT ludy_finance.require_entry_balanced($1::uuid, $2::uuid)',
       ]) {
         await app.query('SAVEPOINT probe');
         await expect(app.query(text, [orgB, entryOfB]), text).rejects.toThrow(/permission denied/);
@@ -264,9 +264,9 @@ suite('ledger checks independent of caller visibility (#76)', () => {
     await withAdmin(async (a) => {
       await a.query('BEGIN');
       try {
-        await a.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
-        await a.query('SET LOCAL ROLE crove_definer_tenant');
-        await expect(a.query('SELECT crove_finance.assert_entry_balanced($1::uuid, $2::uuid)', [orgB, entryOfB])).rejects.toMatchObject({
+        await a.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
+        await a.query('SET LOCAL ROLE ludy_definer_tenant');
+        await expect(a.query('SELECT ludy_finance.assert_entry_balanced($1::uuid, $2::uuid)', [orgB, entryOfB])).rejects.toMatchObject({
           code: '42501',
           message: 'ENTRY_ORG_NOT_IN_CONTEXT',
         });
@@ -275,8 +275,8 @@ suite('ledger checks independent of caller visibility (#76)', () => {
       }
       await a.query('BEGIN');
       try {
-        await a.query('SET LOCAL ROLE crove_definer_tenant');
-        await expect(a.query('SELECT crove_finance.assert_entry_balanced($1::uuid, $2::uuid)', [orgB, entryOfB])).rejects.toMatchObject({
+        await a.query('SET LOCAL ROLE ludy_definer_tenant');
+        await expect(a.query('SELECT ludy_finance.assert_entry_balanced($1::uuid, $2::uuid)', [orgB, entryOfB])).rejects.toMatchObject({
           code: '42501',
           message: 'NO_CONTEXT',
         });
@@ -289,21 +289,21 @@ suite('ledger checks independent of caller visibility (#76)', () => {
   it('cannot run the commit trigger function directly, as a tenant role or even as the admin', async () => {
     for (const [url, enterAs] of [
       [appUrl, null],
-      [adminUrl, 'crove_definer_tenant'],
+      [adminUrl, 'ludy_definer_tenant'],
     ] as const) {
       const c = await connect(url);
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.a, orgA)]);
         if (enterAs) await c.query(`SET LOCAL ROLE ${enterAs}`);
-        await expect(c.query('SELECT crove_finance.check_entry_balanced()')).rejects.toThrow(/permission denied/);
+        await expect(c.query('SELECT ludy_finance.check_entry_balanced()')).rejects.toThrow(/permission denied/);
       } finally {
         await c.query('ROLLBACK');
       }
     }
     // With EXECUTE (a superuser), PostgreSQL still refuses to call a trigger function outside a trigger.
     await withAdmin(async (a) => {
-      await expect(a.query('SELECT crove_finance.check_entry_balanced()')).rejects.toThrow(/trigger functions can only be called as triggers/);
+      await expect(a.query('SELECT ludy_finance.check_entry_balanced()')).rejects.toThrow(/trigger functions can only be called as triggers/);
     });
   });
 
@@ -316,14 +316,14 @@ suite('ledger checks independent of caller visibility (#76)', () => {
       try {
         await a.query('SET LOCAL session_replication_role = replica');
         const { rows } = await a.query<{ id: string }>(
-          `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id, created_xact_id, created_xact_start)
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, created_xact_id, created_xact_start)
            VALUES ($1, '2026-10-01', 'restored', 'test', $2, pg_current_xact_id(), now() - interval '1 day') RETURNING id`,
           [orgA, randomUUID()],
         );
         await a.query('SET LOCAL session_replication_role = origin');
         await expect(
           a.query(
-            `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
              VALUES ($1, $2, 1, '6422', 9, 0)`,
             [orgA, rows[0]?.id],
           ),

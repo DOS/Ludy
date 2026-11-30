@@ -25,7 +25,7 @@ const TOKEN = /^[0-9a-f]{24}$/;
 const suite = ADMIN ? describe : describe.skip;
 
 suite('inbound address rotation invariants on PostgreSQL', () => {
-  const dbName = `crove_test_rotinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_rotinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -53,7 +53,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -64,14 +64,14 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
 
   const tokenOf = (orgId: string) =>
     withAdmin(async (admin) => {
-      const { rows } = await admin.query<{ inbound_token: string }>('SELECT inbound_token FROM crove_kernel.tenant WHERE org_id = $1', [orgId]);
+      const { rows } = await admin.query<{ inbound_token: string }>('SELECT inbound_token FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]);
       return rows[0]?.inbound_token ?? '';
     });
 
   const ledger = (orgId: string) =>
     withAdmin(async (admin) => {
       const { rows } = await admin.query<{ token: string; retired: boolean }>(
-        'SELECT token, retired_at IS NOT NULL AS retired FROM crove_kernel.inbound_address WHERE org_id = $1 ORDER BY created_at, id',
+        'SELECT token, retired_at IS NOT NULL AS retired FROM ludy_kernel.inbound_address WHERE org_id = $1 ORDER BY created_at, id',
         [orgId],
       );
       return rows;
@@ -80,7 +80,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
   const rotateAudits = (orgId: string) =>
     withAdmin(async (admin) => {
       const { rows } = await admin.query<{ actor_id: string; outcome: string; detail: Record<string, unknown> }>(
-        `SELECT actor_id, outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.inbound.rotate' ORDER BY occurred_at, id`,
+        `SELECT actor_id, outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.inbound.rotate' ORDER BY occurred_at, id`,
         [orgId],
       );
       return rows;
@@ -99,7 +99,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
@@ -111,10 +111,10 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
       });
-    pool = createDbPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     workerDb = createDb(workerPool);
     for (const name of Object.keys(users) as Array<keyof typeof users>) {
       users[name] = await upsertIdentity(db, { issuer: 'test', subject: `rot-${name}`, email: `rot-${name}@example.com`, name: null });
@@ -148,7 +148,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
   it('routes mail only to the active token: a retired token resolves like one that never existed', async () => {
     const resolve = (token: string) =>
       workerDb.transaction().execute(async (trx) => {
-        const { rows } = await sql<{ org_id: string | null }>`SELECT crove_kernel.org_by_inbound_token(${token}) AS org_id`.execute(trx);
+        const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_kernel.org_by_inbound_token(${token}) AS org_id`.execute(trx);
         return rows[0]?.org_id ?? null;
       });
     const oldToken = await tokenOf(org.orgId);
@@ -201,30 +201,30 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     // The API login role calling the definer directly as an admin is refused by the definer itself.
     await expect(
       db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(users.admin, org.orgId)}::text)`.execute(trx);
-        await sql`SELECT crove_kernel.inbound_rotate()`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(users.admin, org.orgId)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.inbound_rotate()`.execute(trx);
       }),
     ).rejects.toThrow(/INBOUND_ROTATE_OWNER_ONLY/);
     expect(await tokenOf(org.orgId)).toBe(before);
 
     // EXECUTE matrix: only the API login role may call the rotation definer; the triggers are callable by nobody.
     const functions = [
-      'crove_kernel.inbound_rotate()',
-      'crove_kernel.inbound_address_guard()',
-      'crove_kernel.tenant_pick_inbound_token()',
-      'crove_kernel.tenant_register_inbound_token()',
-      'crove_kernel.tenant_inbound_token_active()',
+      'ludy_kernel.inbound_rotate()',
+      'ludy_kernel.inbound_address_guard()',
+      'ludy_kernel.tenant_pick_inbound_token()',
+      'ludy_kernel.tenant_register_inbound_token()',
+      'ludy_kernel.tenant_inbound_token_active()',
     ];
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const matrix = await withAdmin(async (admin) => {
       const { rows } = await admin.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r`,
         [functions, roles],
       );
-      const owner = await admin.query<{ owner: string }>(`SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE oid = 'crove_kernel.inbound_rotate()'::regprocedure`);
+      const owner = await admin.query<{ owner: string }>(`SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE oid = 'ludy_kernel.inbound_rotate()'::regprocedure`);
       const table = await admin.query<{ role: string; privileges: string[] }>(
         `SELECT r AS role, ARRAY(SELECT p FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) p
-           WHERE has_table_privilege(r, 'crove_kernel.inbound_address', p)) AS privileges
+           WHERE has_table_privilege(r, 'ludy_kernel.inbound_address', p)) AS privileges
          FROM unnest($1::text[]) r`,
         [roles],
       );
@@ -236,19 +236,19 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     });
     expect(matrix).toEqual({
       execute: {
-        // crove_definer_tenant is the NOLOGIN owner; no login role is a member of it.
-        'crove_kernel.inbound_rotate()': ['crove_app', 'crove_definer_tenant'],
-        'crove_kernel.inbound_address_guard()': [],
-        'crove_kernel.tenant_pick_inbound_token()': [],
-        'crove_kernel.tenant_register_inbound_token()': [],
-        'crove_kernel.tenant_inbound_token_active()': [],
+        // ludy_definer_tenant is the NOLOGIN owner; no login role is a member of it.
+        'ludy_kernel.inbound_rotate()': ['ludy_app', 'ludy_definer_tenant'],
+        'ludy_kernel.inbound_address_guard()': [],
+        'ludy_kernel.tenant_pick_inbound_token()': [],
+        'ludy_kernel.tenant_register_inbound_token()': [],
+        'ludy_kernel.tenant_inbound_token_active()': [],
       },
-      owner: 'crove_definer_tenant',
+      owner: 'ludy_definer_tenant',
       // UPDATE here is the column grant on retired_at only (has_table_privilege reports any column grant as false).
-      table: { crove_app: [], crove_worker: [], crove_tenant: [], crove_definer_tenant: ['SELECT', 'INSERT'] },
+      table: { ludy_app: [], ludy_worker: [], ludy_tenant: [], ludy_definer_tenant: ['SELECT', 'INSERT'] },
     });
     await expect(
-      workerDb.transaction().execute((trx) => sql`SELECT crove_kernel.inbound_rotate()`.execute(trx)),
+      workerDb.transaction().execute((trx) => sql`SELECT ludy_kernel.inbound_rotate()`.execute(trx)),
     ).rejects.toThrow(/permission denied for function inbound_rotate/);
   });
 
@@ -297,23 +297,23 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     await withAdmin(async (admin) => {
       // The UNIQUE constraint spans active and retired tokens, in every org.
       for (const token of [retired, active]) {
-        await expect(admin.query('INSERT INTO crove_kernel.inbound_address (org_id, token) VALUES ($1, $2)', [otherOrg, token])).rejects.toMatchObject({
+        await expect(admin.query('INSERT INTO ludy_kernel.inbound_address (org_id, token) VALUES ($1, $2)', [otherOrg, token])).rejects.toMatchObject({
           code: '23505',
           constraint: 'inbound_address_token_uq',
         });
       }
       // Tombstones are never deleted, revived or rewritten, not even by a superuser.
-      await expect(admin.query('DELETE FROM crove_kernel.inbound_address WHERE token = $1', [retired])).rejects.toThrow(/INBOUND_ADDRESS_TOMBSTONE/);
-      await expect(admin.query('UPDATE crove_kernel.inbound_address SET retired_at = NULL WHERE token = $1', [retired])).rejects.toThrow(
+      await expect(admin.query('DELETE FROM ludy_kernel.inbound_address WHERE token = $1', [retired])).rejects.toThrow(/INBOUND_ADDRESS_TOMBSTONE/);
+      await expect(admin.query('UPDATE ludy_kernel.inbound_address SET retired_at = NULL WHERE token = $1', [retired])).rejects.toThrow(
         /INBOUND_ADDRESS_TOMBSTONE/,
       );
       await expect(
-        admin.query(`UPDATE crove_kernel.inbound_address SET token = '00000000000000000000000a' WHERE token = $1`, [active]),
+        admin.query(`UPDATE ludy_kernel.inbound_address SET token = '00000000000000000000000a' WHERE token = $1`, [active]),
       ).rejects.toThrow(/INBOUND_ADDRESS_TOMBSTONE/);
-      await expect(admin.query('TRUNCATE crove_kernel.inbound_address')).rejects.toThrow(/append-only/);
+      await expect(admin.query('TRUNCATE ludy_kernel.inbound_address')).rejects.toThrow(/append-only/);
       // Pointing a tenant back at a retired token, or at one the ledger never issued, fails at commit.
       for (const token of [retired, '00000000000000000000000b']) {
-        await expect(admin.query('UPDATE crove_kernel.tenant SET inbound_token = $1 WHERE org_id = $2', [token, otherOrg])).rejects.toThrow(
+        await expect(admin.query('UPDATE ludy_kernel.tenant SET inbound_token = $1 WHERE org_id = $2', [token, otherOrg])).rejects.toThrow(
           /INBOUND_TOKEN_NOT_ISSUED/,
         );
       }
@@ -325,19 +325,19 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     const ownToken = await tokenOf(org.orgId);
     const asOwnerApp = (statement: RawBuilder<unknown>) =>
       db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(users.owner, org.orgId)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${org.orgId}::uuid, ${contextToken(users.owner, org.orgId)}::text)`.execute(trx);
         await statement.execute(trx);
       });
     const attempts: Array<[string, RawBuilder<unknown>, string]> = [
       // Checked at commit by the deferred constraint trigger (INBOUND_TOKEN_NOT_ISSUED).
-      ['tenant -> own retired token', sql`UPDATE crove_kernel.tenant SET inbound_token = ${retired} WHERE org_id = ${org.orgId}::uuid`, '42501'],
-      ['tenant -> unissued token', sql`UPDATE crove_kernel.tenant SET inbound_token = '00000000000000000000000c' WHERE org_id = ${org.orgId}::uuid`, '42501'],
+      ['tenant -> own retired token', sql`UPDATE ludy_kernel.tenant SET inbound_token = ${retired} WHERE org_id = ${org.orgId}::uuid`, '42501'],
+      ['tenant -> unissued token', sql`UPDATE ludy_kernel.tenant SET inbound_token = '00000000000000000000000c' WHERE org_id = ${org.orgId}::uuid`, '42501'],
       // Another org's active token collides with the tenant's own UNIQUE (inbound_token).
-      ['tenant -> other org token', sql`UPDATE crove_kernel.tenant SET inbound_token = ${active} WHERE org_id = ${org.orgId}::uuid`, '23505'],
-      ['delete tombstone', sql`DELETE FROM crove_kernel.inbound_address WHERE token = ${retired}`, '42501'],
-      ['truncate ledger', sql`TRUNCATE crove_kernel.inbound_address`, '42501'],
-      ['un-retire tombstone', sql`UPDATE crove_kernel.inbound_address SET retired_at = NULL WHERE token = ${retired}`, '42501'],
-      ['insert ledger row', sql`INSERT INTO crove_kernel.inbound_address (org_id, token) VALUES (${org.orgId}::uuid, '00000000000000000000000d')`, '42501'],
+      ['tenant -> other org token', sql`UPDATE ludy_kernel.tenant SET inbound_token = ${active} WHERE org_id = ${org.orgId}::uuid`, '23505'],
+      ['delete tombstone', sql`DELETE FROM ludy_kernel.inbound_address WHERE token = ${retired}`, '42501'],
+      ['truncate ledger', sql`TRUNCATE ludy_kernel.inbound_address`, '42501'],
+      ['un-retire tombstone', sql`UPDATE ludy_kernel.inbound_address SET retired_at = NULL WHERE token = ${retired}`, '42501'],
+      ['insert ledger row', sql`INSERT INTO ludy_kernel.inbound_address (org_id, token) VALUES (${org.orgId}::uuid, '00000000000000000000000d')`, '42501'],
     ];
     const outcomes: Array<[string, string | undefined]> = [];
     for (const [name, statement] of attempts) {
@@ -349,7 +349,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     }
     expect(outcomes).toEqual(attempts.map(([name, , code]) => [name, code]));
     expect(await tokenOf(org.orgId)).toBe(ownToken);
-    expect(await count('SELECT count(*) AS n FROM crove_kernel.inbound_address WHERE token = $1 AND retired_at IS NOT NULL', [retired])).toBe(1);
+    expect(await count('SELECT count(*) AS n FROM ludy_kernel.inbound_address WHERE token = $1 AND retired_at IS NOT NULL', [retired])).toBe(1);
 
     // Replace the generator (rolled back) so its first draws return tokens that exist: the retired one, and another
     // org's active one, which tenant RLS hides inside the rotation definer. Rotation and org creation both skip the
@@ -359,11 +359,11 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
         await admin.query('BEGIN');
         try {
           await admin.query(`
-            CREATE OR REPLACE FUNCTION crove_kernel.random_token() RETURNS text
+            CREATE OR REPLACE FUNCTION ludy_kernel.random_token() RETURNS text
             LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $fn$
-            DECLARE n int := coalesce(nullif(current_setting('crove_test.draws', true), ''), '0')::int;
+            DECLARE n int := coalesce(nullif(current_setting('ludy_test.draws', true), ''), '0')::int;
             BEGIN
-              PERFORM set_config('crove_test.draws', (n + 1)::text, true);
+              PERFORM set_config('ludy_test.draws', (n + 1)::text, true);
               IF n < ${taken.length} THEN RETURN (ARRAY[${taken.map((t) => `'${t}'`).join(', ')}]::text[])[n + 1]; END IF;
               RETURN substr(md5(random()::text || clock_timestamp()::text), 1, 24);
             END $fn$`);
@@ -373,9 +373,9 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
         }
       });
     const rotateAsOwner = async (admin: pg.Client) => {
-      await admin.query('SET LOCAL ROLE crove_app');
-      await admin.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(users.owner, org.orgId)]);
-      const { rows } = await admin.query<{ token: string }>('SELECT crove_kernel.inbound_rotate() AS token');
+      await admin.query('SET LOCAL ROLE ludy_app');
+      await admin.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(users.owner, org.orgId)]);
+      const { rows } = await admin.query<{ token: string }>('SELECT ludy_kernel.inbound_rotate() AS token');
       return rows[0]?.token ?? '';
     };
 
@@ -386,7 +386,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
 
     const newOrgToken = await rigged([retired, active], async (admin) => {
       const { rows } = await admin.query<{ inbound_token: string }>(
-        `INSERT INTO crove_kernel.tenant (slug, name, created_by) VALUES ('rigged-org', 'Rigged', $1) RETURNING inbound_token`,
+        `INSERT INTO ludy_kernel.tenant (slug, name, created_by) VALUES ('rigged-org', 'Rigged', $1) RETURNING inbound_token`,
         [users.owner],
       );
       return rows[0]?.inbound_token ?? '';
@@ -395,7 +395,7 @@ suite('inbound address rotation invariants on PostgreSQL', () => {
     expect([retired, active]).not.toContain(newOrgToken);
 
     // All rolled back: the retired token is still retired and nobody else holds it.
-    expect(await count('SELECT count(*) AS n FROM crove_kernel.inbound_address WHERE token = $1 AND retired_at IS NOT NULL', [retired])).toBe(1);
-    expect(await count('SELECT count(*) AS n FROM crove_kernel.tenant WHERE inbound_token = $1', [retired])).toBe(0);
+    expect(await count('SELECT count(*) AS n FROM ludy_kernel.inbound_address WHERE token = $1 AND retired_at IS NOT NULL', [retired])).toBe(1);
+    expect(await count('SELECT count(*) AS n FROM ludy_kernel.tenant WHERE inbound_token = $1', [retired])).toBe(0);
   });
 });

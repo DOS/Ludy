@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Database and projection privacy invariants for the four eSign MCP company reads (#4441, Slice 5c, ADR-0051):
 //   - Database RLS & MACHINERY isolation: sealed `mcp_company` and `mcp_member` contexts read zero rows of
-//     `crove_sign.api_key`, `signing_token`, `signing_otp`, `template_direct_link`, `ca_connection`,
+//     `ludy_sign.api_key`, `signing_token`, `signing_otp`, `template_direct_link`, `ca_connection`,
 //     `member_signature`, and `org_stamp`, zero `hr_contract` or `meeting_minutes` envelopes (and zero child rows),
-//     and zero rows of another org; no `crove_sign` function or policy names `'mcp_company'` or `'mcp_member'`.
+//     and zero rows of another org; no `ludy_sign` function or policy names `'mcp_company'` or `'mcp_member'`.
 //   - Projection isolation: `sign.mcp.envelopes`, `sign.mcp.envelope_get`, `sign.mcp.renewals`, and
 //     `sign.mcp.templates` return only the exact allowlisted keys, strip newlines/control/bidi characters via
 //     `plainLine`, and never leak canary strings from signer names/emails/phones, signing tokens, OTPs,
@@ -203,7 +203,7 @@ const mockExtract: ExtractClient = {
 };
 
 suite('eSign MCP company grant database and projection invariants (#4441)', () => {
-  const dbName = `crove_test_mcp_sign_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_sign_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -234,7 +234,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
   const asSystem = { type: 'system' as const, component: 'sign-worker' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -283,7 +283,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
   });
 
   async function asSealed<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -299,7 +299,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
   async function visibleIds(ctx: Sealed, table: string): Promise<string[]> {
     return asSealed(ctx, async (c) => {
       try {
-        const res = await c.query<{ id: string }>(`SELECT id FROM crove_sign.${table}`);
+        const res = await c.query<{ id: string }>(`SELECT id FROM ludy_sign.${table}`);
         return res.rows.map((r) => r.id).sort();
       } catch (err) {
         if ((err as { code?: string }).code === '42501') return [];
@@ -395,8 +395,8 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
       return url.toString();
     };
 
-    const appPool = createDbPool({ connectionString: login('ludy_app', 'mcp-sign-app-pw'), max: 5 }, dbIds);
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'mcp-sign-worker-pw'), max: 3 }, dbIds);
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'mcp-sign-app-pw'), max: 5 }, dbIds, { canonicalizeCatalog: false });
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'mcp-sign-worker-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
     pools.push(appPool, workerPool);
 
     const appDb = createDb(appPool);
@@ -505,20 +505,20 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     );
     ids.signingTokenClear = sent.links[0]!.token;
 
-    // Seed an OTP row in crove_sign.signing_otp to prove MACHINERY isolation.
+    // Seed an OTP row in ludy_sign.signing_otp to prove MACHINERY isolation.
     await sqlAdmin(
-      `INSERT INTO crove_sign.signing_otp (org_id, signer_id, signing_token_id, email, otp_sha256, expires_at, verified_at)
+      `INSERT INTO ludy_sign.signing_otp (org_id, signer_id, signing_token_id, email, otp_sha256, expires_at, verified_at)
        VALUES ($1, $2, $3, 'canary-email@mcp-sign.test', $4, now() + interval '10 minutes', now())`,
       [orgA, signer1.signerId, sent.links[0]!.tokenId, 'a'.repeat(64)],
     );
 
     // Complete & seal the standalone envelope via public submit + worker seal job.
     const fieldIdRow = await sqlAdmin<{ id: string }>(
-      `SELECT id FROM crove_sign.field WHERE org_id = $1 AND envelope_id = $2 LIMIT 1`,
+      `SELECT id FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2 LIMIT 1`,
       [orgA, ids.completedEnv],
     );
     await sqlAdmin(
-      `SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, NULL, 'InvTest/1.0', NULL)`,
+      `SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, NULL, 'InvTest/1.0', NULL)`,
       [
         sha256Hex(ids.signingTokenClear),
         JSON.stringify([{ fieldId: fieldIdRow.rows[0]!.id, signaturePngBase64: VALID_PNG_BASE64 }]),
@@ -561,7 +561,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     );
     ids.proposedEnv = createdProposed.envelopeId;
     await sqlAdmin(
-      `INSERT INTO crove_sign.envelope_obligation (
+      `INSERT INTO ludy_sign.envelope_obligation (
          org_id, envelope_id, counterparty_name, effective_date, expiry_date, renewal_notice_days,
          auto_renew, contract_value, currency, obligations_json, proposal_json, status, created_by
        )
@@ -594,12 +594,12 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     );
     ids.hrEnv = createdHr.envelopeId;
     await sqlAdmin(
-      `INSERT INTO crove_sign.signer (org_id, envelope_id, role_key, routing_order, signer_role, role_label, name, email, delivery_mode)
+      `INSERT INTO ludy_sign.signer (org_id, envelope_id, role_key, routing_order, signer_role, role_label, name, email, delivery_mode)
        VALUES ($1, $2, 'employee', 1, 'signer', 'Nhan vien', $3, 'hr-secret@mcp-sign.test', 'link')`,
       [orgA, ids.hrEnv, `${CANARY} HR Employee`],
     );
     await sqlAdmin(
-      `INSERT INTO crove_sign.envelope_obligation (
+      `INSERT INTO ludy_sign.envelope_obligation (
          org_id, envelope_id, counterparty_name, effective_date, expiry_date, renewal_notice_days,
          status, confirmed_by, confirmed_at, created_by
        )
@@ -646,7 +646,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     );
     ids.mtgEnv = createdMtg.envelopeId;
     await sqlAdmin(
-      `INSERT INTO crove_sign.envelope_obligation (
+      `INSERT INTO ludy_sign.envelope_obligation (
          org_id, envelope_id, counterparty_name, effective_date, expiry_date, renewal_notice_days,
          status, confirmed_by, confirmed_at, created_by
        )
@@ -698,7 +698,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
       { actor: asUser('admin'), orgId: orgA },
     );
     await sqlAdmin(
-      `UPDATE crove_sign.template SET title = $3 WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_sign.template SET title = $3 WHERE org_id = $1 AND id = $2`,
       [orgA, ids.activeTpl, `Mau hop dong\u202e\nban hang`],
     );
     const directRes = await runtime.execute<{ token: string }>(
@@ -790,36 +790,36 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
 
     // Confidential child rows (signer, envelope_obligation) are also hidden by restrictive RLS in PostgreSQL.
     const companyObligations = await asSealed(companyCtx, async (c) =>
-      (await c.query<{ envelope_id: string }>('SELECT envelope_id FROM crove_sign.envelope_obligation')).rows.map(
+      (await c.query<{ envelope_id: string }>('SELECT envelope_id FROM ludy_sign.envelope_obligation')).rows.map(
         (r) => r.envelope_id,
       ),
     );
     expect(companyObligations.sort()).toEqual([ids.completedEnv!, ids.proposedEnv!].sort());
 
-    // Helper crove_sign.template_direct_link_enabled returns true for mcp_company and false for mcp_member / foreign org.
+    // Helper ludy_sign.template_direct_link_enabled returns true for mcp_company and false for mcp_member / foreign org.
     const companyDirect = await asSealed(companyCtx, async (c) =>
-      (await c.query<{ on: boolean }>('SELECT crove_sign.template_direct_link_enabled($1::uuid) AS on', [ids.activeTpl]))
+      (await c.query<{ on: boolean }>('SELECT ludy_sign.template_direct_link_enabled($1::uuid) AS on', [ids.activeTpl]))
         .rows[0]!.on,
     );
     expect(companyDirect).toBe(true);
 
     const memberDirect = await asSealed(memberCtx, async (c) =>
-      (await c.query<{ on: boolean }>('SELECT crove_sign.template_direct_link_enabled($1::uuid) AS on', [ids.activeTpl]))
+      (await c.query<{ on: boolean }>('SELECT ludy_sign.template_direct_link_enabled($1::uuid) AS on', [ids.activeTpl]))
         .rows[0]!.on,
     );
     expect(memberDirect).toBe(false);
 
     const foreignDirect = await asSealed(sealedCompany(orgB, users.foreign!), async (c) =>
-      (await c.query<{ on: boolean }>('SELECT crove_sign.template_direct_link_enabled($1::uuid) AS on', [ids.activeTpl]))
+      (await c.query<{ on: boolean }>('SELECT ludy_sign.template_direct_link_enabled($1::uuid) AS on', [ids.activeTpl]))
         .rows[0]!.on,
     );
     expect(foreignDirect).toBe(false);
 
-    // No crove_sign SQL function or RLS policy names 'mcp_company'; only template_direct_link_enabled refuses 'mcp_member'.
+    // No ludy_sign SQL function or RLS policy names 'mcp_company'; only template_direct_link_enabled refuses 'mcp_member'.
     const companyFnLeaks = await sqlAdmin<{ proname: string }>(
       `SELECT p.proname
        FROM pg_proc p
-       WHERE p.pronamespace = 'crove_sign'::regnamespace
+       WHERE p.pronamespace = 'ludy_sign'::regnamespace
          AND p.prokind IN ('f', 'p')
          AND CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) ELSE '' END ~ '''mcp_company'''`,
     );
@@ -827,7 +827,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     const memberFnRefs = await sqlAdmin<{ proname: string }>(
       `SELECT p.proname
        FROM pg_proc p
-       WHERE p.pronamespace = 'crove_sign'::regnamespace
+       WHERE p.pronamespace = 'ludy_sign'::regnamespace
          AND p.prokind IN ('f', 'p')
          AND CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) ELSE '' END ~ '''mcp_member'''
        ORDER BY 1`,
@@ -836,7 +836,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     const polLeaks = await sqlAdmin<{ policyname: string }>(
       `SELECT policyname
        FROM pg_policies
-       WHERE schemaname = 'crove_sign'
+       WHERE schemaname = 'ludy_sign'
          AND (COALESCE(qual, '') ~ '''mcp_(company|member)''' OR COALESCE(with_check, '') ~ '''mcp_(company|member)''')`,
     );
     expect(polLeaks.rows).toEqual([]);
@@ -1043,11 +1043,11 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
       const seedRes = await sqlAdmin<{ id: string; dated: boolean }>(
         `WITH base AS (
            SELECT org_id, source_file_id, source_storage_key, source_generation, source_sha256
-           FROM crove_sign.envelope
+           FROM ludy_sign.envelope
            WHERE org_id = $1 AND id = $2
          ),
          env_rows AS (
-           INSERT INTO crove_sign.envelope (
+           INSERT INTO ludy_sign.envelope (
              org_id, id, title, status, source_file_id, source_storage_key, source_generation, source_sha256, created_by
            )
            SELECT
@@ -1069,7 +1069,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
            RETURNING id, title
          ),
          ob_rows AS (
-           INSERT INTO crove_sign.envelope_obligation (
+           INSERT INTO ludy_sign.envelope_obligation (
              org_id, envelope_id, effective_date, expiry_date, renewal_notice_days,
              obligations_json, status, confirmed_by, confirmed_at, created_by, updated_at
            )
@@ -1122,11 +1122,11 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     } finally {
       if (createdEnvIds.length > 0) {
         await sqlAdmin(
-          `DELETE FROM crove_sign.envelope_obligation WHERE org_id = $1 AND envelope_id = ANY($2::uuid[])`,
+          `DELETE FROM ludy_sign.envelope_obligation WHERE org_id = $1 AND envelope_id = ANY($2::uuid[])`,
           [orgB, createdEnvIds],
         );
         await sqlAdmin(
-          `DELETE FROM crove_sign.envelope WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          `DELETE FROM ludy_sign.envelope WHERE org_id = $1 AND id = ANY($2::uuid[])`,
           [orgB, createdEnvIds],
         );
       }

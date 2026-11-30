@@ -60,7 +60,7 @@ const PENDING_REACHABLE: readonly string[] = [];
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
 suite('the extension token past the HTTP edge: scope, standing and meetings (#2582, ADR-0047)', () => {
-  const dbName = `crove_test_ext_scope_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_ext_scope_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -80,7 +80,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -99,7 +99,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   ) {
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $4, 'Test device', $5::text[], $6, now() ${extra}, now() ${extra} + interval '30 days', $3)`,
         [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), [...scopes], client],
       ),
@@ -127,11 +127,11 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
+    const pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     // No session source: an extension actor's standing is checked whatever the deployment's session mode.
@@ -146,7 +146,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     orgB = (await createOrg(runtime, browser(users.ownerB), 'Org B')).orgId;
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($5, $6, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($5, $6, 'member')`,
         [orgA, users.member, users.other, users.viewer, orgB, users.memberB],
       ),
     );
@@ -201,10 +201,10 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
   it('runs the meetings scope as its member, stamps the meeting with the token and audits with the token', async () => {
     const { meetingId } = await runtime.execute<{ meetingId: string }>('meetings.meeting.create', CREATE, { actor: ext(users.member, tokens.member), orgId: orgA });
-    const row = await admin(async (c) => (await c.query<{ recorder_user_id: string; extension_token_id: string }>('SELECT recorder_user_id, extension_token_id FROM crove_meetings.meeting WHERE id = $1', [meetingId])).rows[0]);
+    const row = await admin(async (c) => (await c.query<{ recorder_user_id: string; extension_token_id: string }>('SELECT recorder_user_id, extension_token_id FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0]);
     expect(row).toEqual({ recorder_user_id: users.member, extension_token_id: tokens.member });
     const audit = await admin(async (c) =>
-      (await c.query<{ actor_id: string; detail: Record<string, unknown> }>(`SELECT actor_id, detail FROM crove_kernel.audit_event WHERE command = 'meetings.meeting.create' AND org_id = $1`, [orgA])).rows,
+      (await c.query<{ actor_id: string; detail: Record<string, unknown> }>(`SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE command = 'meetings.meeting.create' AND org_id = $1`, [orgA])).rows,
     );
     expect(audit).toHaveLength(1);
     expect(audit[0]?.actor_id).toBe(users.member);
@@ -215,7 +215,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const { liveNotes, ...statusFields } = status;
     expect([undefined, false]).toContain(liveNotes);
     expect(statusFields).toEqual({ meetingId, status: 'ready', keepVideo: false, hasAudio: false, hasVideo: false, lengthSeconds: null });
-    const reads = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE command = 'meetings.meeting.extension_status' AND org_id = $1`, [orgA])).rows);
+    const reads = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.meeting.extension_status' AND org_id = $1`, [orgA])).rows);
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((r) => r.detail.extensionToken === tokens.member)).toBe(true);
   });
@@ -283,7 +283,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     // A token with no scope that opens the command is refused the commands it would otherwise run.
     const noScope = await refusal(runtime.execute('meetings.meeting.create', CREATE, { actor: ext(users.member, tokens.member, []), orgId: orgA }));
     expect(noScope.details?.rule).toBe('extension_scope');
-    const denied = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE outcome = 'denied' AND detail->>'rule' = 'extension_scope' AND org_id = $1`, [orgA])).rows);
+    const denied = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE outcome = 'denied' AND detail->>'rule' = 'extension_scope' AND org_id = $1`, [orgA])).rows);
     expect(denied.length).toBeGreaterThan(0);
     expect(denied.every((r) => r.detail.extensionToken === tokens.member)).toBe(true);
     // Org-less work (creating an org, the user's org list, sessions) has no org for a token to be bound to.
@@ -300,7 +300,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     };
     expect(await standing(users.member, tokens.memberTwo)).toBe('ok');
     // Revoked, with the runtime already holding the token: the next call is refused.
-    await admin((c) => c.query('UPDATE crove_kernel.extension_token SET revoked_at = now() WHERE id = $1', [tokens.memberTwo]));
+    await admin((c) => c.query('UPDATE ludy_kernel.extension_token SET revoked_at = now() WHERE id = $1', [tokens.memberTwo]));
     expect(await standing(users.member, tokens.memberTwo)).toBe('401 EXTENSION_TOKEN_INVALID');
     // Expired.
     const expired = randomUUID();
@@ -313,32 +313,32 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     expect(await standing(users.memberB, tokens.memberB, orgB)).toBe('ok');
     expect(await standing(users.member, randomUUID())).toBe('401 EXTENSION_TOKEN_INVALID');
     // Demoted to viewer, then restored; disabled, then enabled: each applies at once and, from #2740, for good.
-    const revokedAt = async (tokenId: string) => (await admin((c) => c.query('SELECT revoked_at FROM crove_kernel.extension_token WHERE id = $1', [tokenId]))).rows[0]?.revoked_at as Date | null;
+    const revokedAt = async (tokenId: string) => (await admin((c) => c.query('SELECT revoked_at FROM ludy_kernel.extension_token WHERE id = $1', [tokenId]))).rows[0]?.revoked_at as Date | null;
     expect(await standing(users.other, tokens.other)).toBe('ok');
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgA, users.other]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgA, users.other]));
     expect(await standing(users.other, tokens.other)).toBe('401 EXTENSION_TOKEN_INVALID');
     expect(await revokedAt(tokens.other), 'a demotion voids the token for good').not.toBeNull();
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.other]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.other]));
     // Step 2 of #2740: the demotion voided the token for good, so restoring the role does not revive it.
     expect(await standing(users.other, tokens.other)).toBe('401 EXTENSION_TOKEN_INVALID');
     // The disable step needs its own live token: the demotion above already voided the first one.
     const disableToken = randomUUID();
     await insertToken(orgA, users.other, disableToken);
     expect(await standing(users.other, disableToken)).toBe('ok');
-    await admin((c) => c.query('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [users.other]));
+    await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [users.other]));
     expect(await standing(users.other, disableToken)).toBe('401 EXTENSION_TOKEN_INVALID');
     expect(await revokedAt(disableToken), 'disabling the user voids the token for good').not.toBeNull();
-    await admin((c) => c.query('UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1', [users.other]));
+    await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [users.other]));
     expect(await standing(users.other, disableToken)).toBe('401 EXTENSION_TOKEN_INVALID');
     // Removed from the org: void, and still void when the member is added back (a new membership). A live token is
     // made for this step too, so the removal itself is what the assertions test.
     const removalToken = randomUUID();
     await insertToken(orgA, users.other, removalToken);
     expect(await standing(users.other, removalToken)).toBe('ok');
-    await admin((c) => c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgA, users.other]));
+    await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgA, users.other]));
     expect(await standing(users.other, removalToken)).toBe('401 EXTENSION_TOKEN_INVALID');
     expect(await revokedAt(removalToken), 'removing the member voids the token and records it').not.toBeNull();
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, users.other]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, users.other]));
     expect(await standing(users.other, removalToken)).toBe('401 EXTENSION_TOKEN_INVALID');
   });
 
@@ -399,7 +399,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const withoutId = Object.fromEntries(Object.entries(issue).filter(([key]) => key !== 'extensionId'));
     expect((await refusal(runtime.execute('kernel.extension.code.issue', withoutId, { actor: fresh, orgId: orgA }))).code).toBe('VALIDATION');
     // The audit row names the code's id and scopes and carries neither the hash, the challenge nor the device name.
-    const row = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE command = 'kernel.extension.code.issue' AND org_id = $1 AND outcome = 'ok'`, [orgA])).rows[0]);
+    const row = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'kernel.extension.code.issue' AND org_id = $1 AND outcome = 'ok'`, [orgA])).rows[0]);
     const text = JSON.stringify(row?.detail);
     expect(text).not.toContain(issue.codeHash);
     expect(text).not.toContain(issue.codeChallenge);
@@ -442,7 +442,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
     const noteRow = await admin(async (c) =>
       (await c.query<{ visibility: string; tainted: boolean; author_user_id: string }>(
-        'SELECT visibility, tainted, author_user_id FROM crove_notes.note WHERE id = $1',
+        'SELECT visibility, tainted, author_user_id FROM ludy_notes.note WHERE id = $1',
         [clipped.noteId],
       )).rows[0],
     );
@@ -450,7 +450,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
     const todoRow = await admin(async (c) =>
       (await c.query<{ tainted: boolean; owner_user_id: string }>(
-        'SELECT tainted, owner_user_id FROM crove_notes.todo WHERE id = $1',
+        'SELECT tainted, owner_user_id FROM ludy_notes.todo WHERE id = $1',
         [todo.todoId],
       )).rows[0],
     );
@@ -490,24 +490,24 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, granted_by)
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by)
          VALUES ($1, $2, 'desk.agent', $3)`,
         [orgA, users.member, users.ownerA],
       );
       await c.query(
-        `INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
          VALUES ($1, $2, 'sandbox', 'ext-scope-sandbox', 'Canary OA', $3)`,
         [orgA, channelId, users.ownerA],
       );
       await c.query(
-        `INSERT INTO crove_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, subject, status, last_message_at, last_inbound_at)
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, subject, status, last_message_at, last_inbound_at)
          VALUES
            ($1, $2, $4, 'direct', 't1', 'SECRET_CUSTOMER_NAME', 'new', now(), now()),
            ($1, $3, $4, 'direct', 't2', 'OTHER_CUSTOMER_NAME', 'new', now(), now())`,
         [orgA, convId, otherConvId, channelId],
       );
       await c.query(
-        `INSERT INTO crove_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, detail, created_at, read_at)
+        `INSERT INTO ludy_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, detail, created_at, read_at)
          VALUES
            ($1, $2, $3, 'kernel.conversation_new', $10, 'kernel.conversation', $4, '{"title":"SECRET_DETAIL_TEXT"}'::jsonb, now(), NULL),
            ($1, $5, $6, 'kernel.conversation_new', $11, 'kernel.conversation', $7, '{"title":"OTHER_USER_SECRET"}'::jsonb, now(), NULL),
@@ -516,11 +516,11 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
         [orgA, convNoticeId, users.member, convId, otherUserNoticeId, users.other, otherConvId, readNoticeId, staleNoticeId, `k:${convNoticeId}`, `k:${otherUserNoticeId}`, `k:${readNoticeId}`, `k:${staleNoticeId}`],
       );
       await c.query(
-        `INSERT INTO crove_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'meetings.morning')`,
+        `INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'meetings.morning')`,
         [orgA, users.member],
       );
       await c.query(
-        `INSERT INTO crove_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, detail, created_at, read_at)
+        `INSERT INTO ludy_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, detail, created_at, read_at)
          VALUES ($1, $2, $3, 'meetings.morning', $4, NULL, NULL, '{}'::jsonb, now(), NULL)`,
         [orgA, mutedNoticeId, users.member, `k:${mutedNoticeId}`],
       );
@@ -574,7 +574,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     expect(res).toEqual({ tokenId: desktopOne, revoked: true });
 
     const rows = await admin(async (c) =>
-      (await c.query<{ id: string; revoked_at: Date | null }>('SELECT id, revoked_at FROM crove_kernel.extension_token WHERE id = ANY($1::uuid[])', [[desktopOne, desktopTwo]])).rows,
+      (await c.query<{ id: string; revoked_at: Date | null }>('SELECT id, revoked_at FROM ludy_kernel.extension_token WHERE id = ANY($1::uuid[])', [[desktopOne, desktopTwo]])).rows,
     );
     expect(rows.find((r) => r.id === desktopOne)?.revoked_at).not.toBeNull();
     expect(rows.find((r) => r.id === desktopTwo)?.revoked_at).toBeNull();

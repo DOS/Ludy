@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Why the import state of the meeting platforms lives in crove_kernel and is NOT a way around the meetings-readers rule (meetings integrations C1, issue #3173; Meetings PO, 2026-11-15). The download job must read text (the
+// Why the import state of the meeting platforms lives in ludy_kernel and is NOT a way around the meetings-readers rule (meetings integrations C1, issue #3173; Meetings PO, 2026-11-15). The download job must read text (the
 // platform's recording id, the provider, the staging key), so the tables are kernel tables and their definers may return text; this file pins that they return ONLY that, and never a title or any other text of a meeting:
-// - every definer of crove_kernel named meeting_platform_* returns exactly the columns pinned below (names and types): the worker-facing ones return opaque ids, the provider, the platform's id, enums, sizes, times and
+// - every definer of ludy_kernel named meeting_platform_* returns exactly the columns pinned below (names and types): the worker-facing ones return opaque ids, the provider, the platform's id, enums, sizes, times and
 //   the staging key, never the recording's title, a display name or any free text;
 // - who may execute each definer is pinned (the worker's, the API login's, or nobody), and the credential table has no grant to any role;
 // - the recording's title is a column that only a member's own row-security read can return: no definer of the family selects it;
@@ -46,29 +46,29 @@ const RETURNS: Readonly<Record<string, string>> = {
 
 // Who may execute each (the roles that hold EXECUTE, and nobody else; the helpers are executable by no login role).
 const EXECUTORS: Readonly<Record<string, readonly string[]>> = {
-  meeting_platform_credential_put: ['crove_app', 'crove_worker'],
-  meeting_platform_credential_get: ['crove_worker'],
-  meeting_platform_credential_drop: ['crove_app', 'crove_worker'],
-  meeting_platform_oauth_begin: ['crove_app'],
-  meeting_platform_oauth_consume: ['crove_app'],
-  meeting_platform_sync_due: ['crove_worker'],
-  meeting_platform_sync_failed: ['crove_worker'],
+  meeting_platform_credential_put: ['ludy_app', 'ludy_worker'],
+  meeting_platform_credential_get: ['ludy_worker'],
+  meeting_platform_credential_drop: ['ludy_app', 'ludy_worker'],
+  meeting_platform_oauth_begin: ['ludy_app'],
+  meeting_platform_oauth_consume: ['ludy_app'],
+  meeting_platform_sync_due: ['ludy_worker'],
+  meeting_platform_sync_failed: ['ludy_worker'],
   meeting_platform_system: [],
   meeting_platform_member: [],
-  meeting_platform_recording_replace: ['crove_worker'],
-  meeting_platform_recording_begin: ['crove_app'],
-  meeting_platform_recording_dismiss: ['crove_app'],
-  meeting_platform_recording_pick: ['crove_app'],
-  meeting_platform_import_open: ['crove_worker'],
-  meeting_platform_import_staged: ['crove_worker'],
-  meeting_platform_import_failed: ['crove_worker'],
-  meeting_platform_import_holds: ['crove_worker'],
-  meeting_platform_import_pick: ['crove_worker'],
-  meeting_platform_recording_claim: ['crove_app'],
-  meeting_platform_recording_claim_failed: ['crove_app'],
-  meeting_platform_recording_imported: ['crove_app'],
-  meeting_platform_recording_sweep: ['crove_worker'],
-  meeting_platform_ring: ['crove_app'],
+  meeting_platform_recording_replace: ['ludy_worker'],
+  meeting_platform_recording_begin: ['ludy_app'],
+  meeting_platform_recording_dismiss: ['ludy_app'],
+  meeting_platform_recording_pick: ['ludy_app'],
+  meeting_platform_import_open: ['ludy_worker'],
+  meeting_platform_import_staged: ['ludy_worker'],
+  meeting_platform_import_failed: ['ludy_worker'],
+  meeting_platform_import_holds: ['ludy_worker'],
+  meeting_platform_import_pick: ['ludy_worker'],
+  meeting_platform_recording_claim: ['ludy_app'],
+  meeting_platform_recording_claim_failed: ['ludy_app'],
+  meeting_platform_recording_imported: ['ludy_app'],
+  meeting_platform_recording_sweep: ['ludy_worker'],
+  meeting_platform_ring: ['ludy_app'],
 };
 
 // Definers an open PR adds (the two-step landing of the invariant suite: this list first, in a PR of its own, then the PR with the migration moves each one into RETURNS and EXECUTORS above). A name here may be
@@ -83,12 +83,12 @@ const PENDING_EXECUTORS: Readonly<Record<string, readonly string[]>> = {};
 const TEXTUAL_NAME = /title|summary|body|text|name|subject|note|transcript|decision|message/i;
 
 suite('meeting platform definers return no meeting text (#3173)', () => {
-  const dbName = `crove_test_meeting_platform_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_meeting_platform_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -107,7 +107,7 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
   }, 120_000);
 
   afterAll(async () => {
@@ -122,7 +122,7 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
       c.query<{ proname: string; result: string; owner_exec: boolean }>(
         `SELECT p.proname, pg_get_function_result(p.oid) AS result, false AS owner_exec
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'crove_kernel' AND p.proname LIKE 'meeting\\_platform\\_%' ORDER BY p.proname`,
+         WHERE n.nspname = 'ludy_kernel' AND p.proname LIKE 'meeting\\_platform\\_%' ORDER BY p.proname`,
       ),
     );
 
@@ -152,12 +152,12 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
   });
 
   it('pins who may execute each definer, and no other role (PUBLIC included) can', async () => {
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
     const { rows } = await admin((c) =>
       c.query<{ proname: string; role: string; ok: boolean }>(
         `SELECT p.proname, r AS role, has_function_privilege(r, p.oid, 'EXECUTE') AS ok
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace, unnest($1::text[]) r
-         WHERE n.nspname = 'crove_kernel' AND p.proname LIKE 'meeting\\_platform\\_%'`,
+         WHERE n.nspname = 'ludy_kernel' AND p.proname LIKE 'meeting\\_platform\\_%'`,
         [roles],
       ),
     );
@@ -170,7 +170,7 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
     const publicExec = await admin((c) =>
       c.query<{ proname: string }>(
         `SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'crove_kernel' AND p.proname LIKE 'meeting\\_platform\\_%' AND has_function_privilege('public', p.oid, 'EXECUTE')`,
+         WHERE n.nspname = 'ludy_kernel' AND p.proname LIKE 'meeting\\_platform\\_%' AND has_function_privilege('public', p.oid, 'EXECUTE')`,
       ),
     );
     expect(publicExec.rows).toEqual([]);
@@ -178,13 +178,13 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
 
   it('gives no role any grant on the credential table, and no definer of the family selects a recording\'s title', async () => {
     const grants = await admin((c) =>
-      c.query<{ grantee: string }>(`SELECT DISTINCT grantee FROM information_schema.role_table_grants WHERE table_schema = 'crove_kernel' AND table_name = 'meeting_platform_credential'`),
+      c.query<{ grantee: string }>(`SELECT DISTINCT grantee FROM information_schema.role_table_grants WHERE table_schema = 'ludy_kernel' AND table_name = 'meeting_platform_credential'`),
     );
     expect(grants.rows.map((r) => r.grantee).filter((g) => g !== 'postgres')).toEqual([]);
     const sources = await admin((c) =>
       c.query<{ proname: string; src: string }>(
         `SELECT p.proname, p.prosrc AS src FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'crove_kernel' AND p.proname LIKE 'meeting\\_platform\\_%' AND p.proname <> 'meeting_platform_recording_replace'`,
+         WHERE n.nspname = 'ludy_kernel' AND p.proname LIKE 'meeting\\_platform\\_%' AND p.proname <> 'meeting_platform_recording_replace'`,
       ),
     );
     // Only the sweep's writer (recording_replace) names the title column, and only to write it; no other definer's body mentions it.
@@ -192,24 +192,24 @@ suite('meeting platform definers return no meeting text (#3173)', () => {
   });
 
   it('lets no Crove login touch the sealed credential table: the API login and the worker login both get permission denied', async () => {
-    for (const [role, password] of [['crove_app', 'test-app-pw'], ['crove_worker', 'test-worker-pw']] as const) {
+    for (const [role, password] of [['ludy_app', 'test-app-pw'], ['ludy_worker', 'test-worker-pw']] as const) {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(role) : role;
       url.password = password;
-      const client = createDbClient({ connectionString: url.toString() }, dbIds);
+      const client = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
       await client.connect();
       try {
         for (const statement of [
-          'SELECT * FROM crove_kernel.meeting_platform_credential',
-          'INSERT INTO crove_kernel.meeting_platform_credential (org_id, id, key_id, envelope) VALUES (gen_random_uuid(), gen_random_uuid(), \'k\', \'\\x00\')',
-          'UPDATE crove_kernel.meeting_platform_credential SET key_id = \'x\'',
-          'DELETE FROM crove_kernel.meeting_platform_credential',
+          'SELECT * FROM ludy_kernel.meeting_platform_credential',
+          'INSERT INTO ludy_kernel.meeting_platform_credential (org_id, id, key_id, envelope) VALUES (gen_random_uuid(), gen_random_uuid(), \'k\', \'\\x00\')',
+          'UPDATE ludy_kernel.meeting_platform_credential SET key_id = \'x\'',
+          'DELETE FROM ludy_kernel.meeting_platform_credential',
         ]) {
           await expect(client.query(statement), `${role}: ${statement}`).rejects.toMatchObject({ code: '42501' });
         }
         // Only the worker login may execute the definer that opens a credential; the API login is refused before any context is read.
-        const call = client.query('SELECT * FROM crove_kernel.meeting_platform_credential_get(gen_random_uuid())');
-        if (role === 'crove_app') await expect(call).rejects.toMatchObject({ code: '42501' });
+        const call = client.query('SELECT * FROM ludy_kernel.meeting_platform_credential_get(gen_random_uuid())');
+        if (role === 'ludy_app') await expect(call).rejects.toMatchObject({ code: '42501' });
         else await expect(call).rejects.toMatchObject({ message: 'NO_CONTEXT' });
       } finally {
         await client.end();

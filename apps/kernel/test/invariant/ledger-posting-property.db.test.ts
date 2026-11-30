@@ -1,5 +1,5 @@
 // Property test of the posting path (issue #138, External-tenant gate T3) on a real PostgreSQL 17: a random set of
-// journal lines is accepted by crove_finance.post_journal_entry(), run as the API login role in a tenant context and
+// journal lines is accepted by ludy_finance.post_journal_entry(), run as the API login role in a tenant context and
 // committed, exactly when it has at least 2 lines, every amount fits the book currency (VND: whole dong, #1282) and its
 // debits equal its credits. Accepted entries are stored as given; refused ones fail with a check violation, or with
 // AMOUNT_SCALE for a fraction of a dong, and leave nothing behind.
@@ -30,7 +30,7 @@ const ACCOUNTS = ['111', '112', '1331', '156', '331', '642', '6422'];
 type Line = { line_no: number; account_code: string; debit: string; credit: string };
 type Side = { account: string; debit: boolean; units: bigint };
 
-// Amounts in units of 0.0001 (the scale of crove_finance.amount), as decimal strings. The org books in VND, which has
+// Amounts in units of 0.0001 (the scale of ludy_finance.amount), as decimal strings. The org books in VND, which has
 // no minor units (ADR-0021 decision 1, #1282), so the generated lines use whole dong: one dong is DONG units.
 const DONG = 10_000n;
 const amount = (units: bigint) => money(units.toString()).dividedBy(10_000).toFixed(4);
@@ -87,7 +87,7 @@ function expectedOutcome(lines: Line[]): 'accepted' | 'scale' | 'refused' {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('posting path property (#138)', () => {
-  const dbName = `crove_test_posting_prop_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_posting_prop_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -106,18 +106,18 @@ suite('posting path property (#138)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 1 }, dbIds);
+    pool = createDbPool({ connectionString: url.toString(), max: 1 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'posting-prop', email: 'prop@posting.test', name: null });
     orgId = (await createOrg(runtime, { type: 'user', userId, aal: 'aal1' }, 'Posting Property')).orgId;
-    app = createDbClient({ connectionString: url.toString() }, dbIds);
+    app = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await app.connect();
-    admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
   });
 
@@ -132,13 +132,13 @@ suite('posting path property (#138)', () => {
     await root.end();
   });
 
-  // Posts and commits as crove_app in the org's context; the deferred checks run at COMMIT.
+  // Posts and commits as ludy_app in the org's context; the deferred checks run at COMMIT.
   async function post(lines: Line[], sourceId: string): Promise<{ id: string } | { error: { code?: string; message: string } }> {
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const { rows } = await app.query<{ id: string }>(
-        `SELECT crove_finance.post_journal_entry('2026-10-01', 'property', 'test', $1::uuid, $2::jsonb) AS id`,
+        `SELECT ludy_finance.post_journal_entry('2026-10-01', 'property', 'test', $1::uuid, $2::jsonb) AS id`,
         [sourceId, JSON.stringify(lines)],
       );
       await app.query('COMMIT');
@@ -157,7 +157,7 @@ suite('posting path property (#138)', () => {
         const result = await post(lines, sourceId);
         const stored = await admin.query<{ n: number; debit: string | null; credit: string | null }>(
           `SELECT count(l.*)::int AS n, sum(l.debit)::text AS debit, sum(l.credit)::text AS credit
-           FROM crove_finance.journal_entry e LEFT JOIN crove_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+           FROM ludy_finance.journal_entry e LEFT JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
            WHERE e.org_id = $1 AND e.source_id = $2`,
           [orgId, sourceId],
         );
@@ -181,7 +181,7 @@ suite('posting path property (#138)', () => {
           }
           // Nothing of a refused entry is left.
           expect(row?.n ?? 0).toBe(0);
-          const entries = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM crove_finance.journal_entry WHERE org_id = $1 AND source_id = $2`, [
+          const entries = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_id = $2`, [
             orgId,
             sourceId,
           ]);

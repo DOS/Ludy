@@ -22,8 +22,8 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const DUE_SIG = 'crove_finance.bank_statement_rows_due(integer,integer)';
-const APPLY_SIG = 'crove_finance.bank_statement_rows_apply(uuid,uuid,integer)';
+const DUE_SIG = 'ludy_finance.bank_statement_rows_due(integer,integer)';
+const APPLY_SIG = 'ludy_finance.bank_statement_rows_apply(uuid,uuid,integer)';
 // What the staged rows carry about the other side, which must be nowhere once the rows are deleted.
 const COUNTERPARTY = 'Nguyễn Văn Đối Tác Kín';
 const COUNTERPARTY_ACCOUNT = '9704000099887766';
@@ -43,7 +43,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -53,7 +53,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
   }
   // Runs fn as a login role in a context; rolled back unless `commit`.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>, commit = false): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -68,13 +68,13 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
   }
   const outcome = <T>(p: Promise<T>) => p.then((value) => ({ ok: true as const, value }), (error: { code?: string; message: string }) => ({ ok: false as const, code: error.code ?? '', message: error.message }));
   const noContext = async () => undefined;
-  const system = (org: string) => (c: pg.Client) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org]);
-  const user = (userId: string, org: string) => (c: pg.Client) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org, contextToken(userId, org)]);
+  const system = (org: string) => (c: pg.Client) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org]);
+  const user = (userId: string, org: string) => (c: pg.Client) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org, contextToken(userId, org)]);
 
-  const due = (days = 90, limit = 1000) => inContext(workerUrl, noContext, async (c) => (await c.query<{ org_id: string; file_id: string }>('SELECT org_id, file_id FROM crove_finance.bank_statement_rows_due($1::int, $2::int)', [days, limit])).rows);
+  const due = (days = 90, limit = 1000) => inContext(workerUrl, noContext, async (c) => (await c.query<{ org_id: string; file_id: string }>('SELECT org_id, file_id FROM ludy_finance.bank_statement_rows_due($1::int, $2::int)', [days, limit])).rows);
   const dueFiles = async () => new Set((await due()).map((r) => r.file_id));
   const apply = (org: string, file: string, days = 90, commit = false) =>
-    inContext(workerUrl, system(org), async (c) => (await c.query<{ applied: boolean; versions: number }>('SELECT applied, versions FROM crove_finance.bank_statement_rows_apply($1::uuid, $2::uuid, $3::int)', [org, file, days])).rows[0], commit);
+    inContext(workerUrl, system(org), async (c) => (await c.query<{ applied: boolean; versions: number }>('SELECT applied, versions FROM ludy_finance.bank_statement_rows_apply($1::uuid, $2::uuid, $3::int)', [org, file, days])).rows[0], commit);
 
   // A file with its versions. `shape` lists them oldest first: a kind and a state ('staged' keeps the rows; any other state is a decision with the summary only).
   type Version = { kind: string; state: string };
@@ -90,26 +90,26 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
       for (const v of versions) {
         if (v.state === 'failed') {
           // A read that failed: no result, no kind.
-          await c.query("INSERT INTO crove_kernel.extraction (org_id, file_id, method, status, result, checks, error) VALUES ($1, $2, 'unsupported', 'failed', NULL, '[]', 'read failed')", [org, fileId]);
+          await c.query("INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, result, checks, error) VALUES ($1, $2, 'unsupported', 'failed', NULL, '[]', 'read failed')", [org, fileId]);
           continue;
         }
         const summary = { state: v.state, filename: 'sao-ke.xlsx', bankAccount: '1121', accountNumber: '19880001234', lines: 2 };
         const result = v.state !== 'staged' ? { kind: v.kind, summary } : { kind: v.kind, summary, rows: [{ rowNo: 2, description: COUNTERPARTY, counterpartyAccount: COUNTERPARTY_ACCOUNT, moneyIn: '1000', moneyOut: '', balance: '', reference: 'FT1', date: '01/09/2026' }] };
-        await c.query("INSERT INTO crove_kernel.extraction (org_id, file_id, method, status, result, checks) VALUES ($1, $2, 'unsupported', 'done', $3::jsonb, $4::jsonb)", [org, fileId, JSON.stringify(result), JSON.stringify(v.state === 'staged' ? [{ check: COUNTERPARTY }] : [])]);
+        await c.query("INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, result, checks) VALUES ($1, $2, 'unsupported', 'done', $3::jsonb, $4::jsonb)", [org, fileId, JSON.stringify(result), JSON.stringify(v.state === 'staged' ? [{ check: COUNTERPARTY }] : [])]);
       }
       // Time passes: the guard on finished versions is switched off for this one session only.
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query('UPDATE crove_kernel.extraction SET completed_at = now() - make_interval(days => $2) WHERE file_id = $1', [fileId, ageDays]);
-      if (hold) await c.query("UPDATE crove_kernel.file SET held_until = now() + interval '5 years' WHERE id = $1", [fileId]);
+      await c.query('UPDATE ludy_kernel.extraction SET completed_at = now() - make_interval(days => $2) WHERE file_id = $1', [fileId, ageDays]);
+      if (hold) await c.query("UPDATE ludy_kernel.file SET held_until = now() + interval '5 years' WHERE id = $1", [fileId]);
       await c.query('COMMIT');
     });
     return fileId;
   }
   const decided = (state: 'imported' | 'rejected' = 'imported'): Version[] => [{ kind: 'bank_statement', state: 'staged' }, { kind: 'bank_statement', state }];
-  const versionsOf = (fileId: string) => admin(async (c) => (await c.query<{ id: string; version: number; kind: string | null; state: string | null; result: unknown }>("SELECT id, version, result ->> 'kind' AS kind, result -> 'summary' ->> 'state' AS state, result FROM crove_kernel.extraction WHERE file_id = $1 ORDER BY version", [fileId])).rows);
-  const fileRow = (fileId: string) => admin(async (c) => (await c.query('SELECT * FROM crove_kernel.file WHERE id = $1', [fileId])).rows[0]);
-  const auditCount = (org: string) => admin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*) AS n FROM crove_kernel.audit_event WHERE org_id = $1', [org])).rows[0]?.n));
+  const versionsOf = (fileId: string) => admin(async (c) => (await c.query<{ id: string; version: number; kind: string | null; state: string | null; result: unknown }>("SELECT id, version, result ->> 'kind' AS kind, result -> 'summary' ->> 'state' AS state, result FROM ludy_kernel.extraction WHERE file_id = $1 ORDER BY version", [fileId])).rows);
+  const fileRow = (fileId: string) => admin(async (c) => (await c.query('SELECT * FROM ludy_kernel.file WHERE id = $1', [fileId])).rows[0]);
+  const auditCount = (org: string) => admin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.audit_event WHERE org_id = $1', [org])).rows[0]?.n));
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -121,16 +121,16 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     api = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
@@ -143,7 +143,7 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query("UPDATE crove_kernel.tenant SET apps_off = ARRAY['finance'] WHERE org_id = $1", [offOrgId]);
+      await c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance'] WHERE org_id = $1", [offOrgId]);
       await c.query('COMMIT');
     });
   }, 300_000);
@@ -178,18 +178,18 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
     const f = await file(orgId, users.owner, decided(), 200);
     // The API login (the tenant's) has no EXECUTE on either, whatever its context.
     for (const [text, values] of [
-      ['SELECT * FROM crove_finance.bank_statement_rows_due(90, 10)', []],
-      ['SELECT * FROM crove_finance.bank_statement_rows_apply($1::uuid, $2::uuid, 90)', [orgId, f]],
+      ['SELECT * FROM ludy_finance.bank_statement_rows_due(90, 10)', []],
+      ['SELECT * FROM ludy_finance.bank_statement_rows_apply($1::uuid, $2::uuid, 90)', [orgId, f]],
     ] as const) {
       expect(await outcome(inContext(appUrl, user(users.owner, orgId), (c) => c.query(text, [...values]))), text).toMatchObject({ ok: false, code: '42501' });
       expect(await outcome(inContext(appUrl, noContext, (c) => c.query(text, [...values]))), text).toMatchObject({ ok: false, code: '42501' });
     }
     // The worker: `due` only with no context at all; `apply` only in the system context of the file's own org.
-    expect(await outcome(inContext(workerUrl, system(orgId), (c) => c.query('SELECT * FROM crove_finance.bank_statement_rows_due(90, 10)')))).toMatchObject({ ok: false, code: '42501' });
-    expect(await outcome(inContext(workerUrl, noContext, (c) => c.query('SELECT * FROM crove_finance.bank_statement_rows_apply($1::uuid, $2::uuid, 90)', [orgId, f])))).toMatchObject({ ok: false, code: '42501' });
+    expect(await outcome(inContext(workerUrl, system(orgId), (c) => c.query('SELECT * FROM ludy_finance.bank_statement_rows_due(90, 10)')))).toMatchObject({ ok: false, code: '42501' });
+    expect(await outcome(inContext(workerUrl, noContext, (c) => c.query('SELECT * FROM ludy_finance.bank_statement_rows_apply($1::uuid, $2::uuid, 90)', [orgId, f])))).toMatchObject({ ok: false, code: '42501' });
     // Same org in the context and the argument, but the file is not that org's: nothing found, nothing deleted.
     expect(await outcome(apply(otherOrgId, f))).toMatchObject({ ok: true, value: { applied: false, versions: 0 } });
-    expect(await outcome(inContext(workerUrl, system(otherOrgId), (c) => c.query('SELECT * FROM crove_finance.bank_statement_rows_apply($1::uuid, $2::uuid, 90)', [orgId, f])))).toMatchObject({ ok: false, code: '42501' });
+    expect(await outcome(inContext(workerUrl, system(otherOrgId), (c) => c.query('SELECT * FROM ludy_finance.bank_statement_rows_apply($1::uuid, $2::uuid, 90)', [orgId, f])))).toMatchObject({ ok: false, code: '42501' });
     // Nothing was deleted by any of them.
     expect((await versionsOf(f)).length).toBe(2);
   });
@@ -200,8 +200,8 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
       expect(await outcome(due(days)), `due ${days}`).toMatchObject({ ok: false, code: '22023' });
       expect(await outcome(apply(orgId, f, days)), `apply ${days}`).toMatchObject({ ok: false, code: '22023' });
     }
-    expect(await outcome(inContext(workerUrl, noContext, (c) => c.query('SELECT * FROM crove_finance.bank_statement_rows_due(NULL, 10)')))).toMatchObject({ ok: false, code: '22023' });
-    expect(await outcome(inContext(workerUrl, system(orgId), (c) => c.query('SELECT * FROM crove_finance.bank_statement_rows_apply($1::uuid, $2::uuid, NULL)', [orgId, f])))).toMatchObject({ ok: false, code: '22023' });
+    expect(await outcome(inContext(workerUrl, noContext, (c) => c.query('SELECT * FROM ludy_finance.bank_statement_rows_due(NULL, 10)')))).toMatchObject({ ok: false, code: '22023' });
+    expect(await outcome(inContext(workerUrl, system(orgId), (c) => c.query('SELECT * FROM ludy_finance.bank_statement_rows_apply($1::uuid, $2::uuid, NULL)', [orgId, f])))).toMatchObject({ ok: false, code: '22023' });
     expect((await versionsOf(f)).length).toBe(2);
   });
 
@@ -277,12 +277,12 @@ suite('retention of the staged rows of a decided bank statement (#2195)', () => 
     const [staged] = await versionsOf(f);
     expect(staged).toBeDefined();
     // extraction_guard is untouched: even the database owner's UPDATE of a finished version is refused.
-    expect(await outcome(admin((c) => c.query("UPDATE crove_kernel.extraction SET result = '{}'::jsonb WHERE id = $1", [staged?.id])))).toMatchObject({ ok: false, code: '42501', message: expect.stringContaining('EXTRACTION_IMMUTABLE') });
+    expect(await outcome(admin((c) => c.query("UPDATE ludy_kernel.extraction SET result = '{}'::jsonb WHERE id = $1", [staged?.id])))).toMatchObject({ ok: false, code: '42501', message: expect.stringContaining('EXTRACTION_IMMUTABLE') });
     // A tenant login in a member's context has no DELETE on extraction, and cannot touch the rows through the table.
-    expect(await outcome(inContext(appUrl, user(users.owner, orgId), (c) => c.query('DELETE FROM crove_kernel.extraction WHERE id = $1', [staged?.id])))).toMatchObject({ ok: false, code: '42501' });
-    expect(await outcome(inContext(appUrl, user(users.owner, orgId), (c) => c.query('DELETE FROM crove_kernel.extraction WHERE file_id = $1', [f])))).toMatchObject({ ok: false, code: '42501' });
+    expect(await outcome(inContext(appUrl, user(users.owner, orgId), (c) => c.query('DELETE FROM ludy_kernel.extraction WHERE id = $1', [staged?.id])))).toMatchObject({ ok: false, code: '42501' });
+    expect(await outcome(inContext(appUrl, user(users.owner, orgId), (c) => c.query('DELETE FROM ludy_kernel.extraction WHERE file_id = $1', [f])))).toMatchObject({ ok: false, code: '42501' });
     // The worker's system context has none either: only the definer deletes.
-    expect(await outcome(inContext(workerUrl, system(orgId), (c) => c.query('DELETE FROM crove_kernel.extraction WHERE file_id = $1', [f])))).toMatchObject({ ok: false, code: '42501' });
+    expect(await outcome(inContext(workerUrl, system(orgId), (c) => c.query('DELETE FROM ludy_kernel.extraction WHERE file_id = $1', [f])))).toMatchObject({ ok: false, code: '42501' });
     expect((await versionsOf(f)).length).toBe(2);
   });
 });

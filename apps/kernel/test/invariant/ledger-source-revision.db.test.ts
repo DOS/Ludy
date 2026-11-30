@@ -1,9 +1,9 @@
 // Idempotent posting under concurrency (issue #1283, ADR-0021 decision 5, red-team S32) on a real PostgreSQL 17:
-// crove_finance.post_journal_entry() serializes the calls for one source on a transaction advisory lock, so 50 clients
+// ludy_finance.post_journal_entry() serializes the calls for one source on a transaction advisory lock, so 50 clients
 // posting the same source revision at the same moment leave exactly one entry and all get its id back, and 50 clients
 // posting it with 50 different payloads leave one entry and 49 IDEMPOTENCY_CONFLICT refusals. The revision-keyed unique
 // constraint backs the lock up for every writer, the database owner included. The posting function with the revision
-// stays a pinned definer owned by crove_definer_tenant, and the payload hash helper is out of every login role's reach.
+// stays a pinned definer owned by ludy_definer_tenant, and the payload hash helper is out of every login role's reach.
 // A purchase or sale document is posted once (#1928, the CHECK journal_entry_document_one_revision): its revision 2 is
 // refused through the posting path and when the database owner writes it, even after revision 1 was reversed.
 // The revision rules in one session are ordinary DB tests (apps/kernel/test/finance-source-revision.db.test.ts).
@@ -24,9 +24,9 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const CLIENTS = 50;
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
-const POST_7 = 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)';
-const HASH = 'crove_finance.journal_payload_sha256(date,text,uuid,jsonb)';
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
+const POST_7 = 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)';
+const HASH = 'ludy_finance.journal_payload_sha256(date,text,uuid,jsonb)';
 
 type Line = { line_no: number; account_code: string; debit: string; credit: string };
 const pair = (amount: string): Line[] => [
@@ -37,7 +37,7 @@ const pair = (amount: string): Line[] => [
 const suite = ADMIN ? describe : describe.skip;
 
 suite('idempotent posting under concurrency (#1283)', () => {
-  const dbName = `crove_test_source_lock_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_source_lock_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -46,7 +46,7 @@ suite('idempotent posting under concurrency (#1283)', () => {
   let orgId = '';
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -60,8 +60,8 @@ suite('idempotent posting under concurrency (#1283)', () => {
     withAdmin(async (c) =>
       (
         await c.query<{ id: string; lines: number }>(
-          `SELECT e.id, (SELECT count(*)::int FROM crove_finance.journal_line l WHERE l.org_id = e.org_id AND l.entry_id = e.id) AS lines
-           FROM crove_finance.journal_entry e WHERE e.org_id = $1 AND e.source_id = $2`,
+          `SELECT e.id, (SELECT count(*)::int FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.entry_id = e.id) AS lines
+           FROM ludy_finance.journal_entry e WHERE e.org_id = $1 AND e.source_id = $2`,
           [orgId, sourceId],
         )
       ).rows,
@@ -72,23 +72,23 @@ suite('idempotent posting under concurrency (#1283)', () => {
   // waits on it. Each client commits as soon as its call returns. Returns each call's id or error.
   async function race(sourceId: string, linesFor: (i: number) => Line[]): Promise<Array<{ id: string } | { error: { code?: string; message: string } }>> {
     const clients: pg.Client[] = [];
-    const gate = createDbClient({ connectionString: adminUrl }, dbIds);
+    const gate = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await gate.connect();
     try {
       for (let i = 0; i < CLIENTS; i++) {
-        const c = createDbClient({ connectionString: appUrl }, dbIds);
+        const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
         await c.connect();
         clients.push(c);
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       }
-      const key = `${dbIds?.schema('finance') ?? 'crove_finance'}.journal_entry.source:${orgId}:test.race:${sourceId}`;
+      const key = `${dbIds?.schema('finance') ?? 'ludy_finance'}.journal_entry.source:${orgId}:test.race:${sourceId}`;
       await gate.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
       const pids = await Promise.all(clients.map(async (c) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid ?? 0));
       const calls = clients.map(async (c, i) => {
         try {
           const { rows } = await c.query<{ id: string }>(
-            `SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'race', 'test.race', $1::uuid, $2::jsonb, NULL::uuid, 1) AS id`,
+            `SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'race', 'test.race', $1::uuid, $2::jsonb, NULL::uuid, 1) AS id`,
             [sourceId, JSON.stringify(linesFor(i))],
           );
           await c.query('COMMIT');
@@ -127,12 +127,12 @@ suite('idempotent posting under concurrency (#1283)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'source-lock', email: 'lock@source.test', name: null });
@@ -176,12 +176,12 @@ suite('idempotent posting under concurrency (#1283)', () => {
         await c.query('BEGIN');
         try {
           const { rows } = await c.query<{ id: string }>(
-            `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id, source_revision)
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, source_revision)
              VALUES ($1, '2026-10-01', 'direct', 'test.direct', $2, $3) RETURNING id`,
             [orgId, sourceId, revision],
           );
           await c.query(
-            `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '111', 500, 0), ($1, $2, 2, '511', 0, 500)`,
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '111', 500, 0), ($1, $2, 2, '511', 0, 500)`,
             [orgId, rows[0]?.id],
           );
           await c.query('COMMIT');
@@ -211,13 +211,13 @@ suite('idempotent posting under concurrency (#1283)', () => {
     // An entry written by the database owner, with its lines, in the transaction on c.
     const write = async (c: pg.Client, sourceType: string, sourceId: string, revision: number, entryLines: Line[], reverses: string | null = null) => {
       const { rows } = await c.query<{ id: string }>(
-        `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id, source_revision, reverses_entry_id)
+        `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, source_revision, reverses_entry_id)
          VALUES ($1, '2026-10-10', 'document', $2, $3, $4, $5) RETURNING id`,
         [orgId, sourceType, sourceId, revision, reverses],
       );
       const id = rows[0]?.id ?? '';
       for (const l of entryLines) {
-        await c.query('INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [
+        await c.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [
           orgId,
           id,
           l.line_no,
@@ -243,9 +243,9 @@ suite('idempotent posting under concurrency (#1283)', () => {
       });
     expect(
       await asOwner(async (c) => {
-        await c.query(`INSERT INTO crove_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Nhà cung cấp Một lần', '0101234567')`, [orgId, party]);
+        await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Nhà cung cấp Một lần', '0101234567')`, [orgId, party]);
         await c.query(
-          `INSERT INTO crove_finance.purchase_document (org_id, id, direction, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, direction, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
            VALUES ($1, $2, 'purchase', $3, 'C26TOR', '601', '2026-10-10', 100000, 10000, 110000)`,
           [orgId, document, party],
         );
@@ -255,11 +255,11 @@ suite('idempotent posting under concurrency (#1283)', () => {
     expect(
       await asOwner(async (c) => {
         const { rows } = await c.query<{ id: string }>(
-          `SELECT id FROM crove_finance.journal_entry WHERE org_id = $1 AND source_type = 'finance.purchase_document' AND source_id = $2`,
+          `SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_type = 'finance.purchase_document' AND source_id = $2`,
           [orgId, document],
         );
         const reversal = await write(c, 'test.reversal', randomUUID(), 1, mirrored, rows[0]?.id ?? null);
-        await c.query(`INSERT INTO crove_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason) VALUES ($1, $2, $3, 'Ghi lại')`, [
+        await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason) VALUES ($1, $2, $3, 'Ghi lại')`, [
           orgId,
           document,
           reversal,
@@ -271,8 +271,8 @@ suite('idempotent posting under concurrency (#1283)', () => {
     const posted = await withClient(appUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-        await c.query(`SELECT crove_finance.post_journal_entry('2026-10-12'::date, 'again', 'finance.purchase_document', $1::uuid, $2::jsonb, NULL::uuid, 2)`, [
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        await c.query(`SELECT ludy_finance.post_journal_entry('2026-10-12'::date, 'again', 'finance.purchase_document', $1::uuid, $2::jsonb, NULL::uuid, 2)`, [
           document,
           JSON.stringify(lines),
         ]);
@@ -293,7 +293,7 @@ suite('idempotent posting under concurrency (#1283)', () => {
     const validated = await withAdmin(async (c) =>
       (
         await c.query<{ convalidated: boolean }>(
-          `SELECT convalidated FROM pg_constraint WHERE conrelid = 'crove_finance.journal_entry'::regclass AND conname = 'journal_entry_document_one_revision'`,
+          `SELECT convalidated FROM pg_constraint WHERE conrelid = 'ludy_finance.journal_entry'::regclass AND conname = 'journal_entry_document_one_revision'`,
         )
       ).rows,
     );
@@ -325,20 +325,20 @@ suite('idempotent posting under concurrency (#1283)', () => {
       return { grants: g.rows, shape: s.rows };
     });
     expect(grants).toEqual([
-      { fn: HASH, role: 'crove_definer_tenant' },
-      { fn: POST_7, role: 'crove_app' },
-      { fn: POST_7, role: 'crove_definer_tenant' },
-      { fn: POST_7, role: 'crove_tenant' },
-      { fn: POST_7, role: 'crove_worker' },
+      { fn: HASH, role: 'ludy_definer_tenant' },
+      { fn: POST_7, role: 'ludy_app' },
+      { fn: POST_7, role: 'ludy_definer_tenant' },
+      { fn: POST_7, role: 'ludy_tenant' },
+      { fn: POST_7, role: 'ludy_worker' },
     ]);
     expect(shape).toEqual([
-      { fn: 'crove_finance.journal_payload_sha256(date,text,uuid,jsonb)', owner: expect.any(String), definer: false, config: ['search_path=pg_catalog, pg_temp'], public: false },
-      { fn: POST_7, owner: 'crove_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
+      { fn: 'ludy_finance.journal_payload_sha256(date,text,uuid,jsonb)', owner: expect.any(String), definer: false, config: ['search_path=pg_catalog, pg_temp'], public: false },
+      { fn: POST_7, owner: 'ludy_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
     ]);
-    const app = createDbClient({ connectionString: appUrl }, dbIds);
+    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await app.connect();
     try {
-      await expect(app.query(`SELECT crove_finance.journal_payload_sha256(current_date, 'VND', NULL, '[]'::jsonb)`)).rejects.toThrow(/permission denied/);
+      await expect(app.query(`SELECT ludy_finance.journal_payload_sha256(current_date, 'VND', NULL, '[]'::jsonb)`)).rejects.toThrow(/permission denied/);
     } finally {
       await app.end();
     }

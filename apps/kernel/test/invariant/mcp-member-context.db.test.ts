@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The sealed context of a member-bound MCP grant and its fail-closed catalog, pinned before they exist (ADR-0051 decision 2, ADR-0049; design note on #2975, slice 3, step 3b).
 // Every case holds now and keeps holding when the feature lands, so this file passes today and bites the moment the migration does:
-// - the catalog `crove_kernel.mcp_member_table` (once it exists) is read-only data a migration fills: mode 'read' only, no login role can write it, every row names a table that
+// - the catalog `ludy_kernel.mcp_member_table` (once it exists) is read-only data a migration fills: mode 'read' only, no login role can write it, every row names a table that
 //   exists and carries a policy that reads `ctx_acting_user_id()`, and every policy that reads that helper is listed in this catalog or in `member_vy_table` (never in neither);
-// - the entry `crove_kernel.enter_mcp_member_context(org, grant)` (once it exists) is executable by the API's login alone, pins its search path, and refuses an org and a grant that
+// - the entry `ludy_kernel.enter_mcp_member_context(org, grant)` (once it exists) is executable by the API's login alone, pins its search path, and refuses an org and a grant that
 //   are not a live member grant (nothing is entered for a made-up id);
 // - until then no policy outside the Vy catalog reads the helper, which is what keeps every private table closed to anything but a user's own context.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
@@ -20,12 +20,12 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the sealed context of a member-bound MCP grant and its catalog (#2975, slice 3, step 3b)', () => {
-  const dbName = `crove_test_mcp_member_context_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_member_context_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -37,7 +37,7 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName(login) : login;
     url.password = password;
-    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     return c;
   };
@@ -53,7 +53,7 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
   }, 120_000);
 
   afterAll(async () => {
@@ -75,14 +75,10 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
            WHERE ${POLICY_TEXT} ~* 'ctx_acting_user_id'`,
         )
       ).rows.map((r: { t: string }) => r.t);
-      const vy = (await c.query(`SELECT table_name FROM crove_kernel.member_vy_table`)).rows.map((r: { table_name: string }) =>
-        dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name,
-      );
-      const mcpExists = (await c.query(`SELECT to_regclass('crove_kernel.mcp_member_table') IS NOT NULL AS ok`)).rows[0].ok as boolean;
+      const vy = (await c.query(`SELECT table_name FROM ludy_kernel.member_vy_table`)).rows.map((r: { table_name: string }) => r.table_name);
+      const mcpExists = (await c.query(`SELECT to_regclass('ludy_kernel.mcp_member_table') IS NOT NULL AS ok`)).rows[0].ok as boolean;
       const mcp = mcpExists
-        ? (await c.query(`SELECT table_name FROM crove_kernel.mcp_member_table`)).rows.map((r: { table_name: string }) =>
-            dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name,
-          )
+        ? (await c.query(`SELECT table_name FROM ludy_kernel.mcp_member_table`)).rows.map((r: { table_name: string }) => r.table_name)
         : [];
       expect(used.filter((t: string) => !vy.includes(t) && !mcp.includes(t)), 'a table that reads the helper and is in no catalog').toEqual([]);
       // No catalog row without a policy that uses the helper: a listed table is one that really opted in.
@@ -92,13 +88,13 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
 
   it('holds the MCP catalog, once it exists, as read-only data: mode read, a real table, written by no login role', async () => {
     await admin(async (c) => {
-      if (!(await c.query(`SELECT to_regclass('crove_kernel.mcp_member_table') IS NOT NULL AS ok`)).rows[0].ok) return;
-      const rows = (await c.query(`SELECT table_name, mode FROM crove_kernel.mcp_member_table`)).rows as Array<{ table_name: string; mode: string }>;
+      if (!(await c.query(`SELECT to_regclass('ludy_kernel.mcp_member_table') IS NOT NULL AS ok`)).rows[0].ok) return;
+      const rows = (await c.query(`SELECT table_name, mode FROM ludy_kernel.mcp_member_table`)).rows as Array<{ table_name: string; mode: string }>;
       for (const r of rows) {
         expect(r.mode, r.table_name).toBe('read');
         expect((await c.query(`SELECT to_regclass($1) IS NOT NULL AS ok`, [r.table_name])).rows[0].ok, r.table_name).toBe(true);
       }
-      const privs = await auditRoleTablePrivileges(c, dbIds, 'crove_kernel.mcp_member_table', ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'], 'brand');
+      const privs = await auditRoleTablePrivileges(c, dbIds, 'ludy_kernel.mcp_member_table', ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'], 'brand');
       expect(privs.length).toBeGreaterThan(0);
       for (const { rolname, privilege, ok } of privs) {
         expect(ok, `${rolname} ${privilege} on mcp_member_table`).toBe(false);
@@ -107,13 +103,13 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
   });
 
   it('gives the entry of the member context, once it exists, to the API login alone, with a pinned search path, and refuses an id that is not a live member grant', async () => {
-    const exists = await admin((c) => c.query(`SELECT to_regprocedure('crove_kernel.enter_mcp_member_context(uuid, uuid)') IS NOT NULL AS ok`).then((r) => r.rows[0].ok as boolean));
+    const exists = await admin((c) => c.query(`SELECT to_regprocedure('ludy_kernel.enter_mcp_member_context(uuid, uuid)') IS NOT NULL AS ok`).then((r) => r.rows[0].ok as boolean));
     if (!exists) return;
     await admin(async (c) => {
       const { rows: logins, activeAllowed } = await auditRoleFunctionExecute(
         c,
         dbIds,
-        'crove_kernel.enter_mcp_member_context(uuid, uuid)',
+        'ludy_kernel.enter_mcp_member_context(uuid, uuid)',
         ['crove_app'],
         'brand',
       );
@@ -122,14 +118,14 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
       for (const { rolname, ok, expected } of logins) {
         expect(ok, `${rolname} execute enter_mcp_member_context`).toBe(expected);
       }
-      expect((await c.query(`SELECT has_function_privilege('public', 'crove_kernel.enter_mcp_member_context(uuid, uuid)', 'EXECUTE') AS ok`)).rows[0].ok).toBe(false);
-      const cfg = (await c.query(`SELECT proconfig FROM pg_proc WHERE oid = 'crove_kernel.enter_mcp_member_context(uuid, uuid)'::regprocedure`)).rows[0].proconfig as string[] | null;
+      expect((await c.query(`SELECT has_function_privilege('public', 'ludy_kernel.enter_mcp_member_context(uuid, uuid)', 'EXECUTE') AS ok`)).rows[0].ok).toBe(false);
+      const cfg = (await c.query(`SELECT proconfig FROM pg_proc WHERE oid = 'ludy_kernel.enter_mcp_member_context(uuid, uuid)'::regprocedure`)).rows[0].proconfig as string[] | null;
       expect(JSON.stringify(cfg)).toContain('search_path=pg_catalog, pg_temp');
     });
-    const app = await asLogin('crove_app', 'test-app-pw');
+    const app = await asLogin('ludy_app', 'test-app-pw');
     try {
       await app.query('BEGIN');
-      await expect(app.query(`SELECT crove_kernel.enter_mcp_member_context($1::uuid, $2::uuid)`, [randomUUID(), randomUUID()])).rejects.toThrow();
+      await expect(app.query(`SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)`, [randomUUID(), randomUUID()])).rejects.toThrow();
       await app.query('ROLLBACK');
     } finally {
       await app.end();

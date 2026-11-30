@@ -23,7 +23,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)', () => {
-  const dbName = `crove_test_mcp_member_grant_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_member_grant_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -34,7 +34,7 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -62,7 +62,7 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
 
   // The `kind` column the member-bound grant adds; absent until that migration.
   const hasKind = () =>
-    admin((c) => c.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'crove_kernel' AND table_name = 'agent_grant' AND column_name = 'kind'`).then((r) => r.rowCount === 1));
+    admin((c) => c.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'ludy_kernel' AND table_name = 'agent_grant' AND column_name = 'kind'`).then((r) => r.rowCount === 1));
 
   beforeAll(async () => {
     if (!ADMIN) return;
@@ -75,11 +75,11 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
@@ -88,7 +88,7 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
     }
     orgA = (await createOrg(runtime, browser(users.ownerA), 'Org A')).orgId;
     await admin((c) =>
-      c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`, [orgA, users.adminA, users.memberA, users.viewerA]),
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`, [orgA, users.adminA, users.memberA, users.viewerA]),
     );
   }, 120_000);
 
@@ -104,11 +104,11 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
   it('lets an owner and an admin consent to a company grant, which carries no member', async () => {
     for (const userId of [users.ownerA, users.adminA]) {
       const { grantId } = await consent(userId);
-      const row = await admin((c) => c.query(`SELECT member_id, user_id FROM crove_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, grantId]).then((r) => r.rows[0]));
+      const row = await admin((c) => c.query(`SELECT member_id, user_id FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, grantId]).then((r) => r.rows[0]));
       expect(row.member_id).toBeNull();
       expect(row.user_id).toBe(userId);
       if (await hasKind()) {
-        const kind = await admin((c) => c.query(`SELECT kind FROM crove_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, grantId]).then((r) => r.rows[0].kind));
+        const kind = await admin((c) => c.query(`SELECT kind FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, grantId]).then((r) => r.rows[0].kind));
         expect(kind).toBe('company');
       }
     }
@@ -120,7 +120,7 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
       // Not even the private scope, which is not a scope yet (VALIDATION) or belongs to a member grant alone.
       expect((await refusal(consent(userId, ['ludy.read', 'ludy.member.read']))).code).toMatch(/^(FORBIDDEN|INVALID|VALIDATION)$/);
     }
-    const stored = await admin((c) => c.query(`SELECT count(*)::int AS n FROM crove_kernel.agent_grant WHERE org_id = $1 AND user_id IN ($2, $3)`, [orgA, users.memberA, users.viewerA]));
+    const stored = await admin((c) => c.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE org_id = $1 AND user_id IN ($2, $3)`, [orgA, users.memberA, users.viewerA]));
     expect(stored.rows[0].n).toBe(0);
   });
 
@@ -130,7 +130,7 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
       await expect(
         admin((c) =>
           c.query(
-            `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, expires_at, created_by, member_id)
+            `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, expires_at, created_by, member_id)
              VALUES ($1, $2, $3, 'c-1', 'c', 'c.example.com', ARRAY['ludy.read'], 'o-1', now() + interval '1 day', $3, $3)`,
             [orgA, randomUUID(), users.memberA],
           ),
@@ -141,7 +141,7 @@ suite('the member-bound MCP grant, before and after it exists (#2975, slice 3)',
     const insert = (kind: string, member: string | null, user: string, scopes: string) =>
       admin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, expires_at, created_by, kind, member_id)
+          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, expires_at, created_by, kind, member_id)
            VALUES ($1, $2, $3, $4, 'c', 'c.example.com', ${scopes}, $5, now() + interval '1 day', $3, $6, $7)`,
           [orgA, randomUUID(), user, `c-${randomUUID()}`, `o-${randomUUID()}`, kind, member],
         ),

@@ -35,7 +35,7 @@ interface Row {
 }
 
 suite('activity rows of one legal entity whose record names none (#1725, #1728)', () => {
-  const dbName = `crove_test_activity_entity_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_activity_entity_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appPool: pg.Pool;
@@ -51,7 +51,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -65,12 +65,12 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     url.password = password;
     return url.toString();
   };
-  // One transaction as crove_app in userId's context; committed when commit is set, else rolled back.
+  // One transaction as ludy_app in userId's context; committed when commit is set, else rolled back.
   async function asApp<T>(userId: string, fn: (c: pg.PoolClient) => Promise<T>, commit = false): Promise<T> {
     const c = await appPool.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const result = await fn(c);
       await c.query(commit ? 'COMMIT' : 'ROLLBACK');
       return result;
@@ -86,7 +86,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     asApp(userId, async (c) =>
       (
         await c.query<Row>(
-          'SELECT record_type, kind, legal_entity_id FROM crove_kernel.activity WHERE record_type = ANY($1::text[]) ORDER BY occurred_at, id',
+          'SELECT record_type, kind, legal_entity_id FROM ludy_kernel.activity WHERE record_type = ANY($1::text[]) ORDER BY occurred_at, id',
           [types],
         )
       ).rows,
@@ -97,7 +97,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
       userId,
       (c) =>
         c.query(
-          `INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, legal_entity_id)
+          `INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, legal_entity_id)
            VALUES ($1, $2, $3, 'test.row', 'Dòng thử', $4, $5) RETURNING legal_entity_id`,
           [orgId, recordType, recordId, userId, entity],
         ),
@@ -114,9 +114,9 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    appPool = createRawPool({ connectionString: login('crove_app', 'test-app-pw'), max: 3 }, dbIds);
-    kyselyPool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 3 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    appPool = createRawPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
+    kyselyPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(kyselyPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
@@ -126,12 +126,12 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     member = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'member@activity-entity.test', name: null });
     ({ orgId } = await createOrg(runtime, asUser(owner), 'Nhật ký hai pháp nhân'));
     await admin(async (a) => {
-      defaultEntity = (await a.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      defaultEntity = (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       branch = (
-        await a.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Cần Thơ', 'branch', $2) RETURNING id`, [orgId, owner])
+        await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Cần Thơ', 'branch', $2) RETURNING id`, [orgId, owner])
       ).rows[0]?.id as string;
-      await a.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member]);
-      await a.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+      await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member]);
+      await a.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
         orgId,
         member,
         branch,
@@ -142,7 +142,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     await asApp(
       owner,
       (c) =>
-        c.query(`SELECT crove_finance.post_journal_entry('2025-06-15'::date, 'activity entity', 'test.activity', $1::uuid, $2::jsonb, NULL, 1, $3::uuid)`, [
+        c.query(`SELECT ludy_finance.post_journal_entry('2025-06-15'::date, 'activity entity', 'test.activity', $1::uuid, $2::jsonb, NULL, 1, $3::uuid)`, [
           randomUUID(),
           JSON.stringify([
             { line_no: 1, account_code: '6422', debit: '100000', credit: '0' },
@@ -197,7 +197,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
   it("shows a member limited to one entity its own tax obligation marks and party links, and none of another entity's (#1805)", async () => {
     const party = await admin(
       async (a) =>
-        (await a.query<{ id: string }>(`INSERT INTO crove_kernel.party (org_id, name, source_trust) VALUES ($1, 'Nhà cung cấp chung', 'external') RETURNING id`, [orgId]))
+        (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, source_trust) VALUES ($1, 'Nhà cung cấp chung', 'external') RETURNING id`, [orgId]))
           .rows[0]?.id as string,
     );
     for (const entity of [defaultEntity, branch]) {
@@ -227,7 +227,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     ] as const) {
       await expect(
         asApp(owner, (c) =>
-          c.query(`INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id) VALUES ($1, $2, $3, $4, 'Dòng thử', $5)`, [
+          c.query(`INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id) VALUES ($1, $2, $3, $4, 'Dòng thử', $5)`, [
             orgId,
             type,
             orgId,
@@ -243,7 +243,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
       owner,
       (c) =>
         c.query(
-          `INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, legal_entity_id)
+          `INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, legal_entity_id)
            VALUES ($1, 'kernel.mail_message', $2, 'missing_invoices.requested', 'Gửi email', $3, $4)`,
           [orgId, randomUUID(), owner, defaultEntity],
         ),
@@ -259,7 +259,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     await expect(write(member, 'finance.period', orgId, branch)).resolves.toBeDefined();
     // A journal entry of the branch named as the default entity's: the trigger refuses it.
     const entry = await admin(
-      async (a) => (await a.query<{ id: string }>(`SELECT id FROM crove_finance.journal_entry WHERE org_id = $1 AND legal_entity_id = $2 LIMIT 1`, [orgId, branch])).rows[0]?.id as string,
+      async (a) => (await a.query<{ id: string }>(`SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND legal_entity_id = $2 LIMIT 1`, [orgId, branch])).rows[0]?.id as string,
     );
     await expect(write(owner, 'finance.journal_entry', entry, defaultEntity)).rejects.toMatchObject({ code: '23514', message: 'LEGAL_ENTITY_MISMATCH' });
     // A bank import with no new line stored none: the entity the writer names is kept (#1728).

@@ -58,7 +58,7 @@ type Result = { id: string; outcome: 'approved' | 'refused'; code?: string; rule
 const suite = ADMIN ? describe : describe.skip;
 
 suite('bulk approval on PostgreSQL (#315)', () => {
-  const dbName = `crove_test_bulk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_bulk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -80,7 +80,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
   });
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -89,10 +89,10 @@ suite('bulk approval on PostgreSQL (#315)', () => {
     }
   }
 
-  // The keyed input hash crove_kernel.command_input_hash writes (#1732), recomputed with the deployment's key as the
+  // The keyed input hash ludy_kernel.command_input_hash writes (#1732), recomputed with the deployment's key as the
   // admin reads it: 'k1:' and the HMAC-SHA256 of the domain label, the org, the actor key, the command and the input.
   async function keyedHashOf(orgId: string, actorKey: string, command: string, input: string): Promise<string> {
-    const key = await withAdmin(async (a) => (await a.query<{ k_ipad: Buffer; k_opad: Buffer }>('SELECT k_ipad, k_opad FROM crove_kernel.mail_hash_key WHERE id = 1')).rows[0]);
+    const key = await withAdmin(async (a) => (await a.query<{ k_ipad: Buffer; k_opad: Buffer }>('SELECT k_ipad, k_opad FROM ludy_kernel.mail_hash_key WHERE id = 1')).rows[0]);
     if (!key) throw new Error('no key');
     const message = ['crove.input.v1', orgId, actorKey, command, input].join(String.fromCharCode(31));
     const inner = createHash('sha256').update(key.k_ipad).update(message, 'utf8').digest();
@@ -159,10 +159,10 @@ suite('bulk approval on PostgreSQL (#315)', () => {
 
   const proposalState = (id: string) =>
     withAdmin(async (a) => {
-      const row = (await a.query<{ status: string }>('SELECT status FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0];
-      const docs = (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.purchase_document WHERE proposal_id = $1', [id])).rows[0];
+      const row = (await a.query<{ status: string }>('SELECT status FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0];
+      const docs = (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.purchase_document WHERE proposal_id = $1', [id])).rows[0];
       const approvals = await a.query<{ actor_id: string; outcome: string; detail: Record<string, unknown> }>(
-        "SELECT actor_id, outcome, detail FROM crove_kernel.audit_event WHERE command = 'kernel.proposal.approve' AND target_id = $1 AND outcome = 'ok'",
+        "SELECT actor_id, outcome, detail FROM ludy_kernel.audit_event WHERE command = 'kernel.proposal.approve' AND target_id = $1 AND outcome = 'ok'",
         [id],
       );
       return { status: row?.status, documents: docs?.n ?? 0, approvals: approvals.rows };
@@ -178,7 +178,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
@@ -190,10 +190,10 @@ suite('bulk approval on PostgreSQL (#315)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
       });
-    pool = createDbPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     workerRuntime = register(createDb(workerPool));
   });
 
@@ -263,7 +263,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
       async (a) =>
         (
           await a.query<{ outcome: string; detail: { approved: number; refused: number; items: Array<{ id: string; outcome: string; code?: string }> } }>(
-            "SELECT outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve_many' AND outcome = 'ok'",
+            "SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve_many' AND outcome = 'ok'",
             [orgId],
           )
         ).rows,
@@ -347,7 +347,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
     // item refusal, so the batch posts nothing, not even the proposal that would pass alone.
     await withAdmin(async (a) => {
       await a.query('SET session_replication_role = replica');
-      await a.query("UPDATE crove_kernel.proposal SET command = 'test.unsupported' WHERE id = $1", [odd]);
+      await a.query("UPDATE ludy_kernel.proposal SET command = 'test.unsupported' WHERE id = $1", [odd]);
     });
     const items = [
       { id: fine, revision: 1, acceptUnverifiedSignature: true },
@@ -398,7 +398,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
             proposal_id: string | null;
             detail: Record<string, unknown>;
           }>(
-            'SELECT actor_type, actor_id, command_id, outcome, target_type, target_id, input_sha256, proposal_id, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id',
+            'SELECT actor_type, actor_id, command_id, outcome, target_type, target_id, input_sha256, proposal_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id',
             [orgId, command],
           )
         ).rows,
@@ -466,7 +466,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
     expect(await editAs(orgId, owner, stale)).toBe(2);
     await withAdmin(async (a) => {
       await a.query('SET session_replication_role = replica');
-      await a.query("UPDATE crove_kernel.proposal SET command = 'test.unsupported' WHERE id = $1", [odd]);
+      await a.query("UPDATE ludy_kernel.proposal SET command = 'test.unsupported' WHERE id = $1", [odd]);
     });
     const items = [
       { id: stale, revision: 1, acceptUnverifiedSignature: true },
@@ -751,7 +751,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
       usable: true,
     });
     const activity = await withAdmin(
-      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
+      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
     );
     expect(activity).toBe(0);
     expect(await auditRows(orgId, 'test.writes_then_fails')).toEqual([]);
@@ -778,7 +778,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
     const id = randomUUID();
     expect(await runtimeWith(writes, caller).execute('test.recover_throws', { id }, { actor: asUser(owner), orgId })).toEqual({ thrown: 'recover failed' });
     const activity = await withAdmin(
-      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
+      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
     );
     expect(activity).toBe(0);
     expect(await auditRows(orgId, 'test.writes')).toEqual([]);
@@ -854,7 +854,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
       })),
     );
     const activity = await withAdmin(
-      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
+      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
     );
     expect(activity).toBe(0);
   });
@@ -930,7 +930,7 @@ suite('bulk approval on PostgreSQL (#315)', () => {
     expect(await refusalOf(forking.execute('test.fires_batch', { id }, { actor: asUser(owner), orgId }))).toEqual({ code: 'INTERNAL', status: 500 });
     for (const command of ['test.fires_batch', 'test.batchlike', 'test.late_refuses']) expect(await auditRows(orgId, command)).toEqual([]);
     const activity = await withAdmin(
-      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
+      async (a) => (await a.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgId, id])).rows[0]?.n,
     );
     expect(activity).toBe(0);
 

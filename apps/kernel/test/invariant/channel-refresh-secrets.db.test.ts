@@ -37,7 +37,7 @@ suite('channel refresh failure secrets invariant (#4251)', () => {
   const system = { type: 'system' as const, component: 'refresh-sec-test' };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -76,15 +76,15 @@ suite('channel refresh failure secrets invariant (#4251)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = (user: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(user) : user;
       u.password = password;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: url('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    workerPool = createDbPool({ connectionString: url('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    appPool = createDbPool({ connectionString: url('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: url('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
     const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
@@ -184,10 +184,10 @@ suite('channel refresh failure secrets invariant (#4251)', () => {
         const dump = await admin(async (c) => {
           const parts: string[] = [];
           for (const q of [
-            'SELECT detail::text AS t FROM crove_kernel.audit_event WHERE org_id = $1',
-            'SELECT payload::text AS t FROM crove_kernel.outbox_event WHERE org_id = $1',
-            "SELECT coalesce(response::text, '') AS t FROM crove_kernel.idempotency_key WHERE org_id = $1",
-            'SELECT row_to_json(c)::text AS t FROM crove_kernel.channel_connection c WHERE org_id = $1',
+            'SELECT detail::text AS t FROM ludy_kernel.audit_event WHERE org_id = $1',
+            'SELECT payload::text AS t FROM ludy_kernel.outbox_event WHERE org_id = $1',
+            "SELECT coalesce(response::text, '') AS t FROM ludy_kernel.idempotency_key WHERE org_id = $1",
+            'SELECT row_to_json(c)::text AS t FROM ludy_kernel.channel_connection c WHERE org_id = $1',
           ]) {
             const { rows } = await c.query<{ t: string }>(q, [o.orgId]);
             parts.push(...rows.map((r) => r.t));
@@ -248,7 +248,7 @@ suite('channel refresh failure secrets invariant (#4251)', () => {
     // DB CHECK constraint also rejects raw platform text / whitespace / overly long values on direct SQL.
     for (const badCode of ['Bearer secret', 'https://x.test?a=1', '{"a":1}', 'x'.repeat(65), '']) {
       await expect(
-        admin((c) => c.query('UPDATE crove_kernel.channel_connection SET refresh_last_error = $1 WHERE id = $2', [badCode, a.connectionId])),
+        admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET refresh_last_error = $1 WHERE id = $2', [badCode, a.connectionId])),
       ).rejects.toThrow(/channel_connection_refresh_last_error_check/);
     }
   });

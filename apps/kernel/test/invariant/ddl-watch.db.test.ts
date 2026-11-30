@@ -1,6 +1,6 @@
 // Invariant suite (Decision 7): DDL outside the migration pipeline is recorded and alerted (issue #1202, plan §7.8
 // "Detective controls"). The event triggers that `migrate` installs record every schema change except the pipeline's
-// own, which marks its session in crove_meta.pipeline_session; no login role can write that mark or the records, and
+// own, which marks its session in ludy_meta.pipeline_session; no login role can write that mark or the records, and
 // the worker alerts each session's changes once through the security signals. Keep this directory self-contained:
 // import package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser
 // URL; each run creates and drops its own database and role.
@@ -17,7 +17,7 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
 
 const suite = ADMIN ? describe : describe.skip;
 
@@ -31,7 +31,7 @@ interface DdlRow {
 
 suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
   const runId = `${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-  const dbName = `crove_test_ddlwatch_${runId}`;
+  const dbName = `ludy_test_ddlwatch_${runId}`;
   // Roles are cluster-wide: this run's own, dropped at the end.
   const probeRole = `t1202_ddl_probe_${runId}`;
   let adminUrl = '';
@@ -44,7 +44,7 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
   let extraDir = '';
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -56,12 +56,9 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
   const records = () =>
     withClient(adminUrl, async (c) => {
       const { rows } = await c.query<DdlRow>(
-        'SELECT session_role, set_role, command_tag, object_type, object_identity FROM crove_kernel.ddl_event ORDER BY id',
+        'SELECT session_role, set_role, command_tag, object_type, object_identity FROM ludy_kernel.ddl_event ORDER BY id',
       );
-      return rows.map((r) => ({
-        ...r,
-        object_identity: r.object_identity && dbIds ? dbIds.toCanonicalCatalogText(r.object_identity) : r.object_identity,
-      }));
+      return rows;
     });
 
   async function sweep() {
@@ -88,23 +85,23 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
     adminRole = decodeURIComponent(base.username);
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     workerDb = createDb(workerPool);
     // Every migration plus one more that changes the schema, applied by the runner after the watch is installed.
-    extraDir = mkdtempSync(join(tmpdir(), 'crove-ddlwatch-'));
+    extraDir = mkdtempSync(join(tmpdir(), 'ludy-ddlwatch-'));
     cpSync(MIGRATIONS, extraDir, { recursive: true });
-    const probeSchema = dbIds?.schema('kernel') ?? 'crove_kernel';
+    const probeSchema = dbIds?.schema('kernel') ?? 'ludy_kernel';
     writeFileSync(
-      join(extraDir, '29991231000000_crove_kernel_ddl_watch_probe.sql'),
+      join(extraDir, '29991231000000_ludy_kernel_ddl_watch_probe.sql'),
       `CREATE TABLE IF NOT EXISTS ${probeSchema}.ddl_watch_probe (id integer PRIMARY KEY);
        COMMENT ON TABLE ${probeSchema}.ddl_watch_probe IS 'applied by the runner';
        DROP TABLE ${probeSchema}.ddl_watch_probe;\n`,
@@ -131,8 +128,8 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
       return rows;
     });
     expect(triggers).toEqual([
-      { evtname: 'crove_ddl_watch', evtevent: 'ddl_command_end', evtenabled: 'A', fn: 'crove_kernel.ddl_watch()' },
-      { evtname: 'crove_ddl_watch_drop', evtevent: 'sql_drop', evtenabled: 'A', fn: 'crove_kernel.ddl_watch()' },
+      { evtname: 'ludy_ddl_watch', evtevent: 'ddl_command_end', evtenabled: 'A', fn: 'ludy_kernel.ddl_watch()' },
+      { evtname: 'ludy_ddl_watch_drop', evtevent: 'sql_drop', evtenabled: 'A', fn: 'ludy_kernel.ddl_watch()' },
     ]);
     expect(await records()).toEqual([]);
   });
@@ -140,9 +137,9 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
   it('records nothing the migration runner does, and leaves no mark behind', async () => {
     const applied = await migrate({ adminUrl, dir: extraDir });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    expect(applied).toEqual(['29991231000000_crove_kernel_ddl_watch_probe.sql']);
+    expect(applied).toEqual(['29991231000000_ludy_kernel_ddl_watch_probe.sql']);
     expect(await records()).toEqual([]);
-    const marks = await withClient(adminUrl, (c) => c.query('SELECT * FROM crove_meta.pipeline_session'));
+    const marks = await withClient(adminUrl, (c) => c.query('SELECT * FROM ludy_meta.pipeline_session'));
     expect(marks.rows).toEqual([]);
   });
 
@@ -150,13 +147,13 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
     await withClient(adminUrl, async (c) => {
       await c.query('CREATE TABLE public.ddl_probe (id integer)');
       await c.query(`COMMENT ON TABLE public.ddl_probe IS 'by hand'`);
-      await c.query('CREATE INDEX ddl_probe_seen_idx ON crove_kernel.security_signal_seen (subject)');
-      await c.query('ALTER TABLE crove_kernel.audit_event DISABLE TRIGGER USER');
-      await c.query('ALTER TABLE crove_kernel.audit_event ENABLE TRIGGER USER');
-      await c.query('DROP INDEX crove_kernel.ddl_probe_seen_idx');
+      await c.query('CREATE INDEX ddl_probe_seen_idx ON ludy_kernel.security_signal_seen (subject)');
+      await c.query('ALTER TABLE ludy_kernel.audit_event DISABLE TRIGGER USER');
+      await c.query('ALTER TABLE ludy_kernel.audit_event ENABLE TRIGGER USER');
+      await c.query('DROP INDEX ludy_kernel.ddl_probe_seen_idx');
       await c.query('DROP TABLE public.ddl_probe');
       // A row a crashed run left behind (this pid, another start time) does not pass the session off as the runner's.
-      await c.query(`INSERT INTO crove_meta.pipeline_session (pid, backend_start, step) VALUES (pg_backend_pid(), '2000-01-01', 'migrate')`);
+      await c.query(`INSERT INTO ludy_meta.pipeline_session (pid, backend_start, step) VALUES (pg_backend_pid(), '2000-01-01', 'migrate')`);
       await c.query('CREATE TABLE public.ddl_probe_after_mark (id integer)');
       await c.query('DROP TABLE public.ddl_probe_after_mark');
     });
@@ -170,10 +167,10 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
     expect(await records()).toEqual([
       owner('CREATE TABLE', 'table', 'public.ddl_probe'),
       owner('COMMENT', 'table', 'public.ddl_probe'),
-      owner('CREATE INDEX', 'index', 'crove_kernel.ddl_probe_seen_idx'),
-      owner('ALTER TABLE', 'table', 'crove_kernel.audit_event'),
-      owner('ALTER TABLE', 'table', 'crove_kernel.audit_event'),
-      owner('DROP INDEX', 'index', 'crove_kernel.ddl_probe_seen_idx'),
+      owner('CREATE INDEX', 'index', 'ludy_kernel.ddl_probe_seen_idx'),
+      owner('ALTER TABLE', 'table', 'ludy_kernel.audit_event'),
+      owner('ALTER TABLE', 'table', 'ludy_kernel.audit_event'),
+      owner('DROP INDEX', 'index', 'ludy_kernel.ddl_probe_seen_idx'),
       owner('DROP TABLE', 'table', 'public.ddl_probe'),
       owner('CREATE TABLE', 'table', 'public.ddl_probe_after_mark'),
       owner('DROP TABLE', 'table', 'public.ddl_probe_after_mark'),
@@ -188,7 +185,7 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
     expect(first.lines.filter((l) => l.startsWith('[security] ALERT out_of_pipeline_ddl:'))).toHaveLength(1);
     // Alerted once: the next pass is quiet, and every record carries its alert time.
     expect((await sweep()).posted).toEqual([]);
-    const pending = await withClient(adminUrl, (c) => c.query('SELECT count(*)::int AS n FROM crove_kernel.ddl_event WHERE alerted_at IS NULL'));
+    const pending = await withClient(adminUrl, (c) => c.query('SELECT count(*)::int AS n FROM ludy_kernel.ddl_event WHERE alerted_at IS NULL'));
     expect(pending.rows).toEqual([{ n: 0 }]);
   });
 
@@ -198,7 +195,7 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
       await c.query(`GRANT CREATE ON SCHEMA public TO ${probeRole}`);
       await c.query(`SET SESSION AUTHORIZATION ${probeRole}`);
       await expect(
-        c.query(`INSERT INTO crove_meta.pipeline_session (pid, backend_start, step) SELECT pid, backend_start, 'migrate' FROM pg_stat_activity WHERE pid = pg_backend_pid()`),
+        c.query(`INSERT INTO ludy_meta.pipeline_session (pid, backend_start, step) SELECT pid, backend_start, 'migrate' FROM pg_stat_activity WHERE pid = pg_backend_pid()`),
       ).rejects.toThrow(/permission denied for schema (?:crove|ludy)_meta/);
       await c.query('CREATE TABLE public.ddl_probe_role (id integer)');
       await c.query('DROP TABLE public.ddl_probe_role');
@@ -275,14 +272,14 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
     await withClient(adminUrl, async (c) => {
       // With the watch on, the change of owner itself would fail: the function would run as the new owner.
       await c.query('SET event_triggers = off');
-      await c.query(`ALTER FUNCTION crove_kernel.ddl_watch() OWNER TO ${probeRole}`);
+      await c.query(`ALTER FUNCTION ludy_kernel.ddl_watch() OWNER TO ${probeRole}`);
     });
     await expect(installDdlWatch({ adminUrl })).rejects.toThrow(
       new RegExp(`(?:crove|ludy)_kernel\\.ddl_watch\\(\\) is owned by ${probeRole}, neither a superuser nor the installing role`),
     );
     await withClient(adminUrl, async (c) => {
       await c.query('SET event_triggers = off');
-      await c.query(`ALTER FUNCTION crove_kernel.ddl_watch() OWNER TO ${adminRole}`);
+      await c.query(`ALTER FUNCTION ludy_kernel.ddl_watch() OWNER TO ${adminRole}`);
     });
     expect(await installDdlWatch({ adminUrl })).toBe('installed');
   });
@@ -292,31 +289,31 @@ suite('DDL outside the migration pipeline on PostgreSQL (#1202)', () => {
       const { rows: defs } = await c.query<{ definer: boolean; config: string[]; grantees: number }>(
         `SELECT p.prosecdef AS definer, p.proconfig AS config,
                 (SELECT count(*)::int FROM unnest($1::text[]) r WHERE has_function_privilege(r, p.oid, 'EXECUTE')) AS grantees
-         FROM pg_proc p WHERE p.oid = 'crove_kernel.ddl_watch()'::regprocedure`,
+         FROM pg_proc p WHERE p.oid = 'ludy_kernel.ddl_watch()'::regprocedure`,
         [ROLES],
       );
       const { rows: grants } = await c.query<{ name: string; rls: boolean; grantees: number }>(
         `SELECT c.oid::regclass::text AS name, c.relrowsecurity AS rls,
                 (SELECT count(*)::int FROM unnest($1::text[]) r WHERE has_table_privilege(r, c.oid, 'SELECT') OR has_table_privilege(r, c.oid, 'INSERT')
                    OR has_table_privilege(r, c.oid, 'UPDATE') OR has_table_privilege(r, c.oid, 'DELETE')) AS grantees
-         FROM pg_class c WHERE c.oid IN ('crove_kernel.ddl_event'::regclass, 'crove_meta.pipeline_session'::regclass) ORDER BY 1`,
+         FROM pg_class c WHERE c.oid IN ('ludy_kernel.ddl_event'::regclass, 'ludy_meta.pipeline_session'::regclass) ORDER BY 1`,
         [ROLES],
       );
       return { shape: defs, tables: grants };
     });
     expect(shape).toEqual([{ definer: true, config: ['search_path=pg_catalog, pg_temp'], grantees: 0 }]);
     expect(tables).toEqual([
-      { name: 'crove_kernel.ddl_event', rls: true, grantees: 0 },
-      { name: 'crove_meta.pipeline_session', rls: false, grantees: 0 },
+      { name: 'ludy_kernel.ddl_event', rls: true, grantees: 0 },
+      { name: 'ludy_meta.pipeline_session', rls: false, grantees: 0 },
     ]);
     for (const url of [appUrl, workerUrl]) {
-      await expect(withClient(url, (c) => c.query('SELECT * FROM crove_kernel.ddl_event'))).rejects.toThrow(/permission denied for table ddl_event/);
-      await expect(withClient(url, (c) => c.query(`INSERT INTO crove_kernel.ddl_event (session_role, command_tag, backend_pid) VALUES ('x', 'x', 1)`))).rejects.toThrow(
+      await expect(withClient(url, (c) => c.query('SELECT * FROM ludy_kernel.ddl_event'))).rejects.toThrow(/permission denied for table ddl_event/);
+      await expect(withClient(url, (c) => c.query(`INSERT INTO ludy_kernel.ddl_event (session_role, command_tag, backend_pid) VALUES ('x', 'x', 1)`))).rejects.toThrow(
         /permission denied for table ddl_event/,
       );
-      await expect(withClient(url, (c) => c.query('UPDATE crove_kernel.ddl_event SET alerted_at = now()'))).rejects.toThrow(/permission denied for table ddl_event/);
+      await expect(withClient(url, (c) => c.query('UPDATE ludy_kernel.ddl_event SET alerted_at = now()'))).rejects.toThrow(/permission denied for table ddl_event/);
       await expect(
-        withClient(url, (c) => c.query(`INSERT INTO crove_meta.pipeline_session (pid, backend_start, step) VALUES (pg_backend_pid(), now(), 'migrate')`)),
+        withClient(url, (c) => c.query(`INSERT INTO ludy_meta.pipeline_session (pid, backend_start, step) VALUES (pg_backend_pid(), now(), 'migrate')`)),
       ).rejects.toThrow(/permission denied for (table pipeline_session|schema (?:crove|ludy)_meta)/);
     }
   });

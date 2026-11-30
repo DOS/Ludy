@@ -85,7 +85,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   const systemActor = { type: 'system' as const, component: 'inbound-read-inv' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -95,7 +95,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   }
 
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -108,7 +108,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   }
 
   async function asSealed<T>(ctx: Record<string, unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -155,7 +155,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -163,11 +163,11 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
 
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     pools.push(appPool, workerPool);
     db = createDb(appPool);
 
@@ -315,9 +315,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
          WHERE p.polrelid = 'ludy_kernel.inbound_message'::regclass AND p.polname = 'inbound_message_read'`,
       ),
     );
-    // createDbClient canonicalizes role names in query outputs back to crove_*.
-    const canonicalTenantRole = dbIds ? dbIds.toCanonicalRole(dbIds.roleName('ludy_tenant')) : 'ludy_tenant';
-    expect(rows).toEqual([{ name: 'inbound_message_read', permissive: false, cmd: 'r', roles: [canonicalTenantRole] }]);
+    expect(rows).toEqual([{ name: 'inbound_message_read', permissive: false, cmd: 'r', roles: ['ludy_tenant'] }]);
   });
 
   it('blocks raw DB reads by viewers, entity-limited members, sealed contexts, unauthenticated roles, and foreign orgs', async () => {

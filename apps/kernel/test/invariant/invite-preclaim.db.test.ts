@@ -28,7 +28,7 @@ import { auditRoleFunctionExecute, createDbClient, createDbPool, resolveDbIdenti
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const FN = 'crove_kernel.signup_invite_token_valid(text,text)';
+const FN = 'ludy_kernel.signup_invite_token_valid(text,text)';
 
 const suite = ADMIN ? describe : describe.skip;
 
@@ -36,7 +36,7 @@ type App = ReturnType<typeof createHttpApp>;
 type Created = { inviteId: string; acceptPath: string };
 
 suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', () => {
-  const dbName = `crove_test_preclaim_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_preclaim_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -60,7 +60,7 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -141,10 +141,10 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
   };
   const unique = (label: string, domain = 'partner.test') => `${label}-${randomUUID().slice(0, 8)}@${domain}`;
   const valid = async (email: string | null, token: string | null) =>
-    (await pool.query<{ ok: boolean }>('SELECT crove_kernel.signup_invite_token_valid($1, $2) AS ok', [email, token])).rows[0]?.ok;
+    (await pool.query<{ ok: boolean }>('SELECT ludy_kernel.signup_invite_token_valid($1, $2) AS ok', [email, token])).rows[0]?.ok;
 
   async function memberships(userId: string) {
-    return admin(async (c) => (await c.query<{ org_id: string; role: string }>('SELECT org_id, role FROM crove_kernel.tenant_member WHERE user_id = $1', [userId])).rows);
+    return admin(async (c) => (await c.query<{ org_id: string; role: string }>('SELECT org_id, role FROM ludy_kernel.tenant_member WHERE user_id = $1', [userId])).rows);
   }
 
   beforeAll(async () => {
@@ -157,7 +157,7 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     // Supabase Auth's tables, with the columns the kernel reads plus the password this fake keeps (in clear: a test).
     await admin(async (c) => {
       await c.query('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
@@ -176,9 +176,9 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
     });
     await applyAuthGrants({ adminUrl, timeoutMs: 5000 });
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
 
@@ -289,7 +289,7 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
     expect(leaked).toEqual([]);
   });
 
-  it('the check is a definer with the pinned search_path that only crove_app may execute', async () => {
+  it('the check is a definer with the pinned search_path that only ludy_app may execute', async () => {
     const rows = await admin(async (c) => {
       const def = await c.query<{ prosecdef: boolean; proconfig: string[] }>('SELECT prosecdef, proconfig FROM pg_proc WHERE oid = $1::regprocedure', [FN]);
       const roles = await auditRoleFunctionExecute(c, dbIds, FN, ['crove_app'], 'brand');
@@ -335,7 +335,7 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
     const expiredEmail = unique('expired');
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.member_invite (org_id, email, role, invited_by, created_at, expires_at, token_sha256)
+        `INSERT INTO ludy_kernel.member_invite (org_id, email, role, invited_by, created_at, expires_at, token_sha256)
          VALUES ($1, $2, 'member', $3, now() - interval '8 days', now() - interval '1 minute', encode(sha256(convert_to($4, 'UTF8')), 'hex'))`,
         [orgId, expiredEmail, ownerId, expiredToken],
       ),
@@ -350,7 +350,7 @@ suite('an invited address cannot be pre-claimed by an earlier sign-up (#563)', (
     const byAdmin = unique('by-admin');
     const { token: byAdminToken } = await invite(orgId, adminId, byAdmin);
     expect(await valid(byAdmin, byAdminToken)).toBe(true);
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, adminId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, adminId]));
     expect(await valid(byAdmin, byAdminToken)).toBe(false);
   });
 });

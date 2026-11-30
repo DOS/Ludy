@@ -2,7 +2,7 @@
 // Invariant suite (Decision 7): every event the outbox takes carries ids and codes only, whoever writes it (#1949,
 // #1970, ADR-0017 section 1). An event row is append-only and the outbox archive keeps payloads as plain JSON for 400
 // days, so no erasure reaches a value once it is in one. ctx.emit checks the payload in TypeScript; the database holds
-// every insert into crove_kernel.outbox_event to the same rule (crove_kernel.event_payload_problem), so a definer that
+// every insert into ludy_kernel.outbox_event to the same rule (ludy_kernel.event_payload_problem), so a definer that
 // writes an event directly is held too. The database's one-release allowance for the previous release (#1980) is
 // tested outside this suite, in apps/kernel/test/event-payload-legacy.db.test.ts. This file keeps the two rules in step
 // on one corpus, shows the database refusing a personal value from a tenant session and taking a clean one, and pins
@@ -23,7 +23,7 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const ID = '0193a3f4-5b6c-7d8e-9f01-23456789abcd';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
 
 // Payloads either rule must judge alike: allowed ones, and one of each refusal. One problem each: with two, the rules
 // may name different ones (jsonb orders keys by length), though both refuse.
@@ -47,7 +47,7 @@ const CORPUS: Array<[string, unknown]> = [
 const suite = ADMIN ? describe : describe.skip;
 
 suite('event payloads: ids and codes only, in TypeScript and in the database (#1970)', () => {
-  const dbName = `crove_test_evpayload_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_evpayload_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -56,7 +56,7 @@ suite('event payloads: ids and codes only, in TypeScript and in the database (#1
   let runtime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -75,16 +75,16 @@ suite('event payloads: ids and codes only, in TypeScript and in the database (#1
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
 
@@ -101,7 +101,7 @@ suite('event payloads: ids and codes only, in TypeScript and in the database (#1
     const sqlProblems = await withClient(adminUrl, async (c) => {
       const out: Array<string | null> = [];
       for (const [type, payload] of CORPUS) {
-        const { rows } = await c.query<{ p: string | null }>('SELECT crove_kernel.event_payload_problem($1, $2::jsonb) AS p', [type, JSON.stringify(payload)]);
+        const { rows } = await c.query<{ p: string | null }>('SELECT ludy_kernel.event_payload_problem($1, $2::jsonb) AS p', [type, JSON.stringify(payload)]);
         out.push(rows[0]?.p ?? null);
       }
       return out;
@@ -119,8 +119,8 @@ suite('event payloads: ids and codes only, in TypeScript and in the database (#1
       withClient(appUrl, async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(owner, orgId)]);
-          await c.query('SELECT crove_kernel.emit($1, $2::jsonb, $3::uuid)', ['kernel.test', JSON.stringify(payload), randomUUID()]);
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(owner, orgId)]);
+          await c.query('SELECT ludy_kernel.emit($1, $2::jsonb, $3::uuid)', ['kernel.test', JSON.stringify(payload), randomUUID()]);
           return null;
         } catch (error) {
           return error as { code?: string; message?: string; detail?: string };
@@ -136,7 +136,7 @@ suite('event payloads: ids and codes only, in TypeScript and in the database (#1
   });
 
   it('lets only the worker login role read an account subject, through a pinned definer that refuses any other session', async () => {
-    const fn = 'crove_kernel.user_auth_subject(uuid)';
+    const fn = 'ludy_kernel.user_auth_subject(uuid)';
     const { matrix, shape } = await withClient(adminUrl, async (c) => {
       const { rows } = await c.query<{ role: string }>(
         `SELECT r AS role FROM unnest($1::text[]) r WHERE has_function_privilege(r, $2::regprocedure, 'EXECUTE') ORDER BY 1`,
@@ -145,19 +145,19 @@ suite('event payloads: ids and codes only, in TypeScript and in the database (#1
       const { rows: defs } = await c.query<{ definer: boolean; config: string[] }>('SELECT p.prosecdef AS definer, p.proconfig AS config FROM pg_proc p WHERE p.oid = $1::regprocedure', [fn]);
       return { matrix: rows, shape: defs };
     });
-    expect(matrix).toEqual([{ role: 'crove_worker' }]);
+    expect(matrix).toEqual([{ role: 'ludy_worker' }]);
     expect(shape).toEqual([{ definer: true, config: ['search_path=pg_catalog, pg_temp'] }]);
     const subject = randomUUID();
     const user = await upsertIdentity(createDb(pool), { issuer: 'test', subject, email: `subject-${randomUUID().slice(0, 8)}@evpayload.test`, name: null });
-    await expect(withClient(workerUrl, async (c) => (await c.query<{ s: string }>('SELECT crove_kernel.user_auth_subject($1) AS s', [user])).rows[0]?.s)).resolves.toBe(subject);
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_kernel.user_auth_subject($1)', [user]))).rejects.toThrow(/permission denied for function user_auth_subject/);
-    // The session_user check holds on its own: with EXECUTE granted to crove_app (rolled back), it is refused.
+    await expect(withClient(workerUrl, async (c) => (await c.query<{ s: string }>('SELECT ludy_kernel.user_auth_subject($1) AS s', [user])).rows[0]?.s)).resolves.toBe(subject);
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_kernel.user_auth_subject($1)', [user]))).rejects.toThrow(/permission denied for function user_auth_subject/);
+    // The session_user check holds on its own: with EXECUTE granted to ludy_app (rolled back), it is refused.
     await withClient(adminUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`GRANT EXECUTE ON FUNCTION ${fn} TO crove_app`);
-        await c.query('SET SESSION AUTHORIZATION crove_app');
-        await expect(c.query('SELECT crove_kernel.user_auth_subject($1)', [user])).rejects.toMatchObject({ code: '42501', message: 'USER_SUBJECT_WORKER_ONLY' });
+        await c.query(`GRANT EXECUTE ON FUNCTION ${fn} TO ludy_app`);
+        await c.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(c.query('SELECT ludy_kernel.user_auth_subject($1)', [user])).rejects.toMatchObject({ code: '42501', message: 'USER_SUBJECT_WORKER_ONLY' });
       } finally {
         await c.query('ROLLBACK');
       }

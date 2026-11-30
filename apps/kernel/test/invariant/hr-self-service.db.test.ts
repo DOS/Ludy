@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Invariant suite (Decision 7, issue #4300, Stage 4A Step 0 of 2): PostgreSQL RLS and trigger isolation
 // for HR employee self-service portal and multi-level leave approval.
-// On a database before Stage 4A's migration (to_regclass('crove_hr.leave_request') IS NULL), each test verifies
+// On a database before Stage 4A's migration (to_regclass('ludy_hr.leave_request') IS NULL), each test verifies
 // the pre-migration baseline without skipping (no it.skip: the invariant job fails on skipped tests). Once Stage 4A's
-// schema exists (crove_hr.payroll_employee.user_id, crove_hr.department.manager_user_id, crove_hr.leave_request),
-// each test pins the database-layer isolation directly as crove_app and crove_worker in sealed contexts.
+// schema exists (ludy_hr.payroll_employee.user_id, ludy_hr.department.manager_user_id, ludy_hr.leave_request),
+// each test pins the database-layer isolation directly as ludy_app and ludy_worker in sealed contexts.
 // Keep this directory self-contained: import only fixtures in test/invariant/ and workspace packages under test.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
@@ -21,33 +21,33 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const TENANT_PREDICATE = '(org_id = ( SELECT crove_kernel.ctx_org_id() AS ctx_org_id))';
+const TENANT_PREDICATE = '(org_id = ( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id))';
 const LE_SCOPE_PREDICATE =
-  "(('*'::text = ANY (( SELECT crove_kernel.ctx_le_scope() AS ctx_le_scope)::text[])) OR ((legal_entity_id)::text = ANY (( SELECT crove_kernel.ctx_le_scope() AS ctx_le_scope)::text[])))";
+  "(('*'::text = ANY (( SELECT ludy_kernel.ctx_le_scope() AS ctx_le_scope)::text[])) OR ((legal_entity_id)::text = ANY (( SELECT ludy_kernel.ctx_le_scope() AS ctx_le_scope)::text[])))";
 
 const EXISTING_HR_TABLES = [
-  'crove_hr.candidate',
-  'crove_hr.department',
-  'crove_hr.job_opening',
-  'crove_hr.payroll_bank_template',
-  'crove_hr.payroll_dependent',
-  'crove_hr.payroll_employee',
-  'crove_hr.payroll_employment',
-  'crove_hr.payroll_leave_entry',
-  'crove_hr.payroll_line',
-  'crove_hr.payroll_run',
+  'ludy_hr.candidate',
+  'ludy_hr.department',
+  'ludy_hr.job_opening',
+  'ludy_hr.payroll_bank_template',
+  'ludy_hr.payroll_dependent',
+  'ludy_hr.payroll_employee',
+  'ludy_hr.payroll_employment',
+  'ludy_hr.payroll_leave_entry',
+  'ludy_hr.payroll_line',
+  'ludy_hr.payroll_run',
 ] as const;
 
 const TABLES_WITH_UPDATED_AT = new Set<string>([
-  'crove_hr.candidate',
-  'crove_hr.department',
-  'crove_hr.job_opening',
-  'crove_hr.leave_request',
-  'crove_hr.payroll_bank_template',
-  'crove_hr.payroll_employee',
-  'crove_hr.payroll_leave_entry',
-  'crove_hr.payroll_line',
-  'crove_hr.payroll_run',
+  'ludy_hr.candidate',
+  'ludy_hr.department',
+  'ludy_hr.job_opening',
+  'ludy_hr.leave_request',
+  'ludy_hr.payroll_bank_template',
+  'ludy_hr.payroll_employee',
+  'ludy_hr.payroll_leave_entry',
+  'ludy_hr.payroll_line',
+  'ludy_hr.payroll_run',
 ]);
 
 const suite = ADMIN ? describe : describe.skip;
@@ -63,7 +63,7 @@ interface ActorSession {
 }
 
 suite('HR employee self-service and multi-level leave approval DB invariants (#4300)', () => {
-  const dbName = `crove_test_hr_self_service_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_hr_self_service_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool | undefined;
@@ -135,7 +135,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
   };
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -169,19 +169,19 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     label,
     login: 'app',
     enter: (c) =>
-      c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId(), contextToken(userId(), orgId())]),
+      c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId(), contextToken(userId(), orgId())]),
   });
 
   const noContextApp: ActorSession = {
-    label: 'crove_app with no context',
+    label: 'ludy_app with no context',
     login: 'app',
     enter: async () => undefined,
   };
 
   const systemWorker: ActorSession = {
-    label: 'crove_worker in system context of org1',
+    label: 'ludy_worker in system context of org1',
     login: 'worker',
-    enter: (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org1Id]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org1Id]),
   };
 
   const owner1Actor = userActor('owner1', () => org1Id, () => users.owner1);
@@ -210,7 +210,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
   }
 
   function hrTables(): string[] {
-    return has.stage4a ? [...EXISTING_HR_TABLES, 'crove_hr.leave_request'].sort() : [...EXISTING_HR_TABLES].sort();
+    return has.stage4a ? [...EXISTING_HR_TABLES, 'ludy_hr.leave_request'].sort() : [...EXISTING_HR_TABLES].sort();
   }
 
   async function probeTableBlocked(actor: ActorSession, table: string) {
@@ -231,18 +231,18 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
   async function assertMasterWriteSweepsBlocked(actor: ActorSession, targetUserId: string) {
     // True no-WHERE, no-column-read blind sweeps must succeed cleanly with 0 rows affected (never 42501 from a trigger on a reached row).
     const sweeps: Array<[string, string, unknown[]]> = [
-      ['blind update employee display_name', `UPDATE crove_hr.payroll_employee SET display_name = 'Tamper'`, []],
-      ['blind update dependent display_name', `UPDATE crove_hr.payroll_dependent SET display_name = 'Tamper'`, []],
-      ['blind update payroll_run working_days', `UPDATE crove_hr.payroll_run SET working_days = 10`, []],
-      ['blind update payroll_line net', `UPDATE crove_hr.payroll_line SET net = 99999999`, []],
-      ['blind delete payroll_line', `DELETE FROM crove_hr.payroll_line`, []],
-      ['blind update payroll_leave_entry days', `UPDATE crove_hr.payroll_leave_entry SET days = 99`, []],
-      ['blind delete payroll_leave_entry', `DELETE FROM crove_hr.payroll_leave_entry`, []],
-      ['blind update department name', `UPDATE crove_hr.department SET name = 'Tamper'`, []],
+      ['blind update employee display_name', `UPDATE ludy_hr.payroll_employee SET display_name = 'Tamper'`, []],
+      ['blind update dependent display_name', `UPDATE ludy_hr.payroll_dependent SET display_name = 'Tamper'`, []],
+      ['blind update payroll_run working_days', `UPDATE ludy_hr.payroll_run SET working_days = 10`, []],
+      ['blind update payroll_line net', `UPDATE ludy_hr.payroll_line SET net = 99999999`, []],
+      ['blind delete payroll_line', `DELETE FROM ludy_hr.payroll_line`, []],
+      ['blind update payroll_leave_entry days', `UPDATE ludy_hr.payroll_leave_entry SET days = 99`, []],
+      ['blind delete payroll_leave_entry', `DELETE FROM ludy_hr.payroll_leave_entry`, []],
+      ['blind update department name', `UPDATE ludy_hr.department SET name = 'Tamper'`, []],
       ...(has.stage4a
         ? ([
-            ['blind update employee user_id', `UPDATE crove_hr.payroll_employee SET user_id = $1`, [targetUserId]],
-            ['blind update department manager_user_id', `UPDATE crove_hr.department SET manager_user_id = NULL`, []],
+            ['blind update employee user_id', `UPDATE ludy_hr.payroll_employee SET user_id = $1`, [targetUserId]],
+            ['blind update department manager_user_id', `UPDATE ludy_hr.department SET manager_user_id = NULL`, []],
           ] as Array<[string, string, unknown[]]>)
         : []),
     ];
@@ -261,10 +261,10 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     label: string,
   ) {
     const out = await runAs<{ id: string }>(actor, async (c) => {
-      const upd = await c.query(`UPDATE crove_hr.leave_request SET status = $1`, [targetStatus]);
+      const upd = await c.query(`UPDATE ludy_hr.leave_request SET status = $1`, [targetStatus]);
       const rowCount = upd.rowCount ?? 0;
       const vis = await c.query<{ id: string }>(
-        `SELECT id::text AS id FROM crove_hr.leave_request WHERE status = $1 ORDER BY id`,
+        `SELECT id::text AS id FROM ludy_hr.leave_request WHERE status = $1 ORDER BY id`,
         [targetStatus],
       );
       return { ...vis, rowCount };
@@ -296,24 +296,24 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     const appUrl = app.toString();
 
     const worker = new URL(adminUrl);
-    worker.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     const workerUrl = worker.toString();
 
-    appClient = createDbClient({ connectionString: appUrl }, dbIds);
+    appClient = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await appClient.connect();
-    workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
+    workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
     await workerClient.connect();
 
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: kernelCommands,
@@ -350,15 +350,15 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
           employee_user_id: boolean;
           department_manager_user_id: boolean;
         }>(
-          `SELECT (pg_catalog.to_regclass('crove_hr.leave_request') IS NOT NULL) AS leave_request,
+          `SELECT (pg_catalog.to_regclass('ludy_hr.leave_request') IS NOT NULL) AS leave_request,
                   EXISTS (
                     SELECT 1 FROM pg_catalog.pg_attribute a
-                     WHERE a.attrelid = 'crove_hr.payroll_employee'::pg_catalog.regclass
+                     WHERE a.attrelid = 'ludy_hr.payroll_employee'::pg_catalog.regclass
                        AND a.attname = 'user_id' AND a.attnum > 0 AND NOT a.attisdropped
                   ) AS employee_user_id,
                   EXISTS (
                     SELECT 1 FROM pg_catalog.pg_attribute a
-                     WHERE a.attrelid = 'crove_hr.department'::pg_catalog.regclass
+                     WHERE a.attrelid = 'ludy_hr.department'::pg_catalog.regclass
                        AND a.attname = 'manager_user_id' AND a.attnum > 0 AND NOT a.attisdropped
                   ) AS department_manager_user_id`,
         )
@@ -370,7 +370,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
       branchLe1 = randomUUID();
       await c.query(
-        `INSERT INTO crove_kernel.legal_entity (org_id, id, name, kind, created_by)
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
          VALUES ($1, $2, 'Chi nhanh 2', 'branch', $3)`,
         [org1Id, branchLe1, users.owner1],
       );
@@ -386,26 +386,26 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         [users.scopedMember, 'member'],
       ];
       for (const [uid, role] of org1Members) {
-        await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [
           org1Id,
           uid,
           role,
         ]);
       }
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
         org2Id,
         users.userC,
       ]);
 
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, id, user_id, role_key, legal_entity_id, granted_by)
+        `INSERT INTO ludy_kernel.role_assignment (org_id, id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, $3, 'external_accountant', $4, $5)`,
         [org1Id, randomUUID(), users.scopedMember, branchLe1, users.owner1],
       );
 
       if (has.stage4a) {
         await c.query(
-          `INSERT INTO crove_hr.department (org_id, id, name, manager_user_id)
+          `INSERT INTO ludy_hr.department (org_id, id, name, manager_user_id)
            VALUES ($1, $2, 'Phong Ky Thuat', $3),
                   ($1, $4, 'Phong Kinh Doanh', $5),
                   ($6, $7, 'Phong Org 2', NULL)`,
@@ -413,7 +413,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         );
 
         await c.query(
-          `INSERT INTO crove_hr.payroll_employee (org_id, id, display_name, department_id, user_id)
+          `INSERT INTO ludy_hr.payroll_employee (org_id, id, display_name, department_id, user_id)
            VALUES ($1, $2, 'Nguyen Van A', $3, $4),
                   ($1, $5, 'Le Van C', $3, NULL),
                   ($1, $6, 'Tran Thi B', $7, $8),
@@ -440,7 +440,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         );
       } else {
         await c.query(
-          `INSERT INTO crove_hr.department (org_id, id, name)
+          `INSERT INTO ludy_hr.department (org_id, id, name)
            VALUES ($1, $2, 'Phong Ky Thuat'),
                   ($1, $3, 'Phong Kinh Doanh'),
                   ($4, $5, 'Phong Org 2')`,
@@ -448,7 +448,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         );
 
         await c.query(
-          `INSERT INTO crove_hr.payroll_employee (org_id, id, display_name, department_id)
+          `INSERT INTO ludy_hr.payroll_employee (org_id, id, display_name, department_id)
            VALUES ($1, $2, 'Nguyen Van A', $3),
                   ($1, $4, 'Le Van C', $3),
                   ($1, $5, 'Tran Thi B', $6),
@@ -479,19 +479,19 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         [org2Id, ids.empC],
       ] as const) {
         await c.query(
-          `INSERT INTO crove_hr.payroll_employment (org_id, id, employee_id, effective_from, contract_type, region, base_wage)
+          `INSERT INTO ludy_hr.payroll_employment (org_id, id, employee_id, effective_from, contract_type, region, base_wage)
            VALUES ($1, $2, $3, '2026-01-01', 'indefinite', 'I', 20000000)`,
           [orgId, randomUUID(), empId],
         );
         await c.query(
-          `INSERT INTO crove_hr.payroll_dependent (org_id, id, employee_id, display_name, relation, registered_on)
+          `INSERT INTO ludy_hr.payroll_dependent (org_id, id, employee_id, display_name, relation, registered_on)
            VALUES ($1, $2, $3, 'Nguoi phu thuoc', 'child', '2026-01-01')`,
           [orgId, randomUUID(), empId],
         );
       }
 
       await c.query(
-        `INSERT INTO crove_hr.payroll_leave_entry (org_id, id, employee_id, month, kind, days)
+        `INSERT INTO ludy_hr.payroll_leave_entry (org_id, id, employee_id, month, kind, days)
          VALUES ($1, $2, $3, '2026-10', 'annual_leave', 1),
                 ($1, $4, $5, '2026-10', 'annual_leave', 2),
                 ($6, $7, $8, '2026-10', 'annual_leave', 1)`,
@@ -500,7 +500,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
       // Insert runs as draft first so payroll_frozen_guard allows seeding payroll_line rows, then transition to approved, paid, and closed.
       await c.query(
-        `INSERT INTO crove_hr.payroll_run (org_id, id, month, status, working_days)
+        `INSERT INTO ludy_hr.payroll_run (org_id, id, month, status, working_days)
          VALUES ($1, $2, '2026-11', 'draft', 26),
                 ($1, $3, '2026-10', 'draft', 26),
                 ($1, $4, '2026-09', 'draft', 26),
@@ -525,7 +525,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       ];
       for (const [orgId, lineId, runId, empId, gross] of lineRows) {
         await c.query(
-          `INSERT INTO crove_hr.payroll_line
+          `INSERT INTO ludy_hr.payroll_line
              (org_id, id, run_id, employee_id, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
            VALUES ($1, $2, $3, $4, $5, 1050000, 2150000, 200000, $5, 0, $5, $5)`,
           [orgId, lineId, runId, empId, gross],
@@ -538,31 +538,31 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         [ids.closedRun1, 'closed'],
       ] as const) {
         await c.query(
-          `UPDATE crove_hr.payroll_run
+          `UPDATE ludy_hr.payroll_run
               SET status = $1, approved_by = $2, approved_at = pg_catalog.now(), approval = '{}'::jsonb
             WHERE org_id = $3 AND id = $4`,
           [status, users.owner1, org1Id, runId],
         );
       }
       await c.query(
-        `UPDATE crove_hr.payroll_run
+        `UPDATE ludy_hr.payroll_run
             SET status = 'approved', approved_by = $1, approved_at = pg_catalog.now(), approval = '{}'::jsonb
           WHERE org_id = $2 AND id = $3`,
         [users.owner2, org2Id, ids.approvedRun2],
       );
 
       await c.query(
-        `INSERT INTO crove_hr.job_opening (org_id, id, title) VALUES ($1, $2, 'Ky su phan mem')`,
+        `INSERT INTO ludy_hr.job_opening (org_id, id, title) VALUES ($1, $2, 'Ky su phan mem')`,
         [org1Id, ids.opening1],
       );
       await c.query(
-        `INSERT INTO crove_hr.candidate (org_id, id, opening_id, display_name) VALUES ($1, $2, $3, 'Ung vien Mau')`,
+        `INSERT INTO ludy_hr.candidate (org_id, id, opening_id, display_name) VALUES ($1, $2, $3, 'Ung vien Mau')`,
         [org1Id, ids.candidate1, ids.opening1],
       );
 
       if (has.stage4a) {
         await c.query(
-          `INSERT INTO crove_hr.leave_request
+          `INSERT INTO ludy_hr.leave_request
              (org_id, id, employee_id, department_id, month, start_on, end_on, kind, days, status)
            VALUES ($1, $2, $3, $4, '2026-11', '2026-11-10', '2026-11-10', 'annual_leave', 1, 'pending_l1'),
                   ($1, $5, $6, $4, '2026-11', '2026-11-11', '2026-11-11', 'annual_leave', 1, 'pending_l1'),
@@ -602,7 +602,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     await root.end();
   });
 
-  it('pins Stage 4A schema integrity and permissive-only tenant_isolation policies across crove_hr', async () => {
+  it('pins Stage 4A schema integrity and permissive-only tenant_isolation policies across ludy_hr', async () => {
     expect(has.leaveRequest).toBe(has.employeeUserId);
     expect(has.leaveRequest).toBe(has.departmentManagerUserId);
 
@@ -627,7 +627,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         );
         const permissive = policies.filter((p) => p.permissive);
         expect(permissive, `${table} must keep only the permissive tenant_isolation policy`).toEqual([
-          { name: 'tenant_isolation', permissive: true, roles: ['crove_tenant'], qual: TENANT_PREDICATE, check: TENANT_PREDICATE },
+          { name: 'tenant_isolation', permissive: true, roles: ['ludy_tenant'], qual: TENANT_PREDICATE, check: TENANT_PREDICATE },
         ]);
         const leScope = policies.filter((p) => !p.permissive && p.qual === LE_SCOPE_PREDICATE && p.check === LE_SCOPE_PREDICATE);
         expect(leScope.length, `${table} must retain RESTRICTIVE le_scope policy`).toBe(1);
@@ -642,7 +642,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
                    WHERE a.attrelid = c.oid AND a.attname = 'legal_entity_id' AND a.attnotnull AND a.attnum > 0 AND NOT a.attisdropped
                 ) AS le_notnull
            FROM pg_catalog.pg_class c
-          WHERE c.oid = 'crove_hr.leave_request'::regclass`,
+          WHERE c.oid = 'ludy_hr.leave_request'::regclass`,
       );
       expect(lrInfo[0]).toEqual({ rls: true, le_notnull: true });
 
@@ -651,7 +651,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       try {
         await expect(
           c.query(
-            `INSERT INTO crove_hr.payroll_employee (org_id, display_name, user_id) VALUES ($1, 'Trung user_id', $2)`,
+            `INSERT INTO ludy_hr.payroll_employee (org_id, display_name, user_id) VALUES ($1, 'Trung user_id', $2)`,
             [org1Id, users.userA],
           ),
         ).rejects.toMatchObject({ code: '23505' });
@@ -661,18 +661,18 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     });
   });
 
-  it('keeps unlinked member, viewer, no-context app, and worker system context at 0 rows and 0 writes across crove_hr', async () => {
+  it('keeps unlinked member, viewer, no-context app, and worker system context at 0 rows and 0 writes across ludy_hr', async () => {
     const tables = hrTables();
     // Positive control: owner1 and admin1 read org1 rows (and 0 org2 rows).
     for (const privActor of [owner1Actor, admin1Actor]) {
-      expect(await selectIds(privActor, 'crove_hr.payroll_employee')).toEqual(
+      expect(await selectIds(privActor, 'ludy_hr.payroll_employee')).toEqual(
         [ids.empA, ids.empA2InDept1, ids.empB, ids.empM, ids.empScoped].sort(),
       );
-      expect(await selectIds(privActor, 'crove_hr.payroll_run')).toEqual(
+      expect(await selectIds(privActor, 'ludy_hr.payroll_run')).toEqual(
         [ids.draftRun1, ids.approvedRun1, ids.paidRun1, ids.closedRun1].sort(),
       );
       if (has.stage4a) {
-        expect(await selectIds(privActor, 'crove_hr.leave_request')).toEqual(
+        expect(await selectIds(privActor, 'ludy_hr.leave_request')).toEqual(
           [ids.lrA_pendingL1, ids.lrA2_pendingL1, ids.lrB_pendingL1, ids.lrScoped_pendingFinal].sort(),
         );
       }
@@ -684,13 +684,13 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       }
 
       const insertEmp = await runAs(actor, (c) =>
-        c.query(`INSERT INTO crove_hr.payroll_employee (org_id, display_name) VALUES ($1, 'Tu nhan')`, [org1Id]),
+        c.query(`INSERT INTO ludy_hr.payroll_employee (org_id, display_name) VALUES ($1, 'Tu nhan')`, [org1Id]),
       );
       expect(insertEmp.ok, `${actor.label} inserting payroll_employee`).toBe(false);
       expect((insertEmp as { code?: string }).code).toBe('42501');
 
       const insertDept = await runAs(actor, (c) =>
-        c.query(`INSERT INTO crove_hr.department (org_id, name) VALUES ($1, 'Tu tao phong')`, [org1Id]),
+        c.query(`INSERT INTO ludy_hr.department (org_id, name) VALUES ($1, 'Tu tao phong')`, [org1Id]),
       );
       expect(insertDept.ok, `${actor.label} inserting department`).toBe(false);
       expect((insertDept as { code?: string }).code).toBe('42501');
@@ -703,18 +703,18 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       [viewerActor, users.viewer],
     ] as const) {
       const claimSelf = await runAs(actor, (c) =>
-        c.query(`UPDATE crove_hr.payroll_employee SET user_id = $1 WHERE org_id = $2`, [actorUid, org1Id]),
+        c.query(`UPDATE ludy_hr.payroll_employee SET user_id = $1 WHERE org_id = $2`, [actorUid, org1Id]),
       );
       expectBlockedWrite(claimSelf, `${actor.label} self-claiming payroll_employee.user_id`);
 
       const claimManager = await runAs(actor, (c) =>
-        c.query(`UPDATE crove_hr.department SET manager_user_id = $1 WHERE org_id = $2`, [actorUid, org1Id]),
+        c.query(`UPDATE ludy_hr.department SET manager_user_id = $1 WHERE org_id = $2`, [actorUid, org1Id]),
       );
       expectBlockedWrite(claimManager, `${actor.label} self-claiming department.manager_user_id`);
 
       const insertLr = await runAs(actor, (c) =>
         c.query(
-          `INSERT INTO crove_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days)
+          `INSERT INTO ludy_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days)
            VALUES ($1, $2, $3, '2026-12', '2026-12-01', '2026-12-01', 'annual_leave', 1)`,
           [org1Id, ids.empA, ids.dept1],
         ),
@@ -729,7 +729,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       [managerMActor, users.managerM, 'L1 managerM'],
     ] as const) {
       await withClient(adminUrl, async (c) => {
-        await c.query(`UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [
+        await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [
           org1Id,
           demotedUid,
         ]);
@@ -739,16 +739,16 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
           await probeTableBlocked(demotedActor, table);
         }
         expectBlockedWrite(
-          await runAs(demotedActor, (c) => c.query(`UPDATE crove_hr.leave_request SET status = 'pending_final'`)),
+          await runAs(demotedActor, (c) => c.query(`UPDATE ludy_hr.leave_request SET status = 'pending_final'`)),
           `demoted ${demotedLabel} blind pending_final`,
         );
         expectBlockedWrite(
-          await runAs(demotedActor, (c) => c.query(`UPDATE crove_hr.leave_request SET status = 'approved'`)),
+          await runAs(demotedActor, (c) => c.query(`UPDATE ludy_hr.leave_request SET status = 'approved'`)),
           `demoted ${demotedLabel} blind approved`,
         );
         const demotedInsertLr = await runAs(demotedActor, (c) =>
           c.query(
-            `INSERT INTO crove_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days)
+            `INSERT INTO ludy_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days)
              VALUES ($1, $2, $3, '2026-12', '2026-12-05', '2026-12-05', 'annual_leave', 1)`,
             [org1Id, ids.empA, ids.dept1],
           ),
@@ -756,7 +756,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
         expect(demotedInsertLr).toMatchObject({ ok: false, code: '42501' });
       } finally {
         await withClient(adminUrl, async (c) => {
-          await c.query(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [
+          await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [
             org1Id,
             demotedUid,
           ]);
@@ -767,7 +767,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
   it('restricts linked member SELECTs to own employee, own leave, and own approved payslips (never drafts or other staff)', async () => {
     if (!has.stage4a) {
-      // Pre-Stage 4A baseline: plain members read 0 rows across every crove_hr table, including payroll_run and payroll_line.
+      // Pre-Stage 4A baseline: plain members read 0 rows across every ludy_hr table, including payroll_run and payroll_line.
       for (const table of EXISTING_HR_TABLES) {
         await probeTableBlocked(userAActor, table);
         await probeTableBlocked(userBActor, table);
@@ -776,43 +776,43 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     }
 
     // Linked member A sees ONLY own employee, own leave_request, own payroll_leave_entry, non-draft runs (approved/paid/closed), and own non-draft lines.
-    expect(await selectIds(userAActor, 'crove_hr.payroll_employee')).toEqual([ids.empA]);
-    expect(await selectIds(userAActor, 'crove_hr.payroll_run')).toEqual(
+    expect(await selectIds(userAActor, 'ludy_hr.payroll_employee')).toEqual([ids.empA]);
+    expect(await selectIds(userAActor, 'ludy_hr.payroll_run')).toEqual(
       [ids.approvedRun1, ids.paidRun1, ids.closedRun1].sort(),
     );
-    expect(await selectIds(userAActor, 'crove_hr.payroll_line')).toEqual(
+    expect(await selectIds(userAActor, 'ludy_hr.payroll_line')).toEqual(
       [ids.lineA_approved, ids.lineA_paid, ids.lineA_closed].sort(),
     );
-    expect(await selectIds(userAActor, 'crove_hr.payroll_leave_entry')).toEqual([ids.leaveEntryA]);
-    expect(await selectIds(userAActor, 'crove_hr.leave_request')).toEqual([ids.lrA_pendingL1]);
+    expect(await selectIds(userAActor, 'ludy_hr.payroll_leave_entry')).toEqual([ids.leaveEntryA]);
+    expect(await selectIds(userAActor, 'ludy_hr.leave_request')).toEqual([ids.lrA_pendingL1]);
 
     // Never sees contracts/wages, dependents, recruiting, or unrelated departments.
-    expect(await selectIds(userAActor, 'crove_hr.payroll_employment')).toEqual([]);
-    expect(await selectIds(userAActor, 'crove_hr.payroll_dependent')).toEqual([]);
-    expect(await selectIds(userAActor, 'crove_hr.candidate')).toEqual([]);
-    expect(await selectIds(userAActor, 'crove_hr.job_opening')).toEqual([]);
-    const userADepts = await selectIds(userAActor, 'crove_hr.department');
+    expect(await selectIds(userAActor, 'ludy_hr.payroll_employment')).toEqual([]);
+    expect(await selectIds(userAActor, 'ludy_hr.payroll_dependent')).toEqual([]);
+    expect(await selectIds(userAActor, 'ludy_hr.candidate')).toEqual([]);
+    expect(await selectIds(userAActor, 'ludy_hr.job_opening')).toEqual([]);
+    const userADepts = await selectIds(userAActor, 'ludy_hr.department');
     expect(userADepts).not.toContain(ids.dept2);
     expect(userADepts).not.toContain(ids.deptOrg2);
 
     // Symmetric isolation for linked member B.
-    expect(await selectIds(userBActor, 'crove_hr.payroll_employee')).toEqual([ids.empB]);
-    expect(await selectIds(userBActor, 'crove_hr.payroll_run')).toEqual(
+    expect(await selectIds(userBActor, 'ludy_hr.payroll_employee')).toEqual([ids.empB]);
+    expect(await selectIds(userBActor, 'ludy_hr.payroll_run')).toEqual(
       [ids.approvedRun1, ids.paidRun1, ids.closedRun1].sort(),
     );
-    expect(await selectIds(userBActor, 'crove_hr.payroll_line')).toEqual(
+    expect(await selectIds(userBActor, 'ludy_hr.payroll_line')).toEqual(
       [ids.lineB_approved, ids.lineB_paid, ids.lineB_closed].sort(),
     );
-    expect(await selectIds(userBActor, 'crove_hr.payroll_leave_entry')).toEqual([ids.leaveEntryB]);
-    expect(await selectIds(userBActor, 'crove_hr.leave_request')).toEqual([ids.lrB_pendingL1]);
+    expect(await selectIds(userBActor, 'ludy_hr.payroll_leave_entry')).toEqual([ids.leaveEntryB]);
+    expect(await selectIds(userBActor, 'ludy_hr.leave_request')).toEqual([ids.lrB_pendingL1]);
 
     // Branch-scoped linked member (scoped to branchLe1) sees 0 rows in defaultLe1 across all self-service tables.
     for (const table of [
-      'crove_hr.payroll_employee',
-      'crove_hr.payroll_run',
-      'crove_hr.payroll_line',
-      'crove_hr.payroll_leave_entry',
-      'crove_hr.leave_request',
+      'ludy_hr.payroll_employee',
+      'ludy_hr.payroll_run',
+      'ludy_hr.payroll_line',
+      'ludy_hr.payroll_leave_entry',
+      'ludy_hr.leave_request',
     ]) {
       expect(await selectIds(scopedActor, table), `${scopedActor.label} on ${table}`).toEqual([]);
     }
@@ -830,19 +830,19 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
     // Linked member A CANNOT insert into payroll_employee, employment, run, leave_entry, or department.
     const readonlyInsertChecks: Array<[string, string, unknown[]]> = [
-      ['insert employee', `INSERT INTO crove_hr.payroll_employee (org_id, display_name) VALUES ($1, 'Fake')`, [org1Id]],
+      ['insert employee', `INSERT INTO ludy_hr.payroll_employee (org_id, display_name) VALUES ($1, 'Fake')`, [org1Id]],
       [
         'insert employment',
-        `INSERT INTO crove_hr.payroll_employment (org_id, employee_id, effective_from, contract_type, region, base_wage) VALUES ($1, $2, '2026-12-01', 'indefinite', 'I', 99000000)`,
+        `INSERT INTO ludy_hr.payroll_employment (org_id, employee_id, effective_from, contract_type, region, base_wage) VALUES ($1, $2, '2026-12-01', 'indefinite', 'I', 99000000)`,
         [org1Id, ids.empA],
       ],
-      ['insert run', `INSERT INTO crove_hr.payroll_run (org_id, month, working_days) VALUES ($1, '2026-12', 26)`, [org1Id]],
+      ['insert run', `INSERT INTO ludy_hr.payroll_run (org_id, month, working_days) VALUES ($1, '2026-12', 26)`, [org1Id]],
       [
         'insert leave entry',
-        `INSERT INTO crove_hr.payroll_leave_entry (org_id, employee_id, month, kind, days) VALUES ($1, $2, '2026-12', 'annual_leave', 5)`,
+        `INSERT INTO ludy_hr.payroll_leave_entry (org_id, employee_id, month, kind, days) VALUES ($1, $2, '2026-12', 'annual_leave', 5)`,
         [org1Id, ids.empA],
       ],
-      ['insert department', `INSERT INTO crove_hr.department (org_id, name) VALUES ($1, 'Fake dept')`, [org1Id]],
+      ['insert department', `INSERT INTO ludy_hr.department (org_id, name) VALUES ($1, 'Fake dept')`, [org1Id]],
     ];
     for (const [label, sqlText, params] of readonlyInsertChecks) {
       expect(await runAs(userAActor, (c) => c.query(sqlText, params)), `userA ${label}`).toMatchObject({
@@ -859,7 +859,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     ] as const) {
       const insertOther = await runAs(userAActor, (c) =>
         c.query(
-          `INSERT INTO crove_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
+          `INSERT INTO ludy_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
            VALUES ($1, $2, $3, '2026-12', '2026-12-01', '2026-12-01', 'annual_leave', 1, 'pending_l1')`,
           [targetOrg, targetEmp, targetDept],
         ),
@@ -872,7 +872,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     for (const badStatus of ['approved', 'rejected'] as const) {
       const insertForgedStatus = await runAs(userAActor, (c) =>
         c.query(
-          `INSERT INTO crove_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
+          `INSERT INTO ludy_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
            VALUES ($1, $2, $3, '2026-12', '2026-12-02', '2026-12-02', 'annual_leave', 1, $4)`,
           [org1Id, ids.empA, ids.dept1, badStatus],
         ),
@@ -883,7 +883,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
     const insertForgedApprover = await runAs(userAActor, (c) =>
       c.query(
-        `INSERT INTO crove_hr.leave_request
+        `INSERT INTO ludy_hr.leave_request
            (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status, l1_approver_user_id, final_acted_by, payroll_leave_entry_id)
          VALUES ($1, $2, $3, '2026-12', '2026-12-03', '2026-12-03', 'annual_leave', 1, 'pending_l1', $4, $4, $5)`,
         [org1Id, ids.empA, ids.dept1, users.userA, ids.leaveEntryA],
@@ -896,7 +896,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     for (const targetLr of [ids.lrB_pendingL1, ids.lrA2_pendingL1]) {
       expectBlockedWrite(
         await runAs(userAActor, (c) =>
-          c.query(`UPDATE crove_hr.leave_request SET decision_note = 'tamper' WHERE id = $1`, [targetLr]),
+          c.query(`UPDATE ludy_hr.leave_request SET decision_note = 'tamper' WHERE id = $1`, [targetLr]),
         ),
         `userA updating ${targetLr}`,
       );
@@ -910,15 +910,15 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     );
 
     for (const [label, sqlText, params] of [
-      ['approve own leave_request', `UPDATE crove_hr.leave_request SET status = 'approved' WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
-      ['skip L1 to pending_final', `UPDATE crove_hr.leave_request SET status = 'pending_final' WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
-      ['reject own leave_request', `UPDATE crove_hr.leave_request SET status = 'rejected' WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
-      ['tamper days on own leave_request', `UPDATE crove_hr.leave_request SET days = 20 WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
-      ['blind tamper days without WHERE', `UPDATE crove_hr.leave_request SET days = 20`, []],
-      ['blind approve without WHERE', `UPDATE crove_hr.leave_request SET status = 'approved'`, []],
-      ['blind decision_note without WHERE', `UPDATE crove_hr.leave_request SET decision_note = 'tamper'`, []],
-      ['blind delete leave_request without WHERE', `DELETE FROM crove_hr.leave_request`, []],
-      ['delete own leave_request', `DELETE FROM crove_hr.leave_request WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
+      ['approve own leave_request', `UPDATE ludy_hr.leave_request SET status = 'approved' WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
+      ['skip L1 to pending_final', `UPDATE ludy_hr.leave_request SET status = 'pending_final' WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
+      ['reject own leave_request', `UPDATE ludy_hr.leave_request SET status = 'rejected' WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
+      ['tamper days on own leave_request', `UPDATE ludy_hr.leave_request SET days = 20 WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
+      ['blind tamper days without WHERE', `UPDATE ludy_hr.leave_request SET days = 20`, []],
+      ['blind approve without WHERE', `UPDATE ludy_hr.leave_request SET status = 'approved'`, []],
+      ['blind decision_note without WHERE', `UPDATE ludy_hr.leave_request SET decision_note = 'tamper'`, []],
+      ['blind delete leave_request without WHERE', `DELETE FROM ludy_hr.leave_request`, []],
+      ['delete own leave_request', `DELETE FROM ludy_hr.leave_request WHERE org_id = $1 AND id = $2`, [org1Id, ids.lrA_pendingL1]],
     ] as const) {
       expectBlockedWrite(
         await runAs(userAActor, (c) => c.query(sqlText, [...params])),
@@ -930,7 +930,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     await withClient(adminUrl, async (c) => {
       const { rows } = await c.query<{ id: string; status: string; days: string; decision_note: string | null }>(
         `SELECT id::text AS id, status, days::text AS days, decision_note
-           FROM crove_hr.leave_request
+           FROM ludy_hr.leave_request
           WHERE id = ANY($1::uuid[])
           ORDER BY id`,
         [[ids.lrA_pendingL1, ids.lrA2_pendingL1, ids.lrB_pendingL1]],
@@ -944,7 +944,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     await assertMasterWriteSweepsBlocked(managerMActor, users.managerM);
 
     if (!has.stage4a) {
-      // Pre-Stage 4A baseline: plain member (future L1 manager) reads 0 rows across every crove_hr table.
+      // Pre-Stage 4A baseline: plain member (future L1 manager) reads 0 rows across every ludy_hr table.
       for (const table of EXISTING_HR_TABLES) {
         await probeTableBlocked(managerMActor, table);
       }
@@ -952,31 +952,31 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     }
 
     // L1 manager M (unlinked to any employee row) sees ONLY dept1 leave_request rows (never dept2, scoped, or org2).
-    expect(await selectIds(managerMActor, 'crove_hr.leave_request')).toEqual(
+    expect(await selectIds(managerMActor, 'ludy_hr.leave_request')).toEqual(
       [ids.lrA_pendingL1, ids.lrA2_pendingL1].sort(),
     );
 
     // L1 manager M sees 0 staff PII, contracts, salaries, runs, leave entries, or recruiting records.
     for (const hiddenTable of [
-      'crove_hr.payroll_employee',
-      'crove_hr.payroll_employment',
-      'crove_hr.payroll_dependent',
-      'crove_hr.payroll_run',
-      'crove_hr.payroll_line',
-      'crove_hr.payroll_leave_entry',
-      'crove_hr.candidate',
-      'crove_hr.job_opening',
+      'ludy_hr.payroll_employee',
+      'ludy_hr.payroll_employment',
+      'ludy_hr.payroll_dependent',
+      'ludy_hr.payroll_run',
+      'ludy_hr.payroll_line',
+      'ludy_hr.payroll_leave_entry',
+      'ludy_hr.candidate',
+      'ludy_hr.job_opening',
     ]) {
       expect(await selectIds(managerMActor, hiddenTable), `${managerMActor.label} on ${hiddenTable}`).toEqual([]);
     }
-    const mgrDepts = await selectIds(managerMActor, 'crove_hr.department');
+    const mgrDepts = await selectIds(managerMActor, 'ludy_hr.department');
     expect(mgrDepts).not.toContain(ids.dept2);
     expect(mgrDepts).not.toContain(ids.deptOrg2);
 
     // L1 manager M CANNOT final-approve (status = 'approved'), touch dept2, insert leave_request, or write HR/payroll tables.
     expectBlockedWrite(
       await runAs(managerMActor, (c) =>
-        c.query(`UPDATE crove_hr.leave_request SET status = 'approved' WHERE org_id = $1 AND id = $2`, [
+        c.query(`UPDATE ludy_hr.leave_request SET status = 'approved' WHERE org_id = $1 AND id = $2`, [
           org1Id,
           ids.lrA_pendingL1,
         ]),
@@ -984,11 +984,11 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       'managerM final-approving leave_request',
     );
     expectBlockedWrite(
-      await runAs(managerMActor, (c) => c.query(`UPDATE crove_hr.leave_request SET status = 'approved'`)),
+      await runAs(managerMActor, (c) => c.query(`UPDATE ludy_hr.leave_request SET status = 'approved'`)),
       'managerM blind-approving leave_request',
     );
     expectBlockedWrite(
-      await runAs(managerMActor, (c) => c.query(`DELETE FROM crove_hr.leave_request`)),
+      await runAs(managerMActor, (c) => c.query(`DELETE FROM ludy_hr.leave_request`)),
       'unlinked managerM blind-deleting leave_request',
     );
     await probeBlindLeaveRequestStatusSweep(
@@ -999,7 +999,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     );
     expectBlockedWrite(
       await runAs(managerMActor, (c) =>
-        c.query(`UPDATE crove_hr.leave_request SET status = 'pending_final' WHERE org_id = $1 AND id = $2`, [
+        c.query(`UPDATE ludy_hr.leave_request SET status = 'pending_final' WHERE org_id = $1 AND id = $2`, [
           org1Id,
           ids.lrB_pendingL1,
         ]),
@@ -1008,7 +1008,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     );
     const mgrInsertLr = await runAs(managerMActor, (c) =>
       c.query(
-        `INSERT INTO crove_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
+        `INSERT INTO ludy_hr.leave_request (org_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
          VALUES ($1, $2, $3, '2026-12', '2026-12-04', '2026-12-04', 'annual_leave', 1, 'pending_l1')`,
         [org1Id, ids.empA, ids.dept1],
       ),
@@ -1017,7 +1017,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
     const mgrInsertLeaveEntry = await runAs(managerMActor, (c) =>
       c.query(
-        `INSERT INTO crove_hr.payroll_leave_entry (org_id, employee_id, month, kind, days) VALUES ($1, $2, '2026-12', 'annual_leave', 1)`,
+        `INSERT INTO ludy_hr.payroll_leave_entry (org_id, employee_id, month, kind, days) VALUES ($1, $2, '2026-12', 'annual_leave', 1)`,
         [org1Id, ids.empA],
       ),
     );
@@ -1028,11 +1028,11 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     const lrM_pendingL1 = randomUUID();
     await withClient(adminUrl, async (c) => {
       await c.query(
-        `UPDATE crove_hr.payroll_employee SET user_id = $3 WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_hr.payroll_employee SET user_id = $3 WHERE org_id = $1 AND id = $2`,
         [org1Id, ids.empM, users.managerM],
       );
       await c.query(
-        `INSERT INTO crove_hr.leave_request
+        `INSERT INTO ludy_hr.leave_request
            (org_id, id, employee_id, department_id, month, start_on, end_on, kind, days, status)
          VALUES ($1, $2, $3, $4, '2026-11', '2026-11-15', '2026-11-15', 'annual_leave', 1, 'pending_l1')`,
         [org1Id, lrM_pendingL1, ids.empM, ids.dept1],
@@ -1040,13 +1040,13 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     });
 
     try {
-      expect(await selectIds(managerMActor, 'crove_hr.payroll_employee')).toEqual([ids.empM]);
-      const mgrRuns = await selectIds(managerMActor, 'crove_hr.payroll_run');
+      expect(await selectIds(managerMActor, 'ludy_hr.payroll_employee')).toEqual([ids.empM]);
+      const mgrRuns = await selectIds(managerMActor, 'ludy_hr.payroll_run');
       expect(mgrRuns).toContain(ids.approvedRun1);
       expect(mgrRuns).not.toContain(ids.draftRun1);
       expect(mgrRuns).not.toContain(ids.approvedRun2);
-      expect(await selectIds(managerMActor, 'crove_hr.payroll_line')).toEqual([ids.lineM_approved]);
-      expect(await selectIds(managerMActor, 'crove_hr.leave_request')).toEqual(
+      expect(await selectIds(managerMActor, 'ludy_hr.payroll_line')).toEqual([ids.lineM_approved]);
+      expect(await selectIds(managerMActor, 'ludy_hr.leave_request')).toEqual(
         [ids.lrA_pendingL1, ids.lrA2_pendingL1, lrM_pendingL1].sort(),
       );
 
@@ -1054,17 +1054,17 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       for (const [label, sqlText, params] of [
         [
           'L1 self-approve own leave_request',
-          `UPDATE crove_hr.leave_request SET status = 'pending_final', l1_approver_user_id = $3, l1_acted_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_hr.leave_request SET status = 'pending_final', l1_approver_user_id = $3, l1_acted_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
           [org1Id, lrM_pendingL1, users.managerM],
         ],
         [
           'final self-approve own leave_request',
-          `UPDATE crove_hr.leave_request SET status = 'approved' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_hr.leave_request SET status = 'approved' WHERE org_id = $1 AND id = $2`,
           [org1Id, lrM_pendingL1],
         ],
         [
           'self-reject own leave_request',
-          `UPDATE crove_hr.leave_request SET status = 'rejected' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_hr.leave_request SET status = 'rejected' WHERE org_id = $1 AND id = $2`,
           [org1Id, lrM_pendingL1],
         ],
       ] as const) {
@@ -1076,7 +1076,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
       await withClient(adminUrl, async (c) => {
         const { rows } = await c.query<{ status: string }>(
-          `SELECT status FROM crove_hr.leave_request WHERE org_id = $1 AND id = $2`,
+          `SELECT status FROM ludy_hr.leave_request WHERE org_id = $1 AND id = $2`,
           [org1Id, lrM_pendingL1],
         );
         expect(rows).toEqual([{ status: 'pending_l1' }]);
@@ -1086,7 +1086,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
       // and blind L1 sweep on leave_request never reaches dept2, scoped, org2, or own lrM_pendingL1.
       await assertMasterWriteSweepsBlocked(managerMActor, users.managerM);
       expectBlockedWrite(
-        await runAs(managerMActor, (c) => c.query(`DELETE FROM crove_hr.leave_request`)),
+        await runAs(managerMActor, (c) => c.query(`DELETE FROM ludy_hr.leave_request`)),
         'linked managerM blind-deleting leave_request',
       );
       await probeBlindLeaveRequestStatusSweep(
@@ -1098,40 +1098,40 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
 
       // Unassign managerM from dept1 (and unlink empM): managerM immediately sees 0 leave_request rows and changes 0 rows.
       await withClient(adminUrl, async (c) => {
-        await c.query(`UPDATE crove_hr.department SET manager_user_id = NULL WHERE org_id = $1 AND id = $2`, [
+        await c.query(`UPDATE ludy_hr.department SET manager_user_id = NULL WHERE org_id = $1 AND id = $2`, [
           org1Id,
           ids.dept1,
         ]);
-        await c.query(`UPDATE crove_hr.payroll_employee SET user_id = NULL WHERE org_id = $1 AND id = $2`, [
+        await c.query(`UPDATE ludy_hr.payroll_employee SET user_id = NULL WHERE org_id = $1 AND id = $2`, [
           org1Id,
           ids.empM,
         ]);
       });
 
-      expect(await selectIds(managerMActor, 'crove_hr.leave_request')).toEqual([]);
-      expect(await selectIds(managerMActor, 'crove_hr.payroll_employee')).toEqual([]);
-      expect(await selectIds(managerMActor, 'crove_hr.payroll_line')).toEqual([]);
+      expect(await selectIds(managerMActor, 'ludy_hr.leave_request')).toEqual([]);
+      expect(await selectIds(managerMActor, 'ludy_hr.payroll_employee')).toEqual([]);
+      expect(await selectIds(managerMActor, 'ludy_hr.payroll_line')).toEqual([]);
       expectBlockedWrite(
-        await runAs(managerMActor, (c) => c.query(`UPDATE crove_hr.leave_request SET status = 'pending_final'`)),
+        await runAs(managerMActor, (c) => c.query(`UPDATE ludy_hr.leave_request SET status = 'pending_final'`)),
         'post-unassign managerM blind pending_final',
       );
       expectBlockedWrite(
-        await runAs(managerMActor, (c) => c.query(`UPDATE crove_hr.leave_request SET status = 'approved'`)),
+        await runAs(managerMActor, (c) => c.query(`UPDATE ludy_hr.leave_request SET status = 'approved'`)),
         'post-unassign managerM blind approved',
       );
       expectBlockedWrite(
-        await runAs(managerMActor, (c) => c.query(`DELETE FROM crove_hr.leave_request`)),
+        await runAs(managerMActor, (c) => c.query(`DELETE FROM ludy_hr.leave_request`)),
         'post-unassign managerM blind delete leave_request',
       );
     } finally {
       await withClient(adminUrl, async (c) => {
-        await c.query(`DELETE FROM crove_hr.leave_request WHERE org_id = $1 AND id = $2`, [org1Id, lrM_pendingL1]);
-        await c.query(`UPDATE crove_hr.department SET manager_user_id = $3 WHERE org_id = $1 AND id = $2`, [
+        await c.query(`DELETE FROM ludy_hr.leave_request WHERE org_id = $1 AND id = $2`, [org1Id, lrM_pendingL1]);
+        await c.query(`UPDATE ludy_hr.department SET manager_user_id = $3 WHERE org_id = $1 AND id = $2`, [
           org1Id,
           ids.dept1,
           users.managerM,
         ]);
-        await c.query(`UPDATE crove_hr.payroll_employee SET user_id = NULL WHERE org_id = $1 AND id = $2`, [
+        await c.query(`UPDATE ludy_hr.payroll_employee SET user_id = NULL WHERE org_id = $1 AND id = $2`, [
           org1Id,
           ids.empM,
         ]);

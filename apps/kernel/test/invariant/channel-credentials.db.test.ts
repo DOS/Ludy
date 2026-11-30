@@ -1,14 +1,14 @@
 // Security properties of channel credentials (ADR-0025, Social plan S2, issue #232) on a real PostgreSQL 17:
 // - tokens are stored only sealed, under a key the database never sees, bound to (org, provider, account);
-// - no Crove role reads crove_kernel.credential directly; only the worker opens a credential, in the system context
+// - no Crove role reads ludy_kernel.credential directly; only the worker opens a credential, in the system context
 //   of its org, and only while the member who connected the account is still in the org;
 // - only owners and admins seal tokens in or drop them, also when calling the definers directly;
 // - no token reaches an audit row, an event, an idempotency record or a query answer;
-// - a disconnect leaves nothing to decrypt in crove_kernel.credential. One deliberate, dated exception (owner decision of
+// - a disconnect leaves nothing to decrypt in ludy_kernel.credential. One deliberate, dated exception (owner decision of
 //   2026-11-03, #2296, ADR-0025 amendment): when an ads write connection (or an ads read connection that holds a spend
 //   permission) is closed, the ads module may keep a sealed copy of its token for at most seven days, only so the worker
 //   can revoke the person's permissions at the platform and pause what was launched; the copy sits in the definer-only
-//   table crove_ads.ad_token_seal, no role reads it, and it is wiped when the revoke worked, after ten attempts or seven
+//   table ludy_ads.ad_token_seal, no role reads it, and it is wiped when the revoke worked, after ten attempts or seven
 //   days, and by the org's purge. This file names every table with an envelope column and accepts that one until its
 //   expiry date; the change that adds the table (W2-1) replaces the allowance with the tests that pin its behaviour.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md). Set
@@ -32,27 +32,27 @@ const suite = ADMIN ? describe : describe.skip;
 // Every bytea column named like an envelope in a crove_ schema, by name: a new store of that shape is named here on purpose, in a reviewed change. It does
 // not find a sealed value under another name or type; the review of a new table and the RLS matrix (MACHINERY lists the definer-only tables, whose
 // grants it proves) are the other half.
-// crove_ads.ad_token_seal is the copy a closed ads connection keeps for at most seven days, to revoke the permissions at the platform (#2296, ADR-0025's
+// ludy_ads.ad_token_seal is the copy a closed ads connection keeps for at most seven days, to revoke the permissions at the platform (#2296, ADR-0025's
 // amendment of 2026-11-03): its behaviour is pinned by invariant/ads-token-seal.db.test.ts and ads-token-seal-source.test.ts, which replaced the dated
 // allowance the step before it carried.
 const SEALED_STORES = [
-  'crove_ads.ad_token_seal.envelope',
-  'crove_kernel.calendar_credential.envelope',
-  'crove_kernel.credential.envelope',
-  'crove_kernel.meeting_platform_credential.envelope',
-  'crove_meetings.chat_channel_target.envelope',
-  'crove_social.chat_alert_target.envelope',
+  'ludy_ads.ad_token_seal.envelope',
+  'ludy_kernel.calendar_credential.envelope',
+  'ludy_kernel.credential.envelope',
+  'ludy_kernel.meeting_platform_credential.envelope',
+  'ludy_meetings.chat_channel_target.envelope',
+  'ludy_social.chat_alert_target.envelope',
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then. None is open.
 const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
   // Step 0 of 2 of Email E3 (#540): the DKIM private key of a sender domain, sealed by the credential broker (ADR-0025) into a definer-only table; the table is absent until step 2, which
   // moves the store to SEALED_STORES and removes this allowance.
-  'crove_email.dkim_key.envelope': { issue: '#540', expires: '2026-12-31', reason: 'the sealed DKIM private key of a sender domain, definer-only (ludy_email.dkim_key), landing in step 2 of Email E3' },
+  'ludy_email.dkim_key.envelope': { issue: '#540', expires: '2026-12-31', reason: 'the sealed DKIM private key of a sender domain, definer-only (ludy_email.dkim_key), landing in step 2 of Email E3' },
 };
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
-  const dbName = `crove_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appPool: pg.Pool;
@@ -65,7 +65,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const system = { type: 'system' as const, component: 'channel-test' };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -84,7 +84,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const others: string[] = [];
     for (const role of roles) {
       const id = await person(role);
-      await admin((c) => c.query('INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, id, role]));
+      await admin((c) => c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, id, role]));
       others.push(id);
     }
     return { orgId, owner, others };
@@ -102,16 +102,16 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     };
   }
 
-  // Runs SQL as crove_app in a member's context, the way the runtime enters it, skipping the commands.
+  // Runs SQL as ludy_app in a member's context, the way the runtime enters it, skipping the commands.
   async function asMemberSql<T extends pg.QueryResultRow>(userId: string, orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
     const u = new URL(adminUrl);
-    u.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     u.password = 'test-app-pw';
-    const client = createDbClient({ connectionString: u.toString() }, dbIds);
+    const client = createDbClient({ connectionString: u.toString() }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       return await client.query<T>(text, values);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -119,16 +119,16 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     }
   }
 
-  // Runs and commits SQL as crove_worker in the system context of an org, as a provider job would.
+  // Runs and commits SQL as ludy_worker in the system context of an org, as a provider job would.
   async function asWorkerSql(orgId: string, text: string, values: unknown[]): Promise<void> {
     const u = new URL(adminUrl);
-    u.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    u.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     u.password = 'test-worker-pw';
-    const client = createDbClient({ connectionString: u.toString() }, dbIds);
+    const client = createDbClient({ connectionString: u.toString() }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
+      await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
       await client.query(text, values);
       await client.query('COMMIT');
     } catch (error) {
@@ -155,15 +155,15 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = (user: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(user) : user;
       u.password = password;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: url('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    workerPool = createDbPool({ connectionString: url('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    appPool = createDbPool({ connectionString: url('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: url('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     appDb = createDb(appPool);
     const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
@@ -184,7 +184,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const { orgId, owner } = await orgWith([]);
     const secret = `tok_${randomBytes(24).toString('hex')}`;
     const { connectionId } = await connect(orgId, owner, connectInput(orgId, secret));
-    const stored = await admin((c) => c.query<{ envelope: Buffer }>('SELECT envelope FROM crove_kernel.credential WHERE connection_id = $1', [connectionId]));
+    const stored = await admin((c) => c.query<{ envelope: Buffer }>('SELECT envelope FROM ludy_kernel.credential WHERE connection_id = $1', [connectionId]));
     expect(stored.rows).toHaveLength(1);
     expect(stored.rows[0]?.envelope.includes(Buffer.from(secret))).toBe(false);
     expect(openFor(orgId, await sealedOf(orgId, connectionId))).toBe(secret);
@@ -193,9 +193,9 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   it('gives no Crove role direct access to the credential table', async () => {
     const { rows } = await admin((c) =>
       c.query<{ role: string; op: string }>(
-        `SELECT r AS role, p AS op FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) r,
+        `SELECT r AS role, p AS op FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r,
                 unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
-         WHERE has_table_privilege(r, 'crove_kernel.credential', p)`,
+         WHERE has_table_privilege(r, 'ludy_kernel.credential', p)`,
       ),
     );
     expect(rows).toEqual([]);
@@ -241,7 +241,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
       if (!exists.rows[0]?.ok) continue;
       const { rows } = await admin((c) =>
         c.query<{ role: string; op: string }>(
-          `SELECT r AS role, p AS op FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader']) r,
+          `SELECT r AS role, p AS op FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader']) r,
                   unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
            WHERE has_table_privilege(r, $1::regclass, p) OR (p IN ('SELECT', 'INSERT', 'UPDATE') AND has_any_column_privilege(r, $1::regclass, p))`,
           [`${schema}.${table}`],
@@ -255,18 +255,18 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const { rows } = await admin((c) =>
       c.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can
-         FROM unnest(ARRAY['crove_kernel.credential_get(uuid)', 'crove_kernel.credential_put(uuid, text, bytea)', 'crove_kernel.credential_drop(uuid)']) f,
-              unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) r
+         FROM unnest(ARRAY['ludy_kernel.credential_get(uuid)', 'ludy_kernel.credential_put(uuid, text, bytea)', 'ludy_kernel.credential_drop(uuid)']) f,
+              unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r
          ORDER BY 1, 2`,
       ),
     );
     const allowed = rows.filter((r) => r.can).map((r) => `${r.fn} ${r.role}`);
     expect(allowed).toEqual([
-      'crove_kernel.credential_drop(uuid) crove_app',
-      'crove_kernel.credential_drop(uuid) crove_worker',
-      'crove_kernel.credential_get(uuid) crove_worker',
-      'crove_kernel.credential_put(uuid, text, bytea) crove_app',
-      'crove_kernel.credential_put(uuid, text, bytea) crove_worker',
+      'ludy_kernel.credential_drop(uuid) ludy_app',
+      'ludy_kernel.credential_drop(uuid) ludy_worker',
+      'ludy_kernel.credential_get(uuid) ludy_worker',
+      'ludy_kernel.credential_put(uuid, text, bytea) ludy_app',
+      'ludy_kernel.credential_put(uuid, text, bytea) ludy_worker',
     ]);
   });
 
@@ -277,7 +277,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     await expect(api.query('kernel.channel.credential', { connectionId }, { actor: asUser(owner), orgId })).rejects.toMatchObject({ status: 403 });
     await expect(api.query('kernel.channel.credential', { connectionId }, { actor: system, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await expect(
-      admin(async (c) => (await c.query<{ can: boolean }>("SELECT has_function_privilege('crove_app', 'crove_kernel.enter_system_context(uuid)', 'EXECUTE') AS can")).rows[0]?.can),
+      admin(async (c) => (await c.query<{ can: boolean }>("SELECT has_function_privilege('ludy_app', 'ludy_kernel.enter_system_context(uuid)', 'EXECUTE') AS can")).rows[0]?.can),
     ).resolves.toBe(false);
     // A worker connection in a user context (not system) is refused by the definer itself.
     await expect(worker.query('kernel.channel.credential', { connectionId }, { actor: asUser(owner), orgId })).rejects.toMatchObject({ status: 403 });
@@ -318,19 +318,19 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     await expect(api.execute('kernel.channel.disconnect', { connectionId }, { actor: asUser(member), orgId })).rejects.toMatchObject({ status: 403 });
     // A member or viewer who skips the commands and calls the definers in their own context is refused by the database.
     for (const who of [member, viewer]) {
-      await expect(asMemberSql(who, orgId, 'SELECT crove_kernel.credential_put($1::uuid, $2, $3::bytea)', [connectionId, 'k', Buffer.from([1])])).rejects.toThrow(
+      await expect(asMemberSql(who, orgId, 'SELECT ludy_kernel.credential_put($1::uuid, $2, $3::bytea)', [connectionId, 'k', Buffer.from([1])])).rejects.toThrow(
         'CREDENTIAL_FORBIDDEN',
       );
-      await expect(asMemberSql(who, orgId, 'SELECT crove_kernel.credential_drop($1::uuid)', [connectionId])).rejects.toThrow('CREDENTIAL_FORBIDDEN');
+      await expect(asMemberSql(who, orgId, 'SELECT ludy_kernel.credential_drop($1::uuid)', [connectionId])).rejects.toThrow('CREDENTIAL_FORBIDDEN');
     }
     // An owner in their own context may (rolled back here), so the refusal above is about the role.
-    await expect(asMemberSql(owner, orgId, 'SELECT crove_kernel.credential_drop($1::uuid)', [connectionId])).resolves.toBeDefined();
+    await expect(asMemberSql(owner, orgId, 'SELECT ludy_kernel.credential_drop($1::uuid)', [connectionId])).resolves.toBeDefined();
     // Not even the owner reads a credential out through the API's login role.
-    await expect(asMemberSql(owner, orgId, 'SELECT * FROM crove_kernel.credential_get($1::uuid)', [connectionId])).rejects.toThrow(/permission denied/);
+    await expect(asMemberSql(owner, orgId, 'SELECT * FROM ludy_kernel.credential_get($1::uuid)', [connectionId])).rejects.toThrow(/permission denied/);
     // credential_put refuses a connection of another org: org A's owner cannot seal into org B's connection.
     const other = await orgWith([]);
     const foreign = await connect(other.orgId, other.owner, connectInput(other.orgId, 'b-token'));
-    await expect(asMemberSql(owner, orgId, 'SELECT crove_kernel.credential_put($1::uuid, $2, $3::bytea)', [foreign.connectionId, 'k', Buffer.from([1])])).rejects.toThrow(
+    await expect(asMemberSql(owner, orgId, 'SELECT ludy_kernel.credential_put($1::uuid, $2, $3::bytea)', [foreign.connectionId, 'k', Buffer.from([1])])).rejects.toThrow(
       'CHANNEL_NOT_FOUND',
     );
   });
@@ -351,9 +351,9 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     for (const who of [leaves, demoted, disabled]) conns[who] = (await connect(orgId, who, connectInput(orgId, `token-${who}`))).connectionId;
     for (const who of [leaves, demoted, disabled]) expect(openFor(orgId, await sealedOf(orgId, conns[who] as string))).toBe(`token-${who}`);
     await admin(async (c) => {
-      await c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, leaves]);
-      await c.query("UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, demoted]);
-      await c.query('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled]);
+      await c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, leaves]);
+      await c.query("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, demoted]);
+      await c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [disabled]);
     });
     for (const who of [leaves, demoted, disabled]) {
       await expect(sealedOf(orgId, conns[who] as string)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
@@ -365,10 +365,10 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const account = `acct-${randomUUID().slice(0, 8)}`;
     const { connectionId } = await connect(orgId, owner, connectInput(orgId, 'before-refresh', account));
     const refreshed = vault.seal('after-refresh', { orgId, provider: 'sandbox', externalAccountId: account });
-    await asWorkerSql(orgId, 'SELECT crove_kernel.credential_put($1::uuid, $2, $3::bytea)', [connectionId, refreshed.keyId, refreshed.envelope]);
+    await asWorkerSql(orgId, 'SELECT ludy_kernel.credential_put($1::uuid, $2, $3::bytea)', [connectionId, refreshed.keyId, refreshed.envelope]);
     expect(openFor(orgId, await sealedOf(orgId, connectionId))).toBe('after-refresh');
     await api.execute('kernel.channel.disconnect', { connectionId }, { actor: asUser(owner), orgId });
-    await expect(asMemberSql(owner, orgId, 'SELECT crove_kernel.credential_put($1::uuid, $2, $3::bytea)', [connectionId, 'k', Buffer.from([1])])).rejects.toThrow(
+    await expect(asMemberSql(owner, orgId, 'SELECT ludy_kernel.credential_put($1::uuid, $2, $3::bytea)', [connectionId, 'k', Buffer.from([1])])).rejects.toThrow(
       'CHANNEL_NOT_FOUND',
     );
   });
@@ -395,7 +395,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const { orgId, owner } = await orgWith([]);
     const { connectionId } = await connect(orgId, owner, connectInput(orgId, 'to-forget'));
     await api.execute('kernel.channel.disconnect', { connectionId }, { actor: asUser(owner), orgId });
-    const left = await admin((c) => c.query('SELECT 1 FROM crove_kernel.credential WHERE connection_id = $1', [connectionId]));
+    const left = await admin((c) => c.query('SELECT 1 FROM ludy_kernel.credential WHERE connection_id = $1', [connectionId]));
     expect(left.rowCount).toBe(0);
     await expect(sealedOf(orgId, connectionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ACTIVE' });
     const listed = await api.query<Array<{ id: string; status: string }>>('kernel.channel.list', { includeRevoked: true }, { actor: asUser(owner), orgId });
@@ -416,10 +416,10 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     const dump = await admin(async (c) => {
       const parts: string[] = [];
       for (const q of [
-        'SELECT detail::text AS t FROM crove_kernel.audit_event WHERE org_id = $1',
-        'SELECT payload::text AS t FROM crove_kernel.outbox_event WHERE org_id = $1',
-        'SELECT coalesce(response::text, \'\') AS t FROM crove_kernel.idempotency_key WHERE org_id = $1',
-        'SELECT row_to_json(c)::text AS t FROM crove_kernel.channel_connection c WHERE org_id = $1',
+        'SELECT detail::text AS t FROM ludy_kernel.audit_event WHERE org_id = $1',
+        'SELECT payload::text AS t FROM ludy_kernel.outbox_event WHERE org_id = $1',
+        'SELECT coalesce(response::text, \'\') AS t FROM ludy_kernel.idempotency_key WHERE org_id = $1',
+        'SELECT row_to_json(c)::text AS t FROM ludy_kernel.channel_connection c WHERE org_id = $1',
       ]) {
         const { rows } = await c.query<{ t: string }>(q, [orgId]);
         parts.push(...rows.map((r) => r.t));

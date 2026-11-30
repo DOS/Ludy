@@ -1,6 +1,6 @@
 // Invariant suite (Decision 7), External-tenant gate T18 (ADR-0029, issue #79): agents cannot raise their own power,
 // launder approvals or leave their org. Against a real PostgreSQL 17, as the real login roles: the API role
-// (crove_app) for users, the worker role (crove_worker) for system and agent actors. Keep this file self-contained:
+// (ludy_app) for users, the worker role (ludy_worker) for system and agent actors. Keep this file self-contained:
 // import package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a
 // superuser URL; the run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
@@ -161,35 +161,35 @@ const PROBES = [
 ];
 // Every table no agent context may write (refuse_agent_write), issue #79 and #244.
 const AGENT_READ_ONLY_TABLES = [
-  'crove_finance.journal_entry',
-  'crove_finance.journal_line',
-  'crove_finance.vendor_account_rule',
-  'crove_kernel.agent',
-  'crove_kernel.ai_run',
-  'crove_kernel.budget_policy',
-  'crove_kernel.kill_switch',
-  'crove_kernel.member_invite',
-  'crove_kernel.position',
-  'crove_kernel.proposal',
-  'crove_kernel.tenant',
-  'crove_kernel.tenant_member',
+  'ludy_finance.journal_entry',
+  'ludy_finance.journal_line',
+  'ludy_finance.vendor_account_rule',
+  'ludy_kernel.agent',
+  'ludy_kernel.ai_run',
+  'ludy_kernel.budget_policy',
+  'ludy_kernel.kill_switch',
+  'ludy_kernel.member_invite',
+  'ludy_kernel.position',
+  'ludy_kernel.proposal',
+  'ludy_kernel.tenant',
+  'ludy_kernel.tenant_member',
 ];
 // Issue #285: the only tables an agent context writes without agent_write_guard. Each has agent rules of its own
 // (task, task_comment, ai_run, activity) or is written only by a definer that stamps or counts from the context
 // (outbox_event, refusal_tally). Every other table of every crove_* schema carries the guard.
 const AGENT_WRITE_EXEMPT = [
-  'crove_kernel.activity',
-  'crove_kernel.ai_run',
-  'crove_kernel.outbox_event',
-  'crove_kernel.refusal_tally',
-  'crove_kernel.task',
-  'crove_kernel.task_comment',
+  'ludy_kernel.activity',
+  'ludy_kernel.ai_run',
+  'ludy_kernel.outbox_event',
+  'ludy_kernel.refusal_tally',
+  'ludy_kernel.task',
+  'ludy_kernel.task_comment',
 ];
 // Guarded tables that accept narrow agent writes (tested on their own below).
-const AGENT_WRITE_NARROW = ['crove_kernel.agent_wakeup', 'crove_kernel.audit_event', 'crove_kernel.idempotency_key', 'crove_kernel.outbox_pending'];
+const AGENT_WRITE_NARROW = ['ludy_kernel.agent_wakeup', 'ludy_kernel.audit_event', 'ludy_kernel.idempotency_key', 'ludy_kernel.outbox_pending'];
 
 suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', () => {
-  const dbName = `crove_test_t18_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_t18_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -213,7 +213,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -240,20 +240,20 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   async function auditRows(orgId: string, command: string) {
     return withAdmin(async (c) => {
       const { rows } = await c.query<{ actor_type: string; actor_id: string; outcome: string; detail: Record<string, unknown> }>(
-        'SELECT actor_type, actor_id, outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY occurred_at, id',
+        'SELECT actor_type, actor_id, outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY occurred_at, id',
         [orgId, command],
       );
       return rows;
     });
   }
 
-  // Runs SQL as crove_worker inside the agent's context, always rolled back.
+  // Runs SQL as ludy_worker inside the agent's context, always rolled back.
   async function inAgentContext<T>(orgId: string, actor: AgentActor, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: workerUrl }, dbIds);
+    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
+      await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
       return await fn(c);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
@@ -271,17 +271,17 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
       pools.push(pool);
       const target = createDb(pool);
       return {
@@ -356,14 +356,14 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     ]);
     // The refusals count against the agent itself (refusal tally), not against a user or the system.
     const tally = await withAdmin(async (c) =>
-      (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.refusal_tally WHERE org_id = $1 AND actor_key = $2`, [orgA, `agent:${agentId}`])).rows[0],
+      (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.refusal_tally WHERE org_id = $1 AND actor_key = $2`, [orgA, `agent:${agentId}`])).rows[0],
     );
     expect(tally?.n).toBeGreaterThan(0);
     // Nothing changed.
     const state = await withAdmin(async (c) => {
-      const agent = await c.query('SELECT max_risk, status, daily_run_cap FROM crove_kernel.agent WHERE id = $1', [agentId]);
-      const position = await c.query('SELECT role_key, holder_agent_id FROM crove_kernel.position WHERE id = $1', [positionId]);
-      const budgets = await c.query('SELECT count(*)::int AS n FROM crove_kernel.budget_policy WHERE org_id = $1', [orgA]);
+      const agent = await c.query('SELECT max_risk, status, daily_run_cap FROM ludy_kernel.agent WHERE id = $1', [agentId]);
+      const position = await c.query('SELECT role_key, holder_agent_id FROM ludy_kernel.position WHERE id = $1', [positionId]);
+      const budgets = await c.query('SELECT count(*)::int AS n FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgA]);
       return { agent: agent.rows[0], position: position.rows[0], budgets: budgets.rows[0] };
     });
     expect(state).toEqual({
@@ -383,18 +383,18 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { actor, agentId, positionId } = await liveAgent(orgA, owner);
     // A switch on a module no agent here belongs to, for the release attempt (row triggers fire per row).
     const switchId = await withAdmin(async (c) =>
-      (await c.query(`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'hr', $2) RETURNING id`, [orgA, owner])).rows[0].id as string,
+      (await c.query(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'hr', $2) RETURNING id`, [orgA, owner])).rows[0].id as string,
     );
     const statements: Array<[string, unknown[]]> = [
-      [`INSERT INTO crove_kernel.position (org_id, title, module, role_key) VALUES ($1, 'x', 'finance', 'owner')`, [orgA]],
-      [`UPDATE crove_kernel.position SET role_key = 'owner' WHERE id = $1`, [positionId]],
-      [`UPDATE crove_kernel.position SET holder_agent_id = NULL WHERE id = $1`, [positionId]],
-      [`UPDATE crove_kernel.agent SET max_risk = 'R2' WHERE id = $1`, [agentId]],
-      [`INSERT INTO crove_kernel.agent (org_id, template_key, display_name, created_by) VALUES ($1, '${TEMPLATE}', 'x', $2)`, [orgA, agentId]],
-      [`UPDATE crove_kernel.ai_run SET expires_at = expires_at + interval '1 day' WHERE id = $1`, [actor.runId]],
-      [`INSERT INTO crove_kernel.budget_policy (org_id, scope, target, monthly_limit, updated_by) VALUES ($1, 'org', '*', 1, $2)`, [orgA, agentId]],
-      [`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'agent', $2::text, $2::uuid)`, [orgA, agentId]],
-      [`UPDATE crove_kernel.kill_switch SET released_at = now(), released_by = $1 WHERE id = $2`, [agentId, switchId]],
+      [`INSERT INTO ludy_kernel.position (org_id, title, module, role_key) VALUES ($1, 'x', 'finance', 'owner')`, [orgA]],
+      [`UPDATE ludy_kernel.position SET role_key = 'owner' WHERE id = $1`, [positionId]],
+      [`UPDATE ludy_kernel.position SET holder_agent_id = NULL WHERE id = $1`, [positionId]],
+      [`UPDATE ludy_kernel.agent SET max_risk = 'R2' WHERE id = $1`, [agentId]],
+      [`INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, created_by) VALUES ($1, '${TEMPLATE}', 'x', $2)`, [orgA, agentId]],
+      [`UPDATE ludy_kernel.ai_run SET expires_at = expires_at + interval '1 day' WHERE id = $1`, [actor.runId]],
+      [`INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, updated_by) VALUES ($1, 'org', '*', 1, $2)`, [orgA, agentId]],
+      [`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'agent', $2::text, $2::uuid)`, [orgA, agentId]],
+      [`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $1 WHERE id = $2`, [agentId, switchId]],
     ];
     for (const [text, values] of statements) {
       await expect(
@@ -407,7 +407,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   it('applies P02, P03, P05 and P06 to agents: no R3 or R2, nothing above max_risk, no tainted write that does not propagate taint', async () => {
     const { actor, agentId } = await liveAgent(orgA, owner);
     // The run is tainted only when a claimed wake-up was; this one came from a human task.
-    const run = async () => withAdmin(async (c) => (await c.query('SELECT tainted FROM crove_kernel.ai_run WHERE id = $1', [actor.runId])).rows[0]);
+    const run = async () => withAdmin(async (c) => (await c.query('SELECT tainted FROM ludy_kernel.ai_run WHERE id = $1', [actor.runId])).rows[0]);
     expect(await run()).toEqual({ tainted: false });
     const as = { actor, orgId: orgA };
     await expect(worker.execute('t18.r3', {}, as)).rejects.toMatchObject({ code: 'FORBIDDEN', details: { rule: 'P05' } });
@@ -421,7 +421,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await app.execute('kernel.agent.update', { id: agentId, maxRisk: 'R1' }, { actor: asMfa(owner), orgId: orgA });
 
     // A tainted run: only commands that propagate the taint run at R1.
-    await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
     await expect(worker.execute('t18.r1', {}, as)).rejects.toMatchObject({ details: { rule: 'P03' } });
     await expect(worker.execute('t18.r1_propagate', {}, as)).resolves.toEqual({ ok: true });
     await expect(worker.execute('t18.r0', {}, as)).resolves.toEqual({ ok: true });
@@ -431,13 +431,13 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { actor } = await liveAgent(orgA, owner);
     // The org's only human is the owner; an agent holds a chief accountant position. Eligible approvers: the owner.
     const snapshot = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
       return eligibleApprovers(trx, orgA, 'finance.purchase.record');
     });
     expect(snapshot).toEqual([owner]);
     const proposal = { command: 'finance.purchase.record', status: 'pending', eligible_approvers: [owner, actor.agentId], authors: [], co_authors: null };
     const asAgent = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
       return {
         agent: await decideApproval(trx, orgA, actor as Actor, proposal, { lock: false }),
         owner: await decideApproval(trx, orgA, asUser(owner), proposal, { lock: false }),
@@ -457,13 +457,13 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
 
     // The run outlives its expiry (a stalled worker): it cannot enter any more, and a new run takes the task.
     await withAdmin((c) =>
-      c.query(`UPDATE crove_kernel.ai_run SET started_at = now() - interval '1 hour', expires_at = now() - interval '30 minutes' WHERE id = $1`, [first.runId]),
+      c.query(`UPDATE ludy_kernel.ai_run SET started_at = now() - interval '1 hour', expires_at = now() - interval '30 minutes' WHERE id = $1`, [first.runId]),
     );
     await expect(worker.execute('kernel.task.comment', { id: first.taskId, fence, body: 'muộn' }, as1)).rejects.toMatchObject({ code: 'AGENT_RUN_NOT_LIVE' });
     await app.execute('kernel.task.create', { title: 'Đánh thức lại', assigneePositionId: first.positionId }, { actor: asUser(owner), orgId: orgA });
     const second = await worker.execute<{ runId: string }>('kernel.agent.run.start', { agentId: first.agentId }, { actor: SYSTEM, orgId: orgA });
     expect(second.runId).toEqual(expect.any(String));
-    const states = await withAdmin(async (c) => (await c.query('SELECT status FROM crove_kernel.ai_run WHERE id = $1', [first.runId])).rows[0]);
+    const states = await withAdmin(async (c) => (await c.query('SELECT status FROM ludy_kernel.ai_run WHERE id = $1', [first.runId])).rows[0]);
     expect(states).toEqual({ status: 'expired' });
     const as2 = { actor: { type: 'agent' as const, agentId: first.agentId, runId: second.runId }, orgId: orgA };
     const taken = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: first.taskId }, as2);
@@ -476,15 +476,15 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // In the database: an agent context writes no task or comment it does not hold, and cannot move a task.
     const open = await app.execute<{ taskId: string }>('kernel.task.create', { title: 'Chưa nhận', assigneePositionId: first.positionId }, { actor: asUser(owner), orgId: orgA });
     const leaseRequired = { code: '42501', message: 'AGENT_LEASE_REQUIRED' };
-    await expect(inAgentContext(orgA, as2.actor, (c) => c.query(`UPDATE crove_kernel.task SET status = 'done' WHERE id = $1`, [open.taskId]))).rejects.toMatchObject(leaseRequired);
+    await expect(inAgentContext(orgA, as2.actor, (c) => c.query(`UPDATE ludy_kernel.task SET status = 'done' WHERE id = $1`, [open.taskId]))).rejects.toMatchObject(leaseRequired);
     await expect(
-      inAgentContext(orgA, as2.actor, (c) => c.query(`INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'agent')`, [orgA, open.taskId])),
+      inAgentContext(orgA, as2.actor, (c) => c.query(`INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'agent')`, [orgA, open.taskId])),
     ).rejects.toMatchObject(leaseRequired);
     await expect(
-      inAgentContext(orgA, as2.actor, (c) => c.query(`UPDATE crove_kernel.task SET lock_expires_at = lock_expires_at + interval '1 day' WHERE id = $1`, [first.taskId])),
+      inAgentContext(orgA, as2.actor, (c) => c.query(`UPDATE ludy_kernel.task SET lock_expires_at = lock_expires_at + interval '1 day' WHERE id = $1`, [first.taskId])),
     ).rejects.toMatchObject(leaseRequired);
     await expect(
-      inAgentContext(orgA, as2.actor, (c) => c.query(`UPDATE crove_kernel.task SET assignee_position_id = NULL WHERE id = $1`, [first.taskId])),
+      inAgentContext(orgA, as2.actor, (c) => c.query(`UPDATE ludy_kernel.task SET assignee_position_id = NULL WHERE id = $1`, [first.taskId])),
     ).rejects.toMatchObject({ code: '42501', message: 'AGENT_TASK_FIELD' });
   });
 
@@ -495,7 +495,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await app.executeOrgless('kernel.member.invite.accept', { token: acceptPath.split('#')[1] }, { actor: asUser(memberId) });
     const { positionId } = await app.execute<{ positionId: string }>('kernel.position.create', { title: 'Kế toán viên', module: 'finance', roleKey: 'finance.accountant' }, { actor: asMfa(owner), orgId: orgA });
     await app.execute('kernel.position.assign', { id: positionId, holder: { type: 'user', userId: memberId } }, { actor: asMfa(owner), orgId: orgA });
-    const holder = async () => withAdmin(async (c) => (await c.query('SELECT holder_user_id FROM crove_kernel.position WHERE id = $1', [positionId])).rows[0]);
+    const holder = async () => withAdmin(async (c) => (await c.query('SELECT holder_user_id FROM ludy_kernel.position WHERE id = $1', [positionId])).rows[0]);
     expect(await holder()).toEqual({ holder_user_id: memberId });
     await app.execute('kernel.member.remove', { userId: memberId }, { actor: asMfa(owner), orgId: orgA });
     expect(await holder()).toEqual({ holder_user_id: null });
@@ -516,17 +516,17 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // Two transactions: S -> T and T -> S at once. The second waits for the per-org lock and sees the first.
     const s = await make('S');
     const t = await make('T');
-    const one = createDbClient({ connectionString: appUrl }, dbIds);
-    const two = createDbClient({ connectionString: appUrl }, dbIds);
+    const one = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const two = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
     await one.connect();
     await two.connect();
     try {
       for (const c of [one, two]) {
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(owner, orgA)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(owner, orgA)]);
       }
-      await one.query('UPDATE crove_kernel.position SET reports_to = $1 WHERE id = $2', [t, s]);
-      const second = two.query('UPDATE crove_kernel.position SET reports_to = $1 WHERE id = $2', [s, t]).then(
+      await one.query('UPDATE ludy_kernel.position SET reports_to = $1 WHERE id = $2', [t, s]);
+      const second = two.query('UPDATE ludy_kernel.position SET reports_to = $1 WHERE id = $2', [s, t]).then(
         () => 'updated',
         (e: { message: string }) => e.message,
       );
@@ -541,8 +541,8 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // Other isolation levels would walk an old snapshot, so they are refused.
     await expect(
       db.transaction().setIsolationLevel('repeatable read').execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
-        await sql`UPDATE crove_kernel.position SET reports_to = ${p}::uuid WHERE id = ${s}::uuid`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
+        await sql`UPDATE ludy_kernel.position SET reports_to = ${p}::uuid WHERE id = ${s}::uuid`.execute(trx);
       }),
     ).rejects.toThrow(/POSITION_CHART_ISOLATION/);
   });
@@ -554,20 +554,20 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // Only the worker login role may enter an agent context (EXECUTE and session_user).
     const can = await withAdmin(async (c) => {
       const { rows } = await c.query<{ role: string; can: boolean }>(
-        `SELECT r AS role, has_function_privilege(r, 'crove_kernel.enter_agent_context(uuid,uuid,uuid)', 'EXECUTE') AS can
-         FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) r ORDER BY 1`,
+        `SELECT r AS role, has_function_privilege(r, 'ludy_kernel.enter_agent_context(uuid,uuid,uuid)', 'EXECUTE') AS can
+         FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r ORDER BY 1`,
       );
       return Object.fromEntries(rows.map((row) => [row.role, row.can]));
     });
-    expect(can).toEqual({ crove_app: false, crove_definer_tenant: false, crove_tenant: false, crove_worker: true });
+    expect(can).toEqual({ ludy_app: false, ludy_definer_tenant: false, ludy_tenant: false, ludy_worker: true });
     await expect(app.query('kernel.task.list', {}, { actor, orgId: orgA })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(app.execute('kernel.task.checkout', { id: randomUUID() }, { actor, orgId: orgA })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await withAdmin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('GRANT EXECUTE ON FUNCTION crove_kernel.enter_agent_context(uuid,uuid,uuid) TO crove_app');
-        await c.query('SET SESSION AUTHORIZATION crove_app');
-        await expect(c.query('SELECT crove_kernel.enter_agent_context($1, $2, $3)', [orgA, actor.agentId, actor.runId])).rejects.toMatchObject({
+        await c.query('GRANT EXECUTE ON FUNCTION ludy_kernel.enter_agent_context(uuid,uuid,uuid) TO ludy_app');
+        await c.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(c.query('SELECT ludy_kernel.enter_agent_context($1, $2, $3)', [orgA, actor.agentId, actor.runId])).rejects.toMatchObject({
           message: 'AGENT_CONTEXT_WORKER_ONLY',
         });
       } finally {
@@ -590,7 +590,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { actor, positionId, taskId } = await liveAgent(orgA, owner, boss.positionId);
     const below = await app.execute<{ positionId: string }>('kernel.position.create', { title: 'Nhân viên', module: 'finance', roleKey: 'finance.accountant', reportsTo: positionId }, { actor: asMfa(owner), orgId: orgA });
     const as = { actor, orgId: orgA };
-    await withAdmin((c) => c.query('UPDATE crove_kernel.task SET tainted = true WHERE id = $1', [taskId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.task SET tainted = true WHERE id = $1', [taskId]));
     const { fence } = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: taskId }, as);
     for (const target of [boss.positionId, positionId]) {
       await expect(worker.execute('kernel.task.delegate', { id: taskId, fence, assigneePositionId: target, title: 'Giao' }, as)).rejects.toMatchObject({ code: 'OUTSIDE_SUBTREE' });
@@ -599,7 +599,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const escalated = await worker.execute<{ taskId: string; assigneePositionId: string | null }>('kernel.task.escalate', { id: taskId, fence, title: 'Cần duyệt', reason: 'Vượt quyền' }, as);
     expect(escalated.assigneePositionId).toBe(boss.positionId);
     const rows = await withAdmin(async (c) =>
-      (await c.query('SELECT id, request_depth, tainted, created_by_type, created_by_id FROM crove_kernel.task WHERE id = ANY($1::uuid[]) ORDER BY id', [[delegated.taskId, escalated.taskId]])).rows,
+      (await c.query('SELECT id, request_depth, tainted, created_by_type, created_by_id FROM ludy_kernel.task WHERE id = ANY($1::uuid[]) ORDER BY id', [[delegated.taskId, escalated.taskId]])).rows,
     );
     expect(rows).toEqual(
       [delegated.taskId, escalated.taskId].sort().map((id) => ({ id, request_depth: 1, tainted: true, created_by_type: 'agent', created_by_id: actor.agentId })),
@@ -611,11 +611,11 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   it('keeps kill-switch and budget targets canonical, so an agent id in capitals still stops the agent', async () => {
     const { actor, agentId } = await liveAgent(orgA, owner);
     await app.execute('kernel.agent.kill_switch.engage', { scope: 'agent', target: agentId.toUpperCase() }, { actor: asUser(owner), orgId: orgA });
-    const stored = await withAdmin(async (c) => (await c.query('SELECT target FROM crove_kernel.kill_switch WHERE org_id = $1 AND scope = $2 AND released_at IS NULL', [orgA, 'agent'])).rows);
+    const stored = await withAdmin(async (c) => (await c.query('SELECT target FROM ludy_kernel.kill_switch WHERE org_id = $1 AND scope = $2 AND released_at IS NULL', [orgA, 'agent'])).rows);
     expect(stored).toContainEqual({ target: agentId });
     await expect(worker.query('kernel.task.list', {}, { actor, orgId: orgA })).rejects.toMatchObject({ code: 'AGENT_RUN_NOT_LIVE' });
     const forced = await withAdmin(async (c) =>
-      (await c.query(`INSERT INTO crove_kernel.ai_run (org_id, agent_id, module, expires_at) VALUES ($1, $2, 'finance', now() + interval '5 minutes') RETURNING id`, [orgA, agentId])).rows[0].id as string,
+      (await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, expires_at) VALUES ($1, $2, 'finance', now() + interval '5 minutes') RETURNING id`, [orgA, agentId])).rows[0].id as string,
     );
     await expect(worker.query('kernel.task.list', {}, { actor: { type: 'agent', agentId, runId: forced }, orgId: orgA })).rejects.toMatchObject({ code: 'KILL_SWITCH_ON' });
     // The tables refuse a target in any other form, whoever writes it.
@@ -624,7 +624,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       const extra = table === 'kill_switch' ? '' : ', monthly_limit';
       const values = table === 'kill_switch' ? '($1, $2, $3, $4)' : '($1, $2, $3, $4, 1)';
       await expect(
-        withAdmin((c) => c.query(`INSERT INTO crove_kernel.${table} ${columns.replace(')', `${extra})`)} VALUES ${values}`, [orgA, 'agent', agentId.toUpperCase(), owner])),
+        withAdmin((c) => c.query(`INSERT INTO ludy_kernel.${table} ${columns.replace(')', `${extra})`)} VALUES ${values}`, [orgA, 'agent', agentId.toUpperCase(), owner])),
         table,
       ).rejects.toMatchObject({ code: '23514' });
     }
@@ -639,7 +639,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await expect(worker.execute('kernel.agent.run.start', { agentId }, { actor: SYSTEM, orgId: orgB })).resolves.toEqual({ runId: null, reason: 'kill_switch' });
     // A run that exists while the switch is on cannot enter either.
     const forced = await withAdmin(async (c) =>
-      (await c.query(`INSERT INTO crove_kernel.ai_run (org_id, agent_id, module, expires_at) VALUES ($1, $2, 'finance', now() + interval '5 minutes') RETURNING id`, [orgB, agentId])).rows[0].id as string,
+      (await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, expires_at) VALUES ($1, $2, 'finance', now() + interval '5 minutes') RETURNING id`, [orgB, agentId])).rows[0].id as string,
     );
     await expect(worker.query('kernel.task.list', {}, { actor: { type: 'agent', agentId, runId: forced }, orgId: orgB })).rejects.toMatchObject({ code: 'KILL_SWITCH_ON' });
   });
@@ -649,8 +649,8 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { actor, positionId } = await liveAgent(orgA, owner);
     const as = { actor, orgId: orgA };
     const { taskId } = await app.execute<{ taskId: string }>('kernel.task.create', { title: 'Nội dung từ tệp', assigneePositionId: positionId }, { actor: asUser(owner), orgId: orgA });
-    await withAdmin((c) => c.query('UPDATE crove_kernel.task SET tainted = true WHERE id = $1', [taskId]));
-    const runTainted = async () => withAdmin(async (c) => (await c.query('SELECT tainted FROM crove_kernel.ai_run WHERE id = $1', [actor.runId])).rows[0]?.tainted as boolean);
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.task SET tainted = true WHERE id = $1', [taskId]));
+    const runTainted = async () => withAdmin(async (c) => (await c.query('SELECT tainted FROM ludy_kernel.ai_run WHERE id = $1', [actor.runId])).rows[0]?.tainted as boolean);
     expect(await runTainted()).toBe(false);
     // An untainted run never reads tainted content.
     const listed = await worker.query<{ tasks: Array<{ id: string }> }>('kernel.task.list', {}, as);
@@ -670,17 +670,17 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const second = await app.execute<{ taskId: string }>('kernel.task.create', { title: 'Việc hai', assigneePositionId: positionId }, { actor: asUser(owner), orgId: orgA });
     const first = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: taskId }, as);
     const other = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: second.taskId }, as);
-    const taint = async (id: string) => withAdmin(async (c) => (await c.query('SELECT tainted FROM crove_kernel.task WHERE id = $1', [id])).rows[0]?.tainted as boolean);
+    const taint = async (id: string) => withAdmin(async (c) => (await c.query('SELECT tainted FROM ludy_kernel.task WHERE id = $1', [id])).rows[0]?.tainted as boolean);
     expect([await taint(taskId), await taint(second.taskId)]).toEqual([false, false]);
     // The run turns tainted (it read a tainted wake-up's content, say).
-    await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
     await worker.execute('kernel.task.comment', { id: taskId, fence: first.fence, body: 'Từ nội dung chưa tin cậy' }, as);
     expect(await taint(taskId)).toBe(true);
     await worker.execute('kernel.task.set_status', { id: second.taskId, fence: other.fence, status: 'in_review' }, as);
     expect(await taint(second.taskId)).toBe(true);
     // In the database, whatever the statement: a held task's taint cannot be cleared by the agent.
     const kept = await inAgentContext(orgA, actor, async (c) =>
-      (await c.query<{ tainted: boolean }>('UPDATE crove_kernel.task SET tainted = false WHERE id = $1 RETURNING tainted', [taskId])).rows[0],
+      (await c.query<{ tainted: boolean }>('UPDATE ludy_kernel.task SET tainted = false WHERE id = $1 RETURNING tainted', [taskId])).rows[0],
     );
     expect(kept).toEqual({ tainted: true });
   });
@@ -690,17 +690,17 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const as = { actor, orgId: orgA };
     const clean = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: taskId }, as);
     const dirty = await app.execute<{ taskId: string }>('kernel.task.create', { title: 'Bẩn', assigneePositionId: positionId }, { actor: asUser(owner), orgId: orgA });
-    await withAdmin((c) => c.query('UPDATE crove_kernel.task SET tainted = true WHERE id = $1', [dirty.taskId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.task SET tainted = true WHERE id = $1', [dirty.taskId]));
     // One agent transaction: claim the tainted task (the sealed context still says untainted), then write the clean one.
     const after = await inAgentContext(orgA, actor, async (c) => {
       await c.query(
-        `UPDATE crove_kernel.task SET checkout_run_id = $2, lock_expires_at = now() + interval '5 minutes', fence = fence + 1,
+        `UPDATE ludy_kernel.task SET checkout_run_id = $2, lock_expires_at = now() + interval '5 minutes', fence = fence + 1,
            status = 'in_progress' WHERE id = $1`,
         [dirty.taskId, actor.runId],
       );
-      await c.query(`INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'chép lại', 'agent')`, [orgA, taskId]);
-      const comment = await c.query<{ tainted: boolean }>('SELECT tainted FROM crove_kernel.task_comment WHERE task_id = $1 ORDER BY created_at DESC LIMIT 1', [taskId]);
-      const task = await c.query<{ tainted: boolean }>('SELECT tainted FROM crove_kernel.task WHERE id = $1', [taskId]);
+      await c.query(`INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'chép lại', 'agent')`, [orgA, taskId]);
+      const comment = await c.query<{ tainted: boolean }>('SELECT tainted FROM ludy_kernel.task_comment WHERE task_id = $1 ORDER BY created_at DESC LIMIT 1', [taskId]);
+      const task = await c.query<{ tainted: boolean }>('SELECT tainted FROM ludy_kernel.task WHERE id = $1', [taskId]);
       return { comment: comment.rows[0], task: task.rows[0] };
     });
     expect(after).toEqual({ comment: { tainted: true }, task: { tainted: true } });
@@ -715,7 +715,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const child = await inAgentContext(orgA, actor, async (c) =>
       (
         await c.query(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, source_ref, source_event_id,
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, source_ref, source_event_id,
              created_by_type, status, due, created_at)
            VALUES ($1, 'x', 'escalation', $2, $3, 'event', $4, $5, 'system', 'done', now() + interval '1 day', now() - interval '1 year')
            RETURNING source, source_ref, source_event_id, status, due, created_by_type, created_at > now() - interval '1 minute' AS fresh`,
@@ -731,24 +731,24 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const other = await liveAgent(orgA, owner);
     // Allowed: false to true on the context's own run, nothing else changed.
     const own = await inAgentContext(orgA, actor, async (c) =>
-      (await c.query<{ tainted: boolean }>('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1 RETURNING tainted', [actor.runId])).rows[0],
+      (await c.query<{ tainted: boolean }>('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1 RETURNING tainted', [actor.runId])).rows[0],
     );
     expect(own).toEqual({ tainted: true });
-    await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
     const refused: Array<[string, unknown[]]> = [
-      ['UPDATE crove_kernel.ai_run SET tainted = false WHERE id = $1', [actor.runId]],
-      [`UPDATE crove_kernel.ai_run SET tainted = true, expires_at = expires_at + interval '1 day' WHERE id = $1`, [other.runId]],
-      ['UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [other.runId]],
+      ['UPDATE ludy_kernel.ai_run SET tainted = false WHERE id = $1', [actor.runId]],
+      [`UPDATE ludy_kernel.ai_run SET tainted = true, expires_at = expires_at + interval '1 day' WHERE id = $1`, [other.runId]],
+      ['UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [other.runId]],
     ];
     for (const [text, values] of refused) {
       await expect(inAgentContext(orgA, actor, (c) => c.query(text, values)), text).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
     }
     // An untainted run cannot take a wider write either.
     await expect(
-      inAgentContext(orgA, other.actor, (c) => c.query(`UPDATE crove_kernel.ai_run SET tainted = true, cost = 0 WHERE id = $1`, [other.runId])),
+      inAgentContext(orgA, other.actor, (c) => c.query(`UPDATE ludy_kernel.ai_run SET tainted = true, cost = 0 WHERE id = $1`, [other.runId])),
     ).resolves.toBeDefined();
     await expect(
-      inAgentContext(orgA, other.actor, (c) => c.query(`UPDATE crove_kernel.ai_run SET tainted = true, error = 'x' WHERE id = $1`, [other.runId])),
+      inAgentContext(orgA, other.actor, (c) => c.query(`UPDATE ludy_kernel.ai_run SET tainted = true, error = 'x' WHERE id = $1`, [other.runId])),
     ).rejects.toMatchObject({ message: 'AGENT_FORBIDDEN' });
   });
 
@@ -762,7 +762,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await worker.execute('kernel.task.checkout', { id: taskId }, { actor, orgId: orgA });
     const insert = (kind: string, assignee: string | null) => (c: pg.Client) =>
       c.query(
-        `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type)
+        `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type)
          VALUES ($1, 'x', $2, $3, $4, 'human', 'agent') RETURNING id`,
         [orgA, kind, assignee, taskId],
       );
@@ -792,16 +792,16 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   it('refuses writes to the tenant, members, invites, proposals and human-confirmed finance rows in an agent context', async () => {
     const { actor } = await liveAgent(orgA, owner);
     const proposalId = await withAdmin(async (c) =>
-      (await c.query(`INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload) VALUES ($1, 't18', 't18', 'rejected', 'T18', '{}') RETURNING id`, [orgA])).rows[0].id as string,
+      (await c.query(`INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload) VALUES ($1, 't18', 't18', 'rejected', 'T18', '{}') RETURNING id`, [orgA])).rows[0].id as string,
     );
     const statements: Array<[string, unknown[]]> = [
-      [`UPDATE crove_kernel.tenant SET name = 'AI' WHERE org_id = $1`, [orgA]],
-      [`UPDATE crove_kernel.tenant_member SET role = 'owner' WHERE org_id = $1`, [orgA]],
-      [`DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, owner]],
-      [`INSERT INTO crove_kernel.member_invite (org_id, email, role, invited_by) VALUES ($1, 'ai@t18.test', 'admin', $2)`, [orgA, owner]],
-      [`INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload) VALUES ($1, 't18', 't18', 'AI', '{}')`, [orgA]],
-      [`UPDATE crove_kernel.proposal SET status = 'approved', decided_by = $2 WHERE id = $1`, [proposalId, owner]],
-      [`INSERT INTO crove_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '156')`, [orgA, randomUUID()]],
+      [`UPDATE ludy_kernel.tenant SET name = 'AI' WHERE org_id = $1`, [orgA]],
+      [`UPDATE ludy_kernel.tenant_member SET role = 'owner' WHERE org_id = $1`, [orgA]],
+      [`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, owner]],
+      [`INSERT INTO ludy_kernel.member_invite (org_id, email, role, invited_by) VALUES ($1, 'ai@t18.test', 'admin', $2)`, [orgA, owner]],
+      [`INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload) VALUES ($1, 't18', 't18', 'AI', '{}')`, [orgA]],
+      [`UPDATE ludy_kernel.proposal SET status = 'approved', decided_by = $2 WHERE id = $1`, [proposalId, owner]],
+      [`INSERT INTO ludy_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '156')`, [orgA, randomUUID()]],
     ];
     for (const [text, values] of statements) {
       await expect(inAgentContext(orgA, actor, (c) => c.query(text, values)), text).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
@@ -811,8 +811,8 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       withAdmin(async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, actor.agentId, actor.runId]);
-          await c.query(`INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id) VALUES ($1, current_date, 'AI', 't18', $2)`, [orgA, randomUUID()]);
+          await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, actor.agentId, actor.runId]);
+          await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id) VALUES ($1, current_date, 'AI', 't18', $2)`, [orgA, randomUUID()]);
         } finally {
           await c.query('ROLLBACK');
         }
@@ -840,13 +840,13 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const recordId = randomUUID();
     await worker.execute('t18.whoami', { recordId }, { actor, orgId: orgA });
     const rows = async (id: string) =>
-      withAdmin(async (c) => (await c.query('SELECT actor_id, agent_id FROM crove_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgA, id])).rows);
+      withAdmin(async (c) => (await c.query('SELECT actor_id, agent_id FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [orgA, id])).rows);
     expect(await rows(recordId)).toEqual([{ actor_id: null, agent_id: actor.agentId }]);
     // A direct insert in the agent context names that agent, not a user or another agent.
     const stamped = await inAgentContext(orgA, actor, async (c) =>
       (
         await c.query(
-          `INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, agent_id)
+          `INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, agent_id)
            VALUES ($1, 't18', $2, 't18', 'x', $3, $4) RETURNING actor_id, agent_id`,
           [orgA, randomUUID(), owner, other.agentId],
         )
@@ -855,9 +855,9 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     expect(stamped).toEqual({ actor_id: null, agent_id: actor.agentId });
     // A user context cannot attribute its activity to an agent.
     const asHuman = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
       const { rows: inserted } = await sql<{ agent_id: string | null }>`
-        INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, agent_id)
+        INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary, actor_id, agent_id)
         VALUES (${orgA}::uuid, 't18', ${randomUUID()}::uuid, 't18', 'x', ${owner}::uuid, ${actor.agentId}::uuid) RETURNING agent_id`.execute(trx);
       return inserted[0];
     });
@@ -898,10 +898,10 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
           `SELECT n.nspname || '.' || c.relname AS name,
                   EXISTS (SELECT 1 FROM pg_trigger t
                           WHERE t.tgrelid = c.oid AND t.tgname = 'agent_write_guard' AND NOT t.tgisinternal AND t.tgenabled = 'O'
-                            AND t.tgfoid = 'crove_kernel.agent_write_guard()'::regprocedure
+                            AND t.tgfoid = 'ludy_kernel.agent_write_guard()'::regprocedure
                             AND (t.tgtype & 1) = 1 AND (t.tgtype & 2) = 2 AND (t.tgtype & 28) = 28) AS guarded
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'crove_meta'
+           WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'ludy_meta'
              AND c.relkind IN ('r', 'p') AND NOT c.relispartition
            ORDER BY 1`,
         )
@@ -914,9 +914,9 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       (
         await c.query<{ definer: boolean; config: string[]; callers: string[] }>(
           `SELECT p.prosecdef AS definer, p.proconfig AS config,
-                  ARRAY(SELECT r FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) r
+                  ARRAY(SELECT r FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r
                         WHERE has_function_privilege(r, p.oid, 'EXECUTE')) AS callers
-           FROM pg_proc p WHERE p.oid = 'crove_kernel.agent_write_guard()'::regprocedure`,
+           FROM pg_proc p WHERE p.oid = 'ludy_kernel.agent_write_guard()'::regprocedure`,
         )
       ).rows[0],
     );
@@ -929,7 +929,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       const found: Array<[string, string]> = [];
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, actor.agentId, actor.runId]);
+        await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, actor.agentId, actor.runId]);
         for (const { name } of tables.filter((t) => t.guarded && !AGENT_WRITE_NARROW.includes(t.name))) {
           await c.query('SAVEPOINT probe');
           const [schema, table] = name.split('.') as [string, string];
@@ -951,13 +951,13 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   it('refuses an agent the tenant tables the denylist left open, through its real login role', async () => {
     const { actor } = await liveAgent(orgA, owner);
     const statements: Array<[string, unknown[]]> = [
-      [`INSERT INTO crove_kernel.party (org_id, name) VALUES ($1, 'AI')`, [orgA]],
-      [`UPDATE crove_kernel.party SET name = 'AI' WHERE org_id = $1`, [orgA]],
-      [`INSERT INTO crove_kernel.file (org_id) VALUES ($1)`, [orgA]],
-      [`INSERT INTO crove_kernel.extraction (org_id) VALUES ($1)`, [orgA]],
-      [`INSERT INTO crove_finance.purchase_document (org_id) VALUES ($1)`, [orgA]],
+      [`INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'AI')`, [orgA]],
+      [`UPDATE ludy_kernel.party SET name = 'AI' WHERE org_id = $1`, [orgA]],
+      [`INSERT INTO ludy_kernel.file (org_id) VALUES ($1)`, [orgA]],
+      [`INSERT INTO ludy_kernel.extraction (org_id) VALUES ($1)`, [orgA]],
+      [`INSERT INTO ludy_finance.purchase_document (org_id) VALUES ($1)`, [orgA]],
     ];
-    await withAdmin((c) => c.query(`INSERT INTO crove_kernel.party (org_id, name) VALUES ($1, 'Nhà cung cấp')`, [orgA]));
+    await withAdmin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'Nhà cung cấp')`, [orgA]));
     for (const [text, values] of statements) {
       await expect(inAgentContext(orgA, actor, (c) => c.query(text, values)), text).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
     }
@@ -966,7 +966,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   // Issue #886: the operator's AI switch stops every agent of every org, in the database as at the gates.
   it('refuses every agent context while the deployment-wide AI switch is engaged, and lets it in once released', async () => {
     const { actor } = await liveAgent(orgA, owner);
-    const set = (engaged: boolean) => withAdmin((c) => c.query(`SELECT crove_kernel.global_kill_switch_set('ai', $1, 'diễn tập', 'ops')`, [engaged]));
+    const set = (engaged: boolean) => withAdmin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', $1, 'diễn tập', 'ops')`, [engaged]));
     await set(true);
     try {
       await expect(inAgentContext(orgA, actor, async () => 'in')).rejects.toMatchObject({ code: '42501', message: 'KILL_SWITCH_ON' });
@@ -981,7 +981,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { actor } = await liveAgent(orgA, owner);
     await worker.execute('t333.forge_run', {}, { actor, orgId: orgA });
     const rows = await withAdmin(async (c) =>
-      (await c.query(`SELECT actor_type, actor_id, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't333.forge_run' AND actor_id = $2`, [orgA, actor.agentId])).rows,
+      (await c.query(`SELECT actor_type, actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't333.forge_run' AND actor_id = $2`, [orgA, actor.agentId])).rows,
     );
     expect(rows).toEqual([{ actor_type: 'agent', actor_id: actor.agentId, detail: expect.objectContaining({ agentRun: actor.runId, note: 1 }) }]);
   });
@@ -991,31 +991,31 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { actor } = await liveAgent(orgA, owner);
     const queue = `test-agent-guard-${randomUUID().slice(0, 8)}`;
     const seeded = await withAdmin(async (c) => {
-      await c.query(`SELECT crove_jobs.create_queue($1, '{"policy":"standard","partition":true}'::jsonb)`, [queue]);
+      await c.query(`SELECT ludy_jobs.create_queue($1, '{"policy":"standard","partition":true}'::jsonb)`, [queue]);
       // Outside an agent context the worker's own traffic passes, in the new partition too: one row in each queue, so
       // the updates and deletes below have a row to refuse.
       const ids: string[] = [];
       for (const name of ['kernel-agent-wake', queue]) {
-        ids.push((await c.query<{ id: string }>(`INSERT INTO crove_jobs.job (name, data) VALUES ($1, '{}') RETURNING id`, [name])).rows[0]?.id as string);
+        ids.push((await c.query<{ id: string }>(`INSERT INTO ludy_jobs.job (name, data) VALUES ($1, '{}') RETURNING id`, [name])).rows[0]?.id as string);
       }
       return ids;
     });
     const forbidden = { code: '42501', message: 'AGENT_FORBIDDEN' };
     for (const name of ['kernel-agent-wake', queue]) {
       const statements = [
-        `INSERT INTO crove_jobs.job (name, data) VALUES ('${name}', '{}')`,
-        `UPDATE crove_jobs.job SET state = 'completed' WHERE name = '${name}' AND id = ANY('{${seeded.join(',')}}'::uuid[])`,
-        `DELETE FROM crove_jobs.job WHERE name = '${name}' AND id = ANY('{${seeded.join(',')}}'::uuid[])`,
+        `INSERT INTO ludy_jobs.job (name, data) VALUES ('${name}', '{}')`,
+        `UPDATE ludy_jobs.job SET state = 'completed' WHERE name = '${name}' AND id = ANY('{${seeded.join(',')}}'::uuid[])`,
+        `DELETE FROM ludy_jobs.job WHERE name = '${name}' AND id = ANY('{${seeded.join(',')}}'::uuid[])`,
       ];
       for (const text of statements) {
         await expect(inAgentContext(orgA, actor, (c) => c.query(text)), text).rejects.toMatchObject(forbidden);
       }
     }
-    await expect(inAgentContext(orgA, actor, (c) => c.query(`SELECT crove_jobs.create_queue('agent-made-queue', '{"policy":"standard"}'::jsonb)`))).rejects.toMatchObject({ code: '42501' });
+    await expect(inAgentContext(orgA, actor, (c) => c.query(`SELECT ludy_jobs.create_queue('agent-made-queue', '{"policy":"standard"}'::jsonb)`))).rejects.toMatchObject({ code: '42501' });
     // The rows written outside the context are still there and unchanged: the refusals changed nothing.
-    const left = await withAdmin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM crove_jobs.job WHERE id = ANY($1::uuid[]) AND state = 'created'`, [seeded])).rows[0]?.n);
+    const left = await withAdmin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM ludy_jobs.job WHERE id = ANY($1::uuid[]) AND state = 'created'`, [seeded])).rows[0]?.n);
     expect(left).toBe(2);
-    await withAdmin((c) => c.query(`DELETE FROM crove_jobs.job WHERE id = ANY($1::uuid[])`, [seeded]));
+    await withAdmin((c) => c.query(`DELETE FROM ludy_jobs.job WHERE id = ANY($1::uuid[])`, [seeded]));
   });
 
   it('lets an agent write audit rows, idempotency keys and wake-ups only for itself and only forward', async () => {
@@ -1026,7 +1026,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const forbidden = { code: '42501', message: 'AGENT_FORBIDDEN' };
     const audit = (actorType: string, actorId: string, run: string, at = 'now()') => (c: pg.Client) =>
       c.query<{ recent: boolean }>(
-        `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail, occurred_at)
+        `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail, occurred_at)
          VALUES ($1, $2, $3, 'kernel.org.export.record', $4, 'ok', 'x', $5, ${at})
          RETURNING occurred_at BETWEEN now() - interval '1 minute' AND now() + interval '1 minute' AS recent`,
         [orgA, actorType, actorId, randomUUID(), JSON.stringify({ agentRun: run })],
@@ -1042,33 +1042,33 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await expect(app.query('kernel.org.export.get', {}, { actor: asUser(owner), orgId: orgA })).resolves.toMatchObject({ export: null });
 
     // Pending outbox rows: inserts only, so an agent transaction never claims every org's pending events.
-    await expect(inAgentContext(orgA, actor, (c) => c.query('SELECT * FROM crove_kernel.outbox_claim(10)'))).rejects.toMatchObject(forbidden);
+    await expect(inAgentContext(orgA, actor, (c) => c.query('SELECT * FROM ludy_kernel.outbox_claim(10)'))).rejects.toMatchObject(forbidden);
 
     // Idempotency keys: this run's only, so an agent never plants an answer a user's retry would replay.
     const key = (actorKey: string) => (c: pg.Client) =>
-      c.query(`INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'k', 't18', 'x')`, [orgA, actorKey]);
+      c.query(`INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'k', 't18', 'x')`, [orgA, actorKey]);
     await expect(inAgentContext(orgA, actor, key(`user:${owner}`))).rejects.toMatchObject(forbidden);
     await expect(inAgentContext(orgA, actor, key(`agent:${agentId}:${other.runId}`))).rejects.toMatchObject(forbidden);
     await expect(inAgentContext(orgA, actor, key(`agent:${agentId}:${actor.runId}`))).resolves.toMatchObject({ rowCount: 1 });
     await withAdmin((c) =>
-      c.query(`INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'u', 't18', 'x')`, [orgA, `user:${owner}`]),
+      c.query(`INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'u', 't18', 'x')`, [orgA, `user:${owner}`]),
     );
     // Actor-scoped RLS (#5245) hides user:<owner> rows from an agent context on UPDATE and DELETE before row triggers run,
     // keeping user:<owner> rows unreachable and untouched.
     await expect(
       inAgentContext(orgA, actor, (c) =>
-        c.query(`UPDATE crove_kernel.idempotency_key SET response = '{"value": 1}' WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
+        c.query(`UPDATE ludy_kernel.idempotency_key SET response = '{"value": 1}' WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
       ),
     ).resolves.toMatchObject({ rowCount: 0 });
     await expect(
       inAgentContext(orgA, actor, (c) =>
-        c.query(`DELETE FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
+        c.query(`DELETE FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2`, [orgA, `user:${owner}`]),
       ),
     ).resolves.toMatchObject({ rowCount: 0 });
 
     const untouchedUserKey = await withAdmin((c) =>
       c.query<{ response: unknown }>(
-        `SELECT response FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2 AND key = 'u'`,
+        `SELECT response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2 AND key = 'u'`,
         [orgA, `user:${owner}`],
       ),
     );
@@ -1082,41 +1082,41 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await app.execute('kernel.task.create', { title: 'Chính nó', assigneePositionId: positionId }, { actor: asUser(owner), orgId: orgA });
     for (const target of [outside.agentId, agentId]) {
       await expect(
-        inAgentContext(orgA, actor, (c) => c.query(`UPDATE crove_kernel.agent_wakeup SET request_count = request_count + 1 WHERE agent_id = $1 AND status = 'pending'`, [target])),
+        inAgentContext(orgA, actor, (c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET request_count = request_count + 1 WHERE agent_id = $1 AND status = 'pending'`, [target])),
         target,
       ).rejects.toMatchObject(forbidden);
     }
-    await withAdmin((c) => c.query(`UPDATE crove_kernel.agent_wakeup SET tainted = true WHERE agent_id = $1 AND status = 'pending'`, [other.agentId]));
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET tainted = true WHERE agent_id = $1 AND status = 'pending'`, [other.agentId]));
     await expect(
-      inAgentContext(orgA, actor, (c) => c.query(`UPDATE crove_kernel.agent_wakeup SET status = 'done', run_id = $2 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId, actor.runId])),
+      inAgentContext(orgA, actor, (c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET status = 'done', run_id = $2 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId, actor.runId])),
     ).rejects.toMatchObject(forbidden);
-    await withAdmin((c) => c.query(`UPDATE crove_kernel.agent_wakeup SET request_count = 3, request_depth = 2 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId]));
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET request_count = 3, request_depth = 2 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId]));
     await expect(
-      inAgentContext(orgA, actor, (c) => c.query(`UPDATE crove_kernel.agent_wakeup SET request_count = 1 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId])),
+      inAgentContext(orgA, actor, (c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET request_count = 1 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId])),
     ).rejects.toMatchObject(forbidden);
     // The coalescing upsert the runtime makes (count and depth up, reasons appended) is allowed.
     await expect(
       inAgentContext(orgA, actor, (c) =>
-        c.query(`UPDATE crove_kernel.agent_wakeup SET request_count = request_count + 1, reasons = reasons || '[{"why": "t18"}]' WHERE agent_id = $1 AND status = 'pending'`, [other.agentId]),
+        c.query(`UPDATE ludy_kernel.agent_wakeup SET request_count = request_count + 1, reasons = reasons || '[{"why": "t18"}]' WHERE agent_id = $1 AND status = 'pending'`, [other.agentId]),
       ),
     ).resolves.toMatchObject({ rowCount: 1 });
     await expect(
-      inAgentContext(orgA, actor, (c) => c.query(`UPDATE crove_kernel.agent_wakeup SET request_depth = 0 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId])),
+      inAgentContext(orgA, actor, (c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET request_depth = 0 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId])),
     ).rejects.toMatchObject(forbidden);
     const kept = await inAgentContext(orgA, actor, async (c) =>
-      (await c.query<{ tainted: boolean }>(`UPDATE crove_kernel.agent_wakeup SET tainted = false WHERE agent_id = $1 AND status = 'pending' RETURNING tainted`, [other.agentId])).rows[0],
+      (await c.query<{ tainted: boolean }>(`UPDATE ludy_kernel.agent_wakeup SET tainted = false WHERE agent_id = $1 AND status = 'pending' RETURNING tainted`, [other.agentId])).rows[0],
     );
     expect(kept).toEqual({ tainted: true });
     await expect(
-      inAgentContext(orgA, actor, (c) => c.query(`INSERT INTO crove_kernel.agent_wakeup (org_id, agent_id, status, run_id) VALUES ($1, $2, 'claimed', $3)`, [orgA, other.agentId, actor.runId])),
+      inAgentContext(orgA, actor, (c) => c.query(`INSERT INTO ludy_kernel.agent_wakeup (org_id, agent_id, status, run_id) VALUES ($1, $2, 'claimed', $3)`, [orgA, other.agentId, actor.runId])),
     ).rejects.toMatchObject(forbidden);
     // A tainted run's new request is tainted whatever it writes.
-    await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
-    await withAdmin((c) => c.query(`UPDATE crove_kernel.agent_wakeup SET status = 'done', run_id = $2 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId, other.runId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [actor.runId]));
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.agent_wakeup SET status = 'done', run_id = $2 WHERE agent_id = $1 AND status = 'pending'`, [other.agentId, other.runId]));
     const inserted = await inAgentContext(orgA, actor, async (c) =>
       (
         await c.query<{ tainted: boolean; request_count: number }>(
-          `INSERT INTO crove_kernel.agent_wakeup (org_id, agent_id, tainted, request_count) VALUES ($1, $2, false, 99) RETURNING tainted, request_count`,
+          `INSERT INTO ludy_kernel.agent_wakeup (org_id, agent_id, tainted, request_count) VALUES ($1, $2, false, 99) RETURNING tainted, request_count`,
           [orgA, other.agentId],
         )
       ).rows[0],
@@ -1135,7 +1135,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await expect(
       inAgentContext(orgA, actor, (c) =>
         c.query(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type)
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type)
            VALUES ($1, 'x', 'delegation', $2, $3, 'human', 'agent')`,
           [orgA, below.positionId, taskId],
         ),
@@ -1148,7 +1148,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
 
   async function newestEvent(orgId: string, type: string): Promise<string> {
     return withAdmin(async (c) =>
-      (await c.query<{ id: string }>('SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY id DESC LIMIT 1', [orgId, type])).rows[0]?.id as string,
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY id DESC LIMIT 1', [orgId, type])).rows[0]?.id as string,
     );
   }
 
@@ -1157,7 +1157,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       (
         await c.query(
           `SELECT command, status, tainted, policy_flags, authors, eligible_approvers, requested_by_agent, requested_by_run, source_task_id,
-                  decided_by, decided_by_agent, result FROM crove_kernel.proposal WHERE id = $1`,
+                  decided_by, decided_by_agent, result FROM ludy_kernel.proposal WHERE id = $1`,
           [id],
         )
       ).rows[0],
@@ -1188,7 +1188,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     return withAdmin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, policy_flags, tainted,
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, policy_flags, tainted,
                                               requested_by_agent, requested_by_run, source_task_id)
            VALUES ($1, 't260', $2, 'T260', '{}', ARRAY[$3::uuid], $4, $5, $6, $7, $8, $9) RETURNING id`,
           [
@@ -1212,7 +1212,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     return withAdmin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, source, source_ref, created_by_type)
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, source, source_ref, created_by_type)
            VALUES ($1, 'Duyệt', 'proposal_review', $2, 'event', $3, 'system') RETURNING id`,
           [orgA, positionId, JSON.stringify({ type: 'kernel.proposal', id: proposalId })],
         )
@@ -1239,13 +1239,13 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const agent = await liveAgent(orgA, owner);
     const asked = await agentProposes(agent, 't260.prop_r3');
     const human = await humanProposal('t260.prop_r3', { flags: null });
-    const name = await withAdmin(async (c) => (await c.query<{ display_name: string }>('SELECT display_name FROM crove_kernel.agent WHERE id = $1', [agent.agentId])).rows[0]?.display_name as string);
+    const name = await withAdmin(async (c) => (await c.query<{ display_name: string }>('SELECT display_name FROM ludy_kernel.agent WHERE id = $1', [agent.agentId])).rows[0]?.display_name as string);
     expect(name).not.toBe('');
     // A human proposal whose payload, title and kind claim an agent origin (and name another agent in the org).
     const spoof = await withAdmin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
            VALUES ($1, 'finance.purchase', 'finance.purchase.record', $2, $3, ARRAY[$4::uuid], '[]') RETURNING id`,
           [
             orgA,
@@ -1288,7 +1288,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     });
     // Authors: the agent and its run, and the human who created the task (P10, the creator chain); approvers: humans.
     expect(row.authors).toEqual([{ type: 'agent', id: agent.agentId, run: agent.runId }, { type: 'user', id: owner }]);
-    const task = await withAdmin(async (c) => (await c.query('SELECT status, checkout_run_id FROM crove_kernel.task WHERE id = $1', [agent.taskId])).rows[0]);
+    const task = await withAdmin(async (c) => (await c.query('SELECT status, checkout_run_id FROM ludy_kernel.task WHERE id = $1', [agent.taskId])).rows[0]);
     expect(task).toEqual({ status: 'waiting', checkout_run_id: null });
     // One proposal per request, however often the job runs.
     await expect(worker.execute('kernel.agent.proposal.create', { eventId: r3.eventId }, { actor: SYSTEM, orgId: orgA })).resolves.toMatchObject({ proposalId: null, reason: 'duplicate' });
@@ -1298,14 +1298,14 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const r2 = await agentProposes(second, 't260.prop_r2');
     expect((await proposalRow(r2.proposalId as string)).policy_flags).toEqual(['P06']);
     const third = await liveAgent(orgA, owner);
-    await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [third.runId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [third.runId]));
     const tainted = await agentProposes(third, 't260.prop_r1');
     expect(await proposalRow(tainted.proposalId as string)).toMatchObject({ tainted: true, policy_flags: ['P03'] });
     const fourth = await liveAgent(orgA, owner);
     const fromEvent = await withAdmin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, source, created_by_type) VALUES ($1, 'Từ sự kiện', 'general', $2, 'event', 'system') RETURNING id`,
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, source, created_by_type) VALUES ($1, 'Từ sự kiện', 'general', $2, 'event', 'system') RETURNING id`,
           [orgA, fourth.positionId],
         )
       ).rows[0]?.id as string,
@@ -1330,7 +1330,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // A forged request (another agent's run on this task) creates nothing.
     const forged = await withAdmin(async (c) =>
       (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.outbox_event (org_id, type, payload) VALUES ($1, 'kernel.agent.proposal_requested', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.outbox_event (org_id, type, payload) VALUES ($1, 'kernel.agent.proposal_requested', $2) RETURNING id`, [
           orgA,
           JSON.stringify({
             agentId: fifth.agentId,
@@ -1358,7 +1358,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const { fence } = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: cancelled.taskId }, as);
     await worker.execute('kernel.task.propose', { id: cancelled.taskId, fence, preparer: 't260.prepare', input: { command: 't260.prop_r1' } }, as);
     const eventId = await newestEvent(orgA, 'kernel.agent.proposal_requested');
-    await withAdmin((c) => c.query(`UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [cancelled.runId]));
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [cancelled.runId]));
     await expect(worker.execute('kernel.agent.proposal.create', { eventId }, { actor: SYSTEM, orgId: orgA })).resolves.toEqual({ proposalId: null, reason: 'run_not_live' });
   });
 
@@ -1476,7 +1476,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       deepLogged.mockRestore();
     }
     expect((await proposalRow(deep.id)).status).toBe('pending');
-    expect(await withAdmin(async (c) => (await c.query('SELECT count(*)::int AS n FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2', [orgA, 't1697.inner'])).rows[0]?.n)).toBe(0);
+    expect(await withAdmin(async (c) => (await c.query('SELECT count(*)::int AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2', [orgA, 't1697.inner'])).rows[0]?.n)).toBe(0);
   });
 
   it('refuses an event from a proposal command declared free of contact and payment writes, itself or through a command it runs (#1710)', async () => {
@@ -1527,7 +1527,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       }
       expect((await proposalRow(asked.proposalId as string)).status, command).toBe('pending');
     }
-    expect(await withAdmin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM crove_kernel.outbox_event WHERE org_id = $1 AND type LIKE 't1710e.%'`, [orgA])).rows[0]?.n)).toBe(0);
+    expect(await withAdmin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type LIKE 't1710e.%'`, [orgA])).rows[0]?.n)).toBe(0);
   });
 
   it('refuses a command that declares a job table when a proposal command declared free of contact and payment writes runs it, and still runs one that declares only queue statistics (#2107)', async () => {
@@ -1561,7 +1561,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       logged.mockRestore();
     }
     expect((await proposalRow(refused)).status).toBe('pending');
-    expect(await withAdmin(async (c) => (await c.query('SELECT count(*)::int AS n FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2', [orgA, 't2107.job_inner'])).rows[0]?.n)).toBe(0);
+    expect(await withAdmin(async (c) => (await c.query('SELECT count(*)::int AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2', [orgA, 't2107.job_inner'])).rows[0]?.n)).toBe(0);
     // The statistics start no work: the same shape with queue_stats runs.
     const allowed = await flags('t2107.nests_stats');
     await expect((await agentApproves(await liveAgent(orgA, owner), allowed)).execute()).resolves.toEqual({ approved: true, reason: null });
@@ -1687,7 +1687,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await expect(worker.execute(delegates.name, {}, as)).resolves.toEqual({ ok: true });
     await expect(worker.execute(viaReadOnly.name, {}, as)).resolves.toEqual({ read: true });
     // Nothing the refused commands wrote stayed.
-    const kept = await withAdmin(async (c) => (await c.query(`SELECT dedupe_key FROM crove_kernel.inbox_item WHERE org_id = $1 AND dedupe_key LIKE $2 ORDER BY 1`, [orgA, `t1710:%${suffix}`])).rows);
+    const kept = await withAdmin(async (c) => (await c.query(`SELECT dedupe_key FROM ludy_kernel.inbox_item WHERE org_id = $1 AND dedupe_key LIKE $2 ORDER BY 1`, [orgA, `t1710:%${suffix}`])).rows);
     expect(kept).toEqual([{ dedupe_key: `t1710:declared-${suffix}` }]);
   });
 
@@ -1746,8 +1746,8 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
         return { ok: true };
       },
     });
-    // A row in a partition (a day of crove_jobs.queue_stats) counts under the partitioned table a manifest declares.
-    const statsRow = sql`INSERT INTO crove_jobs.queue_stats (name) VALUES (${`t1797_${suffix}`})`;
+    // A row in a partition (a day of ludy_jobs.queue_stats) counts under the partitioned table a manifest declares.
+    const statsRow = sql`INSERT INTO ludy_jobs.queue_stats (name) VALUES (${`t1797_${suffix}`})`;
     const statsUndeclared = command('stats_undeclared', {
       writes: [],
       handler: async (ctx) => {
@@ -1780,7 +1780,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     } finally {
       logged.mockRestore();
     }
-    const kept = await withAdmin(async (c) => (await c.query(`SELECT dedupe_key FROM crove_kernel.inbox_item WHERE org_id = $1 AND dedupe_key LIKE $2`, [orgA, `t1797:%${suffix}`])).rows);
+    const kept = await withAdmin(async (c) => (await c.query(`SELECT dedupe_key FROM ludy_kernel.inbox_item WHERE org_id = $1 AND dedupe_key LIKE $2`, [orgA, `t1797:%${suffix}`])).rows);
     expect(kept).toEqual([]);
   });
 
@@ -1812,7 +1812,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     worker.register({ commands: [leavesEvent, caller] });
     await expect(worker.execute(caller.name, {}, { actor: SYSTEM, orgId: orgA })).resolves.toMatchObject({ status: 'refused' });
     // The event was written before the savepoint rolled back, so it went with it.
-    const events = await withAdmin(async (c) => (await c.query('SELECT count(*)::int AS n FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = $2', [orgA, eventType])).rows[0]?.n);
+    const events = await withAdmin(async (c) => (await c.query('SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2', [orgA, eventType])).rows[0]?.n);
     expect(events).toBe(0);
   });
 
@@ -1943,7 +1943,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const outcomes = await Promise.all(late);
     expect(outcomes).toHaveLength(2);
     for (const outcome of outcomes) expect(outcome).toMatch(/after the handler returned/);
-    const kept = await withAdmin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM crove_kernel.inbox_item WHERE org_id = $1 AND dedupe_key LIKE $2`, [orgA, `t1831:late-%${suffix}`])).rows[0]?.n);
+    const kept = await withAdmin(async (c) => (await c.query(`SELECT count(*)::int AS n FROM ludy_kernel.inbox_item WHERE org_id = $1 AND dedupe_key LIKE $2`, [orgA, `t1831:late-%${suffix}`])).rows[0]?.n);
     expect(kept).toBe(0);
   });
 
@@ -2020,7 +2020,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // A tainted run cannot even record an approval (P03, the runtime).
     const clean = await humanProposal('t260.prop_r1');
     const tainted = await liveAgent(orgA, owner);
-    await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [tainted.runId]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [tainted.runId]));
     const taintedTask = await reviewTaskFor(tainted.positionId, clean);
     const claimed = await worker.execute<{ fence: string }>('kernel.task.checkout', { id: taintedTask }, { actor: tainted.actor, orgId: orgA });
     await expect(
@@ -2062,7 +2062,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     // A forged approval event naming that copy executes nothing either.
     const forged = await withAdmin(async (c) =>
       (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.outbox_event (org_id, type, payload) VALUES ($1, 'kernel.agent.proposal_approved', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.outbox_event (org_id, type, payload) VALUES ($1, 'kernel.agent.proposal_approved', $2) RETURNING id`, [
           orgA,
           JSON.stringify({ agentId: delegate.agentId, runId: delegate.runId, taskId: copy, proposalId: clean.proposalId, revision: 1 }),
         ])
@@ -2085,11 +2085,11 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
       const proposalId = await humanProposal('t260.prop_r1');
       const approver = await liveAgent(orgA, owner);
       const { execute } = await agentApproves(approver, proposalId);
-      if (change === 'taint') await withAdmin((c) => c.query('UPDATE crove_kernel.ai_run SET tainted = true WHERE id = $1', [approver.runId]));
-      if (change === 'kill') await withAdmin((c) => c.query(`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'agent', $2, $3)`, [orgA, approver.agentId, owner]));
-      if (change === 'revision') await withAdmin((c) => c.query('UPDATE crove_kernel.proposal SET revision = 2 WHERE id = $1', [proposalId]));
+      if (change === 'taint') await withAdmin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [approver.runId]));
+      if (change === 'kill') await withAdmin((c) => c.query(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'agent', $2, $3)`, [orgA, approver.agentId, owner]));
+      if (change === 'revision') await withAdmin((c) => c.query('UPDATE ludy_kernel.proposal SET revision = 2 WHERE id = $1', [proposalId]));
       // A kill switch engaged and released while the job waits leaves the run cancelled.
-      if (change === 'cancel') await withAdmin((c) => c.query(`UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [approver.runId]));
+      if (change === 'cancel') await withAdmin((c) => c.query(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [approver.runId]));
       await expect(execute(), change).resolves.toEqual({ approved: false, reason });
       expect((await proposalRow(proposalId)).status, change).toBe('pending');
     }
@@ -2098,7 +2098,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const approver = await liveAgent(orgA, owner);
     const forged = await withAdmin(async (c) =>
       (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.outbox_event (org_id, type, payload) VALUES ($1, 'kernel.agent.proposal_approved', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.outbox_event (org_id, type, payload) VALUES ($1, 'kernel.agent.proposal_approved', $2) RETURNING id`, [
           orgA,
           JSON.stringify({ agentId: approver.agentId, runId: approver.runId, taskId: approver.taskId, proposalId, revision: 1 }),
         ])
@@ -2119,17 +2119,17 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const unassessed = await humanProposal('t260.prop_r1', { flags: null, tainted: true });
     const statements: Array<[string, unknown[], string]> = [
       // An agent decision on a flagged proposal, or by the agent that asked for it.
-      [`UPDATE crove_kernel.proposal SET decided_by_agent = $2, status = 'executed' WHERE id = $1`, [flagged, requester.agentId], '23514'],
-      [`UPDATE crove_kernel.proposal SET decided_by_agent = $2, status = 'executed' WHERE id = $1`, [asked.proposalId, requester.agentId], '23514'],
+      [`UPDATE ludy_kernel.proposal SET decided_by_agent = $2, status = 'executed' WHERE id = $1`, [flagged, requester.agentId], '23514'],
+      [`UPDATE ludy_kernel.proposal SET decided_by_agent = $2, status = 'executed' WHERE id = $1`, [asked.proposalId, requester.agentId], '23514'],
       // Flags are never removed; the causal chain and the taint never change.
-      [`UPDATE crove_kernel.proposal SET policy_flags = '{}' WHERE id = $1`, [flagged], '23514'],
-      [`UPDATE crove_kernel.proposal SET requested_by_agent = NULL, requested_by_run = NULL, source_task_id = NULL WHERE id = $1`, [asked.proposalId], '23514'],
-      [`UPDATE crove_kernel.proposal SET tainted = false WHERE id = $1`, [taintedRow], '23514'],
+      [`UPDATE ludy_kernel.proposal SET policy_flags = '{}' WHERE id = $1`, [flagged], '23514'],
+      [`UPDATE ludy_kernel.proposal SET requested_by_agent = NULL, requested_by_run = NULL, source_task_id = NULL WHERE id = $1`, [asked.proposalId], '23514'],
+      [`UPDATE ludy_kernel.proposal SET tainted = false WHERE id = $1`, [taintedRow], '23514'],
       // Flags nobody assessed never become an assessment, and an agent never decides such a proposal.
-      [`UPDATE crove_kernel.proposal SET policy_flags = '{}' WHERE id = $1`, [unassessed], '23514'],
-      [`UPDATE crove_kernel.proposal SET decided_by_agent = $2, status = 'executed' WHERE id = $1`, [unassessed, requester.agentId], '23514'],
+      [`UPDATE ludy_kernel.proposal SET policy_flags = '{}' WHERE id = $1`, [unassessed], '23514'],
+      [`UPDATE ludy_kernel.proposal SET decided_by_agent = $2, status = 'executed' WHERE id = $1`, [unassessed, requester.agentId], '23514'],
       // A half chain.
-      [`INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, requested_by_agent) VALUES ($1, 't', 't', 't', '{}', $2)`, [orgA, requester.agentId], '23514'],
+      [`INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, requested_by_agent) VALUES ($1, 't', 't', 't', '{}', $2)`, [orgA, requester.agentId], '23514'],
     ];
     for (const [text, values, code] of statements) {
       await expect(withAdmin((c) => c.query(text, values)), text).rejects.toMatchObject({ code });
@@ -2140,14 +2140,14 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     expect((await proposalRow(unassessed)).policy_flags).toBeNull();
     // An agent context still never writes a proposal.
     await expect(
-      inAgentContext(orgA, requester.actor, (c) => c.query(`UPDATE crove_kernel.proposal SET status = 'rejected' WHERE id = $1`, [asked.proposalId])),
+      inAgentContext(orgA, requester.actor, (c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'rejected' WHERE id = $1`, [asked.proposalId])),
     ).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
   });
 
   it('keeps humans for R3 and four-eyes: agent authors never count, and the requesting agent never reviews its proposal', async () => {
     // P10 counts only humans: an agent author neither blocks nor satisfies four-eyes.
     const decided = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(owner, orgA)}::text)`.execute(trx);
       const base = { command: 'finance.purchase.record', status: 'pending', eligible_approvers: [owner], co_authors: null };
       const agentAuthor = { type: 'agent', id: randomUUID(), run: randomUUID() };
       return {
@@ -2164,7 +2164,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     await worker.execute('kernel.agent.dispatch_event', { eventId: created }, { actor: SYSTEM, orgId: orgA });
     const reviews = await withAdmin(async (c) =>
       (
-        await c.query<{ assignee_position_id: string }>(`SELECT assignee_position_id FROM crove_kernel.task WHERE org_id = $1 AND kind = 'proposal_review' AND source_ref->>'id' = $2`, [
+        await c.query<{ assignee_position_id: string }>(`SELECT assignee_position_id FROM ludy_kernel.task WHERE org_id = $1 AND kind = 'proposal_review' AND source_ref->>'id' = $2`, [
           orgA,
           asked.proposalId,
         ])
@@ -2179,11 +2179,11 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
   // ---------------------------------------------------------------------------------------------------------------
 
   async function proposalLabel(id: string) {
-    return withAdmin(async (c) => (await c.query<{ kind: string; title: string }>('SELECT kind, title FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0]);
+    return withAdmin(async (c) => (await c.query<{ kind: string; title: string }>('SELECT kind, title FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0]);
   }
 
   async function eventPayload(id: string): Promise<Record<string, unknown>> {
-    return withAdmin(async (c) => (await c.query<{ payload: Record<string, unknown> }>('SELECT payload FROM crove_kernel.outbox_event WHERE id = $1', [id])).rows[0]?.payload ?? {});
+    return withAdmin(async (c) => (await c.query<{ payload: Record<string, unknown> }>('SELECT payload FROM ludy_kernel.outbox_event WHERE id = $1', [id])).rows[0]?.payload ?? {});
   }
 
   // Inserts an outbox event as the database owner, outside emit(), optionally with the command_id and created_at of
@@ -2192,11 +2192,11 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     return withAdmin(async (c) => {
       const { rows } = copyFrom
         ? await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.outbox_event (org_id, type, payload, command_id, created_at)
-             SELECT org_id, $2, $3, command_id, created_at FROM crove_kernel.outbox_event WHERE org_id = $1 AND id = $4 RETURNING id`,
+            `INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, command_id, created_at)
+             SELECT org_id, $2, $3, command_id, created_at FROM ludy_kernel.outbox_event WHERE org_id = $1 AND id = $4 RETURNING id`,
             [orgA, type, JSON.stringify(payload), copyFrom],
           )
-        : await c.query<{ id: string }>('INSERT INTO crove_kernel.outbox_event (org_id, type, payload) VALUES ($1, $2, $3) RETURNING id', [orgA, type, JSON.stringify(payload)]);
+        : await c.query<{ id: string }>('INSERT INTO ludy_kernel.outbox_event (org_id, type, payload) VALUES ($1, $2, $3) RETURNING id', [orgA, type, JSON.stringify(payload)]);
       return rows[0]?.id as string;
     });
   }
@@ -2228,13 +2228,13 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     expect(Object.keys(requested).filter((k) => k !== 'legalEntityId').sort()).toEqual(['agentId', 'command', 'draftId', 'preparer', 'runId', 'taskId']);
     expect(JSON.stringify(requested)).not.toContain('payload');
     const pendingDraft = (taskId: string) =>
-      withAdmin(async (c) => (await c.query<{ d: unknown }>('SELECT pending_draft AS d FROM crove_kernel.task WHERE id = $1', [taskId])).rows[0]?.d);
+      withAdmin(async (c) => (await c.query<{ d: unknown }>('SELECT pending_draft AS d FROM ludy_kernel.task WHERE id = $1', [taskId])).rows[0]?.d);
     expect(await pendingDraft(declaredAgent.taskId)).toBeNull();
     // A draft that is no longer the one the request names (replaced on its task) asks for nothing, and stays.
     const replacedAgent = await liveAgent(orgA, owner);
     await propose(replacedAgent, echo('t260.prop_r1'));
     const replacedEvent = await newestEvent(orgA, 'kernel.agent.proposal_requested');
-    await withAdmin((c) => c.query(`UPDATE crove_kernel.task SET pending_draft = jsonb_set(pending_draft, '{id}', to_jsonb(gen_random_uuid()::text)) WHERE id = $1`, [replacedAgent.taskId]));
+    await withAdmin((c) => c.query(`UPDATE ludy_kernel.task SET pending_draft = jsonb_set(pending_draft, '{id}', to_jsonb(gen_random_uuid()::text)) WHERE id = $1`, [replacedAgent.taskId]));
     await expect(createFrom(replacedEvent)).resolves.toEqual({ proposalId: null, reason: 'draft_replaced' });
     expect(await pendingDraft(replacedAgent.taskId)).not.toBeNull();
     await propose(await liveAgent(orgA, owner), echo('t260.prop_r1'));
@@ -2262,7 +2262,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const insert = (flags: string | null) =>
       withAdmin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, policy_flags)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, policy_flags)
            VALUES ($1, 't', 't260.prop_r1', 't', '{}', ARRAY[$2::uuid], '[]', $3)`,
           [orgA, owner, flags],
         ),
@@ -2276,7 +2276,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const killSwitch = (scope: 'agent' | 'module', target: string, released: boolean, engagedAt = 'now()') =>
       withAdmin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by, engaged_at, released_by, released_at)
+          `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by, engaged_at, released_by, released_at)
            VALUES ($1, $2, $3, $4, ${engagedAt}, CASE WHEN $5::boolean THEN $4::uuid END, CASE WHEN $5::boolean THEN now() END)`,
           [orgA, scope, target, owner, released],
         ),
@@ -2309,7 +2309,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const engagedEvent = await record(engaged);
     await killSwitch('agent', engaged.agentId, false);
     await expect(createFrom(engagedEvent)).resolves.toEqual({ proposalId: null, reason: 'stopped' });
-    await withAdmin((c) => c.query('UPDATE crove_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE target = $1 AND released_at IS NULL', [engaged.agentId, owner]));
+    await withAdmin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE target = $1 AND released_at IS NULL', [engaged.agentId, owner]));
     const finished = await liveAgent(orgA, owner);
     const finishedEvent = await record(finished);
     await worker.execute('kernel.agent.run.finish', { runId: finished.runId, outcome: 'succeeded' }, { actor: SYSTEM, orgId: orgA });
@@ -2322,14 +2322,14 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const orphan = await withAdmin(async (c) => {
       const task = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, kind, source, created_by_type, created_by_id) VALUES ($1, 'Không giao', 'general', 'human', 'user', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.task (org_id, title, kind, source, created_by_type, created_by_id) VALUES ($1, 'Không giao', 'general', 'human', 'user', $2) RETURNING id`,
           [orgA, owner],
         )
       ).rows[0]?.id as string;
-      await c.query('UPDATE crove_kernel.position SET holder_agent_id = NULL WHERE id = $1', [requester.positionId]);
+      await c.query('UPDATE ludy_kernel.position SET holder_agent_id = NULL WHERE id = $1', [requester.positionId]);
       return (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, policy_flags, requested_by_agent, requested_by_run, source_task_id)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, policy_flags, requested_by_agent, requested_by_run, source_task_id)
            VALUES ($1, 't260', 't260.prop_r1', 'T435', '{}', ARRAY[$2::uuid], $3, '{}', $4, $5, $6) RETURNING id`,
           [orgA, owner, JSON.stringify([{ type: 'user', id: owner }]), requester.agentId, requester.runId, task],
         )
@@ -2355,8 +2355,8 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const fromCheckout = await withAdmin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.outbox_event (org_id, type, payload, command_id, created_at)
-           SELECT org_id, 'kernel.agent.proposal_requested', $2, command_id, occurred_at FROM crove_kernel.audit_event
+          `INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, command_id, created_at)
+           SELECT org_id, 'kernel.agent.proposal_requested', $2, command_id, occurred_at FROM ludy_kernel.audit_event
            WHERE org_id = $1 AND command = 'kernel.task.checkout' AND actor_id = $3 ORDER BY occurred_at DESC LIMIT 1 RETURNING id`,
           [orgA, JSON.stringify(request), asker.agentId],
         )
@@ -2387,7 +2387,7 @@ suite('agents in the org chart: T18 negative tests on PostgreSQL (ADR-0029)', ()
     const oldRun = await withAdmin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.ai_run (org_id, agent_id, module, status, tainted, started_at, expires_at, finished_at)
+          `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, tainted, started_at, expires_at, finished_at)
            VALUES ($1, $2, 'finance', 'succeeded', false, now() - interval '1 hour', now() - interval '45 minutes', now() - interval '50 minutes') RETURNING id`,
           [orgA, approver.agentId],
         )
