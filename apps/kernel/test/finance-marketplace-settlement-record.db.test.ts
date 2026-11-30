@@ -733,33 +733,43 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     ).rejects.toMatchObject({ code: '23505' });
   });
 
+  const insertWholeSettlementVoucher = async (o: Org, settlementId: string, amount: string) => {
+    const proposalId = randomUUID();
+    const entryId = await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const v = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+             VALUES ($1, '2026-10-15', 'Doi soat cu', $2, $3, NULL, $4) RETURNING id`,
+            [o.orgId, proposalId, settlementId, o.entity],
+          )
+        ).rows[0]?.id as string;
+        const e = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, '2026-10-15', 'Doi soat cu', 'finance.journal_voucher', $2, $3) RETURNING id`,
+            [o.orgId, v, o.entity],
+          )
+        ).rows[0]?.id as string;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', $3::numeric, 0), ($1, $2, 2, '5111', 0, $3::numeric)`,
+          [o.orgId, e, amount],
+        );
+        await c.query('COMMIT');
+        return e;
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    });
+    return { proposalId, entryId };
+  };
+
   it('allows preparing and re-posting a settlement whose legacy whole-settlement voucher (settlement_month IS NULL) was reversed (#3106)', async () => {
     const o = await org();
     const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', TWO);
-    const wholeProposalId = randomUUID();
-    const wholeEntryId = await withAdmin(async (c) => {
-      await c.query('BEGIN');
-      const v = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
-           VALUES ($1, '2026-10-15', 'Doi soat cu', $2, $3, NULL, $4) RETURNING id`,
-          [o.orgId, wholeProposalId, settlement, o.entity],
-        )
-      ).rows[0]?.id as string;
-      const e = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, '2026-10-15', 'Doi soat cu', 'finance.journal_voucher', $2, $3) RETURNING id`,
-          [o.orgId, v, o.entity],
-        )
-      ).rows[0]?.id as string;
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 335000, 0), ($1, $2, 2, '5111', 0, 335000)`,
-        [o.orgId, e],
-      );
-      await c.query('COMMIT');
-      return e;
-    });
+    const { proposalId: wholeProposalId, entryId: wholeEntryId } = await insertWholeSettlementVoucher(o, settlement, '335000');
 
     // While live: prepare fails MARKETPLACE_SETTLEMENT_POSTED and duplicate whole or monthly insert fails 23505.
     await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
@@ -778,5 +788,66 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     expect(await vouchersOf(o, settlement)).toHaveLength(2);
     expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({ settlementsToPost: 0, payoutsToMatch: 1, settlementsHalfReversed: 0 });
     await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+  });
+
+  it('does not flag a settlement with reversed monthly vouchers when a live whole-settlement voucher stands (#5630, #5454)', async () => {
+    const o = await org();
+    const wholeReplaced = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [
+      { sales: '100000', discount: '10000', delivered: '2026-09-28' },
+      { sales: '200000', delivered: '2026-10-02' },
+    ]);
+    await approve(o, (await ask(o, wholeReplaced)).proposalId);
+    const [replacedSep, replacedOct] = await settlementEntries(o, wholeReplaced);
+
+    // While October still stands, c_journal_voucher_settlement_slot refuses inserting a whole-settlement voucher.
+    await reverseEntry(o, replacedSep as string);
+    await expect(insertWholeSettlementVoucher(o, wholeReplaced, '290000')).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'journal_voucher_settlement_whole_uq',
+    });
+
+    // Once all monthly vouchers are reversed, a live whole-settlement voucher (settlement_month IS NULL) stands for the whole settlement.
+    await reverseEntry(o, replacedOct as string);
+    await insertWholeSettlementVoucher(o, wholeReplaced, '290000');
+
+    await expect(ask(o, wholeReplaced)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_POSTED', status: 409 });
+    const wholeOnlyWork = await rt.query<{
+      settlements: unknown[];
+      payouts: Array<{ settlementId: string }>;
+      halfReversed: unknown[];
+    }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(wholeOnlyWork.settlements).toEqual([]);
+    expect(wholeOnlyWork.payouts.map((p) => p.settlementId)).toEqual([wholeReplaced]);
+    expect(wholeOnlyWork.halfReversed).toEqual([]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({
+      settlementsToPost: 0,
+      payoutsToMatch: 1,
+      settlementsHalfReversed: 0,
+    });
+
+    // A sibling settlement with only one monthly voucher reversed and no live whole-settlement voucher is still flagged as half-reversed.
+    const siblingHalfReversed = await seed(o, 'shopee', '2026-10-16', '2026-10-31', [
+      { sales: '120000', delivered: '2026-09-25' },
+      { sales: '180000', delivered: '2026-10-18' },
+    ]);
+    await approve(o, (await ask(o, siblingHalfReversed)).proposalId);
+    const [siblingSep] = await settlementEntries(o, siblingHalfReversed);
+    await reverseEntry(o, siblingSep as string);
+
+    const mixedWork = await rt.query<{
+      settlements: unknown[];
+      payouts: Array<{ settlementId: string }>;
+      halfReversed: Array<{ settlementId: string; standingMonths: number; reversedMonths: number }>;
+    }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(mixedWork.settlements).toEqual([]);
+    expect(mixedWork.payouts.map((p) => p.settlementId)).toEqual([wholeReplaced]);
+    expect(mixedWork.halfReversed).toEqual([
+      expect.objectContaining({ settlementId: siblingHalfReversed, standingMonths: 1, reversedMonths: 1 }),
+    ]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({
+      settlementsToPost: 0,
+      payoutsToMatch: 1,
+      settlementsHalfReversed: 1,
+    });
   });
 });
