@@ -705,7 +705,7 @@ describe('isPositiveAnchoredSealedCheck (#4619)', () => {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('personal-data registry (#923)', () => {
-  const dbName = `crove_test_pdpl_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_pdpl_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -749,7 +749,7 @@ suite('personal-data registry (#923)', () => {
   }
 
   it('classifies every column of the tenant schemas whose name looks like personal data', async () => {
-    const found = await columns(`n.nspname = ANY($1::text[]) AND a.attname ~ $2 AND NOT (n.nspname = 'crove_kernel' AND c.relname = ANY($3::text[]))`, [
+    const found = await columns(`n.nspname = ANY($1::text[]) AND a.attname ~ $2 AND NOT (n.nspname = 'ludy_kernel' AND c.relname = ANY($3::text[]))`, [
       [...PERSONAL_DATA_SCHEMAS],
       PERSONAL_DATA_NAME_PATTERN,
       CONTROL_PLANE,

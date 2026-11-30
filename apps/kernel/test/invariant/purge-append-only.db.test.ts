@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Invariant suite (Decision 7): task comments and Social post approvals stay append-only for everyone but the org purge
-// (issues #1032, #2011). Their append_only_row trigger, crove_kernel.purge_append_only_guard, refuses every UPDATE,
-// and a DELETE unless it runs as the owner of crove_kernel.org_purge with the purge's mark naming the row's org, on
+// (issues #1032, #2011). Their append_only_row trigger, ludy_kernel.purge_append_only_guard, refuses every UPDATE,
+// and a DELETE unless it runs as the owner of ludy_kernel.org_purge with the purge's mark naming the row's org, on
 // the worker login, in that org's system context, while the org offboards. This suite reaches the guard as that owner
 // through a probe definer created and rolled back inside each transaction, so a refusal comes from the guard and not
 // from a missing grant, and checks each condition on its own against a probe that passes, the owner check with a
@@ -24,24 +24,24 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const GUARDED = ['crove_kernel.task_comment', 'crove_social.post_approval'];
+const GUARDED = ['ludy_kernel.task_comment', 'ludy_social.post_approval'];
 const APPEND_ONLY = /is append-only/;
 
 type Org = { orgId: string; owner: string };
 // Who runs the probe: the session's login role and the context it enters before the call.
-type Session = { login: 'crove_worker' | 'crove_app'; context: { system: string } | { user: Org } | null };
+type Session = { login: 'ludy_worker' | 'ludy_app'; context: { system: string } | { user: Org } | null };
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the org purge alone deletes task comments and post approvals (#1032, #2011)', () => {
-  const dbName = `crove_test_purgeappend_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_purgeappend_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
   let runtime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -56,30 +56,30 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
     const owner = await upsertIdentity(createDb(pool), { issuer: 'test', subject: `owner-${tag}`, email: `owner-${tag}@purge.test`, name: null });
     const org = await createOrg(runtime, { type: 'user', userId: owner, aal: 'aal1' }, `Công ty ${tag}`);
     await withClient(adminUrl, async (c) => {
-      const task = (await c.query<{ id: string }>(`INSERT INTO crove_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Việc', 'human', 'system') RETURNING id`, [org.orgId]))
+      const task = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Việc', 'human', 'system') RETURNING id`, [org.orgId]))
         .rows[0]?.id;
-      await c.query(`INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'Đã xem', 'system')`, [org.orgId, task]);
+      await c.query(`INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'Đã xem', 'system')`, [org.orgId, task]);
       const connection = randomUUID();
       await c.query(
-        'INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)',
+        'INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)',
         [org.orgId, connection, 'sandbox', `acct-${tag}`, 'Kênh', owner],
       );
-      const post = (await c.query<{ id: string }>(`INSERT INTO crove_social.post (org_id, body, author_user_id) VALUES ($1, 'Bài', $2) RETURNING id`, [org.orgId, owner])).rows[0]?.id;
+      const post = (await c.query<{ id: string }>(`INSERT INTO ludy_social.post (org_id, body, author_user_id) VALUES ($1, 'Bài', $2) RETURNING id`, [org.orgId, owner])).rows[0]?.id;
       const hash = `sha256:${'a'.repeat(64)}`;
       const variant = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, content_hash, status) VALUES ($1, $2, $3, 'sandbox', $4, 'approved') RETURNING id`,
+          `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, content_hash, status) VALUES ($1, $2, $3, 'sandbox', $4, 'approved') RETURNING id`,
           [org.orgId, post, connection, hash],
         )
       ).rows[0]?.id;
       await c.query(
-        `INSERT INTO crove_social.post_approval (org_id, post_id, variant_id, revision, content_hash, decision, decided_by, snapshot) VALUES ($1, $2, $3, 1, $4, 'approved', $5, '{}')`,
+        `INSERT INTO ludy_social.post_approval (org_id, post_id, variant_id, revision, content_hash, decision, decided_by, snapshot) VALUES ($1, $2, $3, 1, $4, 'approved', $5, '{}')`,
         [org.orgId, post, variant, hash, owner],
       );
       if (status === 'offboarding') {
         await c.query('BEGIN');
         await c.query('SET LOCAL session_replication_role = replica');
-        await c.query(`UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]);
+        await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]);
         await c.query('COMMIT');
       }
     });
@@ -93,30 +93,30 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
     return withClient(adminUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`CREATE FUNCTION crove_kernel.t2011_probe(p_mark text, p_sql text, p_org uuid) RETURNS bigint
+        await c.query(`CREATE FUNCTION ludy_kernel.t2011_probe(p_mark text, p_sql text, p_org uuid) RETURNS bigint
           LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           DECLARE v_n bigint;
           BEGIN
-            PERFORM pg_catalog.set_config('crove.org_purge', coalesce(p_mark, ''), true);
+            PERFORM pg_catalog.set_config('ludy.org_purge', coalesce(p_mark, ''), true);
             IF p_org IS NULL THEN EXECUTE p_sql; ELSE EXECUTE p_sql USING p_org; END IF;
             GET DIAGNOSTICS v_n = ROW_COUNT;
             RETURN v_n;
           END $$`);
-        let role = (await c.query<{ owner: string }>(`SELECT proowner::regrole::text AS owner FROM pg_proc WHERE oid = 'crove_kernel.org_purge(integer)'::regprocedure`)).rows[0]?.owner;
+        let role = (await c.query<{ owner: string }>(`SELECT proowner::regrole::text AS owner FROM pg_proc WHERE oid = 'ludy_kernel.org_purge(integer)'::regprocedure`)).rows[0]?.owner;
         if (owner === 'other') {
           // Another role that may read and delete the rows past their row policies, rolled back with the rest.
           role = `t2011_other_${randomUUID().slice(0, 8)}`;
           await c.query(`CREATE ROLE ${role} NOLOGIN BYPASSRLS`);
-          await c.query(`GRANT USAGE ON SCHEMA crove_kernel, crove_social TO ${role}`);
+          await c.query(`GRANT USAGE ON SCHEMA ludy_kernel, ludy_social TO ${role}`);
           await c.query(`GRANT SELECT, UPDATE, DELETE ON ${GUARDED.join(', ')} TO ${role}`);
         }
-        await c.query(`ALTER FUNCTION crove_kernel.t2011_probe(text, text, uuid) OWNER TO ${role}`);
-        await c.query(`GRANT EXECUTE ON FUNCTION crove_kernel.t2011_probe(text, text, uuid) TO ${session.login}`);
+        await c.query(`ALTER FUNCTION ludy_kernel.t2011_probe(text, text, uuid) OWNER TO ${role}`);
+        await c.query(`GRANT EXECUTE ON FUNCTION ludy_kernel.t2011_probe(text, text, uuid) TO ${session.login}`);
         await c.query(`SET SESSION AUTHORIZATION ${session.login}`);
         const context = session.context;
-        if (context && 'system' in context) await c.query('SELECT crove_kernel.enter_system_context($1)', [context.system]);
-        else if (context) await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [context.user.orgId, contextToken(context.user.owner, context.user.orgId)]);
-        const { rows } = await c.query<{ n: string }>('SELECT crove_kernel.t2011_probe($1, $2, $3) AS n', [
+        if (context && 'system' in context) await c.query('SELECT ludy_kernel.enter_system_context($1)', [context.system]);
+        else if (context) await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [context.user.orgId, contextToken(context.user.owner, context.user.orgId)]);
+        const { rows } = await c.query<{ n: string }>('SELECT ludy_kernel.t2011_probe($1, $2, $3) AS n', [
           mark,
           dbIds ? dbIds.rewriteSql(statement) : statement,
           target,
@@ -132,7 +132,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
 
   const remove = (table: string) => `DELETE FROM ${table} WHERE org_id = $1`;
   const change = (table: string) =>
-    table === 'crove_kernel.task_comment' ? `UPDATE ${table} SET body = 'x' WHERE org_id = $1` : `UPDATE ${table} SET comment = 'x' WHERE org_id = $1`;
+    table === 'ludy_kernel.task_comment' ? `UPDATE ${table} SET body = 'x' WHERE org_id = $1` : `UPDATE ${table} SET comment = 'x' WHERE org_id = $1`;
   const counts = (orgId: string) =>
     withClient(adminUrl, async (c) => {
       const out: Record<string, number> = {};
@@ -150,11 +150,11 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: app.toString(), max: 2 }, dbIds);
+    pool = createDbPool({ connectionString: app.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
 
@@ -172,7 +172,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
     const b = await seeded('offboarding');
     const live = await seeded('active');
     const before = { a: await counts(a.orgId), b: await counts(b.orgId), live: await counts(live.orgId) };
-    const worker = (orgId: string): Session => ({ login: 'crove_worker', context: { system: orgId } });
+    const worker = (orgId: string): Session => ({ login: 'ludy_worker', context: { system: orgId } });
 
     for (const table of GUARDED) {
       // The probe passes when every condition holds, so each refusal below is the guard's.
@@ -184,9 +184,9 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
         ['a mark naming another org', worker(a.orgId), b.orgId, remove(table), a.orgId],
         ["another org's rows, under its mark, from this org's context", worker(a.orgId), b.orgId, remove(table), b.orgId],
         ["another org's rows, under this org's mark", worker(a.orgId), a.orgId, remove(table), b.orgId],
-        ['the worker outside a context', { login: 'crove_worker', context: null }, a.orgId, remove(table), a.orgId],
-        ["the API login in the owner's context", { login: 'crove_app', context: { user: a } }, a.orgId, remove(table), a.orgId],
-        ['the API login outside a context', { login: 'crove_app', context: null }, a.orgId, remove(table), a.orgId],
+        ['the worker outside a context', { login: 'ludy_worker', context: null }, a.orgId, remove(table), a.orgId],
+        ["the API login in the owner's context", { login: 'ludy_app', context: { user: a } }, a.orgId, remove(table), a.orgId],
+        ['the API login outside a context', { login: 'ludy_app', context: null }, a.orgId, remove(table), a.orgId],
         ['an org that is not offboarding', worker(live.orgId), live.orgId, remove(table), live.orgId],
         ['an UPDATE under every other condition', worker(a.orgId), a.orgId, change(table), a.orgId],
       ];
@@ -205,7 +205,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
       const guarded = (
         await c.query<{ t: string; name: string }>(
           `SELECT t.tgrelid::regclass::text AS t, t.tgname AS name FROM pg_trigger t
-           WHERE t.tgfoid = 'crove_kernel.purge_append_only_guard()'::regprocedure ORDER BY 1`,
+           WHERE t.tgfoid = 'ludy_kernel.purge_append_only_guard()'::regprocedure ORDER BY 1`,
         )
       ).rows.map((r) => `${r.t} ${r.name}`);
       const truncate = (
@@ -219,7 +219,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
         await c.query<{ definer: boolean; config: string[]; public: boolean }>(
           `SELECT p.prosecdef AS definer, p.proconfig AS config,
                   EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS public
-           FROM pg_proc p WHERE p.oid = 'crove_kernel.purge_append_only_guard()'::regprocedure`,
+           FROM pg_proc p WHERE p.oid = 'ludy_kernel.purge_append_only_guard()'::regprocedure`,
         )
       ).rows;
       return { guarded, truncate, shape };
@@ -230,7 +230,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
 
     const org = await seeded('offboarding');
     for (const table of GUARDED) {
-      expect(await probe({ login: 'crove_worker', context: { system: org.orgId } }, org.orgId, `TRUNCATE ${table}`, null)).toMatch(APPEND_ONLY);
+      expect(await probe({ login: 'ludy_worker', context: { system: org.orgId } }, org.orgId, `TRUNCATE ${table}`, null)).toMatch(APPEND_ONLY);
     }
   });
 
@@ -238,7 +238,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
   // dynamic one gets it through format() (org_purge's own table lists), bare or behind one of these tables' schemas,
   // so no other function may build a DELETE of a table it is handed there. Not seen: SQL a caller passes in and the
   // function runs as given (EXECUTE p_sql), a DELETE built by string concatenation, and a cascade from a parent table
-  // (today only crove_kernel.tenant, whose rows tenant_no_delete keeps).
+  // (today only ludy_kernel.tenant, whose rows tenant_no_delete keeps).
   it('has no function but org_purge delete from task comments or post approvals', async () => {
     const STATIC = String.raw`delete\s+from\s+(only\s+)?"?((?:crove|ludy)_kernel"?\s*\.\s*"?task_comment|(?:crove|ludy)_social"?\s*\.\s*"?post_approval)\M`;
     const DYNAMIC = String.raw`delete\s+from\s+(only\s+)?("?(?:crove|ludy)_(?:kernel|social)"?\s*\.\s*)?%`;
@@ -255,18 +255,18 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
         .map((r) => r.fn)
         .sort();
     await withClient(adminUrl, async (c) => {
-      expect(await deleters(c, STATIC)).toEqual(['crove_kernel.org_purge(integer)']);
-      expect(await deleters(c, DYNAMIC)).toEqual(['crove_kernel.org_purge(integer)']);
+      expect(await deleters(c, STATIC)).toEqual(['ludy_kernel.org_purge(integer)']);
+      expect(await deleters(c, DYNAMIC)).toEqual(['ludy_kernel.org_purge(integer)']);
 
       // The checks see a schema-qualified %I delete and a SQL-standard body (a fixture, rolled back).
       await c.query('BEGIN');
       try {
-        await c.query(`CREATE FUNCTION crove_social.t2011_dynamic(p_org uuid) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-          BEGIN EXECUTE pg_catalog.format('DELETE FROM crove_social.%I WHERE org_id = $1', 'post_approval') USING p_org; END $$`);
-        await c.query(`CREATE FUNCTION crove_kernel.t2011_atomic(p_org uuid) RETURNS void LANGUAGE sql SET search_path = pg_catalog, pg_temp
-          BEGIN ATOMIC DELETE FROM crove_kernel.task_comment WHERE org_id = p_org; END`);
-        expect(await deleters(c, DYNAMIC)).toEqual(['crove_kernel.org_purge(integer)', 'crove_social.t2011_dynamic(uuid)']);
-        expect(await deleters(c, STATIC)).toEqual(['crove_kernel.org_purge(integer)', 'crove_kernel.t2011_atomic(uuid)']);
+        await c.query(`CREATE FUNCTION ludy_social.t2011_dynamic(p_org uuid) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+          BEGIN EXECUTE pg_catalog.format('DELETE FROM ludy_social.%I WHERE org_id = $1', 'post_approval') USING p_org; END $$`);
+        await c.query(`CREATE FUNCTION ludy_kernel.t2011_atomic(p_org uuid) RETURNS void LANGUAGE sql SET search_path = pg_catalog, pg_temp
+          BEGIN ATOMIC DELETE FROM ludy_kernel.task_comment WHERE org_id = p_org; END`);
+        expect(await deleters(c, DYNAMIC)).toEqual(['ludy_kernel.org_purge(integer)', 'ludy_social.t2011_dynamic(uuid)']);
+        expect(await deleters(c, STATIC)).toEqual(['ludy_kernel.org_purge(integer)', 'ludy_kernel.t2011_atomic(uuid)']);
       } finally {
         await c.query('ROLLBACK');
       }

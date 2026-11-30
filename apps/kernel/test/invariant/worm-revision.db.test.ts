@@ -48,7 +48,7 @@ const MIRROR = LINES.map((l) => ({ ...l, debit: l.credit, credit: l.debit }));
 const suite = ADMIN ? describe : describe.skip;
 
 suite('WORM fact stream: journal source revisions and payload hashes on PostgreSQL (#1337)', () => {
-  const dbName = `crove_test_worm_revision_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_worm_revision_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -62,7 +62,7 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
   let userId = '';
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -81,13 +81,13 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
   // Posts one entry in the owner's context through the posting path, committed, and returns its id.
   const post = (source: { type: string; id: string; revision: number }, lines = LINES, reverses: string | null = null) =>
     (async () => {
-      const c = createDbClient({ connectionString: appUrl }, dbIds);
+      const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
       await c.connect();
       try {
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
         const { rows } = await c.query<{ id: string }>(
-          `SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'worm revision', $1, $2::uuid, $3::jsonb, $4::uuid, $5::int) AS id`,
+          `SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'worm revision', $1, $2::uuid, $3::jsonb, $4::uuid, $5::int) AS id`,
           [source.type, source.id, JSON.stringify(lines), reverses, source.revision],
         );
         await c.query('COMMIT');
@@ -105,8 +105,8 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
       const recent = `> now() - interval '10 minutes'`;
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
-      await c.query(`UPDATE crove_finance.journal_entry SET created_at = created_at - make_interval(mins => $1) WHERE created_at ${recent}`, [minutes]);
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
+      await c.query(`UPDATE ludy_finance.journal_entry SET created_at = created_at - make_interval(mins => $1) WHERE created_at ${recent}`, [minutes]);
     });
   }
 
@@ -126,11 +126,11 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    appUrl = login('crove_app', 'test-app-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
     worker = createDb(workerPool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'worm-revision', email: 'worm-revision@example.com', name: null });
@@ -153,13 +153,13 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
   it('lets only the worker run the revision hashes', async () => {
     const allowed = await admin(async (c) => {
       const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r
-         WHERE has_function_privilege(r, 'crove_kernel.archive_revision_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.archive_revision_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
-    expect(allowed).toEqual(['crove_worker']);
-    await expect(sql`SELECT * FROM crove_kernel.archive_revision_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
+    expect(allowed).toEqual(['ludy_worker']);
+    await expect(sql`SELECT * FROM ludy_kernel.archive_revision_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
   });
 
   it('anchors the revisions of entries made before the switch in the first version 6 batch, and later ones in their own window', async () => {
@@ -172,7 +172,7 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
     await age(120);
     const v5To = new Date(Date.now() - 90 * 60_000).toISOString();
     const hashes = async (fn: string) =>
-      (await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ${sql.raw(`crove_kernel.${fn}`)}(${EPOCH}::timestamptz, ${v5To}::timestamptz)`.execute(worker)).rows.map(
+      (await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ${sql.raw(`ludy_kernel.${fn}`)}(${EPOCH}::timestamptz, ${v5To}::timestamptz)`.execute(worker)).rows.map(
         (r): Row => [r.ref, r.row_sha256],
       );
     const v5Rows = [
@@ -198,7 +198,7 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
       chainSha256: chainSha256(GENESIS_SHA256, 1, EPOCH, v5To, v5Hash),
     };
     await store.put(archiveKey(1), new TextEncoder().encode(JSON.stringify(v5)));
-    await sql`SELECT crove_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v5To}::timestamptz, ${v5Rows.length}::int, ${v5Hash}, ${v5.chainSha256}, ${archiveKey(1)})`.execute(worker);
+    await sql`SELECT ludy_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v5To}::timestamptz, ${v5Rows.length}::int, ${v5Hash}, ${v5.chainSha256}, ${archiveKey(1)})`.execute(worker);
     expect(v5Rows.some(([ref]) => ref.startsWith('revision:'))).toBe(false);
 
     // After the switch: another entry.
@@ -220,7 +220,7 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
     const refs = batches.flatMap((b) => b.rows.map(([ref]) => ref));
     // Each entry's revision once, those made before the switch included.
     for (const id of Object.values(entries)) expect(refs.filter((r) => r === `revision:journal:${orgId}:${id}`)).toHaveLength(1);
-    const count = await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM crove_finance.journal_entry`)).rows[0].n));
+    const count = await admin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM ludy_finance.journal_entry`)).rows[0].n));
     expect(refs.filter((r) => r.startsWith('revision:journal:'))).toHaveLength(count);
 
     // A later entry goes into its own window only.
@@ -239,12 +239,12 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
 
   it("fails the verifier on the version 6 batches when the database owner changes an entry's revision or payload hash", async () => {
     await admin(async (c) => {
-      await c.query(`ALTER TABLE crove_finance.journal_entry DISABLE TRIGGER USER`);
+      await c.query(`ALTER TABLE ludy_finance.journal_entry DISABLE TRIGGER USER`);
       // Revision 2, anchored before the switch, made to read as revision 3.
-      await c.query(`UPDATE crove_finance.journal_entry SET source_revision = 3 WHERE org_id = $1 AND id = $2`, [orgId, entries.second]);
+      await c.query(`UPDATE ludy_finance.journal_entry SET source_revision = 3 WHERE org_id = $1 AND id = $2`, [orgId, entries.second]);
       // Another request's payload hash on the entry made after the switch.
-      await c.query(`UPDATE crove_finance.journal_entry SET payload_sha256 = sha256('another request') WHERE org_id = $1 AND id = $2`, [orgId, entries.after]);
-      await c.query(`ALTER TABLE crove_finance.journal_entry ENABLE TRIGGER USER`);
+      await c.query(`UPDATE ludy_finance.journal_entry SET payload_sha256 = sha256('another request') WHERE org_id = $1 AND id = $2`, [orgId, entries.after]);
+      await c.query(`ALTER TABLE ludy_finance.journal_entry ENABLE TRIGGER USER`);
     });
     const result = await verifyArchive(worker, store);
     expect(result.ok).toBe(false);

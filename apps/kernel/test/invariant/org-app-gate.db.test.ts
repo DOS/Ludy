@@ -57,7 +57,7 @@ const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 type Actor = { type: 'user'; userId: string; aal: 'aal1' | 'aal2'; sessionId?: string; mfaAt?: number };
 
 suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
-  const dbName = `crove_test_orggate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_orggate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -73,7 +73,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
   const asMfa = (userId: string): Actor => ({ type: 'user', userId, aal: 'aal2', sessionId: '7e1c2b4a-5d6f-4a8b-9c0d-1e2f3a4b5c6d', mfaAt: Math.floor(Date.now() / 1000) });
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -89,7 +89,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     const { orgId } = await createOrg(rt, asUser(owner), `Gate ${randomUUID().slice(0, 6)}`);
     const [admin, member, viewer] = [await person('admin'), await person('member'), await person('viewer')];
     await withAdmin((c) =>
-      c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, admin, member, viewer]),
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, admin, member, viewer]),
     );
     const setApp = (module: string, enabled: boolean) => rt.execute('kernel.org.set_app', { module, enabled }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
     const run = (runtime: Runtime, user: string) => runtime.execute<string>('probe.touch', {}, { actor: asUser(user), orgId, idempotencyKey: randomUUID() });
@@ -110,8 +110,8 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     // The rows a run of probe.touch leaves: an idempotency key and an 'ok' audit row.
     const traces = () =>
       withAdmin(async (c) => ({
-        keys: (await c.query("SELECT 1 FROM crove_kernel.idempotency_key WHERE org_id = $1 AND command = 'probe.touch'", [orgId])).rowCount,
-        audits: (await c.query("SELECT 1 FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'probe.touch' AND outcome = 'ok'", [orgId])).rowCount,
+        keys: (await c.query("SELECT 1 FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND command = 'probe.touch'", [orgId])).rowCount,
+        audits: (await c.query("SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'probe.touch' AND outcome = 'ok'", [orgId])).rowCount,
       }));
     return { orgId, owner, admin, member, viewer, setApp, run, readIt, viaLookup, agent, traces };
   }
@@ -143,11 +143,11 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     const definitions = {
       commands: [...buildKernelCommands({ shippedModules: SHIPPED }), ...financeCommands, touch, sysTouch, agentTouch, nested],
       queries: [
@@ -164,9 +164,9 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     };
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(definitions);
     const wurl = new URL(adminUrl);
-    wurl.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    wurl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     wurl.password = 'test-worker-pw';
-    workerPool = createDbPool({ connectionString: wurl.toString(), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: wurl.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(definitions);
     definitionsOf = definitions;
   }, 120_000);
@@ -231,15 +231,15 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     const o = await org();
     // A posted entry (as the API login in the owner's context), and a proposal of the member to reverse it.
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     const entryId = await (async () => {
-      const c = createDbClient({ connectionString: appUrl.toString() }, dbIds);
+      const c = createDbClient({ connectionString: appUrl.toString() }, dbIds, { canonicalizeCatalog: false });
       await c.connect();
       try {
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: o.owner, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null })]);
-        const { rows } = await c.query<{ id: string }>(`SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'test', 'test', $1::uuid, $2::jsonb) AS id`, [
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: o.owner, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null })]);
+        const { rows } = await c.query<{ id: string }>(`SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'test', 'test', $1::uuid, $2::jsonb) AS id`, [
           randomUUID(),
           JSON.stringify([
             { line_no: 1, account_code: '6422', debit: '1000', credit: '0' },
@@ -260,7 +260,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     await expect(o.setApp('finance', false)).resolves.toMatchObject({ module: 'finance', enabled: false });
     const approve = () => rt.execute('kernel.proposal.approve', { id: requested.proposalId, revision: 1 }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     await expect(approve()).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404, details: { module: 'finance' } });
-    const state = () => withAdmin(async (c) => (await c.query<{ status: string }>('SELECT status FROM crove_kernel.proposal WHERE id = $1', [requested.proposalId])).rows[0]?.status);
+    const state = () => withAdmin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.proposal WHERE id = $1', [requested.proposalId])).rows[0]?.status);
     expect(await state()).toBe('pending');
     await o.setApp('finance', true);
     await expect(approve()).resolves.toMatchObject({ journalEntryId: expect.any(String) });

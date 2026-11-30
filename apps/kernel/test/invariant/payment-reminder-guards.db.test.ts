@@ -26,7 +26,7 @@ const TODAY = vietnamToday();
 const dated = (late: number) => addDays(TODAY, -(30 + late));
 
 suite('payment reminder security invariants (#2491)', () => {
-  const dbName = `crove_test_reminder_guards_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_reminder_guards_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let kyselyPool: pg.Pool;
@@ -34,7 +34,7 @@ suite('payment reminder security invariants (#2491)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -55,17 +55,17 @@ suite('payment reminder security invariants (#2491)', () => {
       const entry = randomUUID();
       await c.query('BEGIN');
       await c.query(
-        `INSERT INTO crove_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
          VALUES ($1, $2, $3, 'C26TAA', $4, $5, 'VND', 500000, 0, 500000, 'sale', $6)`,
         [orgId, doc, partyId, num, dated(late), entity],
       );
       await c.query(
-        `INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
          VALUES ($1, $2, $3, $4, 'finance.purchase_document', $5, $6)`,
         [orgId, entry, dated(late), `HĐ ${num}`, doc, entity],
       );
       await c.query(
-        `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
          VALUES ($1, $2, 1, '131', 500000, 0, $3, $4), ($1, $2, 2, '511', 0, 500000, NULL, $4)`,
         [orgId, entry, partyId, entity],
       );
@@ -83,8 +83,8 @@ suite('payment reminder security invariants (#2491)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    kyselyPool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    kyselyPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(kyselyPool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
@@ -110,10 +110,10 @@ suite('payment reminder security invariants (#2491)', () => {
     let defaultEntity = '';
     let branch = '';
     await admin(async (c) => {
-      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
-      branch = (await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`, [orgId, owner])).rows[0]?.id as string;
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, memberB]);
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, memberB, branch, owner]);
+      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      branch = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`, [orgId, owner])).rows[0]?.id as string;
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, memberB]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, memberB, branch, owner]);
     });
 
     const execute = <T>(name: string, input: unknown, user = owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId, idempotencyKey: randomUUID() });
@@ -137,7 +137,7 @@ suite('payment reminder security invariants (#2491)', () => {
       payToId: null,
     });
     await admin(async (c) => {
-      await c.query(`UPDATE crove_kernel.party SET duplicate_of = $1 WHERE org_id = $2 AND id = $3`, [party, orgId, dupParty]);
+      await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $1 WHERE org_id = $2 AND id = $3`, [party, orgId, dupParty]);
     });
 
     await expect(query<PaymentReminderList>('finance.payment_reminders.list', { legalEntityId: defaultEntity }, memberB)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
@@ -164,9 +164,9 @@ suite('payment reminder security invariants (#2491)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.mail_message SET payload = NULL WHERE org_id = $1 AND source_id IN ($2, $3)`, [orgId, party, dupParty]);
+      await c.query(`UPDATE ludy_kernel.mail_message SET payload = NULL WHERE org_id = $1 AND source_id IN ($2, $3)`, [orgId, party, dupParty]);
       await c.query(
-        `INSERT INTO crove_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, sent_at)
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, sent_at)
          VALUES ($1, 'transactional', 'finance.payment_reminder.notice2', $2, 'finance.payment_reminder', 'shared@buyer.test', repeat('e', 64), 'Legacy', NULL, $3, 'sent', now())`,
         [orgId, dupParty, `<legacy-${randomUUID()}@reminder-scope.test>`],
       );
@@ -221,7 +221,7 @@ suite('payment reminder security invariants (#2491)', () => {
     const db = createDb(kyselyPool);
     const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'owner-ai@reminder-scope.test', name: null });
     const { orgId } = await createOrg(rt, asUser(owner), 'Công ty Kiểm Tra AI');
-    const entity = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string);
+    const entity = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string);
 
     const execute = <T>(name: string, input: unknown) => rt.execute<T>(name, input, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
     const query = <T>(name: string, input: unknown) => rt.query<T>(name, input, { actor: asUser(owner), orgId });
@@ -255,7 +255,7 @@ suite('payment reminder security invariants (#2491)', () => {
       execute('finance.payment_reminder.send', { ...baseSend, lead: 'Lời người soạn.', aiLead: false, closing: 'Thanh toán qua pay.evil.vn.', aiClosing: true }),
     ).rejects.toMatchObject({ code: 'REMINDER_AI_TEXT_INVALID', status: 422 });
 
-    const queued = await admin(async (c) => (await c.query('SELECT id FROM crove_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [orgId, party])).rows);
+    const queued = await admin(async (c) => (await c.query('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [orgId, party])).rows);
     expect(queued).toHaveLength(0);
   });
 });

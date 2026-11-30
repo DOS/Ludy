@@ -5,7 +5,7 @@
 // - a cash payment of the net pay carries a flag when a net pay is 5 million or more, and the flag keeps it out of a bulk approval: approve_many refuses it (BULK_NOT_ALLOWED), it stays pending and no
 //   voucher is recorded; the flag is rebuilt when the payment records, so a proposal written without it is refused;
 // - one voucher per run and kind is a fact of the table: a voucher that names a run needs a kind, a proposal and a payment type, and a second of the same kind is refused;
-// - one live posting voucher per run is a fact of the table (#2931, #2939, crove_finance.journal_voucher_payroll_slot): a second live posting voucher of one run is refused with 23505
+// - one live posting voucher per run is a fact of the table (#2931, #2939, ludy_finance.journal_voucher_payroll_slot): a second live posting voucher of one run is refused with 23505
 //   (journal_voucher_payroll_run_uq), a reversed posting entry frees the slot so a new live posting is accepted, and the new one holds the run again across concurrent writers and entity scopes.
 // Part of the invariant suite: keep it self-contained (package code under test, no helpers from outside test/invariant/). The product flow of the payments is in hr-payroll-payment.db.test.ts.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
@@ -51,7 +51,7 @@ const TEAM: { name: string; wage: string; payFunction?: string }[] = [
 ];
 
 suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
-  const dbName = `crove_test_payinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_payinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -60,7 +60,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -77,16 +77,16 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const admin = await person('admin');
     const member = await person('member');
     const { orgId } = await createOrg(rt, asUser(owner), `Hạch toán lương ${tag}`);
-    await withAdmin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, admin, member]));
+    await withAdmin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, admin, member]));
     // Three people may approve a posting (an owner and two admins), or the owner alone.
     const admin2 = await person('admin2');
-    if (people === 'trio') await withAdmin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, admin2]));
-    if (people === 'solo') await withAdmin((c) => c.query(`DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY ($2::uuid[])`, [orgId, [admin, member]]));
+    if (people === 'trio') await withAdmin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, admin2]));
+    if (people === 'solo') await withAdmin((c) => c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY ($2::uuid[])`, [orgId, [admin, member]]));
     if (regime === 'tt99') {
       await withAdmin((c) =>
         c.query(
-          `INSERT INTO crove_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
-           SELECT $1, id, 'tt99', '2026.1', '2026-01-01' FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default`,
+          `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+           SELECT $1, id, 'tt99', '2026.1', '2026-01-01' FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`,
           [orgId],
         ),
       );
@@ -133,10 +133,10 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     adminUrl = url.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
     rt = new Runtime(createDb(pool), {
       manifests: TEST_MANIFESTS,
       subjectVault: new SubjectVault(new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO)),
@@ -170,7 +170,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     );
   const voucherOf = (o: Org, runId: string, kind: Kind) =>
     rows<{ id: string; voucher_type: string; cash_account: string; amount: string; proposal_id: string }>(
-      'SELECT id, voucher_type, cash_account, amount::bigint::text AS amount, proposal_id FROM crove_finance.cash_voucher WHERE org_id = $1 AND payroll_run_id = $2 AND payroll_payment_kind = $3',
+      'SELECT id, voucher_type, cash_account, amount::bigint::text AS amount, proposal_id FROM ludy_finance.cash_voucher WHERE org_id = $1 AND payroll_run_id = $2 AND payroll_payment_kind = $3',
       [o.orgId, runId, kind],
     );
 
@@ -179,8 +179,8 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const chief = await upsertIdentity(createDb(pool), { issuer: 'hrpayment', subject: `chief-${randomUUID()}`, email: `chief-${randomUUID().slice(0, 6)}@hr.test`, name: null });
     const viewer = await upsertIdentity(createDb(pool), { issuer: 'hrpayment', subject: `viewer-${randomUUID()}`, email: `viewer-${randomUUID().slice(0, 6)}@hr.test`, name: null });
     await withAdmin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [o.orgId, chief, viewer]);
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [o.orgId, chief, o.owner]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [o.orgId, chief, viewer]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [o.orgId, chief, o.owner]);
     });
     const { runId } = await postedRun(o, 'trio');
     const { proposalId } = await pay(o, runId, 'tax', {}, o.admin);
@@ -202,11 +202,11 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const o = await org('tt133', 'trio');
     const { runId } = await postedRun(o, 'trio');
     const { proposalId } = await pay(o, runId, 'union', {}, o.admin);
-    const [stored] = await rows<{ co_authors: string[] }>('SELECT co_authors FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, proposalId]);
+    const [stored] = await rows<{ co_authors: string[] }>('SELECT co_authors FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, proposalId]);
     expect(stored?.co_authors).toEqual([o.owner]);
     await expect(approve(o, proposalId, o.owner)).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
     expect(await voucherOf(o, runId, 'union')).toHaveLength(0);
-    await rows('UPDATE crove_kernel.proposal SET co_authors = NULL WHERE org_id = $1 AND id = $2', [o.orgId, proposalId]);
+    await rows('UPDATE ludy_kernel.proposal SET co_authors = NULL WHERE org_id = $1 AND id = $2', [o.orgId, proposalId]);
     await expect(approve(o, proposalId, o.admin2)).rejects.toMatchObject({ code: 'HR_POSTING_MISMATCH', details: { what: 'coAuthors' } });
     expect(await voucherOf(o, runId, 'union')).toHaveLength(0);
   });
@@ -222,10 +222,10 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
       { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
     expect(bulk.results).toEqual([expect.objectContaining({ id: cash.proposalId, outcome: 'refused', code: 'BULK_NOT_ALLOWED' })]);
-    expect((await rows<{ status: string }>('SELECT status FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, cash.proposalId]))[0]?.status).toBe('pending');
+    expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, cash.proposalId]))[0]?.status).toBe('pending');
     expect(await voucherOf(o, runId, 'net_pay')).toHaveLength(0);
     // The same row without its flag (raw SQL, staff here) would pass the bulk filter, so recording refuses it.
-    await rows(`UPDATE crove_kernel.proposal SET payload = jsonb_set(payload, '{checks}', '[]'::jsonb) WHERE org_id = $1 AND id = $2`, [o.orgId, cash.proposalId]);
+    await rows(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{checks}', '[]'::jsonb) WHERE org_id = $1 AND id = $2`, [o.orgId, cash.proposalId]);
     await expect(approve(o, cash.proposalId)).rejects.toMatchObject({ code: 'HR_POSTING_MISMATCH', details: { what: 'checks' } });
     expect(await voucherOf(o, runId, 'net_pay')).toHaveLength(0);
   });
@@ -233,15 +233,15 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
   // The totals function called directly in a user's (or the system's) context as the real login roles, so its own gate is exercised, not only the command's.
   const callTotals = async (who: { kind: 'user'; userId: string } | { kind: 'system' }, orgId: string, runId: string) => {
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName(who.kind === 'user' ? 'crove_app' : 'crove_worker') : (who.kind === 'user' ? 'crove_app' : 'crove_worker');
+    url.username = dbIds ? dbIds.roleName(who.kind === 'user' ? 'ludy_app' : 'ludy_worker') : (who.kind === 'user' ? 'ludy_app' : 'ludy_worker');
     url.password = who.kind === 'user' ? 'test-app-pw' : 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      if (who.kind === 'user') await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(who.userId, orgId)]);
-      else await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
-      const { rows } = await c.query<{ totals: Record<string, unknown> | null }>('SELECT crove_hr.payroll_run_totals($1::uuid) AS totals', [runId]);
+      if (who.kind === 'user') await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(who.userId, orgId)]);
+      else await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      const { rows } = await c.query<{ totals: Record<string, unknown> | null }>('SELECT ludy_hr.payroll_run_totals($1::uuid) AS totals', [runId]);
       return { ok: true as const, totals: rows[0]?.totals ?? null };
     } catch (error) {
       return { ok: false as const, code: (error as { code?: string }).code };
@@ -256,8 +256,8 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const chief = await upsertIdentity(createDb(pool), { issuer: 'hrpayment', subject: `chief-${randomUUID()}`, email: `chief-${randomUUID().slice(0, 6)}@hr.test`, name: null });
     const viewer = await upsertIdentity(createDb(pool), { issuer: 'hrpayment', subject: `viewer-${randomUUID()}`, email: `viewer-${randomUUID().slice(0, 6)}@hr.test`, name: null });
     await withAdmin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [o.orgId, chief, viewer]);
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [o.orgId, chief, o.owner]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [o.orgId, chief, viewer]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`, [o.orgId, chief, o.owner]);
     });
     const { runId } = await postedRun(o, 'trio');
     for (const [label, userId] of [['owner', o.owner], ['admin', o.admin], ['chief accountant', chief]] as const) {
@@ -291,31 +291,31 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
   // moment (an approved run is frozen against every tenant role), as a database corruption or a forged row would be.
   async function tamperTwoLines(o: Org, runId: string, how: 'net' | 'funds') {
     await withAdmin(async (c) => {
-      await c.query('ALTER TABLE crove_hr.payroll_line DISABLE TRIGGER frozen_row');
+      await c.query('ALTER TABLE ludy_hr.payroll_line DISABLE TRIGGER frozen_row');
       try {
         const { rows } = await c.query<{ id: string }>(
-          `SELECT l.id FROM crove_hr.payroll_line l JOIN crove_hr.payroll_employment e ON e.org_id = l.org_id AND e.id = l.employment_id
+          `SELECT l.id FROM ludy_hr.payroll_line l JOIN ludy_hr.payroll_employment e ON e.org_id = l.org_id AND e.id = l.employment_id
             WHERE l.org_id = $1 AND l.run_id = $2 AND e.pay_function = 'admin' ORDER BY l.id LIMIT 2`,
           [o.orgId, runId],
         );
         expect(rows).toHaveLength(2);
         const [up, down] = rows as [{ id: string }, { id: string }];
         if (how === 'net') {
-          await c.query('UPDATE crove_hr.payroll_line SET net = net + 1000 WHERE org_id = $1 AND id = $2', [o.orgId, up.id]);
-          await c.query('UPDATE crove_hr.payroll_line SET net = net - 1000 WHERE org_id = $1 AND id = $2', [o.orgId, down.id]);
+          await c.query('UPDATE ludy_hr.payroll_line SET net = net + 1000 WHERE org_id = $1 AND id = $2', [o.orgId, up.id]);
+          await c.query('UPDATE ludy_hr.payroll_line SET net = net - 1000 WHERE org_id = $1 AND id = $2', [o.orgId, down.id]);
         } else {
           // The first fund of each line moves by 1000 in opposite directions: each line's split no longer adds to its own insurance.
           await c.query(
-            `UPDATE crove_hr.payroll_line SET breakdown = jsonb_set(breakdown, '{insurance,funds,0,employee}', to_jsonb((((breakdown #>> '{insurance,funds,0,employee}')::numeric) + 1000)::text)) WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_hr.payroll_line SET breakdown = jsonb_set(breakdown, '{insurance,funds,0,employee}', to_jsonb((((breakdown #>> '{insurance,funds,0,employee}')::numeric) + 1000)::text)) WHERE org_id = $1 AND id = $2`,
             [o.orgId, up.id],
           );
           await c.query(
-            `UPDATE crove_hr.payroll_line SET breakdown = jsonb_set(breakdown, '{insurance,funds,0,employee}', to_jsonb((((breakdown #>> '{insurance,funds,0,employee}')::numeric) - 1000)::text)) WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_hr.payroll_line SET breakdown = jsonb_set(breakdown, '{insurance,funds,0,employee}', to_jsonb((((breakdown #>> '{insurance,funds,0,employee}')::numeric) - 1000)::text)) WHERE org_id = $1 AND id = $2`,
             [o.orgId, down.id],
           );
         }
       } finally {
-        await c.query('ALTER TABLE crove_hr.payroll_line ENABLE ALWAYS TRIGGER frozen_row');
+        await c.query('ALTER TABLE ludy_hr.payroll_line ENABLE ALWAYS TRIGGER frozen_row');
       }
     });
   }
@@ -345,21 +345,21 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
   // A breakdown with a missing key reads as NULL in SQL, and NULL must count as malformed, never as well formed: the run is refused as a missing list, not passed over.
   it('refuses a run with a line whose breakdown lost a deduction key or a fund\'s employee amount: the counts see it, both verifications and the payment record refuse, nothing recorded (#2751)', async () => {
     const cases = [
-      { how: 'deductions', sql: `UPDATE crove_hr.payroll_line SET breakdown = breakdown #- '{deductions,damage}' WHERE org_id = $1 AND id = $2`, what: 'thiếu các khoản khấu trừ' },
-      { how: 'fund', sql: `UPDATE crove_hr.payroll_line SET breakdown = breakdown #- '{insurance,funds,0,employee}' WHERE org_id = $1 AND id = $2`, what: 'thiếu chi tiết bảo hiểm' },
+      { how: 'deductions', sql: `UPDATE ludy_hr.payroll_line SET breakdown = breakdown #- '{deductions,damage}' WHERE org_id = $1 AND id = $2`, what: 'thiếu các khoản khấu trừ' },
+      { how: 'fund', sql: `UPDATE ludy_hr.payroll_line SET breakdown = breakdown #- '{insurance,funds,0,employee}' WHERE org_id = $1 AND id = $2`, what: 'thiếu chi tiết bảo hiểm' },
     ] as const;
     for (const c of cases) {
       const o = await org('tt133', 'solo');
       const { runId } = await postedRun(o);
       const { proposalId } = await pay(o, runId, 'tax');
       await withAdmin(async (db) => {
-        await db.query('ALTER TABLE crove_hr.payroll_line DISABLE TRIGGER frozen_row');
+        await db.query('ALTER TABLE ludy_hr.payroll_line DISABLE TRIGGER frozen_row');
         try {
-          const { rows } = await db.query<{ id: string }>(`SELECT id FROM crove_hr.payroll_line WHERE org_id = $1 AND run_id = $2 AND kind = 'pay' ORDER BY id LIMIT 1`, [o.orgId, runId]);
+          const { rows } = await db.query<{ id: string }>(`SELECT id FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2 AND kind = 'pay' ORDER BY id LIMIT 1`, [o.orgId, runId]);
           expect(rows, c.how).toHaveLength(1);
           await db.query(c.sql, [o.orgId, (rows[0] as { id: string }).id]);
         } finally {
-          await db.query('ALTER TABLE crove_hr.payroll_line ENABLE ALWAYS TRIGGER frozen_row');
+          await db.query('ALTER TABLE ludy_hr.payroll_line ENABLE ALWAYS TRIGGER frozen_row');
         }
       });
       await expect(o.exec(o.owner, 'hr.payroll.posting.verify', { runId }), c.how).rejects.toMatchObject({ code: 'HR_POSTING_MISMATCH', details: { what: c.what } });
@@ -375,7 +375,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const proposalId = (await pay(o, runId, 'tax')).proposalId;
     const insert = (kind: string | null, type: string, proposal: string | null, run = runId) =>
       rows(
-        `INSERT INTO crove_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, proposal_id, payroll_run_id, payroll_payment_kind)
+        `INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, proposal_id, payroll_run_id, payroll_payment_kind)
          VALUES ($1, $2, 0, '2026-03-31', $3, 'chi', 1000, $4, $5, $6)`,
         [o.orgId, type, type === 'cash_payment' ? '1111' : '1121', proposal, run, kind],
       );
@@ -383,7 +383,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     await expect(insert(null, 'bank_debit', proposalId)).rejects.toMatchObject({ code: '23514' });
     await expect(insert('tax', 'bank_debit', null)).rejects.toMatchObject({ code: '23514' });
     await expect(insert('tax', 'bank_credit', proposalId)).rejects.toMatchObject({ code: '23514' });
-    await expect(rows(`INSERT INTO crove_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, payroll_payment_kind) VALUES ($1, 'bank_debit', 0, '2026-03-31', '1121', 'chi', 1000, 'tax')`, [o.orgId])).rejects.toMatchObject({ code: '23514' });
+    await expect(rows(`INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, payroll_payment_kind) VALUES ($1, 'bank_debit', 0, '2026-03-31', '1121', 'chi', 1000, 'tax')`, [o.orgId])).rejects.toMatchObject({ code: '23514' });
     await approve(o, proposalId);
     expect(await voucherOf(o, runId, 'tax')).toHaveLength(1);
     // Another voucher of the same run and kind (any proposal) is refused by the unique index.
@@ -395,13 +395,13 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const o = await org('tt133', 'standard');
     const branch = await withAdmin(async (c) => {
       const { rows: inserted } = await c.query<{ id: string }>(
-        `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`,
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`,
         [o.orgId, o.owner],
       );
       const branchId = inserted[0]?.id as string;
       // Scope o.member to the branch entity alone: RLS hides the default entity's vouchers and entries from them, and the branch has its own voucher number series.
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [o.orgId, o.member, branchId, o.owner],
       );
       return branchId;
@@ -409,18 +409,18 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const { runId } = await approvedRun(o);
     const appClient = () => {
       const url = new URL(adminUrl);
-      url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+      url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'test-app-pw';
-      return createDbClient({ connectionString: url.toString() }, dbIds);
+      return createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     };
     const approvedPostingProposal = (entityId: string | null = null, decider = o.owner) =>
       withAdmin(
         async (c) =>
           (
             await c.query<{ id: string }>(
-              `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id, legal_entity_id)
+              `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id, legal_entity_id)
                VALUES ($1, 'test.payroll_posting', 'finance.payroll_posting.record', 'approved', 'T2939', '{"n": 1}', ARRAY[$2::uuid], '[]', $2::uuid, now(), gen_random_uuid(),
-                       COALESCE($3::uuid, (SELECT e.id FROM crove_kernel.legal_entity e WHERE e.org_id = $1 AND e.is_default))) RETURNING id`,
+                       COALESCE($3::uuid, (SELECT e.id FROM ludy_kernel.legal_entity e WHERE e.org_id = $1 AND e.is_default))) RETURNING id`,
               [o.orgId, decider, entityId],
             )
           ).rows[0]?.id as string,
@@ -430,10 +430,10 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
       await c.connect();
       try {
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]);
         await c.query(
-          `INSERT INTO crove_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description, proposal_id, payroll_run_id)
-           VALUES ($1, COALESCE($4::uuid, (SELECT e.id FROM crove_kernel.legal_entity e WHERE e.org_id = $1 AND e.is_default)), '2026-03-31', 'Hạch toán lương', $2, $3)`,
+          `INSERT INTO ludy_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description, proposal_id, payroll_run_id)
+           VALUES ($1, COALESCE($4::uuid, (SELECT e.id FROM ludy_kernel.legal_entity e WHERE e.org_id = $1 AND e.is_default)), '2026-03-31', 'Hạch toán lương', $2, $3)`,
           [o.orgId, proposalId, targetRunId, entityId],
         );
       } finally {
@@ -454,7 +454,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     await expect(insertAsUser(o.owner, null)).rejects.toMatchObject({ code: '23514', constraint: 'journal_voucher_payroll_run' });
     await expect(
       rows(
-        `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id, closing_year)
+        `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id, closing_year)
          VALUES ($1, '2026-03-31', 'Hạch toán lương', $2, $3, 2026)`,
         [o.orgId, await approvedPostingProposal(), runId],
       ),
@@ -463,14 +463,14 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     // 1. Recording the first live posting voucher of the run succeeds (admin asks, owner approves under four-eyes).
     const firstAsk = await ask(o, runId, o.admin);
     const first = await approve(o, firstAsk.proposalId, o.owner);
-    expect(await rows('SELECT id FROM crove_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).toHaveLength(1);
+    expect(await rows('SELECT id FROM ludy_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).toHaveLength(1);
 
     // 2. While the first posting voucher is live (unreversed), a second live posting voucher for the same run is refused
-    // in the command and by crove_finance.journal_voucher_payroll_slot (for staff, for the owner on crove_app, and for a branch-scoped member blind to the first voucher under RLS).
+    // in the command and by ludy_finance.journal_voucher_payroll_slot (for staff, for the owner on ludy_app, and for a branch-scoped member blind to the first voucher under RLS).
     const insertStaffCopy = (sourceId: string) =>
       rows(
-        `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id)
-         SELECT org_id, voucher_date, description, proposal_id, payroll_run_id FROM crove_finance.journal_voucher WHERE id = $1`,
+        `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id)
+         SELECT org_id, voucher_date, description, proposal_id, payroll_run_id FROM ludy_finance.journal_voucher WHERE id = $1`,
         [sourceId],
       );
     await expect(ask(o, runId, o.admin)).rejects.toMatchObject({ code: 'HR_POSTING_DONE' });
@@ -489,13 +489,13 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     const secondAsk = await ask(o, runId, o.admin);
     const second = await approve(o, secondAsk.proposalId, o.owner);
     expect(second.voucherId).not.toBe(first.voucherId);
-    expect(await rows('SELECT id FROM crove_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).toHaveLength(2);
+    expect(await rows('SELECT id FROM ludy_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).toHaveLength(2);
     await expect(ask(o, runId, o.admin)).rejects.toMatchObject({ code: 'HR_POSTING_DONE' });
     await expect(insertStaffCopy(second.voucherId)).rejects.toMatchObject({ code: '23505', constraint: 'journal_voucher_payroll_run_uq' });
     await expect(insertAsUser(o.owner, await approvedPostingProposal())).rejects.toMatchObject({ code: '23505', constraint: 'journal_voucher_payroll_run_uq' });
 
-    // 4. After reversing again, two concurrent writers on crove_app across distinct legal entities (distinct number series, so only the slot's advisory lock holds them)
-    // serialize on crove_finance.journal_voucher_payroll_slot: a voucher before its entry counts as live, the first writer commits, and the waiting third live attempt is refused.
+    // 4. After reversing again, two concurrent writers on ludy_app across distinct legal entities (distinct number series, so only the slot's advisory lock holds them)
+    // serialize on ludy_finance.journal_voucher_payroll_slot: a voucher before its entry counts as live, the first writer commits, and the waiting third live attempt is refused.
     await reversePosting(second.journalEntryId);
     const [propA1, propA2, propB] = await Promise.all([
       approvedPostingProposal(),
@@ -511,9 +511,9 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
     await Promise.all([writerA.connect(), writerB.connect()]);
     try {
       await writerA.query('BEGIN');
-      await writerA.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
+      await writerA.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
       const insertedA = await writerA.query<{ id: string }>(
-        `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id)
+        `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id)
          VALUES ($1, '2026-03-31', 'Hạch toán lương', $2, $3) RETURNING id`,
         [o.orgId, propA1, runId],
       );
@@ -521,27 +521,27 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
       await writerA.query('SAVEPOINT before_entry');
       await expect(
         writerA.query(
-          `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id)
+          `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payroll_run_id)
            VALUES ($1, '2026-03-31', 'Hạch toán lương', $2, $3)`,
           [o.orgId, propA2, runId],
         ),
       ).rejects.toMatchObject({ code: '23505', constraint: 'journal_voucher_payroll_run_uq' });
       await writerA.query('ROLLBACK TO SAVEPOINT before_entry');
-      await writerA.query(`SELECT crove_finance.post_journal_entry('2026-03-31'::date, 'Hạch toán lương', 'finance.journal_voucher', $1::uuid, $2::jsonb)`, [
+      await writerA.query(`SELECT ludy_finance.post_journal_entry('2026-03-31'::date, 'Hạch toán lương', 'finance.journal_voucher', $1::uuid, $2::jsonb)`, [
         insertedA.rows[0]?.id,
         lines,
       ]);
 
       await writerB.query('BEGIN');
-      await writerB.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.member, o.orgId)]);
+      await writerB.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.member, o.orgId)]);
       // Under RLS, the branch-scoped member sees zero vouchers in the default entity, yet the definer trigger still serializes and sees the live slot.
       expect(
-        (await writerB.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).rows[0]?.n,
+        (await writerB.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).rows[0]?.n,
       ).toBe(0);
       let bSettled = false;
       const bAttempt = writerB
         .query(
-          `INSERT INTO crove_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description, proposal_id, payroll_run_id)
+          `INSERT INTO ludy_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description, proposal_id, payroll_run_id)
            VALUES ($1, $2, '2026-03-31', 'Hạch toán lương', $3, $4)`,
           [o.orgId, branch, propB, runId],
         )
@@ -559,10 +559,10 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
       await Promise.all([writerA, writerB].map((c) => c.query('ROLLBACK').catch(() => {})));
       await Promise.all([writerA.end(), writerB.end()]);
     }
-    expect(await rows('SELECT id FROM crove_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).toHaveLength(3);
+    expect(await rows('SELECT id FROM ludy_finance.journal_voucher WHERE org_id = $1 AND payroll_run_id = $2', [o.orgId, runId])).toHaveLength(3);
   });
 
-  it('pins expected runtime-role grants and immutable identity columns on crove_hr tables (#2720)', async () => {
+  it('pins expected runtime-role grants and immutable identity columns on ludy_hr tables (#2720)', async () => {
     const EXPECTED_HR_TABLE_GRANTS: Record<string, readonly string[]> = {
       candidate: ['INSERT', 'SELECT'],
       department: ['INSERT', 'SELECT'],
@@ -575,7 +575,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
       payroll_line: ['DELETE', 'INSERT', 'SELECT'],
       payroll_run: ['INSERT', 'SELECT'],
     };
-    const TENANT_ROLES = ['crove_app', 'crove_definer_tenant', 'crove_tenant', 'crove_worker'];
+    const TENANT_ROLES = ['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker'];
     const ALL_OPS = ['DELETE', 'INSERT', 'REFERENCES', 'SELECT', 'TRIGGER', 'TRUNCATE', 'UPDATE'];
 
     const found = await rows<{ relname: string; role: string; ops: string[] }>(
@@ -590,18 +590,18 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
          FROM pg_catalog.pg_class c
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          CROSS JOIN pg_catalog.pg_roles r
-        WHERE n.nspname = 'crove_hr'
+        WHERE n.nspname = 'ludy_hr'
           AND c.relname = ANY($1::text[])
           AND r.rolname = ANY($2::text[])
         ORDER BY 1, 2`,
-      [Object.keys(EXPECTED_HR_TABLE_GRANTS), [...TENANT_ROLES, 'crove_auth_reader'], ALL_OPS],
+      [Object.keys(EXPECTED_HR_TABLE_GRANTS), [...TENANT_ROLES, 'ludy_auth_reader'], ALL_OPS],
     );
     expect(new Set(found.map((r) => r.relname))).toEqual(new Set(Object.keys(EXPECTED_HR_TABLE_GRANTS)));
     for (const row of found) {
-      if (row.role === 'crove_auth_reader') {
-        expect(row.ops, `${row.role} on crove_hr.${row.relname}`).toEqual([]);
+      if (row.role === 'ludy_auth_reader') {
+        expect(row.ops, `${row.role} on ludy_hr.${row.relname}`).toEqual([]);
       } else {
-        expect(row.ops, `${row.role} on crove_hr.${row.relname}`).toEqual(EXPECTED_HR_TABLE_GRANTS[row.relname]);
+        expect(row.ops, `${row.role} on ludy_hr.${row.relname}`).toEqual(EXPECTED_HR_TABLE_GRANTS[row.relname]);
       }
     }
 
@@ -612,7 +612,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
          CROSS JOIN pg_catalog.pg_roles r
-        WHERE n.nspname = 'crove_hr'
+        WHERE n.nspname = 'ludy_hr'
           AND r.rolname = ANY($1::text[])
           AND pg_catalog.has_column_privilege(r.oid, c.oid, a.attnum, 'UPDATE')
           AND (
@@ -621,7 +621,7 @@ suite('the security of the payment of a pay run on PostgreSQL (#2532)', () => {
             OR (c.relname = 'payroll_line' AND a.attname IN ('org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'kind', 'adjusts_run_id', 'note', 'created_by', 'created_at'))
           )
         ORDER BY 1, 2, 3`,
-      [[...TENANT_ROLES, 'crove_auth_reader']],
+      [[...TENANT_ROLES, 'ludy_auth_reader']],
     );
     expect(forbiddenColumnUpdates).toEqual([]);
   });

@@ -1,6 +1,6 @@
 // Period balances (issue #1284, plan §13 Phase 2a: "period_balance is writable only by the posting definer, and
-// reconciled nightly") on a real PostgreSQL 17. crove_finance.post_journal_entry() appends one delta row per entry and
-// account to crove_finance.period_balance_delta; no login role inserts, updates or deletes one, and the append-only
+// reconciled nightly") on a real PostgreSQL 17. ludy_finance.post_journal_entry() appends one delta row per entry and
+// account to ludy_finance.period_balance_delta; no login role inserts, updates or deletes one, and the append-only
 // triggers hold the database owner too. After a mix of postings, replays, refusals, reversals and re-postings, and
 // after 50 postings to the same accounts in transactions all open at once (none waits on another: a delta locks no
 // shared row, ADR-0021's lock cap), the deltas sum to the journal lines per org, account and month. The reconciler's
@@ -22,10 +22,10 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const CLIENTS = 50;
-const TABLE = 'crove_finance.period_balance_delta';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
-const POST_7 = 'crove_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)';
-const DIFF = 'crove_finance.period_balance_differences(integer)';
+const TABLE = 'ludy_finance.period_balance_delta';
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
+const POST_7 = 'ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)';
+const DIFF = 'ludy_finance.period_balance_differences(integer)';
 
 type Line = { line_no: number; account_code: string; debit: string; credit: string };
 const line = (line_no: number, account_code: string, debit: string, credit: string): Line => ({ line_no, account_code, debit, credit });
@@ -34,7 +34,7 @@ const mirror = (lines: Line[]): Line[] => lines.map((l) => ({ ...l, debit: l.cre
 const suite = ADMIN ? describe : describe.skip;
 
 suite('period balances on PostgreSQL (#1284)', () => {
-  const dbName = `crove_test_period_balance_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_period_balance_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -44,7 +44,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
   const orgs: string[] = [];
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -59,9 +59,9 @@ suite('period balances on PostgreSQL (#1284)', () => {
     withClient(appUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
         const { rows } = await c.query<{ id: string }>(
-          `SELECT crove_finance.post_journal_entry($1::date, 'period balance', 'test.balance', $2::uuid, $3::jsonb, $4::uuid, $5::int) AS id`,
+          `SELECT ludy_finance.post_journal_entry($1::date, 'period balance', 'test.balance', $2::uuid, $3::jsonb, $4::uuid, $5::int) AS id`,
           [date, sourceId, JSON.stringify(lines), opts.reverses ?? null, opts.revision ?? 1],
         );
         await c.query('COMMIT');
@@ -78,7 +78,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
       const ledger = await a.query<{ account: string; month: string; debit: string; credit: string; lines: string }>(
         `SELECT l.account_code AS account, to_char(e.entry_date, 'YYYY-MM') AS month, sum(l.debit)::numeric(30,4)::text AS debit,
                 sum(l.credit)::numeric(30,4)::text AS credit, count(*)::text AS lines
-         FROM crove_finance.journal_line l JOIN crove_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+         FROM ludy_finance.journal_line l JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
          WHERE l.org_id = $1 GROUP BY 1, 2 ORDER BY 1, 2`,
         [orgId],
       );
@@ -95,7 +95,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
     withClient(workerUrl, async (w) =>
       (
         await w.query<{ org_id: string; account_code: string; period_month: string; entry_id: string; mismatch: string[] }>(
-          `SELECT org_id, account_code, period_month::text AS period_month, entry_id, mismatch FROM crove_finance.period_balance_differences(1000)`,
+          `SELECT org_id, account_code, period_month::text AS period_month, entry_id, mismatch FROM ludy_finance.period_balance_differences(1000)`,
         )
       ).rows,
     );
@@ -113,16 +113,16 @@ suite('period balances on PostgreSQL (#1284)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
     const worker = new URL(adminUrl);
-    worker.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'period-balance', email: 'balance@period.test', name: null });
@@ -150,13 +150,13 @@ suite('period balances on PostgreSQL (#1284)', () => {
         )
       ).rows,
     );
-    // Every login role reads through crove_tenant (row security by org); only the NOLOGIN definer owner inserts.
+    // Every login role reads through ludy_tenant (row security by org); only the NOLOGIN definer owner inserts.
     expect(grants).toEqual([
-      { role: 'crove_app', op: 'SELECT' },
-      { role: 'crove_definer_tenant', op: 'INSERT' },
-      { role: 'crove_definer_tenant', op: 'SELECT' },
-      { role: 'crove_tenant', op: 'SELECT' },
-      { role: 'crove_worker', op: 'SELECT' },
+      { role: 'ludy_app', op: 'SELECT' },
+      { role: 'ludy_definer_tenant', op: 'INSERT' },
+      { role: 'ludy_definer_tenant', op: 'SELECT' },
+      { role: 'ludy_tenant', op: 'SELECT' },
+      { role: 'ludy_worker', op: 'SELECT' },
     ]);
     const shape = await withAdmin(async (a) =>
       (
@@ -170,7 +170,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
     expect(ROLES).not.toContain(shape?.owner);
     expect(shape?.rls).toBe(true);
 
-    for (const [role, url] of [['crove_app', appUrl], ['crove_worker', workerUrl]] as const) {
+    for (const [role, url] of [['ludy_app', appUrl], ['ludy_worker', workerUrl]] as const) {
       await withClient(url, async (c) => {
         const entry = (await c.query<{ id: string }>(`SELECT entry_id AS id FROM ${TABLE} LIMIT 1`)).rows[0]?.id ?? randomUUID();
         for (const statement of [
@@ -180,7 +180,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
           `TRUNCATE ${TABLE}`,
         ]) {
           await c.query('BEGIN');
-          if (role === 'crove_app') await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(userId, orgA)]);
+          if (role === 'ludy_app') await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(userId, orgA)]);
           await expect(c.query(statement), `${role}: ${statement.split(' ')[0]}`).rejects.toThrow(/permission denied/);
           await c.query('ROLLBACK');
         }
@@ -260,11 +260,11 @@ suite('period balances on PostgreSQL (#1284)', () => {
     const clients: pg.Client[] = [];
     try {
       for (let i = 0; i < CLIENTS; i++) {
-        const c = createDbClient({ connectionString: appUrl }, dbIds);
+        const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
         await c.connect();
         clients.push(c);
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(userId, orgA)]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(userId, orgA)]);
       }
       // Every posting returns while all CLIENTS transactions are still open: none holds a row another one needs (with a
       // balance row updated in place, the second posting would wait for the first to commit, and this would time out).
@@ -273,7 +273,7 @@ suite('period balances on PostgreSQL (#1284)', () => {
           await c.query(`SET LOCAL lock_timeout = '5s'`);
           const amount = String(1000 * (i + 1));
           const { rows } = await c.query<{ id: string }>(
-            `SELECT crove_finance.post_journal_entry('2026-10-20'::date, 'concurrent', 'test.concurrent', $1::uuid, $2::jsonb, NULL::uuid, 1) AS id`,
+            `SELECT ludy_finance.post_journal_entry('2026-10-20'::date, 'concurrent', 'test.concurrent', $1::uuid, $2::jsonb, NULL::uuid, 1) AS id`,
             [randomUUID(), JSON.stringify([line(1, '6422', amount, '0'), line(2, '1331', '100', '0'), line(3, '331', '0', String(1000 * (i + 1) + 100))])],
           );
           return rows[0]?.id;
@@ -308,18 +308,18 @@ suite('period balances on PostgreSQL (#1284)', () => {
       );
       return { grants: g.rows, shape: s.rows };
     });
-    expect(grants).toEqual([{ fn: DIFF, role: 'crove_worker' }]);
+    expect(grants).toEqual([{ fn: DIFF, role: 'ludy_worker' }]);
     expect(shape).toEqual([
       { fn: DIFF, owner: expect.any(String), definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
-      { fn: POST_7, owner: 'crove_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
+      { fn: POST_7, owner: 'ludy_definer_tenant', definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
     ]);
     // The reconciler reads every org's lines, so it runs as the tables' owner, never a runtime role.
     expect(ROLES).not.toContain(shape[0]?.owner);
     await withClient(appUrl, async (c) => {
-      await expect(c.query(`SELECT * FROM crove_finance.period_balance_differences(10)`)).rejects.toThrow(/permission denied/);
+      await expect(c.query(`SELECT * FROM ludy_finance.period_balance_differences(10)`)).rejects.toThrow(/permission denied/);
     });
     await withClient(workerUrl, async (w) => {
-      await expect(w.query(`SELECT * FROM crove_finance.period_balance_differences(0)`)).rejects.toThrow(/LIMIT_INVALID/);
+      await expect(w.query(`SELECT * FROM ludy_finance.period_balance_differences(0)`)).rejects.toThrow(/LIMIT_INVALID/);
     });
   });
 
@@ -330,10 +330,10 @@ suite('period balances on PostgreSQL (#1284)', () => {
     const direct = await withAdmin(async (a) => {
       await a.query('BEGIN');
       const { rows } = await a.query<{ id: string }>(
-        `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id) VALUES ($1, '2026-10-21', 'direct', 'test.direct', $2) RETURNING id`,
+        `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id) VALUES ($1, '2026-10-21', 'direct', 'test.direct', $2) RETURNING id`,
         [orgB, randomUUID()],
       );
-      await a.query(`INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '1111', 500, 0), ($1, $2, 2, '5111', 0, 500)`, [
+      await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '1111', 500, 0), ($1, $2, 2, '5111', 0, 500)`, [
         orgB,
         rows[0]?.id,
       ]);

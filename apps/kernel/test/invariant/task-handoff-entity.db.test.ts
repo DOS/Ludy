@@ -26,7 +26,7 @@ const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 const suite = ADMIN ? describe : describe.skip;
 
 suite('delegation and escalation within the task legal entity on PostgreSQL (#1788)', () => {
-  const dbName = `crove_test_task_scope_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_task_scope_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -46,7 +46,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -85,7 +85,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
   const entityTask = (entity: string, positionId: string) =>
     admin(async (c) => {
       const { rows } = await c.query<{ id: string; e: string }>(
-        `INSERT INTO crove_kernel.task (org_id, title, assignee_position_id, source, source_ref, created_by_type)
+        `INSERT INTO ludy_kernel.task (org_id, title, assignee_position_id, source, source_ref, created_by_type)
          VALUES ($1, 'Việc của pháp nhân', $2, 'human', $3, 'user') RETURNING id, legal_entity_id AS e`,
         [orgId, positionId, JSON.stringify({ type: 'kernel.legal_entity', id: entity })],
       );
@@ -96,7 +96,7 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
   const taskRow = (id: string) =>
     admin(
       async (c) =>
-        (await c.query<{ assignee: string | null; entity: string | null }>('SELECT assignee_position_id AS assignee, legal_entity_id AS entity FROM crove_kernel.task WHERE id = $1', [id]))
+        (await c.query<{ assignee: string | null; entity: string | null }>('SELECT assignee_position_id AS assignee, legal_entity_id AS entity FROM ludy_kernel.task WHERE id = $1', [id]))
           .rows[0],
     );
 
@@ -104,15 +104,15 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
   // trigger alone decides. Always rolled back.
   async function rawChild(actor: AgentActor, parentId: string, kind: 'delegation' | 'escalation', assignee: string | null) {
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
+      await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
       await c.query(
-        `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type)
+        `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type)
          VALUES ($1, 'Thẳng', $2, $3, $4, 'human', 'agent')`,
         [orgId, kind, assignee, parentId],
       );
@@ -138,20 +138,20 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const runtimeFor = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
-      const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+      const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
       pools.push(pool);
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       });
     };
-    app = runtimeFor('crove_app', 'test-app-pw');
-    worker = runtimeFor('crove_worker', 'test-worker-pw');
+    app = runtimeFor('ludy_app', 'test-app-pw');
+    worker = runtimeFor('ludy_worker', 'test-worker-pw');
     const db = createDb(pools[0] as pg.Pool);
     const person = (name: string) => upsertIdentity(db, { issuer: 't1788', subject: randomUUID(), email: `${name}@t1788.test`, name: null });
     owner = await person('owner');
@@ -161,19 +161,19 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     plainMember = await person('plain-member');
     ({ orgId } = await createOrg(app, asUser(owner), 'T1788'));
     await admin(async (c) => {
-      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       branch = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner])
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner])
       ).rows[0]?.id as string;
       for (const user of [branchManager, defaultManager, defaultClerk, plainMember]) {
-        await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, user]);
       }
       for (const [user, entity] of [
         [branchManager, branch],
         [defaultManager, defaultEntity],
         [defaultClerk, defaultEntity],
       ] as const) {
-        await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+        await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
           orgId,
           user,
           entity,
@@ -279,15 +279,15 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
 
   it('lets only the worker run the three helpers (EXECUTE matrix), and answers a person scope only for an entity the caller reads', async () => {
     const functions = [
-      'crove_kernel.member_covers_legal_entity(uuid,uuid)',
-      'crove_kernel.position_reads_legal_entity(uuid,uuid,uuid)',
-      'crove_kernel.task_escalation_target(uuid,uuid,uuid)',
+      'ludy_kernel.member_covers_legal_entity(uuid,uuid)',
+      'ludy_kernel.position_reads_legal_entity(uuid,uuid,uuid)',
+      'ludy_kernel.task_escalation_target(uuid,uuid,uuid)',
     ];
     const matrix = await admin(async (c) =>
       (
         await c.query<{ fn: string; callers: string[]; definer: boolean; config: string[] }>(
           `SELECT f AS fn, p.prosecdef AS definer, p.proconfig AS config,
-                  ARRAY(SELECT r FROM unnest(ARRAY['PUBLIC', 'crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) r
+                  ARRAY(SELECT r FROM unnest(ARRAY['PUBLIC', 'ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r
                         WHERE CASE r WHEN 'PUBLIC' THEN EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0)
                                      ELSE has_function_privilege(r, p.oid, 'EXECUTE') END) AS callers
            FROM unnest($1::text[]) f JOIN pg_proc p ON p.oid = f::regprocedure ORDER BY 1`,
@@ -296,22 +296,22 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
       ).rows,
     );
     expect(matrix).toEqual(
-      functions.map((fn) => ({ fn, definer: fn.includes('member_covers'), config: ['search_path=pg_catalog, pg_temp'], callers: ['crove_worker'] })),
+      functions.map((fn) => ({ fn, definer: fn.includes('member_covers'), config: ['search_path=pg_catalog, pg_temp'], callers: ['ludy_worker'] })),
     );
 
     const agent = await liveAgent([branch], null);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.actor.agentId, agent.actor.runId]);
+      await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.actor.agentId, agent.actor.runId]);
       const covers = async (user: string, entity: string | null) =>
-        (await c.query<{ v: boolean }>('SELECT crove_kernel.member_covers_legal_entity($1::uuid, $2::uuid) AS v', [user, entity])).rows[0]?.v;
+        (await c.query<{ v: boolean }>('SELECT ludy_kernel.member_covers_legal_entity($1::uuid, $2::uuid) AS v', [user, entity])).rows[0]?.v;
       // The branch agent sees none of the default entity's assignments, yet learns that its manager is limited elsewhere.
-      expect(await c.query('SELECT 1 FROM crove_kernel.role_assignment WHERE user_id = $1', [defaultManager]).then((r) => r.rowCount)).toBe(0);
+      expect(await c.query('SELECT 1 FROM ludy_kernel.role_assignment WHERE user_id = $1', [defaultManager]).then((r) => r.rowCount)).toBe(0);
       expect(await covers(defaultManager, branch)).toBe(false);
       expect(await covers(branchManager, branch)).toBe(true);
       expect(await covers(plainMember, branch)).toBe(true);
@@ -349,10 +349,10 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
         [scopedOwner, 'owner'],
         [removed, 'member'],
       ] as const) {
-        await c.query('INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, user, role]);
+        await c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, user, role]);
       }
       const assign = (user: string, roleKey: string, entity: string | null) =>
-        c.query('INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)', [
+        c.query('INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)', [
           orgId,
           user,
           roleKey,
@@ -370,21 +370,21 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     const seat = await personPosition('Kế toán sẽ nghỉ', removed, null);
     await app.execute('kernel.member.remove', { userId: removed }, { actor: asMfa(owner), orgId });
     expect(
-      await admin(async (c) => (await c.query<{ holder: string | null }>('SELECT holder_user_id AS holder FROM crove_kernel.position WHERE org_id = $1 AND id = $2', [orgId, seat])).rows[0]?.holder),
+      await admin(async (c) => (await c.query<{ holder: string | null }>('SELECT holder_user_id AS holder FROM ludy_kernel.position WHERE org_id = $1 AND id = $2', [orgId, seat])).rows[0]?.holder),
     ).toBeNull();
 
     // An agent that reads both entities asks for each holder.
     const agent = await liveAgent([branch, defaultEntity], null);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.actor.agentId, agent.actor.runId]);
+      await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.actor.agentId, agent.actor.runId]);
       const covers = async (user: string, entity: string | null) =>
-        (await c.query<{ v: boolean }>('SELECT crove_kernel.member_covers_legal_entity($1::uuid, $2::uuid) AS v', [user, entity])).rows[0]?.v;
+        (await c.query<{ v: boolean }>('SELECT ludy_kernel.member_covers_legal_entity($1::uuid, $2::uuid) AS v', [user, entity])).rows[0]?.v;
       // Two entity assignments: either entity, through its own row.
       expect(await covers(twoEntities, branch)).toBe(true);
       expect(await covers(twoEntities, defaultEntity)).toBe(true);
@@ -415,13 +415,13 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     const [ownerB, limitedHere, plainHere, memberB] = [await person('owner-b'), await person('limited-here'), await person('plain-here'), await person('member-b')];
     const { orgId: orgB, slug: slugB } = await createOrg(app, asUser(ownerB), 'T1898');
     const defaultOfB = await admin(
-      async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgB])).rows[0]?.id as string,
+      async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgB])).rows[0]?.id as string,
     );
     await admin(async (c) => {
       const join = (org: string, user: string, role: string) =>
-        c.query('INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [org, user, role]);
+        c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [org, user, role]);
       const assign = (org: string, user: string, roleKey: string, entity: string | null) =>
-        c.query('INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)', [
+        c.query('INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, $4, $5)', [
           org,
           user,
           roleKey,
@@ -441,16 +441,16 @@ suite('delegation and escalation within the task legal entity on PostgreSQL (#17
     });
 
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     const inSystem = async <T>(org: string, fn: (covers: (user: string, entity: string | null) => Promise<boolean | undefined>) => Promise<T>) => {
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org]);
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org]);
         return await fn(async (user, entity) =>
-          (await c.query<{ v: boolean }>('SELECT crove_kernel.member_covers_legal_entity($1::uuid, $2::uuid) AS v', [user, entity])).rows[0]?.v,
+          (await c.query<{ v: boolean }>('SELECT ludy_kernel.member_covers_legal_entity($1::uuid, $2::uuid) AS v', [user, entity])).rows[0]?.v,
         );
       } finally {
         await c.query('ROLLBACK').catch(() => {});

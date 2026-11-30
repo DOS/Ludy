@@ -1,5 +1,5 @@
-// Usage report privileges (issue #311) on a real PostgreSQL 17. crove_reporter is a plain login that may execute
-// crove_kernel.usage_weekly() and nothing else: no table, no other function, no temporary objects, no role membership.
+// Usage report privileges (issue #311) on a real PostgreSQL 17. ludy_reporter is a plain login that may execute
+// ludy_kernel.usage_weekly() and nothing else: no table, no other function, no temporary objects, no role membership.
 // No tenant role, the API and worker logins and the prober included, may execute usage_weekly(), and the function
 // refuses any session but the reporter's even when EXECUTE is granted by mistake. Part of the invariant suite: CI runs
 // this file from the base branch on protected-path PRs (AGENTS.md). Set CROVE_TEST_ADMIN_URL to a superuser URL; the
@@ -12,13 +12,13 @@ import { createDbClient, resolveDbIdentifiers, setActiveRolePasswords, type DbId
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const FN = 'crove_kernel.usage_weekly(integer,boolean,text)';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+const FN = 'ludy_kernel.usage_weekly(integer,boolean,text)';
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('usage report privileges', () => {
-  const dbName = `crove_test_usage_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_usage_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const clients: pg.Client[] = [];
@@ -31,7 +31,7 @@ suite('usage report privileges', () => {
   };
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
@@ -48,10 +48,10 @@ suite('usage report privileges', () => {
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, {
-      crove_app: 'test-app-pw',
-      crove_worker: 'test-worker-pw',
-      crove_prober: 'test-prober-pw',
-      crove_reporter: 'test-reporter-pw',
+      ludy_app: 'test-app-pw',
+      ludy_worker: 'test-worker-pw',
+      ludy_prober: 'test-prober-pw',
+      ludy_reporter: 'test-reporter-pw',
     }, dbIds);
   });
 
@@ -64,7 +64,7 @@ suite('usage report privileges', () => {
     await root.end();
   });
 
-  it('keeps crove_reporter a plain login with no memberships, no TEMPORARY and a pinned search_path', async () => {
+  it('keeps ludy_reporter a plain login with no memberships, no TEMPORARY and a pinned search_path', async () => {
     const admin = await connect(adminUrl);
     const { rows } = await admin.query(
       `SELECT r.rolcanlogin, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication, r.rolconfig,
@@ -72,7 +72,7 @@ suite('usage report privileges', () => {
               has_database_privilege(r.oid, current_database(), 'CREATE') AS create_schema,
               (SELECT count(*)::int FROM pg_auth_members m WHERE m.member = r.oid) AS memberships,
               (SELECT count(*)::int FROM pg_class c WHERE c.relowner = r.oid) AS owned
-       FROM pg_roles r WHERE r.rolname = 'crove_reporter'`,
+       FROM pg_roles r WHERE r.rolname = 'ludy_reporter'`,
     );
     expect(rows).toEqual([
       {
@@ -91,45 +91,45 @@ suite('usage report privileges', () => {
     ]);
   });
 
-  it('lets only crove_reporter execute usage_weekly(), a pinned definer, and crove_reporter nothing else (EXECUTE matrix)', async () => {
+  it('lets only ludy_reporter execute usage_weekly(), a pinned definer, and ludy_reporter nothing else (EXECUTE matrix)', async () => {
     const admin = await connect(adminUrl);
     const { rows } = await admin.query<{ role: string }>(
       `SELECT r AS role FROM unnest($1::text[]) r WHERE has_function_privilege(r, $2, 'EXECUTE') ORDER BY 1`,
       [ROLES, FN],
     );
-    expect(rows).toEqual([{ role: 'crove_reporter' }]);
+    expect(rows).toEqual([{ role: 'ludy_reporter' }]);
     const def = await admin.query(`SELECT p.prosecdef, p.proconfig, p.provolatile FROM pg_proc p WHERE p.oid = $1::regprocedure`, [FN]);
     expect(def.rows).toEqual([{ prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'], provolatile: 's' }]);
     const others = await admin.query<{ fn: string }>(
       `SELECT p.oid::regprocedure::text AS fn FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-       WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'crove_jobs' AND p.oid <> $1::regprocedure
-         AND has_function_privilege('crove_reporter', p.oid, 'EXECUTE')`,
+       WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'ludy_jobs' AND p.oid <> $1::regprocedure
+         AND has_function_privilege('ludy_reporter', p.oid, 'EXECUTE')`,
       [FN],
     );
     expect(others.rows).toEqual([]);
   });
 
-  it('holds no privilege on any table and no USAGE beyond crove_kernel', async () => {
+  it('holds no privilege on any table and no USAGE beyond ludy_kernel', async () => {
     const admin = await connect(adminUrl);
     const tables = await admin.query<{ name: string }>(
       `SELECT format('%I.%I', n.nspname, c.relname) AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
-         AND (has_table_privilege('crove_reporter', c.oid, 'SELECT') OR has_table_privilege('crove_reporter', c.oid, 'INSERT')
-              OR has_table_privilege('crove_reporter', c.oid, 'UPDATE') OR has_table_privilege('crove_reporter', c.oid, 'DELETE')
-              OR has_table_privilege('crove_reporter', c.oid, 'TRUNCATE'))`,
+         AND (has_table_privilege('ludy_reporter', c.oid, 'SELECT') OR has_table_privilege('ludy_reporter', c.oid, 'INSERT')
+              OR has_table_privilege('ludy_reporter', c.oid, 'UPDATE') OR has_table_privilege('ludy_reporter', c.oid, 'DELETE')
+              OR has_table_privilege('ludy_reporter', c.oid, 'TRUNCATE'))`,
     );
     expect(tables.rows).toEqual([]);
     const schemas = await admin.query(
-      `SELECT nspname, has_schema_privilege('crove_reporter', oid, 'CREATE') AS create
-       FROM pg_namespace WHERE (nspname LIKE 'crove\\_%' OR nspname LIKE 'ludy\\_%') AND (has_schema_privilege('crove_reporter', oid, 'USAGE') OR has_schema_privilege('crove_reporter', oid, 'CREATE'))
+      `SELECT nspname, has_schema_privilege('ludy_reporter', oid, 'CREATE') AS create
+       FROM pg_namespace WHERE (nspname LIKE 'crove\\_%' OR nspname LIKE 'ludy\\_%') AND (has_schema_privilege('ludy_reporter', oid, 'USAGE') OR has_schema_privilege('ludy_reporter', oid, 'CREATE'))
        ORDER BY 1`,
     );
-    expect(schemas.rows).toEqual([{ nspname: 'crove_kernel', create: false }]);
+    expect(schemas.rows).toEqual([{ nspname: 'ludy_kernel', create: false }]);
   });
 
-  it('as the crove_reporter login: reads usage_weekly() and is refused everything else', async () => {
-    const reporter = await connect(loginUrl('crove_reporter', 'test-reporter-pw'));
-    const { rows } = await reporter.query('SELECT * FROM crove_kernel.usage_weekly(1, true)');
+  it('as the ludy_reporter login: reads usage_weekly() and is refused everything else', async () => {
+    const reporter = await connect(loginUrl('ludy_reporter', 'test-reporter-pw'));
+    const { rows } = await reporter.query('SELECT * FROM ludy_kernel.usage_weekly(1, true)');
     expect(rows).toHaveLength(1);
     // Counts only. ai_calls (#852, model calls of the Social writer) may follow the others while it rolls out.
     const columns = [
@@ -151,14 +151,14 @@ suite('usage report privileges', () => {
     const keys = Object.keys(rows[0] as object);
     expect([columns, [...columns, 'ai_calls']]).toContainEqual(keys);
     const refused = [
-      'SELECT 1 FROM crove_kernel.audit_event LIMIT 1',
-      'SELECT 1 FROM crove_kernel.tenant LIMIT 1',
-      'SELECT 1 FROM crove_kernel.file LIMIT 1',
-      'SELECT 1 FROM crove_kernel.proposal LIMIT 1',
-      'SELECT * FROM crove_kernel.health()',
-      "SELECT crove_kernel.enter_system_context('00000000-0000-0000-0000-000000000000')",
+      'SELECT 1 FROM ludy_kernel.audit_event LIMIT 1',
+      'SELECT 1 FROM ludy_kernel.tenant LIMIT 1',
+      'SELECT 1 FROM ludy_kernel.file LIMIT 1',
+      'SELECT 1 FROM ludy_kernel.proposal LIMIT 1',
+      'SELECT * FROM ludy_kernel.health()',
+      "SELECT ludy_kernel.enter_system_context('00000000-0000-0000-0000-000000000000')",
       'CREATE TEMP TABLE t (x int)',
-      'CREATE TABLE crove_kernel.planted (x int)',
+      'CREATE TABLE ludy_kernel.planted (x int)',
     ];
     for (const statement of refused) {
       await expect(reporter.query(statement), statement).rejects.toMatchObject({ code: '42501' });
@@ -167,19 +167,19 @@ suite('usage report privileges', () => {
 
   it('refuses the API, worker and prober logins, and any session but the reporter even with EXECUTE granted by mistake', async () => {
     for (const [user, password] of [
-      ['crove_app', 'test-app-pw'],
-      ['crove_worker', 'test-worker-pw'],
-      ['crove_prober', 'test-prober-pw'],
+      ['ludy_app', 'test-app-pw'],
+      ['ludy_worker', 'test-worker-pw'],
+      ['ludy_prober', 'test-prober-pw'],
     ]) {
       const client = await connect(loginUrl(user as string, password as string));
-      await expect(client.query('SELECT * FROM crove_kernel.usage_weekly()'), user).rejects.toMatchObject({ code: '42501' });
+      await expect(client.query('SELECT * FROM ludy_kernel.usage_weekly()'), user).rejects.toMatchObject({ code: '42501' });
     }
     const admin = await connect(adminUrl);
     await admin.query('BEGIN');
     try {
-      await admin.query(`GRANT EXECUTE ON FUNCTION ${FN} TO crove_app`);
-      await admin.query('SET SESSION AUTHORIZATION crove_app');
-      await expect(admin.query('SELECT * FROM crove_kernel.usage_weekly()')).rejects.toMatchObject({ code: '42501', message: 'REPORTER_ONLY' });
+      await admin.query(`GRANT EXECUTE ON FUNCTION ${FN} TO ludy_app`);
+      await admin.query('SET SESSION AUTHORIZATION ludy_app');
+      await expect(admin.query('SELECT * FROM ludy_kernel.usage_weekly()')).rejects.toMatchObject({ code: '42501', message: 'REPORTER_ONLY' });
     } finally {
       await admin.query('ROLLBACK');
     }

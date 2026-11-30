@@ -25,7 +25,7 @@ const SEAL_INVALID = { code: '42501', message: 'CONTEXT_SEAL_INVALID' };
 const suite = ADMIN ? describe : describe.skip;
 
 suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
-  const dbName = `crove_test_seal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_seal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -39,14 +39,14 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -66,12 +66,12 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   }
 
   const enter = (c: pg.Client, userId: string, orgId: string) =>
-    c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-  const enterSystem = (c: pg.Client, orgId: string) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
+    c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+  const enterSystem = (c: pg.Client, orgId: string) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
 
   async function settings(c: pg.Client) {
     const { rows } = await c.query<{ ctx: string; seal: string }>(
-      `SELECT current_setting('crove.ctx', true) AS ctx, current_setting('crove.ctx_seal', true) AS seal`,
+      `SELECT current_setting('ludy.ctx', true) AS ctx, current_setting('ludy.ctx_seal', true) AS seal`,
     );
     return rows[0] as { ctx: string; seal: string };
   }
@@ -79,7 +79,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   // Replaces fields of the stored context, keeping its seal: the text is re-rendered by jsonb, so only the named
   // fields differ from what enter_context wrote.
   const forgeFields = (c: pg.Client, patch: Record<string, unknown>) =>
-    c.query(`SELECT set_config('crove.ctx', (current_setting('crove.ctx')::jsonb || $1::jsonb)::text, true)`, [JSON.stringify(patch)]);
+    c.query(`SELECT set_config('ludy.ctx', (current_setting('ludy.ctx')::jsonb || $1::jsonb)::text, true)`, [JSON.stringify(patch)]);
   const setRaw = (c: pg.Client, name: string, value: string) => c.query('SELECT set_config($1, $2, true)', [name, value]);
 
   async function helpers(c: pg.Client) {
@@ -91,29 +91,29 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       allowed: boolean;
       flag: boolean;
     }>(
-      `SELECT crove_kernel.ctx_org_id() AS org, crove_kernel.ctx_user_id() AS user, crove_kernel.ctx_actor_type() AS actor,
-              crove_kernel.ctx_le_scope() AS scope, crove_kernel.ctx_le_allowed($1::uuid) AS allowed,
-              crove_kernel.ctx_has_flag('salary') AS flag`,
+      `SELECT ludy_kernel.ctx_org_id() AS org, ludy_kernel.ctx_user_id() AS user, ludy_kernel.ctx_actor_type() AS actor,
+              ludy_kernel.ctx_le_scope() AS scope, ludy_kernel.ctx_le_allowed($1::uuid) AS allowed,
+              ludy_kernel.ctx_has_flag('salary') AS flag`,
       [randomUUID()],
     );
     return rows[0];
   }
 
   // Every path that reads the context: each helper, an RLS read, an RLS write and the two kinds of definer
-  // (emit() is owned by the migration runner, post_journal_entry() by crove_definer_tenant).
+  // (emit() is owned by the migration runner, post_journal_entry() by ludy_definer_tenant).
   const READS = [
-    'SELECT crove_kernel.ctx_org_id()',
-    'SELECT crove_kernel.ctx_user_id()',
-    'SELECT crove_kernel.ctx_actor_type()',
-    'SELECT crove_kernel.ctx_le_scope()',
-    `SELECT crove_kernel.ctx_le_allowed('00000000-0000-0000-0000-000000000000'::uuid)`,
-    `SELECT crove_kernel.ctx_has_flag('salary')`,
-    'SELECT count(*) FROM crove_kernel.party',
+    'SELECT ludy_kernel.ctx_org_id()',
+    'SELECT ludy_kernel.ctx_user_id()',
+    'SELECT ludy_kernel.ctx_actor_type()',
+    'SELECT ludy_kernel.ctx_le_scope()',
+    `SELECT ludy_kernel.ctx_le_allowed('00000000-0000-0000-0000-000000000000'::uuid)`,
+    `SELECT ludy_kernel.ctx_has_flag('salary')`,
+    'SELECT count(*) FROM ludy_kernel.party',
   ];
 
   // user_account is a control-plane table (#169, plan §3.6): since step 2 (#222) no Crove role may read it
   // directly, whatever the context, valid, forged or absent. Tenant code reads it through member_profiles.
-  const USER_ACCOUNT_READ = 'SELECT count(*) FROM crove_kernel.user_account';
+  const USER_ACCOUNT_READ = 'SELECT count(*) FROM ludy_kernel.user_account';
   const USER_ACCOUNT_DENIED = { code: '42501', message: 'permission denied for table user_account' };
 
   async function expectUserAccountDenied(c: pg.Client) {
@@ -137,10 +137,10 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     }
     await expectUserAccountDenied(c);
     for (const [text, values] of [
-      [`INSERT INTO crove_kernel.party (org_id, name) VALUES ($1::uuid, 'forged')`, [orgId]],
-      [`SELECT crove_kernel.emit('forged', '{}'::jsonb, NULL)`, []],
+      [`INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1::uuid, 'forged')`, [orgId]],
+      [`SELECT ludy_kernel.emit('forged', '{}'::jsonb, NULL)`, []],
       [
-        `SELECT crove_finance.post_journal_entry(current_date, 'forged', 'manual', NULL,
+        `SELECT ludy_finance.post_journal_entry(current_date, 'forged', 'manual', NULL,
            '[{"line_no":1,"account_code":"111","debit":"1"},{"line_no":2,"account_code":"511","credit":"1"}]'::jsonb)`,
         [],
       ],
@@ -156,14 +156,14 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   async function expectNoAccess(c: pg.Client, orgId: string) {
     const ro = await readOnly(c);
     expect(await helpers(c)).toEqual({ org: null, user: null, actor: null, scope: null, allowed: false, flag: false });
-    const { rows } = await c.query<{ n: string }>('SELECT count(*) AS n FROM crove_kernel.party');
+    const { rows } = await c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.party');
     expect(rows[0]?.n).toBe('0');
     await expectUserAccountDenied(c);
     for (const [text, error] of [
-      [`INSERT INTO crove_kernel.party (org_id, name) VALUES ('${orgId}'::uuid, 'forged')`, /row-level security/],
-      [`SELECT crove_kernel.emit('forged', '{}'::jsonb, NULL)`, /NO_CONTEXT/],
+      [`INSERT INTO ludy_kernel.party (org_id, name) VALUES ('${orgId}'::uuid, 'forged')`, /row-level security/],
+      [`SELECT ludy_kernel.emit('forged', '{}'::jsonb, NULL)`, /NO_CONTEXT/],
       [
-        `SELECT crove_finance.post_journal_entry(current_date, 'forged', 'manual', NULL,
+        `SELECT ludy_finance.post_journal_entry(current_date, 'forged', 'manual', NULL,
            '[{"line_no":1,"account_code":"111","debit":"1"},{"line_no":2,"account_code":"511","credit":"1"}]'::jsonb)`,
         /NO_CONTEXT/,
       ],
@@ -184,23 +184,23 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     users.owner = await upsertIdentity(db, { issuer: 'test', subject: 'seal-owner', email: 'owner@seal.test', name: null });
     users.other = await upsertIdentity(db, { issuer: 'test', subject: 'seal-other', email: 'other@seal.test', name: null });
     orgA = (await createOrg(runtime, asUser(users.owner), 'Seal A')).orgId;
     orgB = (await createOrg(runtime, asUser(users.other), 'Seal B')).orgId;
-    await withAdmin((a) => a.query(`INSERT INTO crove_kernel.party (org_id, name) VALUES ($1, 'party of A'), ($2, 'party of B')`, [orgA, orgB]));
+    await withAdmin((a) => a.query(`INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'party of A'), ($2, 'party of B')`, [orgA, orgB]));
   });
 
   afterAll(async () => {
@@ -235,7 +235,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
 
     // Recompute the seal outside the database from the stored key (only the owner can read it).
     const key = await withAdmin(async (a) => {
-      const { rows } = await a.query<{ k_ipad: Buffer }>('SELECT k_ipad FROM crove_kernel.context_key WHERE id = 1');
+      const { rows } = await a.query<{ k_ipad: Buffer }>('SELECT k_ipad FROM ludy_kernel.context_key WHERE id = 1');
       return Buffer.from((rows[0] as { k_ipad: Buffer }).k_ipad.map((b) => b ^ 0x36));
     });
     expect(key.length).toBe(64);
@@ -255,7 +255,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     });
   });
 
-  it('refuses a direct read of user_account in a valid context, as crove_app and as crove_worker', async () => {
+  it('refuses a direct read of user_account in a valid context, as ludy_app and as ludy_worker', async () => {
     const app = await connect(appUrl);
     const worker = await connect(workerUrl);
     for (const begin of ['BEGIN', 'BEGIN READ ONLY'] as const) {
@@ -283,17 +283,17 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const t = await a.query<{ rolname: string }>(
         `SELECT r.rolname FROM pg_roles r
          WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND NOT r.rolsuper
-           AND (has_table_privilege(r.oid, 'crove_kernel.context_key', 'SELECT')
-                OR has_table_privilege(r.oid, 'crove_kernel.context_key', 'INSERT')
-                OR has_table_privilege(r.oid, 'crove_kernel.context_key', 'UPDATE'))
-           AND r.rolname IN ('crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader')`,
+           AND (has_table_privilege(r.oid, 'ludy_kernel.context_key', 'SELECT')
+                OR has_table_privilege(r.oid, 'ludy_kernel.context_key', 'INSERT')
+                OR has_table_privilege(r.oid, 'ludy_kernel.context_key', 'UPDATE'))
+           AND r.rolname IN ('ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader')`,
       );
       const f = await a.query<{ fn: string; role: string }>(
         `SELECT f AS fn, r AS role FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r
          WHERE has_function_privilege(r, f, 'EXECUTE')`,
         [
-          ['crove_kernel.ctx_mac(text)', 'crove_kernel.ctx_write(jsonb)'],
-          ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'],
+          ['ludy_kernel.ctx_mac(text)', 'ludy_kernel.ctx_write(jsonb)'],
+          ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'],
         ],
       );
       return { tables: t.rows, functions: f.rows };
@@ -302,12 +302,12 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     expect(functions).toEqual([]);
 
     const app = await connect(appUrl);
-    await expect(app.query('SELECT * FROM crove_kernel.context_key')).rejects.toThrow(/permission denied/);
-    await expect(app.query(`SELECT crove_kernel.ctx_mac('{}')`)).rejects.toThrow(/permission denied/);
-    await expect(app.query(`SELECT crove_kernel.ctx_write('{}'::jsonb)`)).rejects.toThrow(/permission denied/);
+    await expect(app.query('SELECT * FROM ludy_kernel.context_key')).rejects.toThrow(/permission denied/);
+    await expect(app.query(`SELECT ludy_kernel.ctx_mac('{}')`)).rejects.toThrow(/permission denied/);
+    await expect(app.query(`SELECT ludy_kernel.ctx_write('{}'::jsonb)`)).rejects.toThrow(/permission denied/);
     const worker = await connect(workerUrl);
-    await expect(worker.query('SELECT * FROM crove_kernel.context_key')).rejects.toThrow(/permission denied/);
-    await expect(worker.query(`SELECT crove_kernel.ctx_mac('{}')`)).rejects.toThrow(/permission denied/);
+    await expect(worker.query('SELECT * FROM ludy_kernel.context_key')).rejects.toThrow(/permission denied/);
+    await expect(worker.query(`SELECT ludy_kernel.ctx_mac('{}')`)).rejects.toThrow(/permission denied/);
   });
 
   it('refuses a context forged after a valid enter_context: org, legal entity, user, flags, actor, role', async () => {
@@ -341,17 +341,17 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   it('refuses an edited, removed or half-reset seal', async () => {
     const app = await connect(appUrl);
     const cases: Array<(c: pg.Client, s: { ctx: string; seal: string }) => Promise<unknown>> = [
-      (c) => setRaw(c, 'crove.ctx_seal', '0'.repeat(64)),
-      (c, s) => setRaw(c, 'crove.ctx_seal', `${s.seal.slice(0, 63)}${s.seal.endsWith('0') ? '1' : '0'}`),
-      (c, s) => setRaw(c, 'crove.ctx_seal', s.seal.toUpperCase()),
-      (c) => setRaw(c, 'crove.ctx_seal', ''),
-      (c) => setRaw(c, 'crove.ctx', ''),
+      (c) => setRaw(c, 'ludy.ctx_seal', '0'.repeat(64)),
+      (c, s) => setRaw(c, 'ludy.ctx_seal', `${s.seal.slice(0, 63)}${s.seal.endsWith('0') ? '1' : '0'}`),
+      (c, s) => setRaw(c, 'ludy.ctx_seal', s.seal.toUpperCase()),
+      (c) => setRaw(c, 'ludy.ctx_seal', ''),
+      (c) => setRaw(c, 'ludy.ctx', ''),
       // The same JSON, rendered differently: the seal covers the exact text.
-      (c, s) => setRaw(c, 'crove.ctx', JSON.stringify(JSON.parse(s.ctx))),
+      (c, s) => setRaw(c, 'ludy.ctx', JSON.stringify(JSON.parse(s.ctx))),
       // RESET ALL clears the seal but not a context written after it.
       async (c) => {
         await c.query('RESET ALL');
-        await setRaw(c, 'crove.ctx', JSON.stringify({ v: 1, org: orgB }));
+        await setRaw(c, 'ludy.ctx', JSON.stringify({ v: 1, org: orgB }));
       },
     ];
     for (const forge of cases) {
@@ -363,26 +363,26 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     }
   });
 
-  it('ignores the retired plain settings: forging crove.org_id or crove.user_id grants nothing', async () => {
+  it('ignores the retired plain settings: forging ludy.org_id or ludy.user_id grants nothing', async () => {
     const app = await connect(appUrl);
     // After a valid entry the sealed context still decides.
     await inTx(app, async () => {
       await enter(app, users.owner, orgA);
-      await setRaw(app, 'crove.org_id', orgB);
-      await setRaw(app, 'crove.user_id', users.other);
+      await setRaw(app, 'ludy.org_id', orgB);
+      await setRaw(app, 'ludy.user_id', users.other);
       expect(await helpers(app)).toMatchObject({ org: orgA, user: users.owner });
-      const { rows } = await app.query<{ name: string }>('SELECT name FROM crove_kernel.party ORDER BY name');
+      const { rows } = await app.query<{ name: string }>('SELECT name FROM ludy_kernel.party ORDER BY name');
       expect(rows.map((r) => r.name)).toEqual(['party of A']);
     });
-    // Without any entry they are no context at all, as crove_app and as crove_worker.
+    // Without any entry they are no context at all, as ludy_app and as ludy_worker.
     const worker = await connect(workerUrl);
     for (const c of [app, worker]) {
       for (const begin of ['BEGIN', 'BEGIN READ ONLY'] as const) {
         await inTx(
           c,
           async () => {
-            await setRaw(c, 'crove.org_id', orgB);
-            await setRaw(c, 'crove.user_id', users.other);
+            await setRaw(c, 'ludy.org_id', orgB);
+            await setRaw(c, 'ludy.user_id', users.other);
             await expectNoAccess(c, orgB);
           },
           begin,
@@ -391,7 +391,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     }
   });
 
-  it('refuses a context written without enter_context, as crove_app and as crove_worker', async () => {
+  it('refuses a context written without enter_context, as ludy_app and as ludy_worker', async () => {
     const app = await connect(appUrl);
     const worker = await connect(workerUrl);
     const forged = (org: string, extra: Record<string, unknown> = {}) =>
@@ -405,8 +405,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
         ['not json', '0'.repeat(64)],
       ] as const) {
         await inTx(c, async () => {
-          if (ctx) await setRaw(c, 'crove.ctx', ctx);
-          if (seal) await setRaw(c, 'crove.ctx_seal', seal);
+          if (ctx) await setRaw(c, 'ludy.ctx', ctx);
+          if (seal) await setRaw(c, 'ludy.ctx_seal', seal);
           await expectRefused(c, orgB);
         });
       }
@@ -429,8 +429,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
         await inTx(
           app,
           async () => {
-            await setRaw(app, 'crove.ctx', captured.ctx);
-            await setRaw(app, 'crove.ctx_seal', captured.seal);
+            await setRaw(app, 'ludy.ctx', captured.ctx);
+            await setRaw(app, 'ludy.ctx_seal', captured.seal);
             await expectRefused(app, orgA);
           },
           begin,
@@ -438,11 +438,11 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       }
     }
     // Session-level settings left over from an earlier transaction do not verify either.
-    await app.query(`SELECT set_config('crove.ctx', $1, false), set_config('crove.ctx_seal', $2, false)`, [committed.ctx, committed.seal]);
+    await app.query(`SELECT set_config('ludy.ctx', $1, false), set_config('ludy.ctx_seal', $2, false)`, [committed.ctx, committed.seal]);
     try {
       await inTx(app, () => expectRefused(app, orgA));
     } finally {
-      await app.query(`RESET crove.ctx; RESET crove.ctx_seal`);
+      await app.query(`RESET ludy.ctx; RESET ludy.ctx_seal`);
     }
 
     // A live seal of one connection, copied onto another connection (same role, same org) during its transaction.
@@ -452,8 +452,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       await enter(app, users.owner, orgA);
       const live = await settings(app);
       await inTx(other, async () => {
-        await setRaw(other, 'crove.ctx', live.ctx);
-        await setRaw(other, 'crove.ctx_seal', live.seal);
+        await setRaw(other, 'ludy.ctx', live.ctx);
+        await setRaw(other, 'ludy.ctx_seal', live.seal);
         await expectRefused(other, orgA);
       });
       // The original keeps working.
@@ -469,8 +469,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       await enterSystem(worker, orgB);
       const live = await settings(worker);
       await inTx(app, async () => {
-        await setRaw(app, 'crove.ctx', live.ctx);
-        await setRaw(app, 'crove.ctx_seal', live.seal);
+        await setRaw(app, 'ludy.ctx', live.ctx);
+        await setRaw(app, 'ludy.ctx_seal', live.seal);
         await expectRefused(app, orgB);
       });
     } finally {
@@ -498,28 +498,28 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   it('refuses a forged context in the session and inbound rotation definers, with no effect', async () => {
     const app = await connect(appUrl);
     const definers = [
-      ['crove_kernel.session_list', `SELECT * FROM crove_kernel.session_list($1::uuid)`, () => [users.owner]],
-      ['crove_kernel.session_revoke', `SELECT * FROM crove_kernel.session_revoke($1::uuid, NULL, 'forged')`, () => [users.owner]],
-      ['crove_kernel.inbound_rotate', `SELECT crove_kernel.inbound_rotate()`, () => []],
+      ['ludy_kernel.session_list', `SELECT * FROM ludy_kernel.session_list($1::uuid)`, () => [users.owner]],
+      ['ludy_kernel.session_revoke', `SELECT * FROM ludy_kernel.session_revoke($1::uuid, NULL, 'forged')`, () => [users.owner]],
+      ['ludy_kernel.inbound_rotate', `SELECT ludy_kernel.inbound_rotate()`, () => []],
     ] as const;
     // The org-less self revoke (#184) refuses any context, so it is checked only against forged ones below.
     const orgless = [
-      ['crove_kernel.session_revoke_orgless', `SELECT * FROM crove_kernel.session_revoke_orgless($1::uuid, $2::uuid, NULL, 'forged')`, () => [users.owner, randomUUID()]],
+      ['ludy_kernel.session_revoke_orgless', `SELECT * FROM ludy_kernel.session_revoke_orgless($1::uuid, $2::uuid, NULL, 'forged')`, () => [users.owner, randomUUID()]],
     ] as const;
     const forgeable = [...definers, ...orgless];
     const state = () =>
       withAdmin(async (a) => {
         const tokens = await a.query<{ org_id: string; inbound_token: string }>(
-          'SELECT org_id, inbound_token FROM crove_kernel.tenant WHERE org_id = ANY($1::uuid[]) ORDER BY org_id',
+          'SELECT org_id, inbound_token FROM ludy_kernel.tenant WHERE org_id = ANY($1::uuid[]) ORDER BY org_id',
           [[orgA, orgB]],
         );
         const addresses = await a.query<{ n: string }>(
-          'SELECT count(*) AS n FROM crove_kernel.inbound_address WHERE org_id = ANY($1::uuid[])',
+          'SELECT count(*) AS n FROM ludy_kernel.inbound_address WHERE org_id = ANY($1::uuid[])',
           [[orgA, orgB]],
         );
         const revoked = await a.query<{ n: string }>(
-          `SELECT (SELECT count(*) FROM crove_kernel.auth_session_org WHERE status = 'revoked')
-                + (SELECT count(*) FROM crove_kernel.auth_session WHERE status = 'revoked') AS n`,
+          `SELECT (SELECT count(*) FROM ludy_kernel.auth_session_org WHERE status = 'revoked')
+                + (SELECT count(*) FROM ludy_kernel.auth_session WHERE status = 'revoked') AS n`,
         );
         return { tokens: tokens.rows, addresses: addresses.rows[0]?.n, revoked: revoked.rows[0]?.n };
       });
@@ -550,8 +550,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     for (const [name, text, args] of forgeable) {
       await app.query('BEGIN');
       try {
-        await setRaw(app, 'crove.ctx', JSON.stringify({ v: 1, org: orgB, actor: 'user', user: users.other, role: 'owner', le_scope: ['*'], flags: [] }));
-        await setRaw(app, 'crove.ctx_seal', '0'.repeat(64));
+        await setRaw(app, 'ludy.ctx', JSON.stringify({ v: 1, org: orgB, actor: 'user', user: users.other, role: 'owner', le_scope: ['*'], flags: [] }));
+        await setRaw(app, 'ludy.ctx_seal', '0'.repeat(64));
         await expect(app.query(text, [...args()]), name).rejects.toMatchObject(SEAL_INVALID);
       } finally {
         await app.query('COMMIT');
@@ -564,11 +564,11 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     const app = await connect(appUrl);
     await inTx(app, async () => {
       await enter(app, users.owner, orgA);
-      for (const table of ['crove_kernel.party', 'crove_kernel.file']) {
+      for (const table of ['ludy_kernel.party', 'ludy_kernel.file']) {
         const { rows } = await app.query<{ 'QUERY PLAN': string }>(`EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM ${table}`);
         const plan = rows.map((r) => r['QUERY PLAN']);
         expect(plan.some((line) => /InitPlan/.test(line)), plan.join('\n')).toBe(true);
-        expect(plan.some((line) => /Output: crove_kernel\.ctx_org_id\(\)/.test(line)), plan.join('\n')).toBe(true);
+        expect(plan.some((line) => /Output: ludy_kernel\.ctx_org_id\(\)/.test(line)), plan.join('\n')).toBe(true);
         // The row filter compares against the InitPlan result; the helper itself never appears in a Filter.
         expect(plan.filter((line) => /Filter:/.test(line) && /ctx_/.test(line)), plan.join('\n')).toEqual([]);
       }
@@ -587,18 +587,18 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
 
   it('refuses to seal without the key, and keeps the key when the migration runs again', async () => {
     await withAdmin(async (a) => {
-      const before = await a.query<{ k: string }>(`SELECT encode(k_ipad || k_opad, 'hex') AS k FROM crove_kernel.context_key`);
+      const before = await a.query<{ k: string }>(`SELECT encode(k_ipad || k_opad, 'hex') AS k FROM ludy_kernel.context_key`);
       expect(before.rows).toHaveLength(1);
       // Applied files are idempotent: running this one again keeps the key.
       const file = readdirSync(MIGRATIONS).find((n) => n.endsWith('_crove_kernel_sealed_context.sql')) as string;
       await a.query('BEGIN');
       try {
         await a.query(readFileSync(join(MIGRATIONS, file), 'utf8'));
-        const after = await a.query<{ k: string }>(`SELECT encode(k_ipad || k_opad, 'hex') AS k FROM crove_kernel.context_key`);
+        const after = await a.query<{ k: string }>(`SELECT encode(k_ipad || k_opad, 'hex') AS k FROM ludy_kernel.context_key`);
         expect(after.rows).toEqual(before.rows);
         // Without the key nothing can be sealed: entering fails instead of writing an unsealed context.
-        await a.query('DELETE FROM crove_kernel.context_key');
-        await expect(a.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.owner, orgA)])).rejects.toMatchObject({
+        await a.query('DELETE FROM ludy_kernel.context_key');
+        await expect(a.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.owner, orgA)])).rejects.toMatchObject({
           code: '55000',
           message: 'CONTEXT_KEY_MISSING',
         });
@@ -610,7 +610,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
 
   it('refuses to enter over a context or seal that is already set, and maps a bad seal to an internal error', async () => {
     const app = await connect(appUrl);
-    for (const name of ['crove.ctx', 'crove.ctx_seal']) {
+    for (const name of ['ludy.ctx', 'ludy.ctx_seal']) {
       await inTx(app, async () => {
         await setRaw(app, name, 'x');
         await expect(enter(app, users.owner, orgA)).rejects.toMatchObject({ code: '42501', message: 'CONTEXT_REENTRY' });
@@ -620,7 +620,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     const error = await inTx(app, async () => {
       await enter(app, users.owner, orgA);
       await forgeFields(app, { org: orgB });
-      return app.query('SELECT count(*) FROM crove_kernel.party').catch((e: unknown) => e);
+      return app.query('SELECT count(*) FROM ludy_kernel.party').catch((e: unknown) => e);
     });
     expect(error).toMatchObject(SEAL_INVALID);
     expect(toDomainError(error)).toMatchObject({ code: 'INTERNAL', status: 500 });
@@ -628,13 +628,13 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
 
   // Session state that survives COMMIT and blocks the context for whoever gets the connection next (#117).
   const POISON = [
-    `SELECT set_config('crove.ctx', '{"v":1}', false)`,
-    `SELECT set_config('crove.ctx_seal', '${'0'.repeat(64)}', false)`,
-    `SELECT set_config('crove.org_id', '00000000-0000-0000-0000-000000000000', false)`,
-    `SELECT set_config('crove.user_id', '00000000-0000-0000-0000-000000000000', false)`,
+    `SELECT set_config('ludy.ctx', '{"v":1}', false)`,
+    `SELECT set_config('ludy.ctx_seal', '${'0'.repeat(64)}', false)`,
+    `SELECT set_config('ludy.org_id', '00000000-0000-0000-0000-000000000000', false)`,
+    `SELECT set_config('ludy.user_id', '00000000-0000-0000-0000-000000000000', false)`,
     // The context lock of the re-entry guard (T10), held at session level.
     'SELECT pg_advisory_lock(1280656473, pg_backend_pid())',
-    'SET ROLE crove_tenant',
+    'SET ROLE ludy_tenant',
     'SET search_path = public',
     'SET default_transaction_read_only = on',
   ];
@@ -644,7 +644,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     try {
       await enter(client, users.owner, orgA);
       const { rows } = await client.query<{ name: string; who: string; org: string }>(
-        `SELECT p.name, current_user AS who, crove_kernel.ctx_org_id()::text AS org FROM crove_kernel.party p ORDER BY p.name`,
+        `SELECT p.name, current_user AS who, ludy_kernel.ctx_org_id()::text AS org FROM ludy_kernel.party p ORDER BY p.name`,
       );
       await client.query('COMMIT');
       return rows;
@@ -658,7 +658,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     const pid = async (c: pg.PoolClient) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
 
     // Without the reset (a plain pg.Pool), one session-level setting denies every later transaction on the backend.
-    const plain = createRawPool({ connectionString: appUrl, max: 1 }, dbIds);
+    const plain = createRawPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     try {
       const first = await plain.connect();
       await first.query(POISON[0] as string);
@@ -666,7 +666,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const next = await plain.connect();
       try {
         await expect(enterOnPooled(next)).rejects.toMatchObject({ code: '42501', message: 'CONTEXT_REENTRY' });
-        await expect(next.query('SELECT crove_kernel.ctx_org_id()')).rejects.toMatchObject(SEAL_INVALID);
+        await expect(next.query('SELECT ludy_kernel.ctx_org_id()')).rejects.toMatchObject(SEAL_INVALID);
       } finally {
         next.release(true);
       }
@@ -675,7 +675,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     }
 
     // createPool resets on release: the same backend (max 1) enters normally after each kind of leftover state.
-    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     try {
       for (const poison of [...POISON, POISON.join('; ')]) {
         const first = await pooled.connect();
@@ -686,23 +686,23 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
         try {
           expect(await pid(next), poison).toBe(backend);
           const { rows } = await next.query<{ ctx: string; ro: string; sp: string; st: string; app: string }>(
-            `SELECT current_setting('crove.ctx', true) AS ctx, current_setting('default_transaction_read_only') AS ro,
+            `SELECT current_setting('ludy.ctx', true) AS ctx, current_setting('default_transaction_read_only') AS ro,
                     current_setting('search_path') AS sp, current_setting('statement_timeout') AS st,
                     current_setting('application_name') AS app`,
           );
           // Startup values (statement_timeout, application_name) survive the reset.
           expect(rows[0], poison).toEqual({ ctx: '', ro: 'off', sp: 'pg_catalog, pg_temp', st: '15s', app: 'ludy' });
-          expect(await enterOnPooled(next), poison).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+          expect(await enterOnPooled(next), poison).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
         } finally {
           next.release();
         }
       }
 
       // pool.query() checks out and releases the same way.
-      await pooled.query(`SELECT set_config('crove.ctx', 'x', false)`);
+      await pooled.query(`SELECT set_config('ludy.ctx', 'x', false)`);
       const after = await pooled.connect();
       try {
-        expect(await enterOnPooled(after)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(after)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         after.release();
       }
@@ -716,7 +716,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const fresh = await pooled.connect();
       try {
         expect(await pid(fresh)).not.toBe(openPid);
-        expect(await enterOnPooled(fresh)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(fresh)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         fresh.release();
       }
@@ -731,7 +731,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
 
   it('closes a pooled connection whose reset fails or that a late BEGIN left in a transaction (#117)', async () => {
     const pid = async (c: pg.PoolClient) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
-    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    const pooled = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     try {
       // The backend dies while the reset waits behind a running query: the reset fails, the client is destroyed,
       // and the lost connection does not surface as an unhandled 'error' event (vitest fails the run on one).
@@ -744,7 +744,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const afterDeath = await pooled.connect();
       try {
         expect(await pid(afterDeath)).not.toBe(dyingPid);
-        expect(await enterOnPooled(afterDeath)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(afterDeath)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         afterDeath.release();
       }
@@ -760,7 +760,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       try {
         expect(await pid(afterLate)).not.toBe(latePid);
         expect(afterLate.getTransactionStatus()).toBe('I');
-        expect(await enterOnPooled(afterLate)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(afterLate)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         afterLate.release();
       }
@@ -772,7 +772,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   it('closes a connection that hit a context error instead of pooling it, with the reset turned off (#117)', async () => {
     const pid = async (c: pg.PoolClient) => (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const pooled = createDbPool({ connectionString: appUrl, max: 1, resetOnRelease: false }, dbIds);
+    const pooled = createDbPool({ connectionString: appUrl, max: 1, resetOnRelease: false }, dbIds, { canonicalizeCatalog: false });
     const poison = async (statement = POISON[0] as string) => {
       const c = await pooled.connect();
       const backend = await pid(c);
@@ -792,7 +792,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const third = await pooled.connect();
       try {
         expect(await pid(third)).not.toBe(backend);
-        expect(await enterOnPooled(third)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(third)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         third.release();
       }
@@ -801,7 +801,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const sealBackend = await poison();
       const reader = await pooled.connect();
       expect(await pid(reader)).toBe(sealBackend);
-      await expect(reader.query('SELECT crove_kernel.ctx_org_id()')).rejects.toMatchObject(SEAL_INVALID);
+      await expect(reader.query('SELECT ludy_kernel.ctx_org_id()')).rejects.toMatchObject(SEAL_INVALID);
       reader.release();
       const afterSeal = await pooled.connect();
       try {
@@ -814,12 +814,12 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const db = createDb(pooled);
       const kyselyBackend = await poison();
       await expect(
-        db.transaction().execute((trx) => sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(users.owner, orgA)}::text)`.execute(trx)),
+        db.transaction().execute((trx) => sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(users.owner, orgA)}::text)`.execute(trx)),
       ).rejects.toMatchObject({ code: '42501', message: 'CONTEXT_REENTRY' });
       const afterKysely = await pooled.connect();
       try {
         expect(await pid(afterKysely)).not.toBe(kyselyBackend);
-        expect(await enterOnPooled(afterKysely)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(afterKysely)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         afterKysely.release();
       }
@@ -834,7 +834,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const afterLock = await pooled.connect();
       try {
         expect(await pid(afterLock)).not.toBe(lockBackend);
-        expect(await enterOnPooled(afterLock)).toEqual([{ name: 'party of A', who: 'crove_app', org: orgA }]);
+        expect(await enterOnPooled(afterLock)).toEqual([{ name: 'party of A', who: 'ludy_app', org: orgA }]);
       } finally {
         afterLock.release();
       }
@@ -858,7 +858,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     const verified = async () => {
       await app.query('SAVEPOINT v');
       try {
-        const { rows } = await app.query<{ ctx: unknown }>('SELECT crove_kernel.ctx_verified() AS ctx');
+        const { rows } = await app.query<{ ctx: unknown }>('SELECT ludy_kernel.ctx_verified() AS ctx');
         await app.query('RELEASE SAVEPOINT v');
         return rows[0]?.ctx ?? null;
       } catch (error) {
@@ -875,7 +875,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       await enter(app, users.owner, orgA);
       for (const forge of [
         () => forgeFields(app, { org: orgB }),
-        () => setRaw(app, 'crove.ctx_seal', '0'.repeat(64)),
+        () => setRaw(app, 'ludy.ctx_seal', '0'.repeat(64)),
         () => app.query('RESET ALL'),
       ]) {
         await app.query('SAVEPOINT s');
@@ -902,8 +902,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       expect(await verified()).toEqual(derivedB);
       // Writing back the context sealed earlier in this transaction: at most that derived context verifies.
       await app.query('SAVEPOINT w');
-      await setRaw(app, 'crove.ctx', sealedA.ctx);
-      await setRaw(app, 'crove.ctx_seal', sealedA.seal);
+      await setRaw(app, 'ludy.ctx', sealedA.ctx);
+      await setRaw(app, 'ludy.ctx_seal', sealedA.seal);
       expect([derivedA, 'refused']).toContainEqual(await verified());
       // Any edit of it is refused; the context written by the latest entry comes back with the savepoint.
       await forgeFields(app, { org: orgB });
@@ -919,8 +919,8 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     });
     await inTx(app, async () => {
       await app.query('SAVEPOINT s');
-      await setRaw(app, 'crove.ctx', earlier.ctx);
-      await setRaw(app, 'crove.ctx_seal', earlier.seal);
+      await setRaw(app, 'ludy.ctx', earlier.ctx);
+      await setRaw(app, 'ludy.ctx_seal', earlier.seal);
       expect(await verified()).toBe('refused');
       await app.query('ROLLBACK TO SAVEPOINT s');
       expect(await verified()).toBeNull();
@@ -930,7 +930,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
   it('stops verifying seals made with the old key once the key is rotated (runbook context-key-rotation)', async () => {
     const readKey = () =>
       withAdmin(async (a) => {
-        const { rows } = await a.query<{ k_ipad: Buffer }>('SELECT k_ipad FROM crove_kernel.context_key');
+        const { rows } = await a.query<{ k_ipad: Buffer }>('SELECT k_ipad FROM ludy_kernel.context_key');
         expect(rows).toHaveLength(1);
         return Buffer.from((rows[0] as { k_ipad: Buffer }).k_ipad.map((b) => b ^ 0x36));
       });
@@ -940,7 +940,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     // No Crove login role can rotate.
     for (const url of [appUrl, workerUrl]) {
       const c = await connect(url);
-      await expect(c.query('SELECT crove_kernel.context_key_rotate()')).rejects.toThrow(/permission denied for function context_key_rotate/);
+      await expect(c.query('SELECT ludy_kernel.context_key_rotate()')).rejects.toThrow(/permission denied for function context_key_rotate/);
     }
 
     const oldKey = await readKey();
@@ -957,7 +957,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       expect(await helpers(app)).toMatchObject({ org: orgA, user: users.owner });
 
       // Rotation as the migration runner (the key's owner), committed while this transaction is still open.
-      await withAdmin((a) => a.query('SELECT crove_kernel.context_key_rotate()'));
+      await withAdmin((a) => a.query('SELECT ludy_kernel.context_key_rotate()'));
       const newKey = await readKey();
       expect(newKey.equals(oldKey)).toBe(false);
       expect(newKey.subarray(32).equals(Buffer.alloc(32))).toBe(true);
@@ -978,7 +978,7 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
       const { pid, us } = rows[0] as { pid: number; us: string };
       const s = await settings(app);
       const ok = await helpers(app);
-      await setRaw(app, 'crove.ctx_seal', hmac(oldKey, pid, us, s.ctx));
+      await setRaw(app, 'ludy.ctx_seal', hmac(oldKey, pid, us, s.ctx));
       await expectRefused(app, orgA);
       return { s, ok, pid, us };
     });
@@ -989,11 +989,11 @@ suite('sealed request context on PostgreSQL (§4.5 item 5, T11)', () => {
     await withAdmin(async (a) => {
       await a.query('BEGIN');
       try {
-        await a.query('DELETE FROM crove_kernel.context_key');
-        await a.query('SELECT crove_kernel.context_key_rotate()');
-        const { rows } = await a.query<{ n: string }>('SELECT count(*) AS n FROM crove_kernel.context_key');
+        await a.query('DELETE FROM ludy_kernel.context_key');
+        await a.query('SELECT ludy_kernel.context_key_rotate()');
+        const { rows } = await a.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.context_key');
         expect(rows[0]?.n).toBe('1');
-        await expect(a.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.owner, orgA)])).resolves.toBeDefined();
+        await expect(a.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.owner, orgA)])).resolves.toBeDefined();
       } finally {
         await a.query('ROLLBACK');
       }

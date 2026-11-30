@@ -30,7 +30,7 @@ const SIGNING_PHRASE = 'x'.repeat(32);
 const suite = ADMIN ? describe : describe.skip;
 
 suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)', () => {
-  const dbName = `crove_test_notes_meeting_links_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_notes_meeting_links_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -54,7 +54,7 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
     saveMeetingSummaryAsNote(rt, targetOrg, asUser(who), input);
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -75,7 +75,7 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
     const visibility = opts.visibility ?? 'attendees';
     const days = opts.textRetentionDaysOffset ?? 365;
     await sqlAdmin(
-      `INSERT INTO crove_meetings.meeting (
+      `INSERT INTO ludy_meetings.meeting (
          org_id, id, title, language, started_at, ended_at, length_seconds,
          recorder_user_id, visibility, status, consent_method, consent_confirmed_by,
          consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date
@@ -89,7 +89,7 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
     );
     for (const reader of readers) {
       await sqlAdmin(
-        `INSERT INTO crove_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`,
+        `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`,
         [orgId, randomUUID(), meetingId, users[reader]],
       );
     }
@@ -107,13 +107,13 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
 
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     pools.push(pool);
     const db = createDb(pool);
 
@@ -157,13 +157,13 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
     orgId = createdOrg.orgId;
     orgSlug = createdOrg.slug;
     await sqlAdmin(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
       [orgId, users.recorder, users.attendee, users.other, users.viewer],
     );
     otherOrgId = (await createOrg(runtime, asUser('outsider'), 'Notes Links Inv Other Org')).orgId;
     await sqlAdmin(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'member')`,
       [otherOrgId, users.recorder],
     );
@@ -281,7 +281,7 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
-        `INSERT INTO crove_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage, tainted)
+        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage, tainted)
          VALUES ($1, $2, $3, $4::jsonb, 'meetings.summary', 'draft', true)`,
         [orgId, meetingId, SECRET_SUMMARY, JSON.stringify([DECISION_1, DECISION_2])],
       );
@@ -318,8 +318,8 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
 
     const snapshotAuditAndOutbox = async () => {
       const [auditIds, outboxIds] = await Promise.all([
-        sqlAdmin<{ id: string }>(`SELECT id FROM crove_kernel.audit_event WHERE org_id = $1`, [orgId]),
-        sqlAdmin<{ id: string }>(`SELECT id FROM crove_kernel.outbox_event WHERE org_id = $1`, [orgId]),
+        sqlAdmin<{ id: string }>(`SELECT id FROM ludy_kernel.audit_event WHERE org_id = $1`, [orgId]),
+        sqlAdmin<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1`, [orgId]),
       ]);
       return {
         auditIds: auditIds.rows.map((r) => r.id),
@@ -338,7 +338,7 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
         outcome: string;
         detail: Record<string, unknown> | null;
       }>(
-        `SELECT command, actor_id, target_id, outcome, detail FROM crove_kernel.audit_event
+        `SELECT command, actor_id, target_id, outcome, detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND NOT (id = ANY($2::uuid[])) ORDER BY occurred_at, id`,
         [orgId, before.auditIds],
       );
@@ -362,7 +362,7 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
       expect(JSON.stringify(newAuditRows.rows)).not.toContain(DECISION_2);
 
       const newOutboxRows = await sqlAdmin<{ id: string; type: string; payload: Record<string, unknown> }>(
-        `SELECT id, type, payload FROM crove_kernel.outbox_event
+        `SELECT id, type, payload FROM ludy_kernel.outbox_event
          WHERE org_id = $1 AND NOT (id = ANY($2::uuid[])) ORDER BY created_at, id`,
         [orgId, before.outboxIds],
       );

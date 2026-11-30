@@ -92,7 +92,7 @@ suite('eSign 60/hour multi-delegation upload cap invariant (#4633, #5024)', () =
   });
 
   async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -161,9 +161,9 @@ suite('eSign 60/hour multi-delegation upload cap invariant (#4633, #5024)', () =
     appUrl = login('ludy_app', 'del-cap-app-pw');
     const workerUrl = login('ludy_worker', 'del-cap-worker-pw');
 
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     workerDb = createDb(workerPool);
 
     const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });

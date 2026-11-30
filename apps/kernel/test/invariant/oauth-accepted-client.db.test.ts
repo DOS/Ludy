@@ -39,7 +39,7 @@ type Shape = 'ours' | 'other' | 'ours-amr-only' | 'browser-claims';
 type App = 'db' | 'jwt' | 'db-unset';
 
 suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session checks)', () => {
-  const dbName = `crove_test_oauth_accepted_client_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_oauth_accepted_client_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const OURS = randomUUID();
   const OTHER = randomUUID();
   let adminUrl = '';
@@ -58,7 +58,7 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
   }
 
   async function sql(text: string, params: unknown[] = []) {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await client.query(text, params);
@@ -123,9 +123,9 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
     return { subject, email: `${tag}-${subject.slice(0, 8)}@accepted.test`, session: randomUUID(), oursSession: randomUUID(), otherSession: randomUUID() };
   }
 
-  const accountRows = (subject: string) => sql('SELECT 1 FROM crove_kernel.user_account WHERE subject = $1', [subject]).then((r) => r.rowCount);
+  const accountRows = (subject: string) => sql('SELECT 1 FROM ludy_kernel.user_account WHERE subject = $1', [subject]).then((r) => r.rowCount);
   const sessionRows = (sessionId: string) =>
-    sql('SELECT status FROM crove_kernel.auth_session WHERE session_id = $1', [sessionId]).then((r) => r.rows as Array<{ status: string }>);
+    sql('SELECT status FROM ludy_kernel.auth_session WHERE session_id = $1', [sessionId]).then((r) => r.rows as Array<{ status: string }>);
   const refused = { status: 401, body: { code: 'OAUTH_CLIENT_TOKEN_REFUSED' } };
 
   beforeAll(async () => {
@@ -138,9 +138,9 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       await client.query('SET ROLE supabase_auth_admin');
@@ -166,9 +166,9 @@ suite('the accepted OAuth client on PostgreSQL (issue #4704, jwt and db session 
     }
     await applyAuthGrants({ adminUrl, timeoutMs: 5000, pollMs: 100 });
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     const common = { DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' };
     const configs: Record<App, ReturnType<typeof loadConfig>> = {

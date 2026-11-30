@@ -1,5 +1,5 @@
 // Invariant suite (Decision 7): who may read the detective security signals (issue #996, plan §7.8). Only the worker
-// login role may execute crove_kernel.security_signals, a pinned definer that refuses any other session even with
+// login role may execute ludy_kernel.security_signals, a pinned definer that refuses any other session even with
 // EXECUTE granted by mistake, and its memory table is reachable by definers only. Keep this directory self-contained:
 // import package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser
 // URL; each run creates and drops its own database.
@@ -11,20 +11,20 @@ import { createDbClient, resolveDbIdentifiers, setActiveRolePasswords, type DbId
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const FN = 'crove_kernel.security_signals(integer,integer,integer,integer)';
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+const FN = 'ludy_kernel.security_signals(integer,integer,integer,integer)';
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('security signals invariants on PostgreSQL (#996)', () => {
-  const dbName = `crove_test_secsiginv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_secsiginv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
   let workerUrl = '';
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds);
+    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await c.connect();
     try {
       return await fn(c);
@@ -43,15 +43,15 @@ suite('security signals invariants on PostgreSQL (#996)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
   });
 
   afterAll(async () => {
@@ -78,29 +78,29 @@ suite('security signals invariants on PostgreSQL (#996)', () => {
         `SELECT c.relrowsecurity AS rls,
                 (SELECT count(*)::int FROM unnest($1::text[]) r WHERE has_table_privilege(r, c.oid, 'SELECT') OR has_table_privilege(r, c.oid, 'INSERT')
                    OR has_table_privilege(r, c.oid, 'UPDATE') OR has_table_privilege(r, c.oid, 'DELETE')) AS grantees
-         FROM pg_class c WHERE c.oid = 'crove_kernel.security_signal_seen'::regclass`,
+         FROM pg_class c WHERE c.oid = 'ludy_kernel.security_signal_seen'::regclass`,
         [ROLES],
       );
       return { matrix: rows, shape: defs, table: grants };
     });
-    expect(matrix).toEqual([{ role: 'crove_worker' }]);
+    expect(matrix).toEqual([{ role: 'ludy_worker' }]);
     expect(shape).toEqual([{ definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false }]);
     expect(table).toEqual([{ rls: true, grantees: 0 }]);
 
-    await expect(withClient(appUrl, (c) => c.query('SELECT * FROM crove_kernel.security_signals(300, 20, 500, 3600)'))).rejects.toThrow(
+    await expect(withClient(appUrl, (c) => c.query('SELECT * FROM ludy_kernel.security_signals(300, 20, 500, 3600)'))).rejects.toThrow(
       /permission denied for function security_signals/,
     );
-    await expect(withClient(workerUrl, (c) => c.query('SELECT * FROM crove_kernel.security_signal_seen'))).rejects.toThrow(/permission denied for table security_signal_seen/);
+    await expect(withClient(workerUrl, (c) => c.query('SELECT * FROM ludy_kernel.security_signal_seen'))).rejects.toThrow(/permission denied for table security_signal_seen/);
     // The worker reads its signals.
-    await expect(withClient(workerUrl, (c) => c.query('SELECT * FROM crove_kernel.security_signals(300, 20, 500, 3600)'))).resolves.toBeDefined();
+    await expect(withClient(workerUrl, (c) => c.query('SELECT * FROM ludy_kernel.security_signals(300, 20, 500, 3600)'))).resolves.toBeDefined();
 
-    // The session_user check holds on its own: with EXECUTE granted to crove_app (rolled back), it is refused.
+    // The session_user check holds on its own: with EXECUTE granted to ludy_app (rolled back), it is refused.
     await withClient(adminUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`GRANT EXECUTE ON FUNCTION ${FN} TO crove_app`);
-        await c.query('SET SESSION AUTHORIZATION crove_app');
-        await expect(c.query('SELECT * FROM crove_kernel.security_signals(300, 20, 500, 3600)')).rejects.toMatchObject({
+        await c.query(`GRANT EXECUTE ON FUNCTION ${FN} TO ludy_app`);
+        await c.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(c.query('SELECT * FROM ludy_kernel.security_signals(300, 20, 500, 3600)')).rejects.toMatchObject({
           code: '42501',
           message: 'SECURITY_SIGNALS_WORKER_ONLY',
         });

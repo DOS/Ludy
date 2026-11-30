@@ -138,7 +138,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
   });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -247,9 +247,9 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
     const appUrl = login('ludy_app', 'conf-app-pw');
     const workerUrl = login('ludy_worker', 'conf-worker-pw');
 
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
     workerDb = createDb(workerPool);
 
     const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });
@@ -435,7 +435,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
     const fieldAfter = await withAdmin(async (c) =>
       (
         await c.query<{ attachment_file_id: string | null }>(
-          'SELECT attachment_file_id FROM crove_sign.field WHERE org_id = $1 AND id = $2',
+          'SELECT attachment_file_id FROM ludy_sign.field WHERE org_id = $1 AND id = $2',
           [org.orgId, fields.fieldIds[1]!],
         )
       ).rows[0],
@@ -477,7 +477,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
         for (let i = 0; i < 505; i += 1) {
           const envId = randomUUID();
           await c.query(
-            `INSERT INTO crove_sign.envelope (
+            `INSERT INTO ludy_sign.envelope (
                org_id, id, title, status, routing_mode, source_kind, source_file_id,
                source_storage_key, source_generation, source_sha256, inspect_status, created_by
              ) VALUES (
@@ -487,7 +487,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
             [org.orgId, envId, `Public Urgent ${i}`, bulkSrc.fileId, bulkSrc.storageKey, bulkSrc.generation, bulkSrc.sha256, owner.userId],
           );
           await c.query(
-            `INSERT INTO crove_sign.envelope_obligation (
+            `INSERT INTO ludy_sign.envelope_obligation (
                org_id, envelope_id, status, expiry_date, renewal_notice_days, auto_renew,
                currency, obligations_json, confirmed_by, confirmed_at, created_by
              ) VALUES (
@@ -503,7 +503,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
           const hrEnvId = randomUUID();
           hrEnvelopeIds.push(hrEnvId);
           await c.query(
-            `INSERT INTO crove_sign.envelope (
+            `INSERT INTO ludy_sign.envelope (
                org_id, id, title, status, routing_mode, source_kind, source_id, source_file_id,
                source_storage_key, source_generation, source_sha256, inspect_status, created_by
              ) VALUES (
@@ -531,7 +531,7 @@ suite('eSign confidentiality and isolation invariants (#4633)', () => {
             },
           ]);
           await c.query(
-            `INSERT INTO crove_sign.envelope_obligation (
+            `INSERT INTO ludy_sign.envelope_obligation (
                org_id, envelope_id, status, expiry_date, renewal_notice_days, auto_renew,
                currency, obligations_json, confirmed_by, confirmed_at, created_by
              ) VALUES (

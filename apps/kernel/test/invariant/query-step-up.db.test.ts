@@ -73,7 +73,7 @@ describe('QueryDef.stepUp registration rules (#2745)', () => {
 });
 
 suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
-  const dbName = `crove_test_qstepup_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_qstepup_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -91,7 +91,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
   };
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -104,7 +104,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
     withAdmin(async (c) =>
       (
         await c.query<{ outcome: string; detail: Record<string, unknown> }>(
-          'SELECT outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id',
+          'SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id',
           [orgId, command],
         )
       ).rows,
@@ -115,8 +115,8 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
       (
         await c.query<{ command: string; code: string; target_org: string | null; refusals: number }>(
           command
-            ? 'SELECT command, code, target_org, refusals::int FROM crove_kernel.security_event WHERE caller = $1 AND command = $2 ORDER BY id'
-            : 'SELECT command, code, target_org, refusals::int FROM crove_kernel.security_event WHERE caller = $1 ORDER BY id',
+            ? 'SELECT command, code, target_org, refusals::int FROM ludy_kernel.security_event WHERE caller = $1 AND command = $2 ORDER BY id'
+            : 'SELECT command, code, target_org, refusals::int FROM ludy_kernel.security_event WHERE caller = $1 ORDER BY id',
           command ? [caller, command] : [caller],
         )
       ).rows,
@@ -205,7 +205,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
     const outsider = await person('outsider');
     const { orgId } = await createOrg(rt, aal1User(owner), `StepUp ${randomUUID().slice(0, 6)}`);
     await withAdmin((c) =>
-      c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
         orgId,
         admin,
         member,
@@ -240,13 +240,13 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
 
     const subjectVault = new SubjectVault(new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO));
     const commands = [...kernelCommands, ...hrCommands, ...financeCommands, PROBE_COMMAND];
@@ -254,9 +254,9 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32), subjectVault }).register({ commands, queries });
     relaxedRt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32), subjectVault, stepUp: 'off' }).register({ commands, queries });
 
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32), subjectVault }).register({ commands, queries });
   }, 120_000);
 
@@ -452,7 +452,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
 
   it('notes STEP_UP_REQUIRED after closing the audit transaction so a single-connection pool never stalls', async () => {
     const o = await org();
-    const single = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
+    const single = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     try {
       const alone = new Runtime(createDb(single), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32) }).register({
         commands: kernelCommands,

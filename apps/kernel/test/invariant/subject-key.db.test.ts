@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-subject keys (#2640, ADR-0017, ADR-0046 point 4) on a real PostgreSQL 17: a value sealed under a person's key sits in a row that cannot change
 // (an audit fact), and shredding the person's key makes it unreadable while the row stays byte for byte as it was. No login role reads or writes
-// crove_kernel.subject_key; its three definers refuse every context but a user's, each for the org in context only; a sealed value opens only for
+// ludy_kernel.subject_key; its three definers refuse every context but a user's, each for the org in context only; a sealed value opens only for
 // its org, subject and place; a key sealed before a rotation still opens while the old credential key is kept.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
@@ -33,21 +33,21 @@ const suite = ADMIN ? describe : describe.skip;
 
 // A plain phrase, so no secret scanner takes it for a key; the tests search the whole database for it.
 const CANARY = 'identity canary phrase';
-const PLACE = 'crove_hr.payroll_employee.national_id';
+const PLACE = 'ludy_hr.payroll_employee.national_id';
 const STACK_ROLES = [
-  'crove_app',
-  'crove_worker',
-  'crove_tenant',
-  'crove_prober',
-  'crove_reporter',
-  'crove_auth_reader',
-  'crove_definer_tenant',
-  'crove_definer_einvoice',
+  'ludy_app',
+  'ludy_worker',
+  'ludy_tenant',
+  'ludy_prober',
+  'ludy_reporter',
+  'ludy_auth_reader',
+  'ludy_definer_tenant',
+  'ludy_definer_einvoice',
 ] as const;
 const DEFINERS = ['subject_key_ensure(uuid, text, text, bytea)', 'subject_key_wrapped(uuid[])', 'subject_key_shred(text[])', 'subject_key_by_ref(text)'] as const;
 
 suite('per-subject keys on PostgreSQL (#2640)', () => {
-  const dbName = `crove_test_subject_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_subject_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -140,7 +140,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   }) as CommandDef<unknown, unknown>;
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await admin.connect();
     try {
       return await fn(admin);
@@ -150,7 +150,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   }
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     clients.push(client);
     return client;
@@ -161,7 +161,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const result = await fn(app);
       await app.query(commit ? 'COMMIT' : 'ROLLBACK');
       return result;
@@ -181,14 +181,14 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     const viewer = await person('viewer');
     const { orgId } = await createOrg(rt, user(owner), `Subject ${randomUUID().slice(0, 6)}`);
     await withAdmin((c) =>
-      c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, admin, member, viewer]),
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, admin, member, viewer]),
     );
     const seal = (actor: string, ref: string, value = CANARY, place?: string) =>
       rt.execute<{ sealed: string }>('t2640.seal', { ref, value, ...(place ? { place } : {}) }, { actor: user(actor), orgId, idempotencyKey: randomUUID() });
     const refOf = async (sealed: string) => {
       const subject = sealed.split(':')[2] ?? '';
       if (!/^[0-9a-f-]{36}$/.test(subject)) return 'employee:none';
-      const rows = await withAdmin(async (c) => (await c.query<{ ref: string }>('SELECT ref FROM crove_kernel.subject_key WHERE id = $1::uuid', [subject])).rows);
+      const rows = await withAdmin(async (c) => (await c.query<{ ref: string }>('SELECT ref FROM ludy_kernel.subject_key WHERE id = $1::uuid', [subject])).rows);
       // A subject with no key row (shredded, or another org's): any well-formed ref, the answer is erased whatever it is.
       return rows[0]?.ref ?? 'employee:none';
     };
@@ -216,9 +216,9 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
       return hits;
     });
 
-  const subjectRows = (orgId: string) => withAdmin(async (c) => (await c.query<{ ref: string }>('SELECT ref FROM crove_kernel.subject_key WHERE org_id = $1 ORDER BY ref', [orgId])).rows.map((r) => r.ref));
+  const subjectRows = (orgId: string) => withAdmin(async (c) => (await c.query<{ ref: string }>('SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 ORDER BY ref', [orgId])).rows.map((r) => r.ref));
   const auditText = (orgId: string) =>
-    withAdmin(async (c) => (await c.query<{ row: string }>("SELECT audit_event::text AS row FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't2640.seal' ORDER BY id", [orgId])).rows.map((r) => r.row).join('\n'));
+    withAdmin(async (c) => (await c.query<{ row: string }>("SELECT audit_event::text AS row FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't2640.seal' ORDER BY id", [orgId])).rows.map((r) => r.row).join('\n'));
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -230,20 +230,20 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user_: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user_) : user_;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
     const register = (runtime: Runtime) => runtime.register({ commands: [...kernelCommands, SEAL, OPEN_IN_COMMAND, SUBJECT_HASH], queries: [...kernelQueries({ inboundDomain: null }), OPEN, OPEN_PLAIN] });
     rt = register(new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, subjectVault: vaultOf(rootOld) }));
     keylessRt = register(new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }));
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault: vaultOf(rootOld) }).register({ commands: [...kernelCommands, SEAL_AS_SYSTEM, SUBJECT_HASH_AS_SYSTEM], queries: [...kernelQueries({ inboundDomain: null }), OPEN_AS_SYSTEM] });
   }, 120_000);
 
@@ -261,14 +261,14 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   it('is out of reach of every non-system role and PUBLIC, with row security on, and its definers are pinned and callable by the API login alone', async () => {
     await withAdmin(async (c) => {
       const expectedStackRoles = STACK_ROLES.map((r) => (dbIds ? dbIds.roleName(r) : r));
-      const expectedAppRole = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
-      const kernelSchema = dbIds ? dbIds.schema('kernel') : 'crove_kernel';
-      const subjectKeyTable = dbIds ? dbIds.table('crove_kernel.subject_key') : 'crove_kernel.subject_key';
+      const expectedAppRole = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+      const kernelSchema = dbIds ? dbIds.schema('kernel') : 'ludy_kernel';
+      const subjectKeyTable = dbIds ? dbIds.table('ludy_kernel.subject_key') : 'ludy_kernel.subject_key';
 
       const tablePrivs = await auditRoleTablePrivileges(
         c,
         dbIds,
-        'crove_kernel.subject_key',
+        'ludy_kernel.subject_key',
         ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'],
         'non_system',
       );
@@ -361,7 +361,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
       for (const f of functions) {
         expect(f.definer, f.sig).toBe(true);
         expect(f.path, f.sig).toEqual(['search_path=pg_catalog, pg_temp']);
-        const qualifiedFn = `crove_kernel.${f.sig}`;
+        const qualifiedFn = `ludy_kernel.${f.sig}`;
         const activeFn = dbIds ? dbIds.rewriteSql(qualifiedFn) : qualifiedFn;
         // The worker has no definer: it never seals or opens a subject value (ADR-0017 section 4).
         const execAudit = await auditRoleFunctionExecute(c, dbIds, qualifiedFn, ['crove_app'], 'non_system');
@@ -433,7 +433,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     const b = await o.seal(o.owner, refB, 'kept');
     const before = await auditText(o.orgId);
     expect(before).toContain(a.sealed);
-    const shredded = await inUserContext(o.owner, o.orgId, async (c) => (await c.query<{ n: number }>('SELECT crove_kernel.subject_key_shred($1::text[]) AS n', [[refA]])).rows[0]?.n, true);
+    const shredded = await inUserContext(o.owner, o.orgId, async (c) => (await c.query<{ n: number }>('SELECT ludy_kernel.subject_key_shred($1::text[]) AS n', [[refA]])).rows[0]?.n, true);
     expect(shredded).toBe(1);
     expect(await subjectRows(o.orgId)).toEqual([refB]);
     expect(await o.open(o.owner, a.sealed)).toEqual({ erased: true });
@@ -448,17 +448,17 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     const o = await org();
     const ref = `employee:${randomUUID()}`;
     await o.seal(o.owner, ref);
-    const shred = (who: string) => inUserContext(who, o.orgId, (c) => c.query<{ n: number }>('SELECT crove_kernel.subject_key_shred($1::text[]) AS n', [[ref]]));
+    const shred = (who: string) => inUserContext(who, o.orgId, (c) => c.query<{ n: number }>('SELECT ludy_kernel.subject_key_shred($1::text[]) AS n', [[ref]]));
     for (const who of [o.admin, o.member, o.viewer]) await expect(shred(who), who).rejects.toMatchObject({ code: '42501', message: 'SUBJECT_KEY_FORBIDDEN' });
     expect(await subjectRows(o.orgId)).toEqual([ref]);
-    const done = await inUserContext(o.owner, o.orgId, (c) => c.query<{ n: number }>('SELECT crove_kernel.subject_key_shred($1::text[]) AS n', [[ref, `employee:${randomUUID()}`]]), true);
+    const done = await inUserContext(o.owner, o.orgId, (c) => c.query<{ n: number }>('SELECT ludy_kernel.subject_key_shred($1::text[]) AS n', [[ref, `employee:${randomUUID()}`]]), true);
     expect(done.rows[0]?.n).toBe(1);
     expect(await subjectRows(o.orgId)).toEqual([]);
   });
 
   it('refuses the definers with no context, to the system, to a viewer for ensure, and for the worker login', async () => {
     const o = await org();
-    const call = (c: pg.Client) => c.query("SELECT * FROM crove_kernel.subject_key_ensure($1::uuid, 'employee:x', 'k1-test', decode(repeat('00', 60), 'hex'))", [randomUUID()]);
+    const call = (c: pg.Client) => c.query("SELECT * FROM ludy_kernel.subject_key_ensure($1::uuid, 'employee:x', 'k1-test', decode(repeat('00', 60), 'hex'))", [randomUUID()]);
     const app = await connect(appUrl);
     await app.query('BEGIN');
     await expect(call(app)).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
@@ -466,14 +466,14 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     await expect(inUserContext(o.viewer, o.orgId, call)).rejects.toMatchObject({ code: '42501', message: 'SUBJECT_KEY_FORBIDDEN' });
     const worker = await connect(workerUrl);
     await worker.query('BEGIN');
-    await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [o.orgId]);
+    await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
     await expect(call(worker)).rejects.toMatchObject({ code: '42501' });
     await worker.query('ROLLBACK');
     await worker.query('BEGIN');
-    await expect(worker.query('SELECT * FROM crove_kernel.subject_key_wrapped($1::uuid[])', [[randomUUID()]])).rejects.toMatchObject({ code: '42501' });
+    await expect(worker.query('SELECT * FROM ludy_kernel.subject_key_wrapped($1::uuid[])', [[randomUUID()]])).rejects.toMatchObject({ code: '42501' });
     await worker.query('ROLLBACK');
     await worker.query('BEGIN');
-    await expect(worker.query("SELECT * FROM crove_kernel.subject_key_by_ref('employee:x')")).rejects.toMatchObject({ code: '42501' });
+    await expect(worker.query("SELECT * FROM ludy_kernel.subject_key_by_ref('employee:x')")).rejects.toMatchObject({ code: '42501' });
     await worker.query('ROLLBACK');
   });
 
@@ -482,7 +482,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     const b = await org();
     const { sealed } = await a.seal(a.owner, `employee:${randomUUID()}`);
     const subjectId = sealed.split(':')[2] as string;
-    const ask = (o: Awaited<ReturnType<typeof org>>) => inUserContext(o.owner, o.orgId, async (c) => (await c.query('SELECT * FROM crove_kernel.subject_key_wrapped($1::uuid[])', [[subjectId]])).rows);
+    const ask = (o: Awaited<ReturnType<typeof org>>) => inUserContext(o.owner, o.orgId, async (c) => (await c.query('SELECT * FROM ludy_kernel.subject_key_wrapped($1::uuid[])', [[subjectId]])).rows);
     expect(await ask(a)).toHaveLength(1);
     expect(await ask(b)).toEqual([]);
     // A sealed value moved to another org reads as erased there: that org has no key under the subject, and a plaintext is never answered.
@@ -492,7 +492,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   it('does not open a value read from another place, and fails loudly rather than answering', async () => {
     const o = await org();
     const { sealed } = await o.seal(o.owner, `employee:${randomUUID()}`);
-    await expect(o.open(o.owner, sealed, 'crove_hr.payroll_employee.bank_account')).rejects.toBeInstanceOf(DomainError);
+    await expect(o.open(o.owner, sealed, 'ludy_hr.payroll_employee.bank_account')).rejects.toBeInstanceOf(DomainError);
     await expect(o.open(o.owner, '079123456789')).rejects.toBeInstanceOf(DomainError);
   });
 
@@ -540,7 +540,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     await expect(rt.query('t2640.open_plain', { sealed, ref }, { actor: user(o.owner), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN', details: { rule: 'open_sensitive_only' } });
     // The sensitive query opens it, and its read is audited first.
     expect(await o.open(o.owner, sealed, undefined, rt, ref)).toBe(CANARY);
-    expect(await withAdmin(async (c) => Number((await c.query<{ n: string }>("SELECT count(*) AS n FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't2640.open'", [o.orgId])).rows[0]?.n))).toBe(1);
+    expect(await withAdmin(async (c) => Number((await c.query<{ n: string }>("SELECT count(*) AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't2640.open'", [o.orgId])).rows[0]?.n))).toBe(1);
   });
 
   it('refuses a contact reference that is not a keyed hash, since the reference is stored in the clear', async () => {
@@ -556,20 +556,20 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     await o.seal(o.owner, ref);
     const sealing = await connect(appUrl);
     const shredding = await connect(appUrl);
-    const enter = (c: pg.Client, who: string) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(who, o.orgId)]);
+    const enter = (c: pg.Client, who: string) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(who, o.orgId)]);
     await sealing.query('BEGIN');
     await enter(sealing, o.owner);
     // A seal in progress: ensure answers the stored key and holds it until this transaction ends.
-    await sealing.query("SELECT * FROM crove_kernel.subject_key_ensure($1::uuid, $2, 'k1-x', decode(repeat('00', 60), 'hex'))", [randomUUID(), ref]);
+    await sealing.query("SELECT * FROM ludy_kernel.subject_key_ensure($1::uuid, $2, 'k1-x', decode(repeat('00', 60), 'hex'))", [randomUUID(), ref]);
     await shredding.query('BEGIN');
     await enter(shredding, o.owner);
     await shredding.query("SET LOCAL lock_timeout = '400ms'");
-    await expect(shredding.query('SELECT crove_kernel.subject_key_shred($1::text[])', [[ref]])).rejects.toMatchObject({ code: '55P03' });
+    await expect(shredding.query('SELECT ludy_kernel.subject_key_shred($1::text[])', [[ref]])).rejects.toMatchObject({ code: '55P03' });
     await shredding.query('ROLLBACK');
     await sealing.query('COMMIT');
     await shredding.query('BEGIN');
     await enter(shredding, o.owner);
-    expect((await shredding.query<{ n: number }>('SELECT crove_kernel.subject_key_shred($1::text[]) AS n', [[ref]])).rows[0]?.n).toBe(1);
+    expect((await shredding.query<{ n: number }>('SELECT ludy_kernel.subject_key_shred($1::text[]) AS n', [[ref]])).rows[0]?.n).toBe(1);
     await shredding.query('COMMIT');
     expect(await subjectRows(o.orgId)).toEqual([]);
   });
@@ -594,7 +594,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect((await hashOf(o.member, false)).hash).toBe(first);
     // Reseal the subject key under rootNew and drop rootOld: the hash stays identical.
-    const keyRow = await withAdmin(async (c) => (await c.query<{ id: string; key_id: string; wrapped_key: Buffer }>('SELECT id, key_id, wrapped_key FROM crove_kernel.subject_key WHERE org_id = $1 AND ref = $2', [o.orgId, ref])).rows[0]!);
+    const keyRow = await withAdmin(async (c) => (await c.query<{ id: string; key_id: string; wrapped_key: Buffer }>('SELECT id, key_id, wrapped_key FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2', [o.orgId, ref])).rows[0]!);
     const rotated = vaultOf(rootNew, rootOld);
     const rewrapped = rotated.rewrap(o.orgId, keyRow.id, keyRow.key_id, keyRow.wrapped_key);
     await workerRt.execute(
@@ -608,7 +608,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     });
     expect((await hashOf(o.owner, false, dropped)).hash).toBe(first);
     // Shred the subject key: lookup returns null and leaves no key row; even re-creating gets a new key and a different hash.
-    await inUserContext(o.owner, o.orgId, (c) => c.query('SELECT crove_kernel.subject_key_shred($1::text[])', [[ref]]), true);
+    await inUserContext(o.owner, o.orgId, (c) => c.query('SELECT ludy_kernel.subject_key_shred($1::text[])', [[ref]]), true);
     expect((await hashOf(o.owner, false, dropped)).hash).toBeNull();
     expect(await subjectRows(o.orgId)).toEqual([]);
     const { hash: recreated } = await hashOf(o.owner, true, dropped);

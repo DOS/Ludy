@@ -1,5 +1,5 @@
 // Invariant suite (Decision 7): the bound on denied/failed audit rows (issue #162, plan §4.10). A refusal is counted
-// in crove_kernel.refusal_tally; past the per-actor or per-org bound of a window it gets no audit row of its own,
+// in ludy_kernel.refusal_tally; past the per-actor or per-org bound of a window it gets no audit row of its own,
 // except the first refusal of each (command, code) of an actor in the window, which is always audited. The tally is
 // definer-only machinery written from the sealed context, and a failing count never suppresses the audit row. Keep
 // this directory self-contained: import package code under test, never helpers from outside test/invariant/. Set
@@ -20,8 +20,8 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const NOTE = 'crove_kernel.refusal_tally_note(text,text,boolean,integer,integer,integer,integer)';
-const PRUNE = 'crove_kernel.refusal_tally_prune(integer,integer)';
+const NOTE = 'ludy_kernel.refusal_tally_note(text,text,boolean,integer,integer,integer,integer)';
+const PRUNE = 'ludy_kernel.refusal_tally_prune(integer,integer)';
 
 // Refuses with the code it is given: 409 and 404 are audited as failed, 403 as denied.
 const refuse = defineCommand({
@@ -39,7 +39,7 @@ const refuseOther = defineCommand({ ...refuse, name: 'test.refuse_other' });
 const suite = ADMIN ? describe : describe.skip;
 
 suite('refusal audit bound on PostgreSQL (#162)', () => {
-  const dbName = `crove_test_refusal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_refusal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -52,7 +52,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function withClient<T>(url: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds);
+    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -75,7 +75,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
 
   async function addMember(orgId: string, label: string): Promise<string> {
     const member = await user(label);
-    await withAdmin((a) => a.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member]));
+    await withAdmin((a) => a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member]));
     return member;
   }
 
@@ -86,7 +86,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
   const audits = (orgId: string, userId?: string) =>
     withAdmin(async (a) => {
       const { rows } = await a.query<{ command: string; code: string; outcome: string }>(
-        `SELECT command, detail ->> 'code' AS code, outcome FROM crove_kernel.audit_event
+        `SELECT command, detail ->> 'code' AS code, outcome FROM ludy_kernel.audit_event
           WHERE org_id = $1 AND outcome <> 'ok' AND ($2::uuid IS NULL OR actor_id = $2::uuid) ORDER BY occurred_at, id`,
         [orgId, userId ?? null],
       );
@@ -96,7 +96,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
   const tally = (orgId: string) =>
     withAdmin(async (a) => {
       const { rows } = await a.query<{ actor_key: string; command: string; code: string; refusals: number; audited: number }>(
-        `SELECT actor_key, command, code, refusals::int, audited::int FROM crove_kernel.refusal_tally
+        `SELECT actor_key, command, code, refusals::int, audited::int FROM ludy_kernel.refusal_tally
           WHERE org_id = $1 ORDER BY actor_key, command, code`,
         [orgId],
       );
@@ -113,16 +113,16 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds);
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, refusalAudit: LIMITS }).register({
       commands: [...kernelCommands, refuse, refuseOther],
@@ -199,7 +199,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     expect((await audits(quiet.orgId)).length).toBe(2);
 
     // Move the busy org's counts into the previous window.
-    await withAdmin((a) => a.query(`UPDATE crove_kernel.refusal_tally SET window_start = window_start - interval '1 hour' WHERE org_id = $1`, [busy.orgId]));
+    await withAdmin((a) => a.query(`UPDATE ludy_kernel.refusal_tally SET window_start = window_start - interval '1 hour' WHERE org_id = $1`, [busy.orgId]));
     await refused(runtime, busy.orgId, busy.owner, 'NOPE');
     await refused(runtime, busy.orgId, busy.owner, 'NOPE');
     expect((await audits(busy.orgId)).length).toBe(5);
@@ -250,13 +250,13 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     const key = `user:${org.owner}`;
     await withAdmin((a) =>
       a.query(
-        `INSERT INTO crove_kernel.refusal_tally (org_id, window_start, actor_key, command, code)
+        `INSERT INTO ludy_kernel.refusal_tally (org_id, window_start, actor_key, command, code)
          VALUES ($1, now() - interval '10 days', $2, 'old', 'A'), ($1, now() - interval '8 days', $2, 'old', 'B'),
                 ($1, now() - interval '6 days', $2, 'recent', 'C'), ($1, now(), $2, 'recent', 'D')`,
         [org.orgId, key],
       ),
     );
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 1 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
     try {
       expect(await pruneRefusalTally(createDb(workerPool), 7)).toBeGreaterThanOrEqual(2);
     } finally {
@@ -264,11 +264,11 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     }
     expect((await tally(org.orgId)).map((r) => r.command).sort()).toEqual(['recent', 'recent']);
     await withClient(appUrl, async (app) => {
-      await expect(app.query(`SELECT crove_kernel.refusal_tally_prune(7, 10)`)).rejects.toThrow(/permission denied/);
+      await expect(app.query(`SELECT ludy_kernel.refusal_tally_prune(7, 10)`)).rejects.toThrow(/permission denied/);
     });
     await withClient(workerUrl, async (worker) => {
       for (const args of [[0, 10], [3651, 10], [7, 0], [7, 100_001], [null, 10]]) {
-        await expect(worker.query(`SELECT crove_kernel.refusal_tally_prune($1, $2)`, args)).rejects.toMatchObject({ code: '22023' });
+        await expect(worker.query(`SELECT ludy_kernel.refusal_tally_prune($1, $2)`, args)).rejects.toMatchObject({ code: '22023' });
       }
     });
   });
@@ -284,14 +284,14 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
   it('holds the tally as definer-only machinery, executable by the API and worker login roles only', async () => {
     await withAdmin(async (a) => {
       const { rows: privileges } = await a.query<{ role: string; op: string }>(
-        `SELECT r AS role, p AS op FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader']) r,
+        `SELECT r AS role, p AS op FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader']) r,
                 unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
-          WHERE has_table_privilege(r, 'crove_kernel.refusal_tally', p)`,
+          WHERE has_table_privilege(r, 'ludy_kernel.refusal_tally', p)`,
       );
       expect(privileges).toEqual([]);
       const { rows: table } = await a.query<{ rls: boolean; policies: number }>(
         `SELECT c.relrowsecurity AS rls, (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies
-           FROM pg_class c WHERE c.oid = 'crove_kernel.refusal_tally'::regclass`,
+           FROM pg_class c WHERE c.oid = 'ludy_kernel.refusal_tally'::regclass`,
       );
       expect(table).toEqual([{ rls: true, policies: 0 }]);
       const { rows: fn } = await a.query<{ fn: string; definer: boolean; config: string[]; public: boolean }>(
@@ -303,15 +303,15 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
         { fn: NOTE, definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
         { fn: PRUNE, definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false },
       ]);
-      const roles = `ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter']`;
+      const roles = `ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter']`;
       const { rows: execute } = await a.query<{ fn: string; role: string }>(
         `SELECT f AS fn, r AS role FROM unnest(${roles}) r, unnest(ARRAY['${NOTE}', '${PRUNE}']) f
           WHERE has_function_privilege(r, f, 'EXECUTE') ORDER BY 1, 2`,
       );
       expect(execute).toEqual([
-        { fn: NOTE, role: 'crove_app' },
-        { fn: NOTE, role: 'crove_worker' },
-        { fn: PRUNE, role: 'crove_worker' },
+        { fn: NOTE, role: 'ludy_app' },
+        { fn: NOTE, role: 'ludy_worker' },
+        { fn: PRUNE, role: 'ludy_worker' },
       ]);
     });
   });
@@ -320,10 +320,10 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     const org = await newOrg('context');
     await withClient(appUrl, async (app) => {
       // No context: nothing to count against.
-      await expect(app.query(`SELECT crove_kernel.refusal_tally_note('x', 'Y', false, 3, 5, 0, 3600)`)).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+      await expect(app.query(`SELECT ludy_kernel.refusal_tally_note('x', 'Y', false, 3, 5, 0, 3600)`)).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
       await app.query('BEGIN');
       try {
-        await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(org.owner, org.orgId)]);
+        await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(org.owner, org.orgId)]);
         for (const args of [
           [null, 'Y', false, 3, 5, 0, 3600],
           ['', 'Y', false, 3, 5, 0, 3600],
@@ -337,13 +337,13 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
           ['x', 'Y', false, 3, 5, 0, 86_401],
         ]) {
           await app.query('SAVEPOINT s');
-          await expect(app.query(`SELECT crove_kernel.refusal_tally_note($1, $2, $3, $4, $5, $6, $7)`, args)).rejects.toMatchObject({ code: '22023' });
+          await expect(app.query(`SELECT ludy_kernel.refusal_tally_note($1, $2, $3, $4, $5, $6, $7)`, args)).rejects.toMatchObject({ code: '22023' });
           await app.query('ROLLBACK TO SAVEPOINT s');
         }
-        const { rows } = await app.query<{ audit: boolean }>(`SELECT crove_kernel.refusal_tally_note('x', 'Y', false, 3, 5, 0, 3600) AS audit`);
+        const { rows } = await app.query<{ audit: boolean }>(`SELECT ludy_kernel.refusal_tally_note('x', 'Y', false, 3, 5, 0, 3600) AS audit`);
         expect(rows).toEqual([{ audit: true }]);
         // The caller cannot read the tally it just wrote.
-        await expect(app.query('SELECT count(*) FROM crove_kernel.refusal_tally')).rejects.toThrow(/permission denied/);
+        await expect(app.query('SELECT count(*) FROM ludy_kernel.refusal_tally')).rejects.toThrow(/permission denied/);
       } finally {
         await app.query('ROLLBACK');
       }
@@ -351,8 +351,8 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     // A system actor counts as one key per org.
     await withClient(workerUrl, async (worker) => {
       await worker.query('BEGIN');
-      await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org.orgId]);
-      await worker.query(`SELECT crove_kernel.refusal_tally_note('x', 'Y', false, 3, 5, 0, 3600)`);
+      await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
+      await worker.query(`SELECT ludy_kernel.refusal_tally_note('x', 'Y', false, 3, 5, 0, 3600)`);
       await worker.query('COMMIT');
     });
     expect(await tally(org.orgId)).toEqual([{ actor_key: 'system', command: 'x', code: 'Y', refusals: 1, audited: 1 }]);
@@ -362,11 +362,11 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     const org = await newOrg('fallback');
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     let calls: unknown[][] = [];
-    await withAdmin((a) => a.query(`REVOKE EXECUTE ON FUNCTION ${NOTE} FROM crove_app`));
+    await withAdmin((a) => a.query(`REVOKE EXECUTE ON FUNCTION ${NOTE} FROM ludy_app`));
     try {
       for (let i = 0; i < 5; i++) await refused(runtime, org.orgId, org.owner, 'NOPE');
     } finally {
-      await withAdmin((a) => a.query(`GRANT EXECUTE ON FUNCTION ${NOTE} TO crove_app`));
+      await withAdmin((a) => a.query(`GRANT EXECUTE ON FUNCTION ${NOTE} TO ludy_app`));
       calls = [...errors.mock.calls];
       errors.mockRestore();
     }

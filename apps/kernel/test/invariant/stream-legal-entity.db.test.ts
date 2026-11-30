@@ -46,7 +46,7 @@ interface SseEvent {
 }
 
 suite('invariant: invalidation hints honor the legal-entity scope', () => {
-  const dbName = `crove_test_stream_le_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_stream_le_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -61,7 +61,7 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
   const userIds = new Map<string, string>();
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -148,9 +148,9 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
     const c = await pool.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userIds.get('owner') as string, orgId)]);
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userIds.get('owner') as string, orgId)]);
       const { rows } = await c.query<{ id: string }>(
-        `SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'stream le invariant', 'test.stream', $1::uuid, $2::jsonb, NULL, 1, $3::uuid) AS id`,
+        `SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'stream le invariant', 'test.stream', $1::uuid, $2::jsonb, NULL, 1, $3::uuid) AS id`,
         [
           randomUUID(),
           JSON.stringify([
@@ -176,21 +176,21 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
     return admin(async (a) => {
       await a.query('BEGIN');
       try {
-        const party = (await a.query<{ id: string }>(`INSERT INTO crove_kernel.party (org_id, name) VALUES ($1, 'Khách hàng') RETURNING id`, [orgId])).rows[0]?.id;
+        const party = (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'Khách hàng') RETURNING id`, [orgId])).rows[0]?.id;
         const doc = (
           await a.query<{ id: string }>(
-            `INSERT INTO crove_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, legal_entity_id)
+            `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, legal_entity_id)
              VALUES ($1, $2, '1C26TAA', $3, '2026-10-01', 100, 0, 100, 'sale', $4) RETURNING id`,
             [orgId, party, String(Math.floor(Math.random() * 1e8)).padStart(8, '0'), entity],
           )
         ).rows[0]?.id as string;
         const entry = (
           await a.query<{ id: string }>(
-            `INSERT INTO crove_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-10-01', 'bán', 'finance.purchase_document', $2, $3) RETURNING id`,
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-10-01', 'bán', 'finance.purchase_document', $2, $3) RETURNING id`,
             [orgId, doc, entity],
           )
         ).rows[0]?.id as string;
-        await a.query(`INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 100, 0), ($1, $2, 2, '5111', 0, 100)`, [
+        await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 100, 0), ($1, $2, 2, '5111', 0, 100)`, [
           orgId,
           entry,
         ]);
@@ -233,11 +233,11 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
     const db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),
@@ -290,14 +290,14 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
     expect(accepted.status).toBe(200);
     userIds.set('accountant', String((await rpc('me/get', 'accountant', undefined, null)).body.userId));
     await admin(async (a) => {
-      defaultEntity = (await a.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      defaultEntity = (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       branch = (
-        await a.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
+        await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
           orgId,
           userIds.get('owner'),
         ])
       ).rows[0]?.id as string;
-      await a.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+      await a.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
         orgId,
         userIds.get('accountant'),
         branch,
@@ -339,26 +339,26 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
     // The scan finds the delete, insert, and update triggers of notes, to-dos, parties, and deals, not only those named stream_hint.
     expect(triggers.map((t) => t.table)).toEqual(
       expect.arrayContaining([
-        'crove_notes.note stream_hint',
-        'crove_notes.note stream_hint_delete',
-        'crove_notes.todo stream_hint_delete',
-        'crove_notes.todo stream_hint_update',
-        'crove_kernel.party stream_hint',
-        'crove_kernel.party stream_hint_update',
-        'crove_crm.deal stream_hint_insert',
-        'crove_crm.deal stream_hint_update',
-        'crove_crm.deal stream_hint_delete',
+        'ludy_notes.note stream_hint',
+        'ludy_notes.note stream_hint_delete',
+        'ludy_notes.todo stream_hint_delete',
+        'ludy_notes.todo stream_hint_update',
+        'ludy_kernel.party stream_hint',
+        'ludy_kernel.party stream_hint_update',
+        'ludy_crm.deal stream_hint_insert',
+        'ludy_crm.deal stream_hint_update',
+        'ludy_crm.deal stream_hint_delete',
       ]),
     );
     // The tables the issue names are among the scoped ones.
     const scoped = triggers.filter((t) => t.scoped).map((t) => t.table.split(' ')[0]);
     expect(scoped).toEqual(
       expect.arrayContaining([
-        'crove_finance.journal_entry',
-        'crove_finance.purchase_document',
-        'crove_finance.purchase_document_void',
-        'crove_kernel.extraction',
-        'crove_kernel.notification',
+        'ludy_finance.journal_entry',
+        'ludy_finance.purchase_document',
+        'ludy_finance.purchase_document_void',
+        'ludy_kernel.extraction',
+        'ludy_kernel.notification',
       ]),
     );
     for (const t of triggers) {
@@ -395,7 +395,7 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
           CREATE FUNCTION pg_temp.stream_bounded_probe_fn() RETURNS trigger
           LANGUAGE plpgsql AS $$
           BEGIN
-            PERFORM crove_kernel.STREAM_HINT_BOUNDED_BATCH('crm_party', ARRAY[]::uuid[], ARRAY[]::uuid[]);
+            PERFORM ludy_kernel.STREAM_HINT_BOUNDED_BATCH('crm_party', ARRAY[]::uuid[], ARRAY[]::uuid[]);
             RETURN NULL;
           END $$
         `);
@@ -403,7 +403,7 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
           CREATE FUNCTION pg_temp.stream_bounded_single_probe_fn() RETURNS trigger
           LANGUAGE plpgsql AS $$
           BEGIN
-            PERFORM crove_kernel.stream_hint_bounded('crm_party', NULL, NULL);
+            PERFORM ludy_kernel.stream_hint_bounded('crm_party', NULL, NULL);
             RETURN NULL;
           END $$
         `);
@@ -438,13 +438,13 @@ suite('invariant: invalidation hints honor the legal-entity scope', () => {
   });
 
   it('carries the entity on the channel for an entity-scoped row and nothing more for an org-wide one', async () => {
-    const listener = createDbClient({ connectionString: adminUrl }, dbIds);
+    const listener = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await listener.connect();
     const payloads: string[] = [];
     listener.on('notification', (m) => {
-      if (m.channel === (dbIds?.streamChannel ?? 'crove_stream') && m.payload) payloads.push(m.payload);
+      if (m.channel === (dbIds?.streamChannel ?? 'ludy_stream') && m.payload) payloads.push(m.payload);
     });
-    await listener.query('LISTEN crove_stream');
+    await listener.query('LISTEN ludy_stream');
     try {
       const entry = await post(branch);
       const sold = await document(defaultEntity);

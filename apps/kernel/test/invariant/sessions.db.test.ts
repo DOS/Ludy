@@ -38,7 +38,7 @@ interface Account {
 }
 
 suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', () => {
-  const dbName = `crove_test_sessions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sessions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let workerUrl = '';
@@ -55,7 +55,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
   };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
     await client.connect();
     try {
       return await fn(client);
@@ -115,7 +115,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     // Supabase Auth's schema; its tables appear only once Supabase Auth has started (see the fresh-install test).
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
     const login = (user: string, password: string) => {
@@ -124,13 +124,13 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
       url.password = password;
       return url.toString();
     };
-    workerUrl = login('crove_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerUrl = login('ludy_worker', 'test-worker-pw');
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
     workerDb = createDb(workerPool);
     const config = loadConfig({
-      DATABASE_URL: login('crove_app', 'test-app-pw'),
+      DATABASE_URL: login('ludy_app', 'test-app-pw'),
       AUTH_JWT_SECRET: SECRET,
       AUTH_ISSUER: ISSUER,
       AUTH_SESSION_CHECK: 'db',
@@ -193,7 +193,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
 
     const { rows } = await sql(
       `SELECT table_name, column_name FROM information_schema.column_privileges
-       WHERE grantee = 'crove_auth_reader' AND table_schema = 'auth' ORDER BY 1, 2`,
+       WHERE grantee = 'ludy_auth_reader' AND table_schema = 'auth' ORDER BY 1, 2`,
     );
     expect(rows).toEqual([
       { table_name: 'mfa_factors', column_name: 'status' },
@@ -208,15 +208,15 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
       { table_name: 'users', column_name: 'id' },
     ]);
     const secrets = await sql(
-      `SELECT has_table_privilege('crove_auth_reader', 'auth.refresh_tokens', 'SELECT') AS refresh,
-              has_column_privilege('crove_auth_reader', 'auth.users', 'encrypted_password', 'SELECT') AS password,
-              has_column_privilege('crove_auth_reader', 'auth.mfa_factors', 'secret', 'SELECT') AS factor,
-              has_schema_privilege('crove_app', 'auth', 'USAGE') AS app`,
+      `SELECT has_table_privilege('ludy_auth_reader', 'auth.refresh_tokens', 'SELECT') AS refresh,
+              has_column_privilege('ludy_auth_reader', 'auth.users', 'encrypted_password', 'SELECT') AS password,
+              has_column_privilege('ludy_auth_reader', 'auth.mfa_factors', 'secret', 'SELECT') AS factor,
+              has_schema_privilege('ludy_app', 'auth', 'USAGE') AS app`,
     );
     expect(secrets.rows[0]).toEqual({ refresh: false, password: false, factor: false, app: false });
     // Without the reader's row policy the check would see no rows; readiness says so instead of 401 for everyone.
-    await sql('DROP POLICY crove_auth_reader_select ON auth.sessions');
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
+    await sql('DROP POLICY ludy_auth_reader_select ON auth.sessions');
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
     // Re-running (every `docker compose up`) is harmless and restores it.
     await applyAuthGrants({ adminUrl, timeoutMs: 1000 });
     await applyAuthGrants({ adminUrl, timeoutMs: 1000 });
@@ -242,7 +242,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     }
     expect((await inbox(accounts.member)).status).toBe(200);
     // The check recorded the session it vouched for.
-    const recorded = await sql('SELECT status FROM crove_kernel.auth_session WHERE user_id = $1 AND session_id = $2', [
+    const recorded = await sql('SELECT status FROM ludy_kernel.auth_session WHERE user_id = $1 AND session_id = $2', [
       accounts.owner.userId,
       accounts.owner.session,
     ]);
@@ -287,9 +287,9 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     await sql('UPDATE auth.users SET deleted_at = NULL WHERE id = $1', [subject]);
     expect((await me(user)).status).toBe(200);
 
-    await sql(`UPDATE crove_kernel.user_account SET disabled_at = now() WHERE subject = $1`, [subject]);
+    await sql(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE subject = $1`, [subject]);
     expect(await me(user)).toMatchObject({ status: 403, body: { code: 'USER_DISABLED' } });
-    await sql(`UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE subject = $1`, [subject]);
+    await sql(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE subject = $1`, [subject]);
 
     await sql('DELETE FROM auth.users WHERE id = $1', [subject]);
     expect((await me(user)).status).toBe(401);
@@ -302,7 +302,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     return String(created.body?.slug);
   }
   const inboxIn = async (account: Pick<Account, 'subject' | 'email' | 'session'>, org: string) => rpc('inbox/list', await tokenFor(account), {}, org);
-  const outboxRevocations = () => sql(`SELECT payload FROM crove_kernel.outbox_event WHERE type = 'kernel.session.revoked' ORDER BY created_at, id`);
+  const outboxRevocations = () => sql(`SELECT payload FROM ludy_kernel.outbox_event WHERE type = 'kernel.session.revoked' ORDER BY created_at, id`);
 
   it("applies an owner revoke immediately in that org only, without touching the member's other orgs or Supabase Auth", async () => {
     const ownOrg = await memberOrg();
@@ -333,7 +333,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     expect((await inbox(laptop)).status).toBe(200);
     // No global record, no sign-out in Supabase Auth.
     expect((await outboxRevocations()).rowCount).toBe(eventsBefore);
-    expect((await sql(`SELECT status FROM crove_kernel.auth_session WHERE session_id = $1`, [phone.session])).rows).toEqual([{ status: 'active' }]);
+    expect((await sql(`SELECT status FROM ludy_kernel.auth_session WHERE session_id = $1`, [phone.session])).rows).toEqual([{ status: 'active' }]);
     expect((await sql('SELECT 1 FROM auth.sessions WHERE id = $1', [phone.session])).rowCount).toBe(1);
 
     // The owner sees only the member's sessions seen in this org, never activity from other orgs.
@@ -345,7 +345,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     expect(listed.body).toEqual(expect.arrayContaining([expect.objectContaining({ sessionId: phone.session, status: 'revoked' })]));
 
     const audit = await sql(
-      `SELECT actor_id, outcome FROM crove_kernel.audit_event WHERE command = 'kernel.session.revoke' AND target_id = $1`,
+      `SELECT actor_id, outcome FROM ludy_kernel.audit_event WHERE command = 'kernel.session.revoke' AND target_id = $1`,
       [accounts.member.userId],
     );
     expect(audit.rows).toContainEqual({ actor_id: accounts.owner.userId, outcome: 'ok' });
@@ -386,7 +386,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     const token = String(invited.body?.acceptPath).split('#')[1];
     expect(await rpc('invites/accept', await tokenFor(attacker), { token }, null)).toMatchObject({ status: 403, body: { code: 'INVITE_EMAIL_MISMATCH' } });
     const memberships = await sql(
-      `SELECT 1 FROM crove_kernel.tenant_member m JOIN crove_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = $1 AND m.user_id = $2`,
+      `SELECT 1 FROM ludy_kernel.tenant_member m JOIN ludy_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = $1 AND m.user_id = $2`,
       [evilOrg, accounts.member.userId],
     );
     expect(memberships.rowCount).toBe(0);
@@ -400,7 +400,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     expect(await inboxIn(victim, evilOrg)).toMatchObject({ status: 403, body: { code: 'NOT_A_MEMBER' } });
     expect((await inboxIn(victim, victimOrg)).status).toBe(200);
     expect(
-      (await sql(`SELECT 1 FROM crove_kernel.auth_session_org WHERE user_id = $1 AND session_id = $2 AND status = 'revoked'`, [accounts.member.userId, victim.session]))
+      (await sql(`SELECT 1 FROM ludy_kernel.auth_session_org WHERE user_id = $1 AND session_id = $2 AND status = 'revoked'`, [accounts.member.userId, victim.session]))
         .rowCount,
     ).toBe(0);
     expect((await me(victim)).status).toBe(200);
@@ -514,13 +514,13 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     await sql('INSERT INTO auth.users (id, email, email_confirmed_at) VALUES ($1, $2, now())', [subject, user.email]);
     await signIn(subject, user.session);
     expect((await me(user)).status).toBe(200);
-    await sql(`UPDATE crove_kernel.user_account SET disabled_at = now() WHERE subject = $1`, [subject]);
+    await sql(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE subject = $1`, [subject]);
     // A new email misses the identity cache, so the request reaches identity_resolve.
     expect((await me({ ...user, email: 'renamed-disabled@sessions.test' })).status).toBe(403);
-    await sql(`UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE subject = $1`, [subject]);
+    await sql(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE subject = $1`, [subject]);
     await sql(`DELETE FROM auth.sessions WHERE id = $1`, [user.session]);
     expect((await me({ ...user, email: 'renamed-signed-out@sessions.test' })).status).toBe(401);
-    const { rows } = await sql('SELECT email FROM crove_kernel.user_account WHERE subject = $1', [subject]);
+    const { rows } = await sql('SELECT email FROM ludy_kernel.user_account WHERE subject = $1', [subject]);
     expect(rows).toEqual([{ email: 'renamed-before@sessions.test' }]);
   });
 
@@ -548,7 +548,7 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
     await signIn(member.subject, member.session);
     expect((await inbox(member)).status).toBe(200);
     await sql(
-      `DELETE FROM crove_kernel.tenant_member WHERE user_id = $1 AND org_id = (SELECT org_id FROM crove_kernel.tenant WHERE slug = $2)`,
+      `DELETE FROM ludy_kernel.tenant_member WHERE user_id = $1 AND org_id = (SELECT org_id FROM ludy_kernel.tenant WHERE slug = $2)`,
       [member.userId, orgSlug],
     );
     expect(await inbox(member)).toMatchObject({ status: 403, body: { code: 'NOT_A_MEMBER' } });
@@ -560,10 +560,10 @@ suite('sessions and revocation on PostgreSQL (ADR-0028, self-host db adapter)', 
   });
 
   it('keeps a revoked record revoked, even for the database owner', async () => {
-    const { rows } = await sql(`SELECT user_id, session_id FROM crove_kernel.auth_session WHERE status = 'revoked' LIMIT 1`);
+    const { rows } = await sql(`SELECT user_id, session_id FROM ludy_kernel.auth_session WHERE status = 'revoked' LIMIT 1`);
     const row = rows[0] as { user_id: string; session_id: string };
     await expect(
-      sql(`UPDATE crove_kernel.auth_session SET status = 'active', revoked_at = NULL WHERE user_id = $1 AND session_id = $2`, [row.user_id, row.session_id]),
+      sql(`UPDATE ludy_kernel.auth_session SET status = 'active', revoked_at = NULL WHERE user_id = $1 AND session_id = $2`, [row.user_id, row.session_id]),
     ).rejects.toThrow(/stays revoked/);
   });
 });
