@@ -218,13 +218,18 @@ describe('PortalListPage sales customer name display (#2151)', () => {
 });
 
 describe('entity and books switch error fallback copy (#5622, #5443)', () => {
-  it('uses entity-aware English fallback for TAX_CODE_REQUIRED when server text is suppressed', () => {
+  it('uses entity-aware English and Vietnamese fallbacks for TAX_CODE_REQUIRED when server text is absent or suppressed', () => {
     const serverMsg = 'Hãy nhập mã số thuế của pháp nhân "Chi nhánh B" trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế';
     const err = new ApiError('TAX_CODE_REQUIRED', 409, serverMsg);
     const enMsg = describeError(err, translatorFor('en'), 'en');
     expect(enMsg).toBe('This legal entity has no tax code yet. Set it in Settings, then try again.');
     expect(enMsg).not.toContain('organization');
     expect(describeError(err, translatorFor('vi'), 'vi')).toBe(serverMsg);
+
+    const viFallback = describeError(new ApiError('TAX_CODE_REQUIRED', 409, ''), translatorFor('vi'), 'vi');
+    expect(viFallback).toBe('Pháp nhân này chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi thử lại.');
+    expect(viFallback).not.toContain('Tổ chức');
+    expect(viFallback).not.toMatch(/[\u2013\u2014]/);
   });
 
   it('covers both accounting regime and chart-of-accounts version in MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH fallbacks', () => {

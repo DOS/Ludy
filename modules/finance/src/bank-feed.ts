@@ -215,12 +215,14 @@ export const bankFeedPruneListed = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId.toLowerCase() }),
   handler: async (ctx, input): Promise<{ removed: number }> => {
+    const connectionId = input.connectionId.toLowerCase();
     const connection = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'status'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.connectionId)
+      .where('id', '=', connectionId)
       .forShare()
       .executeTakeFirst();
     if (!connection || !isBankFeedProviderId(connection.provider) || (connection.status !== 'revoked' && connection.status !== 'expired')) {
@@ -229,7 +231,7 @@ export const bankFeedPruneListed = defineCommand({
     const deleted = await ctx.trx
       .deleteFrom('ludy_finance.bank_feed_listed_account')
       .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', connection.id)
+      .where('channel_connection_id', '=', connectionId)
       .returning('id')
       .execute();
     ctx.audit({ connectionId: connection.id, provider: connection.provider, status: connection.status, removed: deleted.length });

@@ -2898,6 +2898,27 @@ suite('bank statement import (#326)', () => {
         expect(await mappedRows(testOrgId, cRevoked)).toEqual(mappingsBefore);
         expect(await bankLinesSnapshot(testOrgId)).toEqual(linesBefore);
         expect((await feedOn('connections', testOwner)).body.map((c: { id: string }) => c.id)).toContain(cRevoked);
+
+        // Inline disconnect pruning already removed the listed rows, so the worker prune helper skips without writing a redundant audit row.
+        expect(await pruneBankFeedListings({ runtime: worker }, { orgId: testOrgId, connectionId: cRevoked })).toEqual({ removed: 0, skipped: false });
+        const inlinePruneAudits = (
+          await admin((c) =>
+            c.query<{ actor_type: string; target_type: string | null; target_id: string | null; outcome: string; detail: Record<string, unknown> }>(
+              `SELECT actor_type, target_type, target_id, outcome, detail FROM ludy_kernel.audit_event
+               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $2)`,
+              [testOrgId, cRevoked],
+            ),
+          )
+        ).rows;
+        expect(inlinePruneAudits).toEqual([
+          {
+            actor_type: 'user',
+            target_type: 'kernel.channel_connection',
+            target_id: cRevoked,
+            outcome: 'ok',
+            detail: expect.objectContaining({ connectionId: cRevoked, provider: 'bank_sandbox', status: 'revoked', removed: 2 }),
+          },
+        ]);
       } finally {
         await closeTestOrg(testOrgId);
       }
@@ -2995,9 +3016,26 @@ suite('bank statement import (#326)', () => {
         }
         expect(await listedCount(testOrgId, cRev)).toBe(2);
 
-        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev }, { actor: userActor(testOwner), orgId: testOrgId })).toEqual({ removed: 2 });
+        expect(await api.execute<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: cRev.toUpperCase() }, { actor: userActor(testOwner), orgId: testOrgId })).toEqual({ removed: 2 });
         expect(await listedCount(testOrgId, cRev)).toBe(0);
         expect(await listedCount(testOrgId, cAct)).toBe(2);
+        expect(
+          (
+            await admin((c) =>
+              c.query<{ target_type: string | null; target_id: string | null; detail: Record<string, unknown> }>(
+                `SELECT target_type, target_id, detail FROM ludy_kernel.audit_event
+                 WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND outcome = 'ok' AND target_id = $2`,
+                [testOrgId, cRev],
+              ),
+            )
+          ).rows,
+        ).toEqual([
+          {
+            target_type: 'kernel.channel_connection',
+            target_id: cRev,
+            detail: expect.objectContaining({ connectionId: cRev, removed: 2 }),
+          },
+        ]);
       } finally {
         await closeTestOrg(testOrgId);
       }
@@ -3138,9 +3176,9 @@ suite('bank statement import (#326)', () => {
 
         const pruneAudits = (
           await admin((c) =>
-            c.query<{ actor_type: string; outcome: string; detail: Record<string, unknown> }>(
-              `SELECT actor_type, outcome, detail FROM ludy_kernel.audit_event
-               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND detail ->> 'connectionId' = $2`,
+            c.query<{ actor_type: string; target_type: string | null; target_id: string | null; outcome: string; detail: Record<string, unknown> }>(
+              `SELECT actor_type, target_type, target_id, outcome, detail FROM ludy_kernel.audit_event
+               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $2)`,
               [testOrgId, cDisconnected],
             ),
           )
@@ -3148,10 +3186,28 @@ suite('bank statement import (#326)', () => {
         expect(pruneAudits).toEqual([
           {
             actor_type: 'system',
+            target_type: 'kernel.channel_connection',
+            target_id: cDisconnected,
             outcome: 'ok',
             detail: expect.objectContaining({ connectionId: cDisconnected, provider: 'bank_sandbox', status: 'revoked', removed: 2 }),
           },
         ]);
+
+        // A repeat worker prune after rows are cleared skips executing finance.bank_feed.prune_listed and inserts no new audit row.
+        expect(await pruneBankFeedListings({ runtime: workerTestRuntime }, { orgId: testOrgId, connectionId: cDisconnected })).toEqual({
+          removed: 0,
+          skipped: false,
+        });
+        const pruneAuditsAfterRepeat = (
+          await admin((c) =>
+            c.query(
+              `SELECT 1 FROM ludy_kernel.audit_event
+               WHERE org_id = $1 AND command = 'finance.bank_feed.prune_listed' AND (target_id = $2 OR detail ->> 'connectionId' = $2)`,
+              [testOrgId, cDisconnected],
+            ),
+          )
+        ).rows;
+        expect(pruneAuditsAfterRepeat).toHaveLength(1);
       } finally {
         try {
           if (stop) await stop();
