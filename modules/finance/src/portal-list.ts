@@ -103,7 +103,20 @@ export const portalListImport = defineCommand({
     // A portal list is told apart from another company's or the other direction's list by the entity's own tax code (checkPortalList).
     const ownTaxCode = parseTaxCode(ownTaxCodeForEntity(legalEntityId, await loadOwnTaxCodes(ctx)))?.normalized ?? null;
     if (!ownTaxCode) {
-      throw new DomainError('TAX_CODE_REQUIRED', 409, 'Hãy nhập mã số thuế của công ty trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế');
+      const entity = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['name', 'is_default'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      const entityName = entity?.name.replace(/\s+/g, ' ').trim();
+      const message =
+        entity && !entity.is_default
+          ? entityName
+            ? `Hãy nhập mã số thuế của pháp nhân "${entityName}" trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế`
+            : 'Hãy nhập mã số thuế của chi nhánh / pháp nhân này trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế'
+          : 'Hãy nhập mã số thuế của công ty trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế';
+      throw new DomainError('TAX_CODE_REQUIRED', 409, message);
     }
     // Serializes imports of one period, so the count below and the unique index agree.
     await portalPeriodLock(ctx.orgId, legalEntityId, input.period).execute(ctx.trx);

@@ -377,6 +377,7 @@ suite('tax portal purchase list (#465)', () => {
     const noTaxCode = await rpc('portalList/import', await tokenFor(outsider), { period: '2026-09', fileId: own.body.files[0].fileId }, otherOrg.slug);
     expect(noTaxCode.status).toBe(409);
     expect(noTaxCode.body.code).toBe('TAX_CODE_REQUIRED');
+    expect(noTaxCode.body.message).toBe('Hãy nhập mã số thuế của công ty trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế');
   });
 
   it('records the rows it could not read, so the period shows an incomplete comparison', async () => {
@@ -795,12 +796,17 @@ suite('tax portal purchase list (#465)', () => {
       expect.objectContaining({ id: defaultPurchaseSub.listId, status: 'failed', error: expect.stringContaining(`${subCode}, không phải của công ty này (${BUYER})`) }),
     ]);
 
-    // 3. Bare entity (tax_code null): refused at import and never falls back to tenant.tax_code in the worker.
+    // 3. Bare entity (tax_code null): refused at import with a legal-entity-aware TAX_CODE_REQUIRED message and never falls back to tenant.tax_code in the worker.
     const bareUpload = await upload(token, 'ds-bare.xlsx', portalListXlsx([saleSpec('9501', '10/03/2025')]));
     expect(bareUpload.status).toBe(200);
     const bareImport = await rpc('portalList/import', token, { period: '2025-03', fileId: bareUpload.body.files[0].fileId, direction: 'sale', legalEntityId: bareId });
     expect(bareImport.status).toBe(409);
     expect(bareImport.body.code).toBe('TAX_CODE_REQUIRED');
+    expect(bareImport.body.message).toBe('Hãy nhập mã số thuế của pháp nhân "Chi nhánh chưa có MST" trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế');
+    const barePurchaseImport = await rpc('portalList/import', token, { period: '2025-03', fileId: bareUpload.body.files[0].fileId, direction: 'purchase', legalEntityId: bareId });
+    expect(barePurchaseImport.status).toBe(409);
+    expect(barePurchaseImport.body.code).toBe('TAX_CODE_REQUIRED');
+    expect(barePurchaseImport.body.message).toBe('Hãy nhập mã số thuế của pháp nhân "Chi nhánh chưa có MST" trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế');
 
     const barePendingId = await admin(
       async (c) =>

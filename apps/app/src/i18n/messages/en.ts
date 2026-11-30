@@ -10957,7 +10957,7 @@ export const en = {
       failed: 'Not usable',
       skipped: '{count, plural, one {# row} other {# rows}} unreadable',
       ownSales: '{count, plural, one {# sales row} other {# sales rows}} left out',
-      otherBuyers: "{count, plural, one {# row} other {# rows}} of another buyer left out",
+      otherBuyers: '{count, plural, one {# row} other {# rows}} of another buyer or another legal entity left out',
     },
     incompleteTitle: 'Incomplete comparison: {count, plural, one {# row} other {# rows}} of the lists could not be read',
     incompleteHint: 'The invoices on these rows are not compared. Check those rows in the file (or export it again from the tax portal), then import the list again.',
@@ -10967,7 +10967,7 @@ export const en = {
     droppedHint:
       "Usually the export mixed in sales invoices or another company's invoices. But a row whose buyer tax code is wrong hides a purchase invoice from the comparison, so check these rows in the file.",
     droppedOwnSales: "{file}: {count, plural, one {# row is} other {# rows are}} the company's own sales",
-    droppedOtherBuyers: '{file}: {count, plural, one {# row names} other {# rows name}} another company as the buyer',
+    droppedOtherBuyers: '{file}: {count, plural, one {# row is} other {# rows are}} for another buyer or another legal entity',
     truncatedSection: 'Showing the first {shown, number} of {total, number} invoices; the summary above counts all of them.',
     skipReasons: {
       no_tax_code: 'no seller tax code',
