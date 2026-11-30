@@ -19,6 +19,7 @@ import { isPositiveMoney, parseMoneyHintFromTitle } from './format.ts';
 
 export type InboxListItem = Awaited<ReturnType<LudyClient['inbox']['list']>>[number];
 export type InboxDetail = Awaited<ReturnType<LudyClient['inbox']['get']>>;
+export type EinvoiceIssueDetail = Awaited<ReturnType<LudyClient['einvoice']['drafts']['issueRequest']>>;
 type TodayResult = Awaited<ReturnType<LudyClient['today']['list']>>;
 export type SocialPostDetail = Awaited<ReturnType<LudyClient['social']['posts']['get']>>;
 type HrLeaveRequestItem = Awaited<ReturnType<LudyClient['hr']['leaveRequests']['list']>>[number];
