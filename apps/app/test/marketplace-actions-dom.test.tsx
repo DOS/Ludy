@@ -301,7 +301,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     await act(async () => {
       clickNode(submit);
     });
-    await waitUntil(() => testState.requests.length === 1, 'first request in flight');
+    await waitUntil(() => testState.requests.length === 1 && submit.disabled, 'first request in flight');
     expect(submit.disabled).toBe(true);
     expect(lineSelect.disabled).toBe(true);
     expect(kindSelect.disabled).toBe(true);
@@ -320,7 +320,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     await act(async () => {
       clickNode(submit);
     });
-    await waitUntil(() => testState.requests.length === 2, 'second request in flight');
+    await waitUntil(() => testState.requests.length === 2 && submit.disabled, 'second request in flight');
     expect(submit.disabled).toBe(true);
     expect(lineSelect.disabled).toBe(true);
     expect(kindSelect.disabled).toBe(true);
