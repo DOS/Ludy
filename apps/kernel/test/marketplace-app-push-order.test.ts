@@ -23,7 +23,7 @@ const KEY_PATH = `/api/marketplace/lazada/webhook/${KEY}`;
 
 const enc = (text: string) => new TextEncoder().encode(text);
 const sign = (body: string, secret = APP_SECRET) => marketplacePushSignature('lazada', { appKey: APP_KEY, key: secret }, enc(body));
-const push = (n: number, seller = SELLER) => JSON.stringify({ seller_id: seller, message_type: 0, timestamp: Date.now(), data: { n } });
+const push = (n: number, seller = SELLER, over: Record<string, unknown> = {}) => JSON.stringify({ seller_id: seller, message_type: 0, timestamp: Date.now(), data: { n }, ...over });
 // A genuinely signed push of exactly `bytes` bytes (ASCII, so characters are bytes).
 function pushOfSize(bytes: number): string {
   const bare = JSON.stringify({ seller_id: SELLER, message_type: 0, timestamp: Date.now(), data: { pad: '' } });
@@ -116,18 +116,20 @@ describe('the app-level marketplace push route: the per-address limit is its own
     expect(refused.status).toBe(200);
     expect(await refused.text()).toBe('');
     expect(calls.orgless).toBe(0);
-    // The same over-long body sent chunked (no Content-Length) is dropped just the same.
-    const chunks = [over.slice(0, 9000), over.slice(9000)];
-    let next = 0;
+    // The ROUTE's own cap (acceptMarketplaceAppPush would refuse the body too, but only after the whole of it was read): a chunked body of 4 MB (no Content-Length) is cut off at the cap, not read whole. A handler that
+    // read it all would pull every one of the 4096 chunks; the cap stops the read after about sixteen.
+    let pulled = 0;
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
-        const chunk = chunks[next++];
-        if (chunk === undefined) controller.close();
-        else controller.enqueue(enc(chunk));
+        pulled += 1;
+        if (pulled > 4096) controller.close();
+        else controller.enqueue(enc('x'.repeat(1024)));
       },
     });
     const chunked = await http.request(PATH, { method: 'POST', headers: { authorization: sign(over), 'content-type': 'application/json' }, body: stream, duplex: 'half' } as RequestInit);
     expect(chunked.status).toBe(200);
+    expect(await chunked.text()).toBe('');
+    expect(pulled).toBeLessThan(64);
     expect(calls.orgless).toBe(0);
     // A push of exactly the cap is a push: it is verified and stored.
     const exact = pushOfSize(MAX_MARKETPLACE_PUSH_BYTES);
@@ -186,6 +188,9 @@ describe('the app-level marketplace push route: the budgets are charged by verif
     expect((await post(good, sign(push(99)))).status).toBe(200);
     expect((await post(good, null)).status).toBe(200);
     expect((await post(good, 'not-a-signature')).status).toBe(200);
+    // Genuinely signed but stale (three hours old): it never verifies as a push, so it spends nothing either.
+    const stale = push(98, SELLER, { timestamp: Date.now() - 3 * 3_600_000 });
+    expect((await post(stale)).status).toBe(200);
     expect((await post('not json at all')).status).toBe(200);
     expect((await post(JSON.stringify({ timestamp: Date.now(), data: {} }))).status).toBe(200);
     expect(calls.orgless).toBe(0);

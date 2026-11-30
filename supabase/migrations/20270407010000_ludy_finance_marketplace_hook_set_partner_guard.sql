@@ -13,6 +13,7 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, 
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_new boolean;
+  v_partner boolean;
 BEGIN
   IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() AND m.role IN ('owner', 'admin')
@@ -29,8 +30,10 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'MARKETPLACE_HOOK_NOT_FOUND' USING ERRCODE = '22023';
   END IF;
-  -- A connection made on Ludy's own app takes the app's callback address, never a key address of its own.
-  IF EXISTS (SELECT 1 FROM ludy_finance.marketplace_connection m WHERE m.org_id = v_org AND m.id = p_connection AND m.partner_app) THEN
+  -- A connection made on Ludy's own app takes the app's callback address, never a key address of its own. The row is read FOR SHARE (a reconnect's UPDATE of partner_app takes a conflicting lock), so a reconnect to
+  -- Ludy's app that commits at the same moment cannot leave a key hook behind: the reconnect waits for this transaction, or this one waits for it and then sees the marker.
+  SELECT m.partner_app INTO v_partner FROM ludy_finance.marketplace_connection m WHERE m.org_id = v_org AND m.id = p_connection FOR SHARE;
+  IF v_partner IS TRUE THEN
     RAISE EXCEPTION 'MARKETPLACE_HOOK_PARTNER' USING ERRCODE = '22023';
   END IF;
   INSERT INTO ludy_finance.marketplace_hook AS h (org_id, marketplace_connection_id, key_sha256)
