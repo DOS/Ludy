@@ -38,6 +38,7 @@ export interface CachedContactDetail {
   cachedAt: number;
   contact: ContactRecord;
   openDeals: ContactDeal[];
+  openDealsHasMore?: boolean;
   stages: PipelineStage[];
   lastConversation: CachedLastConversationPreview | null;
   conversationCount: number;
@@ -225,6 +226,7 @@ function sanitizeDetail(detail: CachedContactDetail): CachedContactDetail {
       title: truncateText(d.title, 160),
       partyName: truncateText(d.partyName, 160),
     })),
+    openDealsHasMore: Boolean(detail.openDealsHasMore) || detail.openDeals.length > MAX_CACHED_DEALS,
     stages: detail.stages.slice(0, 12).map((s) => ({
       ...s,
       name: truncateText(s.name, 60),

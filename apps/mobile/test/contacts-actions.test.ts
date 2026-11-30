@@ -226,19 +226,6 @@ describe('requestContactVySummary draft-only AI guardrails', () => {
           errorCode: null,
         }),
       },
-      crm: {
-        nextSteps: {
-          draft: async () => ({
-            ai: 'budget',
-            reason: 'no_activity',
-            subject: '',
-            text: 'fallback',
-            email: null,
-            quoteId: null,
-            hasLink: false,
-          }),
-        },
-      },
     } as unknown as LudyClient;
 
     const meetingRes = await requestContactVySummary(
@@ -271,11 +258,36 @@ describe('requestContactVySummary draft-only AI guardrails', () => {
       },
     });
 
-    const budgetRes = await requestContactVySummary(
-      { client },
-      { source: { kind: 'followup-draft', nextStepId: NEXT_STEP_ID, label: 'Đơn hàng' }, role: 'member', aiEnabled: true, locale: 'vi' },
-    );
-    expect(budgetRes).toEqual({ ok: false, reason: 'ai-budget' });
+    // Maps BRIEF_OFF, AI_STOPPED, BRIEF_BUSY, and VY_NOT_ALLOWED distinctly without misclassifying as not-found.
+    const forbiddenClient = {
+      notes: {
+        summarize: async () => {
+          throw Object.assign(new Error('Vy not allowed'), { code: 'VY_NOT_ALLOWED', status: 403 });
+        },
+      },
+      meetings: {
+        brief: {
+          write: async () => ({
+            state: 'failed',
+            errorCode: 'BRIEF_BUSY',
+            sentences: [],
+            dropped: 0,
+          }),
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await requestContactVySummary(
+        { client: forbiddenClient },
+        { source: { kind: 'note-summary', noteId: NOTE_ID, label: 'Ghi chú' }, role: 'member', aiEnabled: true, locale: 'vi' },
+      ),
+    ).toMatchObject({ ok: false, reason: 'ai-forbidden' });
+    expect(
+      await requestContactVySummary(
+        { client: forbiddenClient },
+        { source: { kind: 'meeting-brief', meetingId: MEETING_ID, label: 'Họp' }, role: 'member', aiEnabled: true, locale: 'vi' },
+      ),
+    ).toMatchObject({ ok: false, reason: 'rate-limited', code: 'BRIEF_BUSY' });
   });
 });
 

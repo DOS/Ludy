@@ -29,9 +29,8 @@ export type NoteSummarizeResult = Awaited<ReturnType<LudyClient['notes']['summar
 export type LinkedMeetingItem = Awaited<ReturnType<LudyClient['meetings']['links']['byTarget']>>[number];
 export type MeetingBriefStatus = Awaited<ReturnType<LudyClient['meetings']['brief']['status']>>;
 export type MeetingBriefAnswer = Awaited<ReturnType<LudyClient['meetings']['brief']['write']>>;
-export type CrmFollowupDraft = Awaited<ReturnType<LudyClient['crm']['nextSteps']['draft']>>;
 
-// Matches saved-view `crm.party` search `text` limit (packages/kernel-contract/src/saved-view.ts).
+// Matches saved-view `crm.party` search `text` limit (packages/kernel-contract/src/saved-view.ts, UTF-16 `.length <= 100`).
 export const CONTACT_SEARCH_MAX = 100;
 export const CONTACT_SEARCH_DEBOUNCE_MS = 300;
 export const CONTACT_SEARCH_PAGE_LIMIT = 20;
@@ -50,19 +49,28 @@ export interface NormalizedSearchQuery {
   hasInvalidChar: boolean;
 }
 
+function sliceUtf16Safe(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  let end = maxLength;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 /**
- * Strips NUL bytes, trims whitespace, and bounds the search query to CONTACT_SEARCH_MAX Unicode code points
- * so the client never sends an oversized query to `crm.contacts.list`.
+ * Strips NUL bytes, trims whitespace, and bounds the search query to CONTACT_SEARCH_MAX UTF-16 code units
+ * without splitting surrogate pairs so `crm.contacts.list` (`z.string().max(100)`) never rejects it with 422.
  */
 export function normalizeContactSearchQuery(raw: string): NormalizedSearchQuery {
   const hasInvalidChar = raw.includes('\u0000');
   const cleaned = raw.replaceAll('\u0000', '').trim();
-  const chars = Array.from(cleaned);
-  if (chars.length <= CONTACT_SEARCH_MAX) {
+  if (cleaned.length <= CONTACT_SEARCH_MAX) {
     return { query: cleaned, truncated: false, hasInvalidChar };
   }
   return {
-    query: chars.slice(0, CONTACT_SEARCH_MAX).join('').trim(),
+    query: sliceUtf16Safe(cleaned, CONTACT_SEARCH_MAX).trim(),
     truncated: true,
     hasInvalidChar,
   };
@@ -247,6 +255,7 @@ export function isModuleUnavailableError(error: unknown): boolean {
 export function isContactForbiddenOrMissing(error: unknown): boolean {
   if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) return false;
   const { code, status } = readErrorCodeAndStatus(error);
+  if (code === 'VY_NOT_ALLOWED') return false;
   if (code === 'PARTY_NOT_FOUND' || code === 'CONTACT_NOT_FOUND' || code === 'NOT_FOUND' || code === 'FORBIDDEN') {
     return true;
   }
@@ -275,7 +284,7 @@ export function deriveQuickNoteTitle(
 ): string {
   const custom = rawTitle ? stripControlCharsForSingleLine(rawTitle) : '';
   if (custom.length > 0) {
-    return Array.from(custom).slice(0, QUICK_NOTE_TITLE_MAX).join('').trim();
+    return sliceUtf16Safe(custom, QUICK_NOTE_TITLE_MAX).trim();
   }
   const firstLine =
     rawBody
@@ -284,14 +293,13 @@ export function deriveQuickNoteTitle(
       .map((line) => stripControlCharsForSingleLine(line))
       .find((line) => line.length > 0) ?? '';
   if (firstLine.length > 0) {
-    const chars = Array.from(firstLine);
-    if (chars.length <= QUICK_NOTE_DERIVED_TITLE_MAX) return firstLine;
-    return `${chars.slice(0, QUICK_NOTE_DERIVED_TITLE_MAX - 3).join('').trimEnd()}...`;
+    if (firstLine.length <= QUICK_NOTE_DERIVED_TITLE_MAX) return firstLine;
+    return `${sliceUtf16Safe(firstLine, QUICK_NOTE_DERIVED_TITLE_MAX - 3).trimEnd()}...`;
   }
   const cleanName = stripControlCharsForSingleLine(contactName);
   const prefix = locale === 'vi' ? 'Ghi chú nhanh' : 'Quick note';
   const fallback = cleanName ? `${prefix} - ${cleanName}` : prefix;
-  return Array.from(fallback).slice(0, QUICK_NOTE_TITLE_MAX).join('').trim();
+  return sliceUtf16Safe(fallback, QUICK_NOTE_TITLE_MAX).trim();
 }
 
 export function validateQuickNoteInput(input: {
@@ -331,12 +339,11 @@ export function validateQuickNoteInput(input: {
   return { ok: true, title, body: trimmedBody };
 }
 
-export type VySummarySourceKind = 'meeting-brief' | 'note-summary' | 'followup-draft' | 'conversation-draft';
+export type VySummarySourceKind = 'meeting-brief' | 'note-summary' | 'conversation-draft';
 
 export type VySummaryRequestSource =
   | { kind: 'meeting-brief'; meetingId: string; label: string }
-  | { kind: 'note-summary'; noteId: string; label: string }
-  | { kind: 'followup-draft'; nextStepId: string; label: string };
+  | { kind: 'note-summary'; noteId: string; label: string };
 
 export interface VyDraftSummaryContent {
   sourceKind: VySummarySourceKind;
@@ -352,7 +359,8 @@ export type VySummaryAvailability =
 
 /**
  * Determines whether Vy draft summary can be shown or requested for a contact.
- * Strictly fails closed when deployment AI is off (`aiEnabled === false`), offline, or caller is a viewer.
+ * Strictly read-only (never triggers side-effecting endpoints) and fails closed when deployment AI is off,
+ * org AI is paused/over-budget/forbidden, offline, or caller is a viewer.
  */
 export function resolveVySummaryAvailability(params: {
   aiEnabled: boolean;
@@ -363,7 +371,6 @@ export function resolveVySummaryAvailability(params: {
   latestNote: ContactNoteSummary | null;
   noteVyStatus: NoteVyStatus | null;
   latestConversationDetail: ConversationDetail | null;
-  openDeals: readonly ContactDeal[];
   locale: Locale;
 }): VySummaryAvailability {
   if (!params.aiEnabled) return { available: false, reason: 'ai-off' };
@@ -396,15 +403,6 @@ export function resolveVySummaryAvailability(params: {
       noteId: params.latestNote.id,
       label: params.latestNote.title,
     };
-  } else {
-    const dealWithStep = params.openDeals.find((d) => d.followUp !== null);
-    if (dealWithStep?.followUp) {
-      requestSource = {
-        kind: 'followup-draft',
-        nextStepId: dealWithStep.followUp.id,
-        label: dealWithStep.title,
-      };
-    }
   }
 
   if (requestSource || liveDraft) {

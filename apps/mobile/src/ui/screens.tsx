@@ -372,10 +372,11 @@ export function HomeScreen(props: {
               backgroundColor: activeTab === 'approvals' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 12,
+              paddingHorizontal: 8,
             }}
           >
             <Text
+              numberOfLines={1}
               style={{
                 fontSize: 15,
                 fontWeight: '700',
@@ -402,10 +403,11 @@ export function HomeScreen(props: {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              paddingHorizontal: 12,
+              paddingHorizontal: 8,
             }}
           >
             <Text
+              numberOfLines={1}
               style={{
                 fontSize: 15,
                 fontWeight: '700',
@@ -455,10 +457,11 @@ export function HomeScreen(props: {
               backgroundColor: activeTab === 'contacts' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 12,
+              paddingHorizontal: 8,
             }}
           >
             <Text
+              numberOfLines={1}
               style={{
                 fontSize: 15,
                 fontWeight: '700',
@@ -505,6 +508,7 @@ export function HomeScreen(props: {
           <ContactsLookupScreen
             key={`contacts:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={activeTab === 'contacts'}
             isReadOnly={isReadOnly}
             locale={locale}
             onOpenConversation={(conversationId) => {

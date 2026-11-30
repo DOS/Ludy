@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mobile contact lookup RPC loaders, Vy draft summary request, and typed quick note submission executors (issue #5637, parent #4887).
+// Mobile contact lookup RPC loaders, read-only Vy draft summary request, and typed quick note submission executors (issue #5637, parent #4887).
 
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import type { Locale } from '../approvals/format.ts';
@@ -45,6 +45,7 @@ export type ContactActionOutcome<T> =
         | 'ai-off'
         | 'ai-paused'
         | 'ai-budget'
+        | 'ai-forbidden'
         | 'rate-limited'
         | 'module-disabled'
         | 'not-found'
@@ -78,11 +79,12 @@ function mapContactError<T>(
     return { ok: false, reason: 'module-disabled', code, message };
   }
   const { code, message } = readErrorCodeAndStatus(error);
-  if (code === 'AI_OFF') return { ok: false, reason: 'ai-off', code, message };
-  if (code === 'AI_PAUSED') return { ok: false, reason: 'ai-paused', code, message };
+  if (code === 'AI_OFF' || code === 'BRIEF_OFF') return { ok: false, reason: 'ai-off', code, message };
+  if (code === 'AI_PAUSED' || code === 'AI_STOPPED') return { ok: false, reason: 'ai-paused', code, message };
   if (code === 'AI_BUDGET_EXHAUSTED') return { ok: false, reason: 'ai-budget', code, message };
+  if (code === 'VY_NOT_ALLOWED') return { ok: false, reason: 'ai-forbidden', code, message };
   const rate = isRateLimitedError(error);
-  if (rate.rateLimited || code === 'AI_BUSY') {
+  if (rate.rateLimited || code === 'AI_BUSY' || code === 'BRIEF_BUSY') {
     return {
       ok: false,
       reason: 'rate-limited',
@@ -120,6 +122,7 @@ export async function searchContacts(
 export interface ContactLookupDetail {
   contact: ContactRecord;
   openDeals: ContactDeal[];
+  openDealsHasMore: boolean;
   stages: PipelineStage[];
   conversations: ContactConversationRef[];
   latestConversationDetail: ConversationDetail | null;
@@ -213,8 +216,10 @@ export async function loadContactLookupDetail(
   let partialFailureCount = 0;
 
   let openDeals: ContactDeal[] = [];
+  let openDealsHasMore = false;
   if (dealsRes.status === 'fulfilled') {
     openDeals = filterOpenDeals(dealsRes.value.items);
+    openDealsHasMore = dealsRes.value.next !== null;
   } else {
     partialFailureCount += 1;
   }
@@ -277,6 +282,7 @@ export async function loadContactLookupDetail(
     value: {
       contact,
       openDeals,
+      openDealsHasMore,
       stages,
       conversations,
       latestConversationDetail,
@@ -292,8 +298,9 @@ export async function loadContactLookupDetail(
 }
 
 /**
- * Requests an ephemeral, draft-only Vy summary of recent interactions via real server AI endpoints.
- * Never mutates records or sends outbound messages; fails closed when AI is off, offline, or viewer.
+ * Requests an ephemeral, strictly read-only Vy draft summary of recent interactions via `meetings.brief.write`
+ * or `notes.summarize`. Never creates public links, mutates tenant records, or sends outbound messages;
+ * fails closed when AI is off, offline, or caller is a viewer.
  */
 export async function requestContactVySummary(
   deps: ContactsActionDeps,
@@ -315,10 +322,17 @@ export async function requestContactVySummary(
         agendaId: null,
       });
       if (answer.state !== 'written' || answer.sentences.length === 0) {
-        if (answer.errorCode === 'AI_OFF') return { ok: false, reason: 'ai-off', code: answer.errorCode };
-        if (answer.errorCode === 'AI_PAUSED') return { ok: false, reason: 'ai-paused', code: answer.errorCode };
+        if (answer.errorCode === 'AI_OFF' || answer.errorCode === 'BRIEF_OFF') {
+          return { ok: false, reason: 'ai-off', code: answer.errorCode };
+        }
+        if (answer.errorCode === 'AI_PAUSED' || answer.errorCode === 'AI_STOPPED') {
+          return { ok: false, reason: 'ai-paused', code: answer.errorCode };
+        }
         if (answer.errorCode === 'AI_BUDGET_EXHAUSTED') {
           return { ok: false, reason: 'ai-budget', code: answer.errorCode };
+        }
+        if (answer.errorCode === 'AI_BUSY' || answer.errorCode === 'BRIEF_BUSY') {
+          return { ok: false, reason: 'rate-limited', code: answer.errorCode };
         }
         return { ok: false, reason: 'empty', code: answer.errorCode };
       }
@@ -336,42 +350,20 @@ export async function requestContactVySummary(
       };
     }
 
-    if (input.source.kind === 'note-summary') {
-      const result = await deps.client.notes.summarize({
-        noteId: input.source.noteId,
-        language: input.locale,
-      });
-      if (result.state !== 'ready' || !result.summary.trim()) {
-        return { ok: false, reason: 'empty', code: result.errorCode };
-      }
-      return {
-        ok: true,
-        value: {
-          sourceKind: 'note-summary',
-          sourceLabel: input.source.label,
-          summary: result.summary.trim(),
-          bullets: result.bullets.map((b) => b.trim()).filter((b) => b.length > 0),
-          tainted: true,
-        },
-      };
-    }
-
-    const drafted = await deps.client.crm.nextSteps.draft({
-      nextStepId: input.source.nextStepId,
+    const result = await deps.client.notes.summarize({
+      noteId: input.source.noteId,
+      language: input.locale,
     });
-    if (drafted.ai === 'off') return { ok: false, reason: 'ai-off' };
-    if (drafted.ai === 'budget') return { ok: false, reason: 'ai-budget' };
-    if (drafted.ai === 'busy') return { ok: false, reason: 'rate-limited' };
-    if (drafted.ai === 'failed' || !drafted.text.trim()) {
-      return { ok: false, reason: 'empty' };
+    if (result.state !== 'ready' || !result.summary.trim()) {
+      return { ok: false, reason: 'empty', code: result.errorCode };
     }
     return {
       ok: true,
       value: {
-        sourceKind: 'followup-draft',
+        sourceKind: 'note-summary',
         sourceLabel: input.source.label,
-        summary: drafted.text.trim(),
-        bullets: drafted.subject.trim() ? [drafted.subject.trim()] : [],
+        summary: result.summary.trim(),
+        bullets: result.bullets.map((b) => b.trim()).filter((b) => b.length > 0),
         tainted: true,
       },
     };

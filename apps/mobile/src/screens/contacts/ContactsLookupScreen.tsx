@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile contact lookup screen: debounced name/phone search, tenant-scoped read cache, org-switch reset, and drill-down to ContactDetailScreen (issue #5637).
 
-import { type InfiniteData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -43,6 +43,7 @@ interface ContactsLookupScreenProps {
   locale: Locale;
   canSwitchOrg: boolean;
   onSwitchOrg: () => void;
+  isActiveTab?: boolean;
   isReadOnly?: boolean;
   onOpenConversation?: (conversationId: string) => void;
 }
@@ -61,10 +62,12 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
     locale,
     canSwitchOrg,
     onSwitchOrg,
+    isActiveTab = true,
     isReadOnly = false,
     onOpenConversation,
   } = props;
   const palette = usePalette();
+  const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [rawQuery, setRawQuery] = useState('');
@@ -74,11 +77,18 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
+  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const debouncerRef = useRef(createSearchDebouncer(CONTACT_SEARCH_DEBOUNCE_MS));
 
   useEffect(() => {
+    mountedRef.current = true;
     const debouncer = debouncerRef.current;
-    return () => debouncer.cancel();
+    return () => {
+      mountedRef.current = false;
+      debouncer.cancel();
+    };
   }, []);
 
   useEffect(() => {
@@ -136,7 +146,7 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
   const aiEnabledQuery = useQuery<boolean>({
     queryKey: ['server-config-ai', serverUrl],
     queryFn: () => fetchDeploymentAiEnabled(serverUrl, { forceRefresh: true }),
-    enabled: !isReadOnly,
+    enabled: !isReadOnly && isActiveTab,
     staleTime: 60_000,
   });
   const aiEnabled = !isReadOnly && aiEnabledQuery.data === true;
@@ -155,8 +165,9 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
   >({
     queryKey: listQueryKey,
     initialPageParam: undefined,
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       const startEpoch = contactsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
       const outcome = await searchContacts(
         {
           client,
@@ -169,37 +180,57 @@ export function ContactsLookupScreen(props: ContactsLookupScreenProps) {
           limit: CONTACT_SEARCH_PAGE_LIMIT,
         },
       );
+
+      const cur = session.state();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        contactsCache.epoch() === startEpoch;
+
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'not-found' || outcome.reason === 'auth') {
+          void contactsCache.clearScope({ serverUrl, orgSlug, userId });
+          qc.removeQueries({ queryKey: ['contacts', 'detail', serverUrl, orgSlug] });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+          }
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), { reason: outcome.reason });
       }
 
       if (!pageParam && debouncedQuery === '' && userId) {
-        const cur = session.state();
-        if (
-          cur.status === 'active' &&
-          !cur.readOnly &&
-          cur.serverUrl === serverUrl &&
-          cur.orgSlug === orgSlug &&
-          contactsCache.epoch() === startEpoch
-        ) {
-          void contactsCache.upsertRecentList({
+        void contactsCache
+          .upsertRecentList({
             serverUrl,
             orgSlug,
             userId,
             savedAt: Date.now(),
             items: outcome.value.items,
             expectedEpoch: startEpoch,
+            signal,
             isSessionStillActive: () => {
               const s = session.state();
               return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
             },
-          });
-        }
+          })
+          .then((saved) => {
+            if (saved && mountedRef.current && scopeRef.current === activeScope) {
+              setCachedSnapshot(saved);
+            }
+          })
+          .catch(() => undefined);
       }
       return outcome.value;
     },
     getNextPageParam: (lastPage) => lastPage.next ?? undefined,
-    enabled: !isReadOnly,
+    enabled: !isReadOnly && isActiveTab,
     retry: false,
     staleTime: 15_000,
   });

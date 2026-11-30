@@ -157,8 +157,9 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
 
   const detailQuery = useQuery<ContactActionOutcome<ContactLookupDetail>>({
     queryKey: detailQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = contactsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${partyId}`;
       const outcome = await loadContactLookupDetail(
         {
           client,
@@ -170,13 +171,18 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
 
       const cur = session.state();
       const stillActive =
+        !signal.aborted &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         contactsCache.epoch() === startEpoch;
 
-      if (stillActive && userId) {
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+
+      if (userId) {
         if (outcome.ok) {
           const d = outcome.value;
           const newest = d.conversations[0];
@@ -184,35 +190,44 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
             d.latestConversationDetail?.conversation.preview ??
             d.latestConversationDetail?.messages[d.latestConversationDetail.messages.length - 1]?.body ??
             '';
-          void contactsCache.upsertDetail({
-            serverUrl,
-            orgSlug,
-            userId,
-            savedAt: Date.now(),
-            expectedEpoch: startEpoch,
-            isSessionStillActive: () => {
-              const s = session.state();
-              return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
-            },
-            detail: {
-              contact: d.contact,
-              openDeals: d.openDeals,
-              stages: d.stages,
-              lastConversation: newest
-                ? {
-                    id: newest.id,
-                    provider: newest.channel.provider,
-                    channelDisplayName: newest.channel.displayName,
-                    kind: newest.kind,
-                    status: newest.status,
-                    lastMessageAt: newest.lastMessageAt,
-                    preview: previewText,
-                  }
-                : null,
-              conversationCount: d.conversations.length,
-              recentNotes: d.recentNotes,
-            },
-          });
+          void contactsCache
+            .upsertDetail({
+              serverUrl,
+              orgSlug,
+              userId,
+              savedAt: Date.now(),
+              expectedEpoch: startEpoch,
+              signal,
+              isSessionStillActive: () => {
+                const s = session.state();
+                return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
+              },
+              detail: {
+                contact: d.contact,
+                openDeals: d.openDeals,
+                openDealsHasMore: d.openDealsHasMore,
+                stages: d.stages,
+                lastConversation: newest
+                  ? {
+                      id: newest.id,
+                      provider: newest.channel.provider,
+                      channelDisplayName: newest.channel.displayName,
+                      kind: newest.kind,
+                      status: newest.status,
+                      lastMessageAt: newest.lastMessageAt,
+                      preview: previewText,
+                    }
+                  : null,
+                conversationCount: d.conversations.length,
+                recentNotes: d.recentNotes,
+              },
+            })
+            .then((saved) => {
+              if (saved && mountedRef.current && scopeRef.current === activeScope) {
+                setCachedDetail(saved.details[partyId] ?? null);
+              }
+            })
+            .catch(() => undefined);
         } else if (outcome.reason === 'not-found' || outcome.reason === 'auth') {
           void contactsCache.evictContact({
             serverUrl,
@@ -220,7 +235,11 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
             userId,
             partyId,
             expectedEpoch: startEpoch,
+            signal,
           });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedDetail(null);
+          }
         }
       }
 
@@ -235,9 +254,13 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
   const liveDetail = liveOutcome && liveOutcome.ok ? liveOutcome.value : null;
   const isOfflineMode = isReadOnly || (liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason === 'offline');
   const isNotFound = liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason === 'not-found';
+  const isLoadFailure =
+    liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason !== 'offline' && liveOutcome.reason !== 'not-found';
 
+  const hasDetailData = liveDetail !== null || cachedDetail !== null;
   const contact: ContactRecord | null = liveDetail?.contact ?? cachedDetail?.contact ?? initialContact ?? null;
   const openDeals = liveDetail?.openDeals ?? cachedDetail?.openDeals ?? [];
+  const openDealsHasMore = liveDetail ? liveDetail.openDealsHasMore : Boolean(cachedDetail?.openDealsHasMore);
   const stages = liveDetail?.stages ?? cachedDetail?.stages ?? [];
   const recentNotes = liveDetail?.recentNotes ?? cachedDetail?.recentNotes ?? [];
   const conversations = liveDetail?.conversations ?? [];
@@ -262,10 +285,9 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
         latestNote: recentNotes[0] ?? null,
         noteVyStatus: liveDetail?.noteVyStatus ?? null,
         latestConversationDetail: latestConvDetail,
-        openDeals,
         locale,
       }),
-    [aiEnabled, isOfflineMode, role, liveDetail, recentNotes, latestConvDetail, openDeals, locale],
+    [aiEnabled, isOfflineMode, role, liveDetail, recentNotes, latestConvDetail, locale],
   );
 
   const noteTargetMode: QuickNoteTargetMode | null = liveDetail
@@ -319,6 +341,7 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
       if (result.reason === 'ai-off') setVyError(t('contacts.detail.vyOffHint'));
       else if (result.reason === 'ai-paused') setVyError(t('contacts.detail.vyPausedHint'));
       else if (result.reason === 'ai-budget') setVyError(t('contacts.detail.vyBudgetHint'));
+      else if (result.reason === 'ai-forbidden') setVyError(t('contacts.detail.vyForbiddenHint'));
       else if (result.reason === 'offline') setVyError(t('contacts.detail.vyOfflineHint'));
       else if (result.reason === 'viewer') setVyError(t('contacts.detail.vyViewerHint'));
       else if (result.reason === 'empty') setVyError(t('contacts.detail.vyEmpty'));
@@ -404,6 +427,7 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
   const recentMessages = latestConvDetail ? extractLastConversationMessages(latestConvDetail) : [];
   const noteCharsLeft = QUICK_NOTE_BODY_MAX - noteBody.length;
   const nowMs = Date.now();
+  const isDetailLoading = !hasDetailData && !isOfflineMode && !isNotFound && !isLoadFailure && (detailQuery.isPending || !cacheLoaded);
 
   return (
     <ScrollView
@@ -456,14 +480,17 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
         <Banner tone="danger">
           <Body tone="danger">{t('contacts.detail.notFound')}</Body>
         </Banner>
-      ) : !contact && (detailQuery.isPending || !cacheLoaded) && !isOfflineMode ? (
+      ) : !contact && isDetailLoading ? (
         <View style={{ alignItems: 'center', gap: 10, paddingVertical: 24 }}>
           <ActivityIndicator accessibilityLabel={t('contacts.detail.loading')} />
           <Body tone="muted">{t('contacts.detail.loading')}</Body>
         </View>
       ) : !contact ? (
         <Banner tone="danger">
-          <Body tone="danger">{t('contacts.detail.offlineError')}</Body>
+          <Body tone="danger">{isOfflineMode ? t('contacts.detail.offlineError') : t('contacts.detail.loadError')}</Body>
+          {!isReadOnly ? (
+            <SecondaryButton label={t('home.retry')} onPress={() => void detailQuery.refetch()} />
+          ) : null}
         </Banner>
       ) : (
         <>
@@ -499,316 +526,352 @@ export function ContactDetailScreen(props: ContactDetailScreenProps) {
             ) : null}
           </View>
 
-          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            <SectionHeading>
-              {t('contacts.detail.openDealsTitle', { count: String(openDeals.length) })}
-            </SectionHeading>
-            {openDealsTotal !== null ? (
-              <Text style={[styles.amount, { color: palette.text }]}>
-                {t('contacts.detail.openDealsTotal', {
-                  total: formatDealAmount(openDealsTotal, openDeals[0]?.currency ?? 'VND', locale),
-                })}
-              </Text>
-            ) : null}
-            {openDeals.length === 0 ? (
-              <Body tone="muted">{t('contacts.detail.openDealsEmpty')}</Body>
-            ) : (
-              openDeals.map((deal) => (
-                <View
-                  key={deal.id}
-                  style={{
-                    borderTopWidth: 1,
-                    borderTopColor: palette.border,
-                    paddingTop: 10,
-                    gap: 4,
-                  }}
-                >
-                  <Text style={[styles.cardTitle, { color: palette.text }]}>{deal.title}</Text>
-                  <View style={styles.actionsRow}>
-                    <Badge label={resolveStageName(deal.stageId, deal.stageKind, stages, locale)} />
-                    {deal.followUp ? <Badge label={t('contacts.detail.followUpFlag')} tone="warn" /> : null}
-                  </View>
-                  <Text style={[styles.amount, { color: palette.text }]}>
-                    {formatDealAmount(deal.amount, deal.currency, locale)}
-                  </Text>
-                  {deal.expectedClose ? (
-                    <Text style={[styles.meta, { color: palette.muted }]}>
-                      {t('contacts.detail.expectedClose', { date: formatDateShort(deal.expectedClose, locale) })}
-                    </Text>
+          {isDetailLoading ? (
+            <View style={{ alignItems: 'center', gap: 10, paddingVertical: 20 }}>
+              <ActivityIndicator accessibilityLabel={t('contacts.detail.loading')} />
+              <Body tone="muted">{t('contacts.detail.loading')}</Body>
+            </View>
+          ) : !hasDetailData && isOfflineMode ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('contacts.detail.offlineError')}</Body>
+            </Banner>
+          ) : !hasDetailData && isLoadFailure ? (
+            <Banner tone="danger">
+              <Body tone="danger">{t('contacts.detail.loadError')}</Body>
+              {!isReadOnly ? (
+                <SecondaryButton label={t('home.retry')} onPress={() => void detailQuery.refetch()} />
+              ) : null}
+            </Banner>
+          ) : (
+            <>
+              {isLoadFailure ? (
+                <Banner tone="danger">
+                  <Body tone="danger">{t('contacts.detail.loadError')}</Body>
+                  {!isReadOnly ? (
+                    <SecondaryButton label={t('home.retry')} onPress={() => void detailQuery.refetch()} />
                   ) : null}
-                </View>
-              ))
-            )}
-          </View>
+                </Banner>
+              ) : null}
 
-          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            <SectionHeading>{t('contacts.detail.lastConversationTitle')}</SectionHeading>
-            {latestConvRef || cachedLastConv ? (
-              <>
-                <View style={styles.actionsRow}>
-                  <Badge
-                    label={formatChannelProviderLabel(
-                      latestConvRef?.channel.provider ?? cachedLastConv?.provider ?? 'sandbox',
-                      latestConvRef?.kind ?? cachedLastConv?.kind ?? 'direct',
-                    )}
-                  />
-                  <Badge
-                    label={t(statusLabelKey(latestConvRef?.status ?? cachedLastConv?.status ?? 'new'))}
-                    tone={(latestConvRef?.status ?? cachedLastConv?.status) === 'new' ? 'warn' : 'info'}
-                  />
-                </View>
-                <Text style={[styles.meta, { color: palette.muted }]}>
-                  {`${latestConvRef?.channel.displayName ?? cachedLastConv?.channelDisplayName ?? ''}${
-                    (latestConvRef?.lastMessageAt ?? cachedLastConv?.lastMessageAt)
-                      ? ` - ${formatRelativeTimestamp(
-                          latestConvRef?.lastMessageAt ?? cachedLastConv?.lastMessageAt,
-                          nowMs,
-                          locale,
-                        )}`
-                      : ''
-                  }`}
-                </Text>
-
-                {liveDetail?.latestConversationRestricted ? (
-                  <Body tone="muted">{t('contacts.detail.lastConversationRestricted')}</Body>
-                ) : recentMessages.length > 0 ? (
-                  recentMessages.map((msg) => (
+              <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+                <SectionHeading>
+                  {t('contacts.detail.openDealsTitle', { count: String(openDeals.length) })}
+                </SectionHeading>
+                {openDealsTotal !== null ? (
+                  <Text style={[styles.amount, { color: palette.text }]}>
+                    {openDealsHasMore
+                      ? t('contacts.detail.openDealsTotalTruncated', {
+                          count: String(openDeals.length),
+                          total: formatDealAmount(openDealsTotal, openDeals[0]?.currency ?? 'VND', locale),
+                        })
+                      : t('contacts.detail.openDealsTotal', {
+                          total: formatDealAmount(openDealsTotal, openDeals[0]?.currency ?? 'VND', locale),
+                        })}
+                  </Text>
+                ) : null}
+                {openDeals.length === 0 ? (
+                  <Body tone="muted">{t('contacts.detail.openDealsEmpty')}</Body>
+                ) : (
+                  openDeals.map((deal) => (
                     <View
-                      key={msg.id}
+                      key={deal.id}
                       style={{
-                        borderLeftWidth: 3,
-                        borderLeftColor: msg.direction === 'in' ? palette.primary : palette.border,
-                        paddingLeft: 10,
-                        gap: 2,
+                        borderTopWidth: 1,
+                        borderTopColor: palette.border,
+                        paddingTop: 10,
+                        gap: 4,
                       }}
                     >
-                      <Text style={[styles.meta, { fontWeight: '600', color: palette.text }]}>
-                        {msg.direction === 'in'
-                          ? (msg.authorName ?? t('contacts.detail.senderCustomer'))
-                          : t('contacts.detail.senderTeam')}
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>{deal.title}</Text>
+                      <View style={styles.actionsRow}>
+                        <Badge label={resolveStageName(deal.stageId, deal.stageKind, stages, locale)} />
+                        {deal.followUp ? <Badge label={t('contacts.detail.followUpFlag')} tone="warn" /> : null}
+                      </View>
+                      <Text style={[styles.amount, { color: palette.text }]}>
+                        {formatDealAmount(deal.amount, deal.currency, locale)}
                       </Text>
-                      <Text style={[styles.body, { color: palette.text }]}>{msg.body}</Text>
+                      {deal.expectedClose ? (
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('contacts.detail.expectedClose', { date: formatDateShort(deal.expectedClose, locale) })}
+                        </Text>
+                      ) : null}
                     </View>
                   ))
-                ) : (latestConvDetail?.conversation.preview ?? cachedLastConv?.preview) ? (
-                  <Body>{latestConvDetail?.conversation.preview ?? cachedLastConv?.preview ?? ''}</Body>
-                ) : (
-                  <Body tone="muted">{t('conversations.noPreview')}</Body>
                 )}
+              </View>
 
-                {conversationCount > 1 ? (
-                  <Body tone="muted">
-                    {t('contacts.detail.moreConversations', { count: String(conversationCount - 1) })}
-                  </Body>
-                ) : null}
-
-                {onOpenConversation && (latestConvRef?.id ?? cachedLastConv?.id) ? (
-                  <SecondaryButton
-                    label={t('contacts.detail.openConversation')}
-                    onPress={() => {
-                      const targetId = latestConvRef?.id ?? cachedLastConv?.id;
-                      if (targetId) onOpenConversation(targetId);
-                    }}
-                  />
-                ) : null}
-              </>
-            ) : (
-              <Body tone="muted">{t('contacts.detail.lastConversationEmpty')}</Body>
-            )}
-          </View>
-
-          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            <View style={styles.row}>
-              <SectionHeading>{t('contacts.detail.vyTitle')}</SectionHeading>
-              <Badge label={t('contacts.detail.vyBadge')} tone="warn" />
-            </View>
-            <Body tone="muted">{t('contacts.detail.vyDisclaimer')}</Body>
-
-            {!vyAvailability.available ? (
-              <Body tone="muted">
-                {vyAvailability.reason === 'ai-off'
-                  ? t('contacts.detail.vyOffHint')
-                  : vyAvailability.reason === 'paused'
-                    ? t('contacts.detail.vyPausedHint')
-                    : vyAvailability.reason === 'budget'
-                      ? t('contacts.detail.vyBudgetHint')
-                      : vyAvailability.reason === 'offline'
-                        ? t('contacts.detail.vyOfflineHint')
-                        : vyAvailability.reason === 'viewer'
-                          ? t('contacts.detail.vyViewerHint')
-                          : t('contacts.detail.vyNoSourceHint')}
-              </Body>
-            ) : (
-              <>
-                {vyAvailability.liveConversationDraft ? (
-                  <Banner tone="info">
-                    <Text style={[styles.meta, { fontWeight: '700', color: palette.text }]}>
-                      {t('contacts.detail.vyLiveReplyTitle')}
-                    </Text>
-                    <Body>{vyAvailability.liveConversationDraft.summary}</Body>
-                    {onOpenConversation && latestConvRef ? (
-                      <LinkButton
-                        label={t('contacts.detail.vyOpenToApprove')}
-                        onPress={() => onOpenConversation(latestConvRef.id)}
-                      />
-                    ) : null}
-                  </Banner>
-                ) : null}
-
-                {vyDraft ? (
-                  <Banner tone="info">
-                    <Text style={[styles.meta, { color: palette.muted }]}>
-                      {t('contacts.detail.vySourceHint', { source: vyDraft.sourceLabel })}
-                    </Text>
-                    <Body>{vyDraft.summary}</Body>
-                    {vyDraft.bullets.map((bullet, idx) => (
-                      <Text key={`${idx}:${bullet}`} style={[styles.meta, { color: palette.text }]}>
-                        {`- ${bullet}`}
-                      </Text>
-                    ))}
-                    <LinkButton label={t('contacts.detail.vyHide')} onPress={() => setVyDraft(null)} />
-                  </Banner>
-                ) : null}
-
-                {vyError ? (
-                  <Banner tone="warn">
-                    <Body tone="warning">{vyError}</Body>
-                  </Banner>
-                ) : null}
-
-                {vyAvailability.requestSource ? (
-                  <SecondaryButton
-                    label={vyBusy ? t('contacts.detail.vyAsking') : t('contacts.detail.vyAskButton')}
-                    busy={vyBusy}
-                    disabled={vyBusy || isOfflineMode}
-                    onPress={() => void handleAskVySummary()}
-                  />
-                ) : null}
-              </>
-            )}
-          </View>
-
-          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            <SectionHeading>{t('contacts.detail.notesTitle')}</SectionHeading>
-
-            {recentNotes.length > 0 ? (
-              <View style={{ gap: 6 }}>
-                <Text style={[styles.meta, { fontWeight: '600', color: palette.muted }]}>
-                  {t('contacts.detail.recentNotesTitle', { count: String(recentNotes.length) })}
-                </Text>
-                {recentNotes.slice(0, 5).map((note) => (
-                  <View
-                    key={note.id}
-                    style={{
-                      borderTopWidth: 1,
-                      borderTopColor: palette.border,
-                      paddingTop: 8,
-                      gap: 4,
-                    }}
-                  >
-                    <Text style={[styles.body, { fontWeight: '600', color: palette.text }]}>{note.title}</Text>
+              <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+                <SectionHeading>{t('contacts.detail.lastConversationTitle')}</SectionHeading>
+                {latestConvRef || cachedLastConv ? (
+                  <>
                     <View style={styles.actionsRow}>
                       <Badge
-                        label={t(
-                          note.visibility === 'org'
-                            ? 'contacts.detail.noteVisibilityOrg'
-                            : 'contacts.detail.noteVisibilityPrivate',
+                        label={formatChannelProviderLabel(
+                          latestConvRef?.channel.provider ?? cachedLastConv?.provider ?? 'sandbox',
+                          latestConvRef?.kind ?? cachedLastConv?.kind ?? 'direct',
                         )}
                       />
-                      <Text style={[styles.meta, { color: palette.muted }]}>
-                        {formatDateShort(note.updatedAt, locale)}
-                      </Text>
+                      <Badge
+                        label={t(statusLabelKey(latestConvRef?.status ?? cachedLastConv?.status ?? 'new'))}
+                        tone={(latestConvRef?.status ?? cachedLastConv?.status) === 'new' ? 'warn' : 'info'}
+                      />
                     </View>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {`${latestConvRef?.channel.displayName ?? cachedLastConv?.channelDisplayName ?? ''}${
+                        (latestConvRef?.lastMessageAt ?? cachedLastConv?.lastMessageAt)
+                          ? ` - ${formatRelativeTimestamp(
+                              latestConvRef?.lastMessageAt ?? cachedLastConv?.lastMessageAt,
+                              nowMs,
+                              locale,
+                            )}`
+                          : ''
+                      }`}
+                    </Text>
+
+                    {liveDetail?.latestConversationRestricted ? (
+                      <Body tone="muted">{t('contacts.detail.lastConversationRestricted')}</Body>
+                    ) : recentMessages.length > 0 ? (
+                      recentMessages.map((msg) => (
+                        <View
+                          key={msg.id}
+                          style={{
+                            borderLeftWidth: 3,
+                            borderLeftColor: msg.direction === 'in' ? palette.primary : palette.border,
+                            paddingLeft: 10,
+                            gap: 2,
+                          }}
+                        >
+                          <Text style={[styles.meta, { fontWeight: '600', color: palette.text }]}>
+                            {msg.direction === 'in'
+                              ? (msg.authorName ?? t('contacts.detail.senderCustomer'))
+                              : t('contacts.detail.senderTeam')}
+                          </Text>
+                          <Text style={[styles.body, { color: palette.text }]}>{msg.body}</Text>
+                        </View>
+                      ))
+                    ) : (latestConvDetail?.conversation.preview ?? cachedLastConv?.preview) ? (
+                      <Body>{latestConvDetail?.conversation.preview ?? cachedLastConv?.preview ?? ''}</Body>
+                    ) : (
+                      <Body tone="muted">{t('conversations.noPreview')}</Body>
+                    )}
+
+                    {conversationCount > 1 ? (
+                      <Body tone="muted">
+                        {t('contacts.detail.moreConversations', { count: String(conversationCount - 1) })}
+                      </Body>
+                    ) : null}
+
+                    {onOpenConversation && (latestConvRef?.id ?? cachedLastConv?.id) ? (
+                      <SecondaryButton
+                        label={t('contacts.detail.openConversation')}
+                        onPress={() => {
+                          const targetId = latestConvRef?.id ?? cachedLastConv?.id;
+                          if (targetId) onOpenConversation(targetId);
+                        }}
+                      />
+                    ) : null}
+                  </>
+                ) : (
+                  <Body tone="muted">{t('contacts.detail.lastConversationEmpty')}</Body>
+                )}
+              </View>
+
+              <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+                <View style={styles.row}>
+                  <SectionHeading>{t('contacts.detail.vyTitle')}</SectionHeading>
+                  <Badge label={t('contacts.detail.vyBadge')} tone="warn" />
+                </View>
+                <Body tone="muted">{t('contacts.detail.vyDisclaimer')}</Body>
+
+                {!vyAvailability.available ? (
+                  <Body tone="muted">
+                    {vyAvailability.reason === 'ai-off'
+                      ? t('contacts.detail.vyOffHint')
+                      : vyAvailability.reason === 'paused'
+                        ? t('contacts.detail.vyPausedHint')
+                        : vyAvailability.reason === 'budget'
+                          ? t('contacts.detail.vyBudgetHint')
+                          : vyAvailability.reason === 'forbidden'
+                            ? t('contacts.detail.vyForbiddenHint')
+                            : vyAvailability.reason === 'offline'
+                              ? t('contacts.detail.vyOfflineHint')
+                              : vyAvailability.reason === 'viewer'
+                                ? t('contacts.detail.vyViewerHint')
+                                : t('contacts.detail.vyNoSourceHint')}
+                  </Body>
+                ) : (
+                  <>
+                    {vyAvailability.liveConversationDraft ? (
+                      <Banner tone="info">
+                        <Text style={[styles.meta, { fontWeight: '700', color: palette.text }]}>
+                          {t('contacts.detail.vyLiveReplyTitle')}
+                        </Text>
+                        <Body>{vyAvailability.liveConversationDraft.summary}</Body>
+                        {onOpenConversation && latestConvRef ? (
+                          <LinkButton
+                            label={t('contacts.detail.vyOpenToApprove')}
+                            onPress={() => onOpenConversation(latestConvRef.id)}
+                          />
+                        ) : null}
+                      </Banner>
+                    ) : null}
+
+                    {vyDraft ? (
+                      <Banner tone="info">
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('contacts.detail.vySourceHint', { source: vyDraft.sourceLabel })}
+                        </Text>
+                        <Body>{vyDraft.summary}</Body>
+                        {vyDraft.bullets.map((bullet, idx) => (
+                          <Text key={`${idx}:${bullet}`} style={[styles.meta, { color: palette.text }]}>
+                            {`- ${bullet}`}
+                          </Text>
+                        ))}
+                        <LinkButton label={t('contacts.detail.vyHide')} onPress={() => setVyDraft(null)} />
+                      </Banner>
+                    ) : null}
+
+                    {vyError ? (
+                      <Banner tone="warn">
+                        <Body tone="warning">{vyError}</Body>
+                      </Banner>
+                    ) : null}
+
+                    {vyAvailability.requestSource ? (
+                      <SecondaryButton
+                        label={vyBusy ? t('contacts.detail.vyAsking') : t('contacts.detail.vyAskButton')}
+                        busy={vyBusy}
+                        disabled={vyBusy || isOfflineMode}
+                        onPress={() => void handleAskVySummary()}
+                      />
+                    ) : null}
+                  </>
+                )}
+              </View>
+
+              <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+                <SectionHeading>{t('contacts.detail.notesTitle')}</SectionHeading>
+
+                {recentNotes.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.meta, { fontWeight: '600', color: palette.muted }]}>
+                      {t('contacts.detail.recentNotesTitle', { count: String(recentNotes.length) })}
+                    </Text>
+                    {recentNotes.slice(0, 5).map((note) => (
+                      <View
+                        key={note.id}
+                        style={{
+                          borderTopWidth: 1,
+                          borderTopColor: palette.border,
+                          paddingTop: 8,
+                          gap: 4,
+                        }}
+                      >
+                        <Text style={[styles.body, { fontWeight: '600', color: palette.text }]}>{note.title}</Text>
+                        <View style={styles.actionsRow}>
+                          <Badge
+                            label={t(
+                              note.visibility === 'org'
+                                ? 'contacts.detail.noteVisibilityOrg'
+                                : 'contacts.detail.noteVisibilityPrivate',
+                            )}
+                          />
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {formatDateShort(note.updatedAt, locale)}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
                   </View>
-                ))}
+                ) : null}
+
+                {role === 'viewer' ? (
+                  <Body tone="muted">{t('contacts.detail.noteViewerReadOnly')}</Body>
+                ) : noteTargetMode === null ? (
+                  <Body tone="muted">{t('contacts.detail.noteUnavailable')}</Body>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {noteTargetMode === 'conversation' ? (
+                      <Body tone="muted">{t('contacts.detail.noteConversationFallbackHint')}</Body>
+                    ) : null}
+
+                    {isOfflineMode ? (
+                      <Banner tone="warn">
+                        <Body tone="warning">{t('contacts.detail.noteOfflineHint')}</Body>
+                      </Banner>
+                    ) : null}
+
+                    {noteTargetMode === 'notes' ? (
+                      <TextInput
+                        accessibilityLabel={t('contacts.detail.noteTitleLabel')}
+                        value={noteTitle}
+                        onChangeText={setNoteTitle}
+                        maxLength={QUICK_NOTE_TITLE_MAX}
+                        placeholder={t('contacts.detail.noteTitlePlaceholder')}
+                        placeholderTextColor={palette.muted}
+                        style={[
+                          styles.input,
+                          { borderColor: palette.border, color: palette.text, backgroundColor: palette.background },
+                        ]}
+                      />
+                    ) : null}
+
+                    <TextInput
+                      accessibilityLabel={t('contacts.detail.noteBodyLabel')}
+                      value={noteBody}
+                      onChangeText={setNoteBody}
+                      multiline
+                      numberOfLines={4}
+                      maxLength={QUICK_NOTE_BODY_MAX}
+                      placeholder={t('contacts.detail.noteBodyPlaceholder')}
+                      placeholderTextColor={palette.muted}
+                      textAlignVertical="top"
+                      style={[
+                        styles.input,
+                        {
+                          minHeight: 100,
+                          borderColor: palette.border,
+                          color: palette.text,
+                          backgroundColor: palette.background,
+                        },
+                      ]}
+                    />
+
+                    <Text style={[styles.meta, { color: noteCharsLeft < 0 ? palette.danger : palette.muted }]}>
+                      {t('contacts.detail.noteCount', {
+                        left: String(Math.max(0, noteCharsLeft)),
+                        max: String(QUICK_NOTE_BODY_MAX),
+                      })}
+                    </Text>
+
+                    {noteTargetMode === 'notes' ? (
+                      <CheckboxRow
+                        label={t('contacts.detail.notePrivateOnly')}
+                        checked={notePrivateOnly}
+                        disabled={noteBusy}
+                        onToggle={() => setNotePrivateOnly((prev) => !prev)}
+                      />
+                    ) : null}
+
+                    {noteFeedback ? (
+                      <Banner tone={noteFeedback.tone}>
+                        <Body tone={noteFeedback.tone === 'danger' ? 'danger' : noteFeedback.tone === 'warn' ? 'warning' : 'normal'}>
+                          {noteFeedback.text}
+                        </Body>
+                      </Banner>
+                    ) : null}
+
+                    <PrimaryButton
+                      label={noteBusy ? t('contacts.detail.noteSaving') : t('contacts.detail.noteSave')}
+                      busy={noteBusy}
+                      disabled={noteBusy || isOfflineMode}
+                      onPress={() => void handleSaveQuickNote()}
+                    />
+                  </View>
+                )}
               </View>
-            ) : null}
-
-            {role === 'viewer' ? (
-              <Body tone="muted">{t('contacts.detail.noteViewerReadOnly')}</Body>
-            ) : noteTargetMode === null ? (
-              <Body tone="muted">{t('contacts.detail.noteUnavailable')}</Body>
-            ) : (
-              <View style={{ gap: 8 }}>
-                {noteTargetMode === 'conversation' ? (
-                  <Body tone="muted">{t('contacts.detail.noteConversationFallbackHint')}</Body>
-                ) : null}
-
-                {isOfflineMode ? (
-                  <Banner tone="warn">
-                    <Body tone="warning">{t('contacts.detail.noteOfflineHint')}</Body>
-                  </Banner>
-                ) : null}
-
-                {noteTargetMode === 'notes' ? (
-                  <TextInput
-                    accessibilityLabel={t('contacts.detail.noteTitleLabel')}
-                    value={noteTitle}
-                    onChangeText={setNoteTitle}
-                    maxLength={QUICK_NOTE_TITLE_MAX}
-                    placeholder={t('contacts.detail.noteTitlePlaceholder')}
-                    placeholderTextColor={palette.muted}
-                    style={[
-                      styles.input,
-                      { borderColor: palette.border, color: palette.text, backgroundColor: palette.background },
-                    ]}
-                  />
-                ) : null}
-
-                <TextInput
-                  accessibilityLabel={t('contacts.detail.noteBodyLabel')}
-                  value={noteBody}
-                  onChangeText={setNoteBody}
-                  multiline
-                  numberOfLines={4}
-                  maxLength={QUICK_NOTE_BODY_MAX}
-                  placeholder={t('contacts.detail.noteBodyPlaceholder')}
-                  placeholderTextColor={palette.muted}
-                  textAlignVertical="top"
-                  style={[
-                    styles.input,
-                    {
-                      minHeight: 100,
-                      borderColor: palette.border,
-                      color: palette.text,
-                      backgroundColor: palette.background,
-                    },
-                  ]}
-                />
-
-                <Text style={[styles.meta, { color: noteCharsLeft < 0 ? palette.danger : palette.muted }]}>
-                  {t('contacts.detail.noteCount', {
-                    left: String(Math.max(0, noteCharsLeft)),
-                    max: String(QUICK_NOTE_BODY_MAX),
-                  })}
-                </Text>
-
-                {noteTargetMode === 'notes' ? (
-                  <CheckboxRow
-                    label={t('contacts.detail.notePrivateOnly')}
-                    checked={notePrivateOnly}
-                    disabled={noteBusy}
-                    onToggle={() => setNotePrivateOnly((prev) => !prev)}
-                  />
-                ) : null}
-
-                {noteFeedback ? (
-                  <Banner tone={noteFeedback.tone}>
-                    <Body tone={noteFeedback.tone === 'danger' ? 'danger' : noteFeedback.tone === 'warn' ? 'warning' : 'normal'}>
-                      {noteFeedback.text}
-                    </Body>
-                  </Banner>
-                ) : null}
-
-                <PrimaryButton
-                  label={noteBusy ? t('contacts.detail.noteSaving') : t('contacts.detail.noteSave')}
-                  busy={noteBusy}
-                  disabled={noteBusy || isOfflineMode}
-                  onPress={() => void handleSaveQuickNote()}
-                />
-              </View>
-            )}
-          </View>
+            </>
+          )}
         </>
       )}
     </ScrollView>

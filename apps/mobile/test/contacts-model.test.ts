@@ -77,6 +77,13 @@ describe('contact search normalization, bounds, and debouncer', () => {
     expect(normalized.hasInvalidChar).toBe(true);
     expect(normalized.query.length).toBe(CONTACT_SEARCH_MAX);
 
+    // Emoji-heavy query is bounded in UTF-16 code units without splitting surrogate pairs (matches z.string().max(100)).
+    const emojiQuery = '😀'.repeat(60); // 120 UTF-16 code units
+    const emojiNormalized = normalizeContactSearchQuery(emojiQuery);
+    expect(emojiNormalized.truncated).toBe(true);
+    expect(emojiNormalized.query.length).toBeLessThanOrEqual(CONTACT_SEARCH_MAX);
+    expect(emojiNormalized.query.length % 2).toBe(0);
+
     const emptyInput = buildContactSearchInput('   ');
     expect(emptyInput).toEqual({
       sort: { field: 'updated', dir: 'desc' },
@@ -223,14 +230,13 @@ describe('Vy draft summary availability and AI-off graceful fallback', () => {
         conversation: { channel: { displayName: 'Zalo OA' } },
         draft: { id: 'dr1', state: 'live', source: 'asked', body: 'Chào anh...', tainted: true },
       } as unknown as ConversationDetail,
-      openDeals: [fakeDeal({ followUp: { id: 'ns1', reason: 'no_activity', sinceOn: '2026-11-10' } })],
       locale: 'vi',
     });
 
     expect(availability).toEqual({ available: false, reason: 'ai-off' });
   });
 
-  it('prefers linked meeting brief, then latest note summary, then deal follow-up draft when AI is on', () => {
+  it('prefers strictly read-only meeting brief or note summary and fails closed on paused/budget/forbidden', () => {
     const fromMeeting = resolveVySummaryAvailability({
       aiEnabled: true,
       isOffline: false,
@@ -240,7 +246,6 @@ describe('Vy draft summary availability and AI-off graceful fallback', () => {
       latestNote: { id: 'n1', title: 'Ghi chú cũ' } as never,
       noteVyStatus: { available: true, reason: null, resetOn: null },
       latestConversationDetail: null,
-      openDeals: [],
       locale: 'vi',
     });
     expect(fromMeeting).toEqual({
@@ -258,7 +263,6 @@ describe('Vy draft summary availability and AI-off graceful fallback', () => {
       latestNote: { id: 'n1', title: 'Ghi chú gọi điện' } as never,
       noteVyStatus: { available: true, reason: null, resetOn: null },
       latestConversationDetail: null,
-      openDeals: [],
       locale: 'vi',
     });
     expect(fromNote).toEqual({
@@ -276,10 +280,22 @@ describe('Vy draft summary availability and AI-off graceful fallback', () => {
       latestNote: { id: 'n1', title: 'Ghi chú' } as never,
       noteVyStatus: { available: false, reason: 'paused', resetOn: null },
       latestConversationDetail: null,
-      openDeals: [],
       locale: 'vi',
     });
     expect(paused).toEqual({ available: false, reason: 'paused' });
+
+    const forbidden = resolveVySummaryAvailability({
+      aiEnabled: true,
+      isOffline: false,
+      role: 'member',
+      latestMeeting: { meetingId: 'm1', title: 'Họp' } as never,
+      meetingBriefStatus: { enabled: false, reason: 'forbidden', estimate: null },
+      latestNote: null,
+      noteVyStatus: null,
+      latestConversationDetail: null,
+      locale: 'vi',
+    });
+    expect(forbidden).toEqual({ available: false, reason: 'forbidden' });
   });
 });
 
