@@ -352,11 +352,19 @@ export function createUpdater(options: UpdaterOptions): UpdaterController {
         return;
       }
       const feedHost = new URL(checked.url).hostname;
-      if (options.requireSigned === false && !isLiteralLoopbackHost(feedHost)) {
-        const reason = 'Refused unsigned update feed on a non-loopback host';
-        log(`update check rejected: ${reason}`);
-        set({ kind: 'failed', message: reason });
-        return;
+      if (options.requireSigned === false) {
+        if (!isLiteralLoopbackHost(feedHost)) {
+          const reason = 'Refused unsigned update feed on a non-loopback host';
+          log(`update check rejected: ${reason}`);
+          set({ kind: 'failed', message: reason });
+          return;
+        }
+        if (options.expectedPublisherThumbprint || options.expectedTeamId || options.expectedManifestPublicKey) {
+          const reason = 'Refused unsigned update mode when a trusted publisher pin is configured';
+          log(`update check rejected: ${reason}`);
+          set({ kind: 'failed', message: reason });
+          return;
+        }
       }
       if (!options.validateFeed && !options.fetch) {
         const reason = 'Update feed verification is required before checking for updates';

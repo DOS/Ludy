@@ -172,6 +172,23 @@ describe('updater', () => {
     });
     expect(unsignedProd.calls).toEqual([]);
     expect(fetched).toBe(false);
+
+    const unsignedPinned = make({
+      feedUrl: 'http://127.0.0.1:4010/feed',
+      requireSigned: false,
+      expectedPublisherThumbprint: 'a'.repeat(40),
+      fetch: async () => {
+        fetched = true;
+        return new Response('unreachable', { status: 500 });
+      },
+    });
+    unsignedPinned.controller.start();
+    expect(unsignedPinned.controller.state()).toEqual({
+      kind: 'failed',
+      message: 'Refused unsigned update mode when a trusted publisher pin is configured',
+    });
+    expect(unsignedPinned.calls).toEqual([]);
+    expect(fetched).toBe(false);
   });
 
   it('fails closed during preflight on HTTP download URLs or missing staging directory without calling Squirrel', async () => {

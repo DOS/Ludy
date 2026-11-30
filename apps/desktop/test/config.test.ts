@@ -179,6 +179,14 @@ describe('loadConfig', () => {
     });
     expect(parsePackageArgs(['--default-ludy-url', 'none']).defaultLudyUrl).toBeNull();
     expect(parseMacPackageArgs(['--default-ludy-url', 'https://ludy.example.vn']).defaultLudyUrl).toBe('https://ludy.example.vn');
+
+    const trickyUrl = "https://a$'b$&c$1.example.vn";
+    const resolvedTricky = resolveDefaultLudyUrlArg(trickyUrl);
+    expect(resolvedTricky).toBe(trickyUrl);
+    const stampedTricky = stampDefaultLudyUrl(stripped, resolvedTricky);
+    const expectedTail = stripped.split(/export const BUILD_DEFAULT_LUDY_URL\s*=\s*null;/)[1]!;
+    expect(stampedTricky.endsWith(expectedTail)).toBe(true);
+    expect(stampedTricky).toContain(`= ${JSON.stringify(trickyUrl)};`);
   });
   it('ignores an unsafe address and says so', () => {
     const config = loadConfig({ env: { LUDY_URL: 'http://ludy.example.vn', LUDY_DESKTOP_UPDATE_URL: 'http://updates.example.vn' }, configFile: null });

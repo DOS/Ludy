@@ -33,7 +33,7 @@ export function stampDefaultLudyUrl(jsCode, defaultLudyUrl) {
   if (!re.test(jsCode)) {
     throw new Error('Could not stamp BUILD_DEFAULT_LUDY_URL in dist/config.js');
   }
-  return jsCode.replace(re, `$1${JSON.stringify(defaultLudyUrl)};`);
+  return jsCode.replace(re, (_match, prefix) => `${prefix}${JSON.stringify(defaultLudyUrl)};`);
 }
 
 export function parseBuildArgs(argv = process.argv.slice(2)) {
@@ -73,11 +73,12 @@ async function walkFiles(dir) {
 }
 
 export async function build(versionOrOptions) {
-  const opts = typeof versionOrOptions === 'string' || versionOrOptions === undefined ? { version: versionOrOptions } : versionOrOptions;
+  const opts = typeof versionOrOptions === 'string' || versionOrOptions == null ? { version: versionOrOptions ?? undefined } : versionOrOptions;
   const version = opts.version;
   const defaultLudyUrl = opts.defaultLudyUrl === undefined ? PACKAGED_DEFAULT_LUDY_URL : resolveDefaultLudyUrlArg(opts.defaultLudyUrl);
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   await rm(stage, { recursive: true, force: true });
+  let stampedConfig = false;
   for (const file of await walkFiles(join(root, 'src'))) {
     const rel = relative(join(root, 'src'), file);
     if (file.endsWith('.ts')) {
@@ -86,6 +87,7 @@ export async function build(versionOrOptions) {
       let js = code.replace(/(\bfrom\s+|\bimport\s*\(\s*)(['"])(\.{1,2}\/[^'"]+)\.ts\2/g, '$1$2$3.js$2');
       if (rel === 'config.ts') {
         js = stampDefaultLudyUrl(js, defaultLudyUrl);
+        stampedConfig = true;
       }
       const target = join(stage, 'dist', rel.replace(/\.ts$/, '.js'));
       await mkdir(dirname(target), { recursive: true });
@@ -95,6 +97,9 @@ export async function build(versionOrOptions) {
       await mkdir(dirname(target), { recursive: true });
       await copyFile(file, target);
     }
+  }
+  if (!stampedConfig) {
+    throw new Error('Expected src/config.ts to be stamped during build');
   }
   if (existsSync(nativeHelper)) {
     const binDir = join(stage, 'bin');
