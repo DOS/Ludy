@@ -18,6 +18,7 @@ import type { MessageKey } from '../i18n.ts';
 import { SERVER_POLICY, clientFor, conversationsCache, locale, session, t } from '../runtime.ts';
 import { ApprovalsQueueScreen } from '../screens/approvals/ApprovalsQueueScreen.tsx';
 import { isLikelyNetworkError } from '../screens/approvals/model.ts';
+import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
 import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
@@ -125,9 +126,11 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
+export type HomeTab = 'approvals' | 'conversations' | 'contacts';
+
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
-  initialTab?: 'approvals' | 'conversations';
+  initialTab?: HomeTab;
   initialConversationId?: string | null;
 }) {
   const { serverUrl, orgSlug } = props.state;
@@ -141,7 +144,7 @@ export function HomeScreen(props: {
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
-  const [activeTab, setActiveTab] = useState<'approvals' | 'conversations'>(() =>
+  const [activeTab, setActiveTab] = useState<HomeTab>(() =>
     props.initialConversationId ? 'conversations' : (props.initialTab ?? 'approvals'),
   );
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(
@@ -437,6 +440,34 @@ export function HomeScreen(props: {
               </View>
             ) : null}
           </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t('tabs.contacts')}
+            accessibilityState={{ selected: activeTab === 'contacts' }}
+            onPress={() => setActiveTab('contacts')}
+            style={{
+              flex: 1,
+              minHeight: 48,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'contacts' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'contacts' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 12,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 15,
+                fontWeight: '700',
+                color: activeTab === 'contacts' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.contacts')}
+            </Text>
+          </Pressable>
         </View>
 
         <View style={{ flex: 1, display: activeTab === 'approvals' ? 'flex' : 'none' }}>
@@ -462,6 +493,24 @@ export function HomeScreen(props: {
             isReadOnly={isReadOnly}
             locale={locale}
             onInitialConversationConsumed={() => setPendingConversationId(null)}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: activeTab === 'contacts' ? 'flex' : 'none' }}>
+          <ContactsLookupScreen
+            key={`contacts:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onOpenConversation={(conversationId) => {
+              setPendingConversationId(conversationId);
+              setActiveTab('conversations');
+            }}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}

@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
-import { approvalsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
+import { approvalsCache, contactsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
@@ -40,12 +40,14 @@ export default function App() {
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
+        queryClient.removeQueries({ queryKey: ['contacts'] });
       }
       previousScope.current = activeScope;
     }
     if (state.status === 'signed-out') {
       queryClient.clear();
       void approvalsCache.clear();
+      void contactsCache.clear();
       void conversationsCache.clear();
       clearDeploymentAiCache();
     }
