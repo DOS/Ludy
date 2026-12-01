@@ -380,7 +380,8 @@ function AccountRow({
         </p>
       )}
       {mapped && <PullReason account={mapped} />}
-      {row.gone && !revoked && (
+      {/* Expired connections already show expiredHint and have their listed cache pruned, so gone only applies to non-revoked, non-expired connections where the bank truly stopped listing the account. */}
+      {row.gone && !revoked && connection.status !== 'expired' && (
         <p className="text-xs text-warning" role="status">
           {t('gone')}
         </p>

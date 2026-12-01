@@ -202,6 +202,27 @@ describe('BankFeedsCard for an owner or admin', () => {
     }
   });
 
+  it('shows a mapped expired connection with pruned listed cache without gone copy or map form, keeping an enabled 44 px unmap control (#5364)', () => {
+    for (const [locale, msgs] of [
+      ['en', en],
+      ['vi', viMessages],
+    ] as const) {
+      const html = card('owner', {
+        locale,
+        connections: [connection('expired')],
+        listed: [],
+        mapped: [account('m1', 'SBX-001', { connectionStatus: 'expired' })],
+      });
+      expect(html).toContain(`>${msgs.bankFeeds.status.expired}<`);
+      expect(html).toContain(msgs.bankFeeds.expiredHint);
+      expect(html).toContain('SBX-001');
+      expect(html).toContain(msgs.bankFeeds.mappedTo.replace('{account}', '1121'));
+      expect(html).not.toContain(msgs.bankFeeds.gone);
+      expect(html).not.toContain(`aria-label="${msgs.bankFeeds.mapForm.replace('{name}', 'SBX-001')}"`);
+      expectEnabledUnmapButton(html, 'SBX-001', msgs.bankFeeds);
+    }
+  });
+
   it('offers the legal entity choice only to an org with several, and locks it on a mapped account', () => {
     const entities = [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)];
     const html = card('owner', { entities, mapped: [account('m1', 'SBX-001')] });
