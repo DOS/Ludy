@@ -133,19 +133,32 @@ async function assertOpenDate(ctx: Ctx, legalEntityId: string, countDate: string
 }
 
 // A count dated earlier than an already-confirmed count of any overlapping item would adjust and re-count the same difference (#2682 N1).
-async function assertCountOrder(ctx: Ctx, legalEntityId: string, countId: string, countDate: string) {
+async function assertCountOrderFor(
+  ctx: Ctx,
+  legalEntityId: string,
+  countDate: string,
+  target: { countId: string } | { itemIds: readonly string[] },
+) {
+  if ('itemIds' in target && target.itemIds.length === 0) return;
+  const itemMatch =
+    'countId' in target
+      ? sql`l2.item_id IN (
+            SELECT l.item_id FROM ludy_finance.stock_count_line l
+            WHERE l.org_id = ${ctx.orgId}::uuid
+              AND l.legal_entity_id = ${legalEntityId}::uuid
+              AND l.count_id = ${target.countId}::uuid
+          ) AND c2.id <> ${target.countId}::uuid`
+      : sql`l2.item_id = ANY (${[...target.itemIds]}::uuid[])`;
   const { rows } = await sql<{ count_date: string }>`
     SELECT c2.count_date::text AS count_date
-    FROM ludy_finance.stock_count_line l
-    JOIN ludy_finance.stock_count_line l2 ON l2.org_id = l.org_id AND l2.legal_entity_id = l.legal_entity_id AND l2.item_id = l.item_id
+    FROM ludy_finance.stock_count_line l2
     JOIN ludy_finance.stock_count c2 ON c2.org_id = l2.org_id AND c2.id = l2.count_id
-    WHERE l.org_id = ${ctx.orgId}::uuid
-      AND l.legal_entity_id = ${legalEntityId}::uuid
-      AND l.count_id = ${countId}::uuid
-      AND c2.id <> ${countId}::uuid
+    WHERE l2.org_id = ${ctx.orgId}::uuid
+      AND l2.legal_entity_id = ${legalEntityId}::uuid
       AND c2.legal_entity_id = ${legalEntityId}::uuid
       AND c2.status = 'confirmed'
       AND c2.count_date > ${countDate}::date
+      AND ${itemMatch}
     ORDER BY c2.count_date DESC
     LIMIT 1`.execute(ctx.trx);
   if (rows[0]) {
@@ -155,6 +168,10 @@ async function assertCountOrder(ctx: Ctx, legalEntityId: string, countId: string
       `Đã có lần kiểm kê ngày ${dateLabel(rows[0].count_date)} được xác nhận sau ngày ${dateLabel(countDate)} cho mặt hàng trong phiếu này`,
     );
   }
+}
+
+async function assertCountOrder(ctx: Ctx, legalEntityId: string, countId: string, countDate: string) {
+  return assertCountOrderFor(ctx, legalEntityId, countDate, { countId });
 }
 
 // What the books hold of each item of the entity on `countDate`: the quantity (the last closed month's closing, then every move up to the day) and the month's provisional average up to the
@@ -289,6 +306,7 @@ export const createStockCount = defineCommand({
       if (item.legal_entity_id !== legalEntityId) throw new DomainError('STOCK_COUNT_ITEM_ENTITY', 422, 'Mặt hàng và lần kiểm kê thuộc hai pháp nhân khác nhau');
       if (!item.active) throw new DomainError('STOCK_COUNT_ITEM_INACTIVE', 409, 'Mặt hàng này đã ngừng dùng; hãy bật lại trước khi kiểm kê');
     }
+    await assertCountOrderFor(ctx, legalEntityId, input.countDate, { itemIds: ids });
     const head = await ctx.trx
       .insertInto('ludy_finance.stock_count')
       .values({
