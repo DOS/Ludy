@@ -1233,7 +1233,7 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
     answer.kind === 'accepted'
       ? { kind: 'accepted', externalId: answer.externalId, ...(answer.recipientId ? { recipientId: answer.recipientId } : {}) }
       : answer.kind === 'rejected'
-        ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}) }
+        ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
         : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
   );
   if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
@@ -1269,7 +1269,13 @@ async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
   } catch {
     answer = { kind: 'unknown' as const, code: 'ADAPTER_ERROR' };
   }
-  await record(answer.kind === 'done' ? { kind: 'done' } : answer.kind === 'rejected' ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}) } : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) });
+  await record(
+    answer.kind === 'done'
+      ? { kind: 'done' }
+      : answer.kind === 'rejected'
+        ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
+        : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
+  );
   if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
   // Hiding is idempotent: an unclear answer is asked again by the job's retry, which begins the same call once more.
   if (answer.kind === 'unknown') throw new Error('hide outcome unknown');

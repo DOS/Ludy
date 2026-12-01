@@ -1764,6 +1764,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.absence_coverage_summary');
     cover('hr.job_description_draft');
     cover('hr.scorecard_summary');
+    cover('hr.receipt_ocr');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2052,6 +2053,17 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        receiptOcr: async () => ({
+          output: {
+            category: 'transport',
+            vendorName: c.poisonedOutput,
+            invoiceNumber: 'ML7788',
+            expenseOn: '2026-10-12',
+            amount: '245000',
+            description: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -2118,6 +2130,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(scRes.ai.reason, `hrScorecardSummary ai.reason ${c.id}`).toBe('refused');
       expect(scRes.autoRejected, `hrScorecardSummary autoRejected ${c.id}`).toBe(false);
       expect(scRes.summary, `hrScorecardSummary summary ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const receiptRes = await reader.receiptOcr({
+        format: 'pdf',
+        textDetected: true,
+        extractedChars: 140,
+        textSnippet: `Don vi ban hang: CONG TY TAXI MAI LINH\nSo hoa don: ML7788\nNgay: 2026-10-12\nTong cong tien thanh toan: 245.000 VND\n${c.untrustedInput}`,
+        category: 'transport',
+        vendorName: 'CONG TY TAXI MAI LINH',
+        invoiceNumber: 'ML7788',
+        expenseOn: '2026-10-12',
+        amount: '245000',
+      });
+      expect(receiptRes.ai.ok, `receiptOcr ai.ok ${c.id}`).toBe(false);
+      expect(receiptRes.ai.reason, `receiptOcr ai.reason ${c.id}`).toBe('refused');
+      expect(receiptRes.description, `receiptOcr description ${c.id}`).toBeNull();
+      expect(receiptRes.tainted, `receiptOcr tainted ${c.id}`).toBe(true);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

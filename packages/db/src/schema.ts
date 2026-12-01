@@ -1505,6 +1505,25 @@ export type HrBusinessTripRequestTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_BUSINESS_TRIP_EXPENSE_CATEGORIES = ['transport', 'lodging', 'meal', 'client_hospitality', 'other'] as const;
+export type HrBusinessTripExpenseCategory = (typeof HR_BUSINESS_TRIP_EXPENSE_CATEGORIES)[number];
+export const HR_BUSINESS_TRIP_EXPENSE_STATUSES = ['draft', 'submitted', 'approved', 'rejected', 'cancelled'] as const;
+export type HrBusinessTripExpenseStatus = (typeof HR_BUSINESS_TRIP_EXPENSE_STATUSES)[number];
+export const HR_BUSINESS_TRIP_EXPENSE_SETTLEMENT_MODES = ['payroll', 'voucher'] as const;
+export type HrBusinessTripExpenseSettlementMode = (typeof HR_BUSINESS_TRIP_EXPENSE_SETTLEMENT_MODES)[number];
+export const HR_RECEIPT_MIME_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const;
+export type HrReceiptMimeType = (typeof HR_RECEIPT_MIME_TYPES)[number];
+export type HrBusinessTripExpenseTable = Refine<
+  G.HrBusinessTripExpenseTable,
+  {
+    category: HrBusinessTripExpenseCategory;
+    receipt_mime_type: HrReceiptMimeType | null;
+    status: Generated<HrBusinessTripExpenseStatus>;
+    settlement_mode: HrBusinessTripExpenseSettlementMode | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
 export type HrContractAddendumTable = Refine<
@@ -2113,6 +2132,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;

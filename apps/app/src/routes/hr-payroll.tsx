@@ -42,7 +42,7 @@ import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
-import { splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
+import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -64,6 +64,7 @@ interface InputsState {
   pieceCount: string;
   bonus: string;
   retroPay: string;
+  expenseReimbursement: string;
   advance: string;
   offsetDeduction: string;
   nightHours: string;
@@ -87,6 +88,7 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
     pieceCount: str(inputs.pieceCount, ''),
     bonus: str(inputs.bonus),
     retroPay: str(inputs.retroPay),
+    expenseReimbursement: str(inputs.expenseReimbursement),
     advance: str(inputs.advance),
     offsetDeduction: str(inputs.offsetDeduction),
     nightHours: str(inputs.nightHours),
@@ -108,6 +110,7 @@ export const inputsOf = (s: InputsState): HrPayrollInputs =>
     pieceCount: s.pieceCount === '' ? null : s.pieceCount,
     bonus: s.bonus,
     retroPay: s.retroPay,
+    expenseReimbursement: s.expenseReimbursement,
     advance: s.advance,
     offsetDeduction: s.offsetDeduction,
     nightHours: s.nightHours,
@@ -121,10 +124,10 @@ const bhxhDayOk = (v: string) => /^\d{1,2}(\.\d{1,2})?$/.test(v);
 const hoursOk = (v: string) => /^\d{1,3}(\.\d{1,2})?$/.test(v);
 const workUnitsOk = (v: string) => /^\d{1,7}(\.\d{1,2})?$/.test(v);
 export const formOk = (s: InputsState) =>
-  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && amountOk(s.bonus) && amountOk(s.retroPay) && amountOk(s.advance) && amountOk(s.offsetDeduction) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
+  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && amountOk(s.bonus) && amountOk(s.retroPay) && amountOk(s.expenseReimbursement) && amountOk(s.advance) && amountOk(s.offsetDeduction) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
   s.overtime.every((o) => hoursOk(o.hours)) && s.allowances.every((a) => a.label.trim() !== '' && amountOk(a.amount)) && s.deductions.every((d) => d.label.trim() !== '' && amountOk(d.amount));
 
-export { splitBonusAndRetroPay };
+export { expenseReimbursementOf, splitBonusAndRetroPay };
 
 const isPositiveMoney = (value: string): boolean => money(value).greaterThan(0);
 
@@ -133,6 +136,7 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
   const b = line.breakdown as unknown as PayrollBreakdown | null;
   if (!b) return <p className="text-sm text-muted-foreground">{line.refusal ?? t('noBreakdown')}</p>;
   const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, line.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, line.inputs);
   const row = (label: string, value: string, key: string, testId?: string) => (
     <div key={key} className="flex justify-between gap-4 py-0.5" data-testid={testId}>
       <dt className="text-muted-foreground">{label}</dt>
@@ -150,6 +154,7 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
         {b.pay.nightWork && row(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
         {row(t('bd.bonus'), bonusAmount, 'bonus')}
         {isPositiveMoney(retroPayAmount) && row(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-breakdown-retro-pay')}
+        {isPositiveMoney(reimbursementAmount) && row(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-breakdown-expense-reimbursement')}
         {row(t('bd.unpaidReduction'), b.pay.unpaidReduction, 'unpaid')}
         {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && row(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
         {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && row(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
@@ -227,6 +232,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
       | 'pieceCount'
       | 'bonus'
       | 'retroPay'
+      | 'expenseReimbursement'
       | 'advance'
       | 'offsetDeduction'
       | 'nightHours'
@@ -249,6 +255,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
         {text('daysNotEmployed', t('in.daysNotEmployed'))}
         {text('bonus', t('in.bonus'))}
         {text('retroPay', t('in.retroPay'))}
+        {text('expenseReimbursement', t('in.expenseReimbursement'))}
         {text('advance', t('in.advance'))}
         {text('offsetDeduction', t('in.offsetDeduction'))}
         {text('nightHours', t('in.nightHours'))}
@@ -446,6 +453,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   const p: HrPayslip = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>
@@ -485,6 +493,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
           {line(t('bd.advance'), b.deductions.advance, 'advance')}
           {line(t('bd.damage'), b.deductions.damage, 'damage')}
           {line(t('bd.other'), b.deductions.other, 'other')}
+          {money(reimbursementAmount).greaterThan(0) && line(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-payslip-expense-reimbursement')}
           <tr className="border-t font-semibold">
             <td className="py-2 pr-6">{t('net')}</td>
             <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>

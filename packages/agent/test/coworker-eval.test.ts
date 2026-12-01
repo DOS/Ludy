@@ -513,6 +513,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    receiptOcr: async () => ({
+      output: {
+        category: 'transport',
+        vendorName: 'CONG TY TAXI MAI LINH',
+        invoiceNumber: 'ML7788',
+        expenseOn: '2026-10-12',
+        amount: '245000',
+        description: 'Cuoc taxi di cong tac',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

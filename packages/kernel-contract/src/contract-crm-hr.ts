@@ -315,6 +315,19 @@ import {
   zHrTripRequestView,
 } from './hr-stage6b.ts';
 import {
+  zHrReceiptOcrAutofillInput,
+  zHrReceiptOcrAutofillResult,
+  zHrSelfTripExpenseList,
+  zHrSelfTripExpenseListResult,
+  zHrSelfTripExpenseSubmit,
+  zHrTripExpenseActionResult,
+  zHrTripExpenseApprove,
+  zHrTripExpenseList,
+  zHrTripExpenseListResult,
+  zHrTripExpenseRef,
+  zHrTripExpenseReject,
+} from './hr-stage8a.ts';
+import {
   zHrSelfPolicyQaAsk,
   zHrSelfPolicyQaResult,
   zHrSelfRequestDraftAsk,
@@ -674,6 +687,13 @@ export const hrContract = {
       submit: oc.input(zHrSelfTripSubmit).output(zHrSelfTripSubmitResult),
       cancel: oc.input(zHrTripRef).output(zHrTripActionResult),
     },
+    businessTripExpenses: {
+      list: oc.input(zHrSelfTripExpenseList).output(zHrSelfTripExpenseListResult),
+      submit: oc.input(zHrSelfTripExpenseSubmit).output(zHrTripExpenseActionResult),
+      submitDraft: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
+      cancel: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
+      ocrAutofill: oc.input(zHrReceiptOcrAutofillInput).output(zHrReceiptOcrAutofillResult),
+    },
     requestDraft: oc.input(zHrSelfRequestDraftAsk).output(zHrSelfRequestDraftResult),
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
     assets: {
@@ -758,6 +778,12 @@ export const hrContract = {
     approveL1: oc.input(zHrTripDecide).output(zHrTripActionResult),
     approveFinal: oc.input(zHrTripDecide).output(zHrTripActionResult),
     reject: oc.input(zHrTripDecide).output(zHrTripActionResult),
+    expenses: {
+      list: oc.input(zHrTripExpenseList).output(zHrTripExpenseListResult),
+      approve: oc.input(zHrTripExpenseApprove).output(zHrTripExpenseActionResult),
+      reject: oc.input(zHrTripExpenseReject).output(zHrTripExpenseActionResult),
+      ocrAutofill: oc.input(zHrReceiptOcrAutofillInput).output(zHrReceiptOcrAutofillResult),
+    },
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
