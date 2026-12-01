@@ -388,6 +388,7 @@ export function moduleDefinitions(
             entitlements: (orgId) => billing.entitlements(orgId),
             entitlementsReader: homeLayoutEntitlementsReader,
           },
+          youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -398,6 +399,7 @@ export function moduleDefinitions(
             entitlements: (orgId) => billing.entitlements(orgId),
             entitlementsReader: homeLayoutEntitlementsReader,
           },
+          youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
         }),
       };
     },

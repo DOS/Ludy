@@ -35,8 +35,10 @@ type Role = 'owner' | 'admin' | 'member' | 'viewer';
 const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;');
 const rx = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function controlByLabel(html: string, label: string): string {
-  const id = new RegExp(`<label[^>]*\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html)?.[1];
+  const match = new RegExp(`<label\\b([^>]*)\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html);
+  const id = match?.[2];
   expect(id, `visible <label for="..."> missing for "${label}"`).toBeTruthy();
+  expect(match?.[0]).toContain('data-slot="label"');
   return html.match(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${rx(id ?? '')}"[^>]*>`))?.[0] ?? '';
 }
 const at = '2026-11-03T00:00:00.000Z';
@@ -229,6 +231,32 @@ describe('MarketplaceConnectionsCard', () => {
     expect(real).not.toMatch(/<label[^>]*class="[^"]*sr-only/);
     expect(real).toContain(en.marketplaceConnections.fieldsNote);
     expect(real).not.toContain(en.marketplaceConnections.offlineNote);
+    const full = card('owner', {
+      providers: {
+        ...offered,
+        adapters: [
+          { id: 'shopee_api', offline: false, push: false, connectFields: ['user', 'password'], platforms: ['shopee'] },
+          { id: 'sandbox', offline: true, push: false, connectFields: [], platforms: ['shopee'] },
+        ],
+      },
+      entities: [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)],
+      connections: [connection()],
+    });
+    const labels = [...full.matchAll(/<label\b([^>]*)>/g)];
+    expect(labels).toHaveLength(5);
+    const seenFor = new Set<string>();
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
+      expect(attrs).toContain('data-slot="label"');
+      expect(attrs).toContain('font-normal');
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
+      expect(forId).toBeTruthy();
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
+      expect(full).toContain(`id="${forId}"`);
+    }
+    const ids = [...full.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('draws the push address card only for an owner or admin, a live connection and an adapter this deployment can give an address for (#4348)', () => {
