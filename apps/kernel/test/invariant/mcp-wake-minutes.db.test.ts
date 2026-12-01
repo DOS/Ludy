@@ -69,7 +69,7 @@ const wakeTargetsProbe = defineCommand({
 });
 
 suite('the wake-up for published minutes of an org-visible meeting (#3803, invariants first)', () => {
-  const dbName = `crove_test_mcp_wake_minutes_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_wake_minutes_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds!: DbIdentifiers;
   const pools: pg.Pool[] = [];
@@ -99,7 +99,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
   async function wakeGrant(org: string, userId: string, kind: 'company' | 'member' = 'company', setWake = true): Promise<string> {
     const id = randomUUID();
     await sqlAdmin(
-      `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
        VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, clock_timestamp(), now() + interval '30 days', $3, $6, ${kind === 'member' ? '$3' : 'NULL'})`,
       [org, id, userId, `oauth-${id}`, `client-${id}`, kind],
     );
@@ -114,7 +114,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     const meetingId = randomUUID();
     ids[key] = meetingId;
     await sqlAdmin(
-      `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
        VALUES ($1, $2, $5, 'vi', now(), now() + interval '30 minutes', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
       [orgA, meetingId, users.recorderA, visibility, `${CANARY_TITLE} ${key}`],
     );
@@ -125,19 +125,19 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
   }
 
   const events = (meetingId?: string) =>
-    sqlAdmin<{ id: string; payload: Record<string, unknown>; created_at: Date }>(`SELECT id, payload, created_at FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY created_at, id`, [orgA, EVENT]).then((r) =>
+    sqlAdmin<{ id: string; payload: Record<string, unknown>; created_at: Date }>(`SELECT id, payload, created_at FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY created_at, id`, [orgA, EVENT]).then((r) =>
       r.rows.filter((e) => meetingId === undefined || e.payload.meetingId === meetingId),
     );
   const deliveries = (where = '') =>
     sqlAdmin<{ id: string; grant_id: string; type: string; body: Record<string, unknown>; status: string }>(
-      `SELECT id, grant_id, type, body, status FROM crove_kernel.agent_wake_delivery WHERE org_id = $1 AND type = $2 ${where} ORDER BY created_at, id`,
+      `SELECT id, grant_id, type, body, status FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND type = $2 ${where} ORDER BY created_at, id`,
       [orgA, TYPE],
     ).then((r) => r.rows);
   const sent: Array<{ orgId: string; id: string }> = [];
   const wake = (eventId: string, options: { now?: () => Date; org?: string } = {}) =>
     wakeMinutesPublished({ runtime: worker, send: async (job) => void sent.push(job), ...(options.now ? { now: options.now } : {}) }, { orgId: options.org ?? orgA, eventId });
   const reset = async () => {
-    await sqlAdmin(`DELETE FROM crove_kernel.agent_wake_delivery WHERE org_id = $1`, [orgA]);
+    await sqlAdmin(`DELETE FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1`, [orgA]);
     sent.length = 0;
   };
   async function refusal(promise: Promise<unknown>): Promise<DomainError> {
@@ -161,15 +161,15 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = username;
       url.password = password;
       return url.toString();
     };
-    const appPool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 6 }, dbIds);
-    const workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 6 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     const defs = { commands: [...kernelCommands, ...meetingsCommands, wakeOpenProbe, wakeTargetsProbe], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(defs);
@@ -178,8 +178,8 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     for (const key of Object.keys(users) as Array<keyof typeof users>) users[key] = await upsertIdentity(db, { issuer: 'mcp-wake-minutes', subject: key, email: `${key}@mcp-wake-minutes.test`, name: null });
     orgA = (await createOrg(runtime, browser(users.ownerA), 'Org A')).orgId;
     orgB = (await createOrg(runtime, browser(users.ownerB), 'Org B')).orgId;
-    await sqlAdmin(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'member')`, [orgA, users.adminA, users.demotedA, users.recorderA]);
-    await sqlAdmin(`UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'member')`, [orgA, users.adminA, users.demotedA, users.recorderA]);
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
     // The grants of org A: two company grants that stand, a member-bound grant, a company grant with no wake-up set, one revoked, one whose grantor is demoted to member after the grant was made;
     // and a company grant of org B (another org's wake-up).
     ids.gOwner = await wakeGrant(orgA, users.ownerA);
@@ -187,11 +187,11 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     ids.gMember = await wakeGrant(orgA, users.adminA, 'member');
     ids.gNoWake = await wakeGrant(orgA, users.ownerA, 'company', false);
     ids.gRevoked = await wakeGrant(orgA, users.ownerA);
-    await sqlAdmin(`UPDATE crove_kernel.agent_grant SET revoked_at = now() WHERE org_id = $1 AND id = $2`, [orgA, ids.gRevoked]);
+    await sqlAdmin(`UPDATE ludy_kernel.agent_grant SET revoked_at = now() WHERE org_id = $1 AND id = $2`, [orgA, ids.gRevoked]);
     ids.gDemoted = await wakeGrant(orgA, users.demotedA);
-    await sqlAdmin(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.demotedA]);
+    await sqlAdmin(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.demotedA]);
     // A demotion normally revokes the person's grants (a trigger); the grant is put back as live here, as if that revocation had been missed, so that only the live role keeps it from being woken.
-    await sqlAdmin(`UPDATE crove_kernel.agent_grant SET revoked_at = NULL WHERE org_id = $1 AND id = $2`, [orgA, ids.gDemoted]);
+    await sqlAdmin(`UPDATE ludy_kernel.agent_grant SET revoked_at = NULL WHERE org_id = $1 AND id = $2`, [orgA, ids.gDemoted]);
     ids.gOtherOrg = await wakeGrant(orgB, users.ownerB);
   }, 180_000);
 
@@ -216,14 +216,14 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     for (const none of ['gMember', 'gNoWake', 'gRevoked', 'gDemoted', 'gOtherOrg']) expect(rows.map((r) => r.grant_id), none).not.toContain(ids[none]);
     expect(sent.map((s) => s.id).sort()).toEqual(rows.map((r) => r.id).sort());
     // Nothing for another org's grant: org B stored no delivery of any kind (the list of grants is scoped to the org of the event, pinned again on the definer below).
-    expect((await sqlAdmin(`SELECT 1 FROM crove_kernel.agent_wake_delivery WHERE org_id = $1`, [orgB])).rowCount).toBe(0);
+    expect((await sqlAdmin(`SELECT 1 FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1`, [orgB])).rowCount).toBe(0);
   });
 
   it('stores a body of ids and instants only: the six top-level keys and the two data keys, the grant\'s own ids, the instant the list shows, and no word of the title or the summary anywhere', async () => {
     const rows = await deliveries();
     expect(rows.length).toBeGreaterThan(0);
     const [event] = await events(ids.published);
-    const resultAt = (await sqlAdmin<{ at: Date }>(`SELECT updated_at AS at FROM crove_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgA, ids.published])).rows[0]?.at;
+    const resultAt = (await sqlAdmin<{ at: Date }>(`SELECT updated_at AS at FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgA, ids.published])).rows[0]?.at;
     for (const row of rows) {
       expect(row.type).toBe(TYPE);
       expect(Object.keys(row.body).sort()).toEqual(TOP_KEYS);
@@ -235,8 +235,8 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     // The canaries are in no stored row of the feature: not a body, not the outbox event (ids and an instant), not an audit row.
     const everything = JSON.stringify([
       rows,
-      (await sqlAdmin(`SELECT payload FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = $2`, [orgA, EVENT])).rows,
-      (await sqlAdmin(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command LIKE 'kernel.mcp.wake.%'`, [orgA])).rows,
+      (await sqlAdmin(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2`, [orgA, EVENT])).rows,
+      (await sqlAdmin(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command LIKE 'kernel.mcp.wake.%'`, [orgA])).rows,
     ]);
     expect(everything).not.toContain('BÍ MẬT');
     expect(everything).not.toContain('họp giá');
@@ -285,7 +285,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect(dropped).toMatchObject({ dropped: true, stored: 0, handedOver: 0 });
     expect(await deliveries()).toEqual([]);
     expect(sent).toEqual([]);
-    const audit = (await sqlAdmin<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.wake.minutes_targets' ORDER BY occurred_at DESC LIMIT 1`, [orgA])).rows[0];
+    const audit = (await sqlAdmin<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.wake.minutes_targets' ORDER BY occurred_at DESC LIMIT 1`, [orgA])).rows[0];
     expect(audit?.detail).toMatchObject({ eventId: (event as { id: string }).id, dropped: true });
     expect(JSON.stringify(audit)).not.toContain('BÍ MẬT');
     // The bound is "older than 24 hours": at exactly 24 hours the event is still sent.
@@ -300,7 +300,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
   // meanwhile must not have its id sent to the grants. The drop is audited by the event's id with a fixed reason, and nothing is stored or sent.
   it('drops the event, stores and sends nothing, when the meeting was narrowed to attendees only, deleted or past its text period after the publish, and still sends while it stands (#4536)', async () => {
     const latestAudit = async () =>
-      (await sqlAdmin<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.wake.minutes_targets' ORDER BY occurred_at DESC LIMIT 1`, [orgA])).rows[0]?.detail;
+      (await sqlAdmin<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.wake.minutes_targets' ORDER BY occurred_at DESC LIMIT 1`, [orgA])).rows[0]?.detail;
     // One instant for the whole case (#4582): the job's clock and the days written below come from it, so a run that straddles midnight in Vietnam (17:00:00Z) cannot read a day written before it as a day after.
     const fixedNow = new Date();
     const atFixed = { now: () => fixedNow };
@@ -319,25 +319,25 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
       return { meetingId, event: event as { id: string } };
     };
     // Narrowed to attendees only after the publish.
-    const narrowed = await dropOf('narrowed', (m) => sqlAdmin(`UPDATE crove_meetings.meeting SET visibility = 'attendees' WHERE org_id = $1 AND id = $2`, [orgA, m]).then(() => undefined), 'meeting_closed');
+    const narrowed = await dropOf('narrowed', (m) => sqlAdmin(`UPDATE ludy_meetings.meeting SET visibility = 'attendees' WHERE org_id = $1 AND id = $2`, [orgA, m]).then(() => undefined), 'meeting_closed');
     // The same event is sent once the meeting is org-visible again (the wake follows the meeting as it stands when the job runs, not as it stood at publish).
-    await sqlAdmin(`UPDATE crove_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = $2`, [orgA, narrowed.meetingId]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = $2`, [orgA, narrowed.meetingId]);
     expect(await wake(narrowed.event.id, atFixed)).toMatchObject({ dropped: false, stored: 2, handedOver: 2 });
     // Deleted after the publish (the outbox event stays).
-    await dropOf('removed', (m) => sqlAdmin(`DELETE FROM crove_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgA, m]).then(() => undefined), 'meeting_closed');
+    await dropOf('removed', (m) => sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgA, m]).then(() => undefined), 'meeting_closed');
     // Past its text period: the day the text is shredded counts as ended, as for every read of the meeting; the day after still stands.
-    await dropOf('textEnded', (m) => sqlAdmin(`UPDATE crove_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [orgA, m, vnToday()]).then(() => undefined), 'meeting_closed');
-    await dropOf('textPast', (m) => sqlAdmin(`UPDATE crove_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [orgA, m, dayShift(-3)]).then(() => undefined), 'meeting_closed');
+    await dropOf('textEnded', (m) => sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [orgA, m, vnToday()]).then(() => undefined), 'meeting_closed');
+    await dropOf('textPast', (m) => sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [orgA, m, dayShift(-3)]).then(() => undefined), 'meeting_closed');
     await reset();
     const standing = await seedMeeting('textStands', 'org', true);
-    await sqlAdmin(`UPDATE crove_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [orgA, standing, dayShift(1)]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [orgA, standing, dayShift(1)]);
     const [standingEvent] = await events(standing);
     expect(await wake((standingEvent as { id: string }).id, atFixed)).toMatchObject({ dropped: false, stored: 2, handedOver: 2 });
     expect(JSON.stringify(await latestAudit())).not.toContain('BÍ MẬT');
     // No text date at all means the text is kept until the recorder deletes it (retention migration 20261125110000): the event is sent.
     await reset();
     const kept = await seedMeeting('textKept', 'org', true);
-    await sqlAdmin(`UPDATE crove_meetings.meeting SET text_retention_date = NULL WHERE org_id = $1 AND id = $2`, [orgA, kept]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = NULL WHERE org_id = $1 AND id = $2`, [orgA, kept]);
     const [keptEvent] = await events(kept);
     expect(await wake((keptEvent as { id: string }).id, atFixed)).toMatchObject({ dropped: false, stored: 2, handedOver: 2 });
     await reset();
@@ -354,14 +354,14 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect(await wake((event as { id: string }).id)).toMatchObject({ stored: 0, handedOver: 0 });
     expect(sent).toEqual([]);
     // The sweep's own list (mcp_wake_open: never handed over for three minutes) picks both up, as the worker's login sees it.
-    await sqlAdmin(`UPDATE crove_kernel.agent_wake_delivery SET queued_at = now() - interval '4 minutes' WHERE org_id = $1 AND type = $2`, [orgA, TYPE]);
+    await sqlAdmin(`UPDATE ludy_kernel.agent_wake_delivery SET queued_at = now() - interval '4 minutes' WHERE org_id = $1 AND type = $2`, [orgA, TYPE]);
     const url = new URL(adminUrl);
-    url.username = 'crove_worker';
+    url.username = 'ludy_worker';
     url.password = 'test-worker-pw';
     const asWorker = createDbClient({ connectionString: url.toString() }, dbIds);
     await asWorker.connect();
     try {
-      const open = await asWorker.query<{ id: string; kind: string }>(`SELECT id, kind FROM crove_kernel.mcp_wake_open(100)`);
+      const open = await asWorker.query<{ id: string; kind: string }>(`SELECT id, kind FROM ludy_kernel.mcp_wake_open(100)`);
       expect(open.rows.filter((r) => stored.some((s) => s.id === r.id)).map((r) => r.kind)).toEqual(['send', 'send']);
     } finally {
       await asWorker.end();
@@ -390,19 +390,19 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     const [event] = await events(meetingId);
     // The grant of the demoted grantor still has an enabled wake-up row and is neither revoked nor expired: only the live role says no.
     const stored = await sqlAdmin<{ enabled: boolean; revoked_at: Date | null }>(
-      `SELECT w.enabled, g.revoked_at FROM crove_kernel.agent_grant_wake w JOIN crove_kernel.agent_grant g ON g.org_id = w.org_id AND g.id = w.grant_id WHERE w.grant_id = $1`,
+      `SELECT w.enabled, g.revoked_at FROM ludy_kernel.agent_grant_wake w JOIN ludy_kernel.agent_grant g ON g.org_id = w.org_id AND g.id = w.grant_id WHERE w.grant_id = $1`,
       [ids.gDemoted],
     );
     expect(stored.rows[0]).toMatchObject({ enabled: true, revoked_at: null });
-    await sqlAdmin(`UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.adminA]);
+    await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.adminA]);
     try {
       const result = await wake((event as { id: string }).id);
       expect(result.stored).toBe(1);
       expect((await deliveries()).map((r) => r.grant_id)).toEqual([ids.gOwner]);
     } finally {
       // Disabling a person revokes their grants (a trigger); the person and their grants are put back for the cases after this one.
-      await sqlAdmin(`UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.adminA]);
-      await sqlAdmin(`UPDATE crove_kernel.agent_grant SET revoked_at = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgA, [ids.gAdmin, ids.gMember]]);
+      await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.adminA]);
+      await sqlAdmin(`UPDATE ludy_kernel.agent_grant SET revoked_at = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgA, [ids.gAdmin, ids.gMember]]);
     }
   });
 
@@ -412,7 +412,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     const error = await refusal(worker.execute('kernel.mcp.wake.enqueue', { id, grantId: ids.gMember, type: TYPE, body }, { actor: { type: 'system', component: 'kernel.mcp.wake' }, orgId: orgA }));
     // The kind is what refuses: INVALID (422), not the grant failing to stand (MCP_WAKE_GRANT_NOT_FOUND, 404), which this grant does not (it is live with a wake-up).
     expect([error.code, error.status]).toEqual(['INVALID', 422]);
-    expect((await sqlAdmin(`SELECT 1 FROM crove_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 AND type = $3`, [orgA, ids.gMember, TYPE])).rowCount).toBe(0);
+    expect((await sqlAdmin(`SELECT 1 FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 AND type = $3`, [orgA, ids.gMember, TYPE])).rowCount).toBe(0);
     // The same body for a company grant is stored, which shows the refusal is the grant's kind and not the body.
     const companyId = randomUUID();
     const stored = await worker.execute<{ stored: boolean }>(
@@ -424,12 +424,12 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
   });
 
   it('lists the grants to wake through a definer of the worker\'s login alone, which returns ids and nothing else and pins its search path', async () => {
-    const fn = 'crove_kernel.mcp_wake_company_targets(uuid, integer)';
+    const fn = 'ludy_kernel.mcp_wake_company_targets(uuid, integer)';
     await admin(async (c) => {
       const { rows } = await auditRoleFunctionExecute(c, dbIds, fn, ['crove_worker']);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row.ok, `${row.rolname} execute ${fn}`).toBe(row.expected);
-      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [dbIds.rewriteSql(fn)])).rows[0]?.ok).toBe(false);
+      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok).toBe(false);
       const meta = (await c.query(`SELECT proconfig, prosecdef FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure`, [fn])).rows[0];
       expect(meta.prosecdef).toBe(true);
       expect(JSON.stringify(meta.proconfig)).toContain('search_path=pg_catalog, pg_temp');
@@ -453,11 +453,11 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect((await refusal(listedIds(orgA, orgB))).code).toBe('FORBIDDEN');
     expect((await listedIds(orgB, orgB)).filter((id) => id === ids.gOwner || id === ids.gAdmin)).toEqual([]);
     // No context at all (the worker's login straight on the database): raises NO_CONTEXT, whichever org is asked for.
-    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'crove_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds);
+    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'ludy_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds);
     await bare.connect();
     try {
-      await expect(bare.query(`SELECT * FROM crove_kernel.mcp_wake_company_targets($1::uuid, 100)`, [orgA])).rejects.toThrow(/NO_CONTEXT/);
-      await expect(bare.query(`SELECT * FROM crove_kernel.mcp_wake_company_targets($1::uuid, 100)`, [orgB])).rejects.toThrow(/NO_CONTEXT/);
+      await expect(bare.query(`SELECT * FROM ludy_kernel.mcp_wake_company_targets($1::uuid, 100)`, [orgA])).rejects.toThrow(/NO_CONTEXT/);
+      await expect(bare.query(`SELECT * FROM ludy_kernel.mcp_wake_company_targets($1::uuid, 100)`, [orgB])).rejects.toThrow(/NO_CONTEXT/);
     } finally {
       await bare.end();
     }
@@ -468,12 +468,12 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     await reset();
   });
   it('lets the worker login alone execute the definer that re-checks the meeting, which pins its search path and answers one boolean (#4536)', async () => {
-    const fn = 'crove_meetings.minutes_wake_open(uuid, uuid, timestamptz)';
+    const fn = 'ludy_meetings.minutes_wake_open(uuid, uuid, timestamptz)';
     await admin(async (c) => {
       const { rows } = await auditRoleFunctionExecute(c, dbIds, fn, ['crove_worker']);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row.ok, `${row.rolname} execute ${fn}`).toBe(row.expected);
-      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [dbIds.rewriteSql(fn)])).rows[0]?.ok).toBe(false);
+      expect((await rawQuery<{ ok: boolean }>(c, `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok).toBe(false);
       const meta = (await c.query(`SELECT proconfig, prosecdef, prorettype::regtype::text AS ret FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure`, [fn])).rows[0];
       expect(meta.prosecdef).toBe(true);
       expect(meta.ret).toBe('boolean');
@@ -491,10 +491,10 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect((await refusal(worker.execute('test.wake_open_probe', { org: orgB, meeting: meetingId }, system(orgA)))).code).toBe('FORBIDDEN');
     expect((await refusal(worker.execute('test.wake_open_probe', { org: orgA, meeting: meetingId }, system(orgB)))).code).toBe('FORBIDDEN');
     // No context at all (the worker's login straight on the database): raises NO_CONTEXT, however the ids are chosen.
-    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'crove_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds);
+    const bare = createDbClient({ connectionString: (() => { const url = new URL(adminUrl); url.username = 'ludy_worker'; url.password = 'test-worker-pw'; return url.toString(); })() }, dbIds);
     await bare.connect();
     try {
-      await expect(bare.query(`SELECT crove_meetings.minutes_wake_open($1::uuid, $2::uuid, now())`, [orgA, meetingId])).rejects.toThrow(/NO_CONTEXT/);
+      await expect(bare.query(`SELECT ludy_meetings.minutes_wake_open($1::uuid, $2::uuid, now())`, [orgA, meetingId])).rejects.toThrow(/NO_CONTEXT/);
     } finally {
       await bare.end();
     }
@@ -533,7 +533,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
 
   it('frees the places of a grant as the hour passes, for one meeting and for all of them', async () => {
     const meetingId = ids.loop as string;
-    await sqlAdmin(`UPDATE crove_kernel.agent_wake_delivery SET created_at = now() - interval '61 minutes' WHERE org_id = $1 AND type = $2`, [orgA, TYPE]);
+    await sqlAdmin(`UPDATE ludy_kernel.agent_wake_delivery SET created_at = now() - interval '61 minutes' WHERE org_id = $1 AND type = $2`, [orgA, TYPE]);
     await exec('recorderA', 'meetings.summary.save', { meetingId, summary: `${CANARY_SUMMARY} later`, decisions: [] });
     await exec('recorderA', 'meetings.result.publish', { meetingId, confirmed: true });
     const latest = (await events(meetingId)).at(-1) as { id: string };
@@ -545,7 +545,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     await reset();
     // 60 wakes of this hour for the owner's grant, each for another meeting (written as the worker would, with valid bodies).
     await sqlAdmin(
-      `INSERT INTO crove_kernel.agent_wake_delivery (org_id, id, grant_id, type, body, created_at)
+      `INSERT INTO ludy_kernel.agent_wake_delivery (org_id, id, grant_id, type, body, created_at)
        SELECT $1::uuid, g.id, $2::uuid, $3::text,
               pg_catalog.jsonb_build_object('id', g.id::text, 'type', $3::text, 'created_at', '2026-11-18T03:00:00.000Z', 'org', $1::text, 'grant', $2::text,
                 'data', pg_catalog.jsonb_build_object('meeting_id', pg_catalog.gen_random_uuid()::text, 'published_at', '2026-11-18T02:59:58.123Z')),
@@ -560,7 +560,7 @@ suite('the wake-up for published minutes of an org-visible meeting (#3803, invar
     expect(mine.map((r) => r.grant_id)).toEqual([ids.gAdmin]);
     expect(await deliveries(`AND grant_id = '${ids.gOwner}'`)).toHaveLength(60);
     // An hour later the owner's grant is woken again.
-    await sqlAdmin(`UPDATE crove_kernel.agent_wake_delivery SET created_at = now() - interval '61 minutes' WHERE org_id = $1 AND type = $2`, [orgA, TYPE]);
+    await sqlAdmin(`UPDATE ludy_kernel.agent_wake_delivery SET created_at = now() - interval '61 minutes' WHERE org_id = $1 AND type = $2`, [orgA, TYPE]);
     const next = await seedMeeting('capAllNext', 'org', true);
     expect((await wake(((await events(next))[0] as { id: string }).id)).stored).toBe(2);
     await reset();

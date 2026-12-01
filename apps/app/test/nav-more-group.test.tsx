@@ -97,10 +97,11 @@ describe('the data: a flagged item moves to the foot group, an app with none get
     expect(finance?.groups.at(-1)?.items.map((i) => [i.to, i.label, i.more])).toEqual([['/o/$slug/vat', 'tax', true]]);
     expect(finance?.groups.find((g) => g.id === 'ledger')?.items.map((i) => i.label)).toEqual(['journal', 'ledger', 'fixedAssets']);
     expect(APPS.find((a) => a.id === 'hr')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'recruiting' }] });
+    expect(APPS.find((a) => a.id === 'sign')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'signVerify' }] });
   });
 
   it('draws no `more` group in an app with no flagged item', () => {
-    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
+    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr' && a.id !== 'sign')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
   });
 
   it('keeps the address, the app and the current-item marker of a flagged item', () => {
@@ -214,5 +215,24 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     expect(html).toContain('href="/o/acme/hr/recruiting"');
     expect(html).not.toContain('-more-list');
     expect(html).not.toContain('hidden=""');
+  });
+
+  it('keeps eSign to Hồ sơ ký, folds Xác minh tệp under "Thêm", and marks Hồ sơ ký current on /sign/templates (#4797)', () => {
+    const envelopes = shell('/o/acme/sign/envelopes');
+    expect(envelopes).toContain('href="/o/acme/sign/envelopes"');
+    expect(envelopes).not.toContain('href="/o/acme/sign/templates"');
+    expect(envelopes).not.toContain('href="/o/acme/sign/settings"');
+    expect(moreButton(envelopes)).toContain('aria-expanded="false"');
+    expect(moreList(envelopes)).toContain('hidden');
+    expect(envelopes).toContain('href="/o/acme/sign/verify"');
+
+    const templates = shell('/o/acme/sign/templates');
+    expect(templates).toMatch(/<a href="\/o\/acme\/sign\/envelopes"[^>]*aria-current="page"/);
+    expect(moreButton(templates)).toContain('aria-expanded="false"');
+
+    const verify = shell('/o/acme/sign/verify');
+    expect(moreButton(verify)).toContain('aria-expanded="true"');
+    expect(moreList(verify)).not.toContain('hidden');
+    expect(verify).toMatch(/<a href="\/o\/acme\/sign\/verify"[^>]*aria-current="page"/);
   });
 });

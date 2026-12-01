@@ -31,11 +31,9 @@ const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
 const suite = ADMIN ? describe : describe.skip;
 
 const GUARDED_DEFINERS = [
-  'crove_projects.github_webhook_hook_status(uuid)',
-  'crove_projects.github_sync_delivery_list(uuid, integer)',
+  'ludy_projects.github_webhook_hook_status(uuid)',
+  'ludy_projects.github_sync_delivery_list(uuid, integer)',
 ] as const;
-
-const canonicalRole = (role: string): string => role.replace(/^(crove|ludy)_/, 'crove_');
 
 suite('ludy_projects github read helpers reject member_briefing context (#5190)', () => {
   const dbName = `ludy_inv_gh_brief_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -84,7 +82,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
       try {
         await enter(c);
         if (opts.setTenantRole) {
-          await c.query('SET LOCAL ROLE crove_tenant');
+          await c.query('SET LOCAL ROLE ludy_tenant');
         }
         return await fn(c);
       } finally {
@@ -111,30 +109,30 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
   };
 
   const enterUser = (userId: string) => (c: pg.Client) =>
-    c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+    c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
       orgId,
       contextToken(userId, orgId),
     ]);
 
   const enterSystem = () => (c: pg.Client) =>
-    c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
+    c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
 
   const enterBriefing = (userId: string, mailId: string) => (c: pg.Client) =>
-    c.query('SELECT crove_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [
+    c.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [
       orgId,
       userId,
       mailId,
     ]);
 
   const enterVy = () => (c: pg.Client) =>
-    c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
+    c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
       orgId,
       vyAgentId,
       vyRunId,
     ]);
 
   const enterMcp = () => (c: pg.Client) =>
-    c.query('SELECT crove_kernel.enter_mcp_member_context($1::uuid, $2::uuid)', [orgId, mcpGrantId]);
+    c.query('SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)', [orgId, mcpGrantId]);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -151,16 +149,16 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
-    const login = (logicalRole: 'crove_app' | 'crove_worker', password: string) => {
+    const login = (logicalRole: 'ludy_app' | 'ludy_worker', password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds.roleName(logicalRole);
       u.password = password;
       return u.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
 
     const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(appPool);
@@ -187,10 +185,10 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
 
     await withRole(adminUrl, async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
         [orgId, memberId],
       );
-      await c.query(`UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgId]);
     });
 
     orgProjectId = (
@@ -271,13 +269,13 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
           [privateProjectId, 'acme/private-repo', 'Private project delivery'],
         ] as const) {
           const begin = await c.query<{ id: string }>(
-            `SELECT crove_projects.github_sync_delivery_begin($1::uuid, $2::uuid, 'inbound', $3, 'issues', $4, 1) AS id`,
+            `SELECT ludy_projects.github_sync_delivery_begin($1::uuid, $2::uuid, 'inbound', $3, 'issues', $4, 1) AS id`,
             [orgId, projId, `del-${randomUUID()}`, repoName],
           );
           const deliveryId = begin.rows[0]?.id;
           if (!deliveryId) throw new Error('Expected seeded github_sync_delivery id');
           await c.query(
-            `SELECT crove_projects.github_sync_delivery_finish($1::uuid, $2::uuid, 'applied', NULL::uuid, NULL::text, $3)`,
+            `SELECT ludy_projects.github_sync_delivery_finish($1::uuid, $2::uuid, 'applied', NULL::uuid, NULL::text, $3)`,
             [orgId, deliveryId, summary],
           );
         }
@@ -318,7 +316,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
           updates.push('content = EXCLUDED.content');
         }
         await c.query(
-          `INSERT INTO crove_meetings.morning_notice (${cols.join(', ')})
+          `INSERT INTO ludy_meetings.morning_notice (${cols.join(', ')})
            VALUES (${vals.join(', ')})
            ON CONFLICT (org_id, user_id) DO UPDATE SET ${updates.join(', ')}`,
           params,
@@ -332,10 +330,10 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
           day: '2026-11-29',
         });
         await c.query(
-          `INSERT INTO crove_kernel.mail_message
+          `INSERT INTO ludy_kernel.mail_message
              (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by, created_at)
            VALUES
-             ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, crove_kernel.mail_address_hash($4),
+             ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, ludy_kernel.mail_address_hash($4),
               'Daily morning briefing', $5::jsonb, $6, 'queued', NULL, now())`,
           [orgId, mailId, uid, email, payload, `<${mailId}@ludy.test>`],
         );
@@ -346,7 +344,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
       feat = await aiRunFeature(c, 'notes.summary');
       mcpGrantId = randomUUID();
       await c.query(
-        `INSERT INTO crove_kernel.agent_grant
+        `INSERT INTO ludy_kernel.agent_grant
            (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES
            ($1, $2, $3, $4, 'MCP Briefing Guard', 'mcp-guard.example.test', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
@@ -361,12 +359,12 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
       try {
         await enterUser(memberId)(uc);
         await uc.query(
-          `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
            VALUES ($1, $2, 'kernel.member_vy', 'Vy Briefing Guard', 'member_vy', $3, $3)`,
           [orgId, vyAgentId, memberId],
         );
         await uc.query(
-          `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
            VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '1 hour'${feat.vals})`,
           [orgId, vyRunId, vyAgentId],
         );
@@ -393,7 +391,6 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
   it('keeps both GitHub read helpers STABLE SECURITY DEFINER with pinned search_path and tenant-only EXECUTE grants', async () => {
     await withRole(adminUrl, async (c) => {
       for (const logicalSig of GUARDED_DEFINERS) {
-        const activeSig = dbIds.rewriteSql(logicalSig);
         const { rows: fnRows } = await c.query<{
           prosecdef: boolean;
           provolatile: string;
@@ -404,7 +401,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
           `SELECT p.prosecdef,
                   p.provolatile,
                   p.proconfig,
-                  pg_catalog.has_function_privilege('crove_auth_reader', p.oid, 'EXECUTE') AS auth_exec,
+                  pg_catalog.has_function_privilege('ludy_auth_reader', p.oid, 'EXECUTE') AS auth_exec,
                   COALESCE(
                     (SELECT pg_catalog.array_agg(DISTINCT (
                        CASE WHEN x.grantee = 0 THEN 'PUBLIC'
@@ -417,33 +414,33 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
                   ) AS grantees
              FROM pg_catalog.pg_proc p
             WHERE p.oid = pg_catalog.to_regprocedure($1)`,
-          [activeSig],
+          [logicalSig],
         );
         expect(fnRows[0]?.prosecdef, `${logicalSig} SECURITY DEFINER`).toBe(true);
         expect(fnRows[0]?.provolatile, `${logicalSig} STABLE`).toBe('s');
         expect(fnRows[0]?.proconfig, `${logicalSig} pinned search_path`).toContain(SEARCH_PATH);
-        expect(fnRows[0]?.auth_exec, `${logicalSig} revoked from crove_auth_reader`).toBe(false);
+        expect(fnRows[0]?.auth_exec, `${logicalSig} revoked from ludy_auth_reader`).toBe(false);
         expect(
-          (fnRows[0]?.grantees ?? []).map((g) => canonicalRole(g)),
-          `${logicalSig} direct grantees strictly limited to crove_tenant`,
-        ).toEqual(['crove_tenant']);
+          fnRows[0]?.grantees ?? [],
+          `${logicalSig} direct grantees strictly limited to ludy_tenant`,
+        ).toEqual(['ludy_tenant']);
 
         const { rows: grantRows } = await c.query<{ rolname: string }>(
           `SELECT r.rolname
              FROM pg_catalog.pg_roles r
             WHERE (r.rolname LIKE 'ludy\\_%' OR r.rolname LIKE 'crove\\_%' OR r.rolname IN ('anon', 'authenticated', 'service_role'))
               AND pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($1), 'EXECUTE')`,
-          [activeSig],
+          [logicalSig],
         );
-        const granted = grantRows.map((g) => canonicalRole(g.rolname));
-        expect(granted, `${logicalSig} grants`).toEqual(expect.arrayContaining(['crove_tenant']));
+        const granted = grantRows.map((g) => g.rolname);
+        expect(granted, `${logicalSig} grants`).toEqual(expect.arrayContaining(['ludy_tenant']));
         expect(granted).not.toContain('anon');
         expect(granted).not.toContain('authenticated');
         expect(granted).not.toContain('service_role');
 
         const { rows: pubRows } = await c.query<{ ok: boolean }>(
           `SELECT pg_catalog.has_function_privilege('public', pg_catalog.to_regprocedure($1), 'EXECUTE') AS ok`,
-          [activeSig],
+          [logicalSig],
         );
         expect(pubRows[0]?.ok, `${logicalSig} revoked from PUBLIC`).toBe(false);
       }
@@ -469,7 +466,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
               ] as const) {
                 const hookRes = await attempt(
                   c,
-                  `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`,
+                  `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`,
                   [connId],
                 );
                 expect(
@@ -490,7 +487,7 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
               ] as const) {
                 const listRes = await attempt(
                   c,
-                  `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`,
+                  `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`,
                   [projId],
                 );
                 expect(
@@ -521,11 +518,11 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
         enterUser(userId),
         async (c) => {
           expect(
-            await attempt(c, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [orgPatConnId]),
+            await attempt(c, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [orgPatConnId]),
             `${label} github_webhook_hook_status(org)`,
           ).toEqual({ ok: true, rowCount: 1 });
           expect(
-            await attempt(c, `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`, [orgProjectId]),
+            await attempt(c, `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`, [orgProjectId]),
             `${label} github_sync_delivery_list(org)`,
           ).toEqual({ ok: true, rowCount: 1 });
         },
@@ -539,10 +536,10 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
       enterSystem(),
       async (c) => {
         expect(
-          await attempt(c, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [orgPatConnId]),
+          await attempt(c, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [orgPatConnId]),
         ).toEqual({ ok: true, rowCount: 1 });
         expect(
-          await attempt(c, `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`, [orgProjectId]),
+          await attempt(c, `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`, [orgProjectId]),
         ).toEqual({ ok: true, rowCount: 1 });
       },
       { setTenantRole: true },
@@ -554,10 +551,10 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
         await c.query('BEGIN');
         try {
           expect(
-            await attempt(c, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [orgPatConnId]),
+            await attempt(c, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [orgPatConnId]),
           ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/GITHUB_HOOK_FORBIDDEN/) });
           expect(
-            await attempt(c, `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`, [orgProjectId]),
+            await attempt(c, `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`, [orgProjectId]),
           ).toMatchObject({
             ok: false,
             code: '42501',
@@ -579,11 +576,11 @@ suite('ludy_projects github read helpers reject member_briefing context (#5190)'
         enter,
         async (c) => {
           expect(
-            await attempt(c, `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`, [privateProjectId]),
+            await attempt(c, `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`, [privateProjectId]),
             `${label} github_sync_delivery_list(private) returns 0 rows`,
           ).toEqual({ ok: true, rowCount: 0 });
           expect(
-            await attempt(c, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [privPatConnId]),
+            await attempt(c, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [privPatConnId]),
             `${label} github_webhook_hook_status(private) raises GITHUB_HOOK_FORBIDDEN`,
           ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/GITHUB_HOOK_FORBIDDEN/) });
         },

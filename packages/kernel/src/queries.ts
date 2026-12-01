@@ -38,7 +38,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
-import { MAX_EXTRACTION_VERSIONS, executedButVoided, latestExtraction, voidedProposals } from './extraction.ts';
+import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
 import { offAppsOf, orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
 import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
@@ -443,7 +443,7 @@ export const inboxGet = defineQuery({
     const own = row.extraction_id
       ? await ctx.trx
           .selectFrom('ludy_kernel.extraction')
-          .select(['version', 'file_id'])
+          .select(['version', 'file_id', extractionCreatedAtIso.as('created_at_iso')])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', row.extraction_id)
           .executeTakeFirst()
@@ -457,11 +457,24 @@ export const inboxGet = defineQuery({
     const reading = latest?.inFlight === true || originalRun?.inFlight === true;
     // The run the screen reports: the latest run of the file the current revision was read from (the original XML
     // after a PDF->XML upgrade #2269, else the source file), so `version` and `proposalVersion` always belong to the
-    // same file (#2326). Only when a decided upgraded proposal starts re-reading its initial PDF does it show that
-    // in-flight PDF run (with proposalVersion: null).
-    const pdfReadingAfterDecision = readElsewhere && row.status !== 'pending' && latest?.inFlight === true;
-    const shown = readElsewhere ? (pdfReadingAfterDecision ? latest : originalRun) : latest;
-    const proposalVersion = readElsewhere && pdfReadingAfterDecision ? null : (own?.version ?? null);
+    // same file (#2326). Once an upgraded proposal has been decided, re-reading its initial PDF is allowed again: if
+    // that post-decision PDF re-read is in flight, went stale, or failed (while no XML re-read is in flight), surface
+    // it with `proposalVersion: null`, while keeping any earlier pre-upgrade PDF failure hidden behind `originalRun`.
+    const latestFailedOrStale =
+      latest !== undefined && (latest.status === 'failed' || (latest.status === 'pending' && !latest.inFlight));
+    const pdfAfterDecision =
+      readElsewhere &&
+      row.status !== 'pending' &&
+      latest !== undefined &&
+      (latest.inFlight ||
+        (latestFailedOrStale &&
+          originalRun?.inFlight !== true &&
+          own !== undefined &&
+          latest.createdAtIso > own.created_at_iso &&
+          (row.decided_at === null || latest.createdAt.getTime() >= new Date(row.decided_at).getTime()) &&
+          (originalRun === undefined || latest.createdAtIso > originalRun.createdAtIso)));
+    const shown = readElsewhere ? (pdfAfterDecision ? latest : originalRun) : latest;
+    const proposalVersion = readElsewhere && pdfAfterDecision ? null : (own?.version ?? null);
     // Reading the source file again is refused only while the proposal waits for a decision; once decided, a new reading of
     // it is allowed as for any proposal.
     const originalHolds = readElsewhere && row.status === 'pending';

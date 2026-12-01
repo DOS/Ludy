@@ -21,13 +21,13 @@ import { auditRoleFunctionExecute, createDbClient, createDbPool, resolveDbIdenti
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const ENTRY = 'crove_kernel.enter_mcp_company_draft_context(uuid,uuid)';
+const ENTRY = 'ludy_kernel.enter_mcp_company_draft_context(uuid,uuid)';
 // A task is guarded by its own agent rule (a lease on a run), which a sealed MCP context never has.
 const FORBIDDEN = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|permission denied/;
 const HASH = `'sha256:${'a'.repeat(64)}'`;
 
 suite('the write context of the MCP draft command (#3227)', () => {
-  const dbName = `crove_test_mcp_draft_context_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_draft_context_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let orgId = '';
@@ -46,7 +46,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
   }
   const asApp = async () => {
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
@@ -57,7 +57,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
     const id = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', $6::text[], $4, now() ${extra}, now() ${extra} + interval '30 days', $3)`,
         [org, id, user, `oauth-${id}`, `client-${id}`, scopes],
       ),
@@ -70,7 +70,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
     const c = await asApp();
     try {
       await c.query('BEGIN');
-      await c.query(`SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgId, grantId]);
+      await c.query(`SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgId, grantId]);
       let n = 0;
       const attempt = async (sql: string, params: unknown[] = []) => {
         const sp = `sp_${n++}`;
@@ -102,9 +102,9 @@ suite('the write context of the MCP draft command (#3227)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
@@ -115,7 +115,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
     }
     orgId = (await createOrg(runtime, { type: 'user', userId: users.owner, aal: 'aal1' }, 'Org A')).orgId;
     otherOrg = (await createOrg(runtime, { type: 'user', userId: users.other, aal: 'aal1' }, 'Org B')).orgId;
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, users.admin, users.member]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, users.admin, users.member]));
   }, 180_000);
 
   afterAll(async () => {
@@ -144,7 +144,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
          ORDER BY 1`,
       );
       // The entry seals the kind and the guard reads it: no other function names it.
-      expect(rows.map((r: { n: string }) => r.n)).toEqual(['crove_kernel.agent_write_guard()', ENTRY]);
+      expect(rows.map((r: { n: string }) => r.n)).toEqual(['ludy_kernel.agent_write_guard()', ENTRY]);
     });
   });
 
@@ -153,11 +153,11 @@ suite('the write context of the MCP draft command (#3227)', () => {
     const c = await asApp();
     try {
       await c.query('BEGIN');
-      const got = (await c.query(`SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid) AS got`, [orgId, live])).rows[0].got as { role: string; grantor: string; maxRisk: string; tainted: boolean };
+      const got = (await c.query(`SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid) AS got`, [orgId, live])).rows[0].got as { role: string; grantor: string; maxRisk: string; tainted: boolean };
       expect(got).toEqual({ role: 'owner', grantor: users.owner, maxRisk: 'R1', tainted: true });
-      expect((await c.query(`SELECT crove_kernel.ctx_user_id() AS u, crove_kernel.ctx_actor_type() AS t`)).rows[0]).toEqual({ u: null, t: 'agent' });
+      expect((await c.query(`SELECT ludy_kernel.ctx_user_id() AS u, ludy_kernel.ctx_actor_type() AS t`)).rows[0]).toEqual({ u: null, t: 'agent' });
       // The whole seal, key by key: a key added, dropped or changed is a change to what a draft grant may do.
-      const sealed = JSON.parse((await c.query(`SELECT current_setting('crove.ctx') AS ctx`)).rows[0].ctx as string) as Record<string, unknown>;
+      const sealed = JSON.parse((await c.query(`SELECT current_setting('ludy.ctx') AS ctx`)).rows[0].ctx as string) as Record<string, unknown>;
       expect(sealed).toEqual({
         v: 1, org: orgId, actor: 'agent', user: null, role: 'owner', agent: live, run: null, position: null, module: 'social', max_risk: 'R1', tainted: true, le_scope: ['*'], flags: [],
         kind: 'mcp_company_draft', grantor: users.owner,
@@ -165,12 +165,12 @@ suite('the write context of the MCP draft command (#3227)', () => {
       await c.query('ROLLBACK');
       // The same grant in a read-only transaction: a write context has no use there.
       await c.query('BEGIN READ ONLY');
-      await expect(c.query(`SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgId, live])).rejects.toThrow(/MCP_WRITE_READ_ONLY/);
+      await expect(c.query(`SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgId, live])).rejects.toThrow(/MCP_WRITE_READ_ONLY/);
       await c.query('ROLLBACK');
       const refused = async (id: string, org = orgId) => {
         await c.query('BEGIN');
         try {
-          await c.query(`SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [org, id]);
+          await c.query(`SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [org, id]);
           return null;
         } catch (error) {
           return (error as Error).message;
@@ -180,7 +180,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
       };
       expect(await refused(await grant(orgId, users.owner, ['ludy.read']))).toBe('MCP_GRANT_SCOPE');
       const revoked = await grant(orgId, users.owner);
-      await admin((a) => a.query('UPDATE crove_kernel.agent_grant SET revoked_at = now() WHERE id = $1', [revoked]));
+      await admin((a) => a.query('UPDATE ludy_kernel.agent_grant SET revoked_at = now() WHERE id = $1', [revoked]));
       expect(await refused(revoked)).toBe('MCP_GRANT_REVOKED');
       expect(await refused(await grant(orgId, users.owner, ['ludy.read', 'ludy.social.draft'], '- interval \'40 days\''))).toBe('MCP_GRANT_EXPIRED');
       // A member of the org (not an owner or an admin) is not in standing, and another org's id finds nothing.
@@ -196,18 +196,18 @@ suite('the write context of the MCP draft command (#3227)', () => {
     await admin(async (c) => {
       await expect(
         c.query(
-          `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
            VALUES ($1, $2, $3, 'cm', 'M', 'm.example.com', ARRAY['ludy.read', 'ludy.social.draft'], 'oauth-m', now(), now() + interval '30 days', $3, 'member', $3)`,
           [orgId, randomUUID(), users.owner],
         ),
       ).rejects.toThrow(/agent_grant_scopes_ck/);
       await expect(
-        c.query(`INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        c.query(`INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
                  VALUES ($1, $2, $3, 'cx', 'X', 'x.example.com', ARRAY['ludy.write'], 'oauth-x', now(), now() + interval '30 days', $3)`, [orgId, randomUUID(), users.owner]),
       ).rejects.toThrow(/agent_grant_scopes_ck/);
       // A draft-only grant is not allowed: the draft scope always comes with the read scope (the read context is the only door a grant with no draft scope passes, and this one must not pass it alone).
       await expect(
-        c.query(`INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        c.query(`INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
                  VALUES ($1, $2, $3, 'cd', 'D', 'd.example.com', ARRAY['ludy.social.draft'], 'oauth-d', now(), now() + interval '30 days', $3)`, [orgId, randomUUID(), users.owner]),
       ).rejects.toThrow(/agent_grant_scopes_ck/);
       for (const [origin, tainted] of [
@@ -215,28 +215,28 @@ suite('the write context of the MCP draft command (#3227)', () => {
         ['ai', false],
       ] as const) {
         await expect(
-          c.query(`INSERT INTO crove_social.post (org_id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, 'x', $2, 'mcp', $3, $4)`, [orgId, origin, tainted, users.owner]),
+          c.query(`INSERT INTO ludy_social.post (org_id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, 'x', $2, 'mcp', $3, $4)`, [orgId, origin, tainted, users.owner]),
         ).rejects.toThrow(/post_mcp_ai_tainted_ck/);
       }
-      await expect(c.query(`INSERT INTO crove_social.post (org_id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, 'x', 'ai', 'mcp', true, $2)`, [orgId, users.owner])).resolves.toBeDefined();
+      await expect(c.query(`INSERT INTO ludy_social.post (org_id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, 'x', 'ai', 'mcp', true, $2)`, [orgId, users.owner])).resolves.toBeDefined();
     });
   });
 
   it('lets the sealed write context insert a draft post of the grantor and its draft channels, and nothing else', async () => {
     const g = await grant(orgId, users.owner);
     const conn = randomUUID();
-    await admin((c) => c.query(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-draft-ctx', 'Kênh', $3)`, [orgId, conn, users.owner]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-draft-ctx', 'Kênh', $3)`, [orgId, conn, users.owner]));
     await inWrite(g, async (attempt, c) => {
       const post = (origin: string, actor: string, tainted: boolean, status: string, extra = '', author = users.owner) =>
-        attempt(`INSERT INTO crove_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id, status${extra ? `, ${extra.split('=')[0]}` : ''}) VALUES ($1, $2, 'x', $3, $4, $5, $6, $7${extra ? `, ${extra.split('=')[1]}` : ''})`, [orgId, randomUUID(), origin, actor, tainted, author, status]);
+        attempt(`INSERT INTO ludy_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id, status${extra ? `, ${extra.split('=')[0]}` : ''}) VALUES ($1, $2, 'x', $3, $4, $5, $6, $7${extra ? `, ${extra.split('=')[1]}` : ''})`, [orgId, randomUUID(), origin, actor, tainted, author, status]);
       // The draft the command makes.
       const id = randomUUID();
-      expect(await attempt(`INSERT INTO crove_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, $2, 'x', 'ai', 'mcp', true, $3)`, [orgId, id, users.owner])).toBeNull();
-      expect(await attempt(`INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, content_hash) VALUES ($1, $2, $3, 'sandbox', 0, ${HASH})`, [orgId, id, conn])).toBeNull();
+      expect(await attempt(`INSERT INTO ludy_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, $2, 'x', 'ai', 'mcp', true, $3)`, [orgId, id, users.owner])).toBeNull();
+      expect(await attempt(`INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, content_hash) VALUES ($1, $2, $3, 'sandbox', 0, ${HASH})`, [orgId, id, conn])).toBeNull();
       // A channel may carry the channel's signature in its settings (a channel with a default signature copies it in), and nothing else there.
       const conn3 = randomUUID();
-      await admin((a) => a.query(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-draft-ctx-3', 'Kênh 3', $3)`, [orgId, conn3, users.owner]));
-      expect(await attempt(`INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, settings, content_hash) VALUES ($1, $2, $3, 'sandbox', 2, '{"signature":"Hotline 0900"}'::jsonb, ${HASH})`, [orgId, id, conn3])).toBeNull();
+      await admin((a) => a.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-draft-ctx-3', 'Kênh 3', $3)`, [orgId, conn3, users.owner]));
+      expect(await attempt(`INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, settings, content_hash) VALUES ($1, $2, $3, 'sandbox', 2, '{"signature":"Hotline 0900"}'::jsonb, ${HASH})`, [orgId, id, conn3])).toBeNull();
       // Not a person's, not approved, not planned, not assigned, not repeated, not archived, not another's author.
       for (const [label, result] of [
         ['a person\'s post', await post('human', 'ui', false, 'draft')],
@@ -264,14 +264,14 @@ suite('the write context of the MCP draft command (#3227)', () => {
       }
       // A channel only as a plain draft of such a post: another status, a time, a publish, another post.
       const otherPost = randomUUID();
-      await admin((a) => a.query(`INSERT INTO crove_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, $2, 'p', 'human', 'ui', false, $3)`, [orgId, otherPost, users.owner]));
+      await admin((a) => a.query(`INSERT INTO ludy_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, $2, 'p', 'human', 'ui', false, $3)`, [orgId, otherPost, users.owner]));
       const conn2 = randomUUID();
-      await admin((a) => a.query(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-draft-ctx-2', 'Kênh 2', $3)`, [orgId, conn2, users.owner]));
+      await admin((a) => a.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-draft-ctx-2', 'Kênh 2', $3)`, [orgId, conn2, users.owner]));
       for (const [label, sql, args] of [
-        ['an approved channel', `INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, status, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, 'approved', ${HASH})`, [orgId, id, conn2]],
-        ['a timed channel', `INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, scheduled_at, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, now(), ${HASH})`, [orgId, id, conn2]],
-        ['a published channel', `INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, published_at, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, now(), ${HASH})`, [orgId, id, conn2]],
-        ['a channel of a person\'s post', `INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, ${HASH})`, [orgId, otherPost, conn2]],
+        ['an approved channel', `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, status, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, 'approved', ${HASH})`, [orgId, id, conn2]],
+        ['a timed channel', `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, scheduled_at, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, now(), ${HASH})`, [orgId, id, conn2]],
+        ['a published channel', `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, published_at, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, now(), ${HASH})`, [orgId, id, conn2]],
+        ['a channel of a person\'s post', `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, ${HASH})`, [orgId, otherPost, conn2]],
         ...(
           [
             ['revision', 'revision', '2'],
@@ -298,28 +298,28 @@ suite('the write context of the MCP draft command (#3227)', () => {
             ['settings with a removal time', 'settings', `'{"signature":"s","removeAt":"2030-01-01T00:00:00Z"}'::jsonb`],
             ['a signature that is not text', 'settings', `'{"signature":{"a":1}}'::jsonb`],
           ] as const
-        ).map(([label, column, value]) => [`a channel with ${label}`, `INSERT INTO crove_social.post_variant (org_id, post_id, channel_connection_id, provider, position, ${column}, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, ${value}, ${HASH})`, [orgId, id, conn2]] as const),
+        ).map(([label, column, value]) => [`a channel with ${label}`, `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, ${column}, content_hash) VALUES ($1, $2, $3, 'sandbox', 1, ${value}, ${HASH})`, [orgId, id, conn2]] as const),
       ] as const) {
         expect(await attempt(sql, [...args]), label).toMatch(FORBIDDEN);
       }
       // No update and no delete of anything, its own post included, and no other table.
-      expect(await attempt(`UPDATE crove_social.post SET body = 'y' WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
-      expect(await attempt(`UPDATE crove_social.post SET status = 'approved' WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
-      expect(await attempt(`UPDATE crove_social.post_variant SET status = 'approved' WHERE org_id = $1 AND post_id = $2`, [orgId, id])).toMatch(FORBIDDEN);
-      expect(await attempt(`DELETE FROM crove_social.post WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
-      expect(await attempt(`DELETE FROM crove_social.post_variant WHERE org_id = $1 AND post_id = $2`, [orgId, id])).toMatch(FORBIDDEN);
+      expect(await attempt(`UPDATE ludy_social.post SET body = 'y' WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
+      expect(await attempt(`UPDATE ludy_social.post SET status = 'approved' WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
+      expect(await attempt(`UPDATE ludy_social.post_variant SET status = 'approved' WHERE org_id = $1 AND post_id = $2`, [orgId, id])).toMatch(FORBIDDEN);
+      expect(await attempt(`DELETE FROM ludy_social.post WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
+      expect(await attempt(`DELETE FROM ludy_social.post_variant WHERE org_id = $1 AND post_id = $2`, [orgId, id])).toMatch(FORBIDDEN);
       for (const [label, sql] of [
-        ['an approval', `INSERT INTO crove_social.post_approval (org_id, variant_id, revision, content_hash, decision, decided_by, actor_origin, snapshot) VALUES ('${orgId}', gen_random_uuid(), 1, 'h', 'approved', '${users.owner}', 'mcp', '{}')`],
-        ['a task', `INSERT INTO crove_kernel.task (org_id, title) VALUES ('${orgId}', 't')`],
-        ['a pending event (refused by the guard or by the login\'s missing privilege)', `INSERT INTO crove_kernel.outbox_pending (org_id, event_id) VALUES ('${orgId}', gen_random_uuid())`],
-        ['an idempotency key', `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ('${orgId}', 'user:${users.owner}', 'k', 'c', 'h', NULL)`],
-        ['a member', `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ('${orgId}', '${users.other}', 'owner')`],
-        ['a grant', `UPDATE crove_kernel.agent_grant SET scopes = ARRAY['ludy.read'] WHERE org_id = '${orgId}'`],
+        ['an approval', `INSERT INTO ludy_social.post_approval (org_id, variant_id, revision, content_hash, decision, decided_by, actor_origin, snapshot) VALUES ('${orgId}', gen_random_uuid(), 1, 'h', 'approved', '${users.owner}', 'mcp', '{}')`],
+        ['a task', `INSERT INTO ludy_kernel.task (org_id, title) VALUES ('${orgId}', 't')`],
+        ['a pending event (refused by the guard or by the login\'s missing privilege)', `INSERT INTO ludy_kernel.outbox_pending (org_id, event_id) VALUES ('${orgId}', gen_random_uuid())`],
+        ['an idempotency key', `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ('${orgId}', 'user:${users.owner}', 'k', 'c', 'h', NULL)`],
+        ['a member', `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ('${orgId}', '${users.other}', 'owner')`],
+        ['a grant', `UPDATE ludy_kernel.agent_grant SET scopes = ARRAY['ludy.read'] WHERE org_id = '${orgId}'`],
       ] as const) {
         expect(await attempt(sql), label).toMatch(FORBIDDEN);
       }
       // It emits no event: the emit definer needs a run it has not.
-      expect(await attempt(`SELECT crove_kernel.emit('social.post.created', '{}'::jsonb, NULL)`)).toMatch(/outbox_event_actor|AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED/);
+      expect(await attempt(`SELECT ludy_kernel.emit('social.post.created', '{}'::jsonb, NULL)`)).toMatch(/outbox_event_actor|AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED/);
       await c.query('SELECT 1');
     });
   });
@@ -329,8 +329,8 @@ suite('the write context of the MCP draft command (#3227)', () => {
     const c = await asApp();
     try {
       await c.query('BEGIN');
-      await c.query(`SELECT crove_kernel.enter_mcp_company_context($1::uuid, $2::uuid)`, [orgId, g]);
-      await expect(c.query(`INSERT INTO crove_social.post (org_id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, 'x', 'ai', 'mcp', true, $2)`, [orgId, users.owner])).rejects.toThrow(FORBIDDEN);
+      await c.query(`SELECT ludy_kernel.enter_mcp_company_context($1::uuid, $2::uuid)`, [orgId, g]);
+      await expect(c.query(`INSERT INTO ludy_social.post (org_id, body, origin, actor_origin, tainted, author_user_id) VALUES ($1, 'x', 'ai', 'mcp', true, $2)`, [orgId, users.owner])).rejects.toThrow(FORBIDDEN);
       await c.query('ROLLBACK');
     } finally {
       await c.end();
@@ -339,8 +339,8 @@ suite('the write context of the MCP draft command (#3227)', () => {
 
   it('takes the member row lock before the grant row lock, the order a demotion takes them', async () => {
     const def = (await admin((c) => c.query(`SELECT pg_get_functiondef('${ENTRY}'::regprocedure) AS def`))).rows[0].def as string;
-    const member = def.search(/FROM crove_kernel\.tenant_member m WHERE [^;]*FOR SHARE;/);
-    const grantRow = def.search(/FROM crove_kernel\.agent_grant g WHERE [^;]*FOR SHARE OF g;/);
+    const member = def.search(/FROM ludy_kernel\.tenant_member m WHERE [^;]*FOR SHARE;/);
+    const grantRow = def.search(/FROM ludy_kernel\.agent_grant g WHERE [^;]*FOR SHARE OF g;/);
     expect(member, 'the member row lock').toBeGreaterThan(-1);
     expect(grantRow, 'the grant row lock').toBeGreaterThan(-1);
     expect(member, 'the member row is locked first').toBeLessThan(grantRow);
@@ -354,9 +354,9 @@ suite('the write context of the MCP draft command (#3227)', () => {
     try {
       await demote.query('BEGIN');
       // The demotion holds the member row and, through its trigger, revokes the person's grants: the order the entry's locks follow.
-      await demote.query(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, users.admin]);
+      await demote.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, users.admin]);
       await c.query('BEGIN');
-      const entering = c.query(`SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgId, g]).then(
+      const entering = c.query(`SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)`, [orgId, g]).then(
         () => 'entered',
         (error: Error) => error.message,
       );

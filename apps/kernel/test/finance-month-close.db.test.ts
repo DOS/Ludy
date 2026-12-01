@@ -370,33 +370,84 @@ suite('the month-close checklist', () => {
     await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET vat_filing_period = NULL WHERE org_id = $1`, [o.orgId]));
   });
 
-  // A settlement of one line with a delivery day, so its entry is known: sales, refund and net as given; a reversal of another settlement when `reversalOf` names it.
-  async function deliveredSettlement(platform: string, start: string, end: string, line: { sales: number; refund?: number; commission?: number; other?: number; tax?: number }, reversalOf: string | null = null): Promise<string> {
+  type DeliveredLine = { deliveredAt?: string; sales: number; refund?: number; commission?: number; other?: number; tax?: number };
+
+  // A settlement of one or more lines with delivery days, so its entry is known: sales, refund and net as given; a reversal of another settlement when `reversalOf` names it.
+  async function insertDeliveredSettlement(platform: string, start: string, end: string, lines: readonly DeliveredLine[], reversalOf: string | null = null): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
       const id = randomUUID();
-      let order: string = randomUUID();
-      if (reversalOf) order = (await a.query<{ order_id: string }>('SELECT order_id FROM ludy_finance.channel_settlement_line WHERE org_id = $1 AND settlement_id = $2', [o.orgId, reversalOf])).rows[0]?.order_id as string;
-      else {
-        await a.query('INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no) VALUES ($1, $2, $3, $4, $5)', [o.orgId, order, defaultEntity, platform, `ST${randomUUID().slice(0, 12)}`]);
-        await a.query("INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at) VALUES ($1, $2, 'L1', 1, 'completed', $3)", [o.orgId, order, start]);
-      }
+      const reversalOrders = reversalOf
+        ? (await a.query<{ order_id: string }>('SELECT order_id FROM ludy_finance.channel_settlement_line WHERE org_id = $1 AND settlement_id = $2 ORDER BY pg_catalog.length(line_key), line_key', [o.orgId, reversalOf])).rows.map((r) => r.order_id)
+        : [];
       // A reversal mirrors its original line for line, marked as an adjustment; only its report net is the negative. A line's net is its sales less its deductions plus its other amount.
-      const refund = line.refund ?? 0;
-      const commission = line.commission ?? 0;
-      const other = line.other ?? 0;
-      const tax = line.tax ?? 0;
-      const net = line.sales - commission - refund - tax + other;
-      const sign = reversalOf ? -1 : 1;
-      await a.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net, reversal_of) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)', [o.orgId, id, defaultEntity, platform, start, end, sign * net, reversalOf]);
-      await a.query(
-        'INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, refund, commission, other, tax_withheld, net, adjustment) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        [o.orgId, randomUUID(), defaultEntity, id, order, 'L1', line.sales, refund, commission, other, tax, net, reversalOf !== null],
-      );
+      const withNets = lines.map((line) => ({
+        line,
+        net: line.sales - (line.commission ?? 0) - (line.refund ?? 0) - (line.tax ?? 0) + (line.other ?? 0),
+      }));
+      const reportNet = withNets.reduce((sum, item) => sum + item.net, 0) * (reversalOf ? -1 : 1);
+      await a.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net, reversal_of) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)', [o.orgId, id, defaultEntity, platform, start, end, reportNet, reversalOf]);
+      for (const [i, { line, net }] of withNets.entries()) {
+        const lineKey = `L${i + 1}`;
+        let order = reversalOrders[i];
+        if (!order) {
+          order = randomUUID();
+          await a.query('INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no) VALUES ($1, $2, $3, $4, $5)', [o.orgId, order, defaultEntity, platform, `ST${randomUUID().slice(0, 12)}`]);
+          await a.query("INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at) VALUES ($1, $2, 'L1', 1, 'completed', $3)", [o.orgId, order, line.deliveredAt ?? start]);
+        }
+        await a.query(
+          'INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, refund, commission, other, tax_withheld, net, adjustment) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
+          [o.orgId, randomUUID(), defaultEntity, id, order, lineKey, line.sales, line.refund ?? 0, line.commission ?? 0, line.other ?? 0, line.tax ?? 0, net, reversalOf !== null],
+        );
+      }
       await a.query('COMMIT');
       return id;
     });
   }
+
+  const deliveredSettlement = (platform: string, start: string, end: string, line: DeliveredLine, reversalOf: string | null = null) =>
+    insertDeliveredSettlement(platform, start, end, [line], reversalOf);
+
+  const insertReversalEntry = async (a: pg.Client, entryId: string) => {
+    const rev = (
+      await a.query<{ id: string }>(
+        `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1, '2026-11-11', 'Dao', 'kernel.proposal', $2, $3, $4) RETURNING id`,
+        [o.orgId, randomUUID(), entryId, defaultEntity],
+      )
+    ).rows[0]?.id as string;
+    await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 0, 10000), ($1, $2, 2, '511', 10000, 0)`, [o.orgId, rev]);
+  };
+
+  const postSettlementVoucher = async (settlementId: string, month: string | null, reverseAfter = false): Promise<string> =>
+    admin(async (a) => {
+      await a.query('BEGIN');
+      const v = (
+        await a.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           VALUES ($1, '2026-11-10', 'Ghi so ky doi soat', $2, $3, $4, $5) RETURNING id`,
+          [o.orgId, randomUUID(), settlementId, month, defaultEntity],
+        )
+      ).rows[0]?.id as string;
+      const e = (
+        await a.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-11-10', 'Sàn', 'finance.journal_voucher', $2, $3) RETURNING id`,
+          [o.orgId, v, defaultEntity],
+        )
+      ).rows[0]?.id as string;
+      await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 10000, 0), ($1, $2, 2, '511', 0, 10000)`, [o.orgId, e]);
+      if (reverseAfter) await insertReversalEntry(a, e);
+      await a.query('COMMIT');
+      return e;
+    });
+
+  const reverseSettlementEntry = (entryId: string) =>
+    admin(async (a) => {
+      await a.query('BEGIN');
+      await insertReversalEntry(a, entryId);
+      await a.query('COMMIT');
+    });
 
   it('does not count a settlement that posts nothing, a payout the payout command would refuse, or a settlement that was reversed', async () => {
     await admin((c) => c.query(`INSERT INTO ludy_finance.marketplace_vat_rate (org_id, legal_entity_id, effective_from, method) VALUES ($1, $2, '2000-01-01', 'none') ON CONFLICT DO NOTHING`, [o.orgId, defaultEntity]));
@@ -439,54 +490,66 @@ suite('the month-close checklist', () => {
   });
 
   it('counts a reversed settlement back as to-post and a re-posted settlement as awaiting payout (#3106)', async () => {
-    const postAndReverse = async (settlementId: string, month: string | null, reverseAfter: boolean) =>
-      admin(async (a) => {
-        await a.query('BEGIN');
-        const v = (
-          await a.query<{ id: string }>(
-            `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
-             VALUES ($1, '2026-11-10', 'Ghi so ky doi soat', $2, $3, $4, $5) RETURNING id`,
-            [o.orgId, randomUUID(), settlementId, month, defaultEntity],
-          )
-        ).rows[0]?.id as string;
-        const e = (
-          await a.query<{ id: string }>(
-            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
-             VALUES ($1, '2026-11-10', 'Sàn', 'finance.journal_voucher', $2, $3) RETURNING id`,
-            [o.orgId, v, defaultEntity],
-          )
-        ).rows[0]?.id as string;
-        await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 10000, 0), ($1, $2, 2, '511', 0, 10000)`, [o.orgId, e]);
-        if (reverseAfter) {
-          const rev = (
-            await a.query<{ id: string }>(
-              `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
-               VALUES ($1, '2026-11-11', 'Dao', 'kernel.proposal', $2, $3, $4) RETURNING id`,
-              [o.orgId, randomUUID(), e, defaultEntity],
-            )
-          ).rows[0]?.id as string;
-          await a.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 0, 10000), ($1, $2, 2, '511', 10000, 0)`, [o.orgId, rev]);
-        }
-        await a.query('COMMIT');
-      });
-
     // Unpayable (net 0) settlement leaves awaiting-payout at 0 so close count isolates to-post: 1 unposted -> 0 posted -> 1 reversed -> 0 re-posted.
     const noCash = await deliveredSettlement('shopee', '2026-04-01', '2026-04-10', { sales: 10000, commission: 10000 });
     expect(count(await close('2026-04'), 'marketplace')).toBe(1);
-    await postAndReverse(noCash, '2026-04-01', true);
+    await postSettlementVoucher(noCash, '2026-04-01', true);
     expect(count(await close('2026-04'), 'marketplace')).toBe(1);
-    await postAndReverse(noCash, '2026-04-01', false);
+    await postSettlementVoucher(noCash, '2026-04-01', false);
     expect(count(await close('2026-04'), 'marketplace')).toBe(0);
 
     // Payable settlement moves from to-post (1 on reverse) to awaiting-payout (1 on re-post, clearing to 0 once payout is recorded).
     const payable = await deliveredSettlement('lazada', '2026-04-11', '2026-04-20', { sales: 10000, commission: 1000 });
-    await postAndReverse(payable, '2026-04-01', true);
+    await postSettlementVoucher(payable, '2026-04-01', true);
     expect(count(await close('2026-04'), 'marketplace')).toBe(1);
-    await postAndReverse(payable, '2026-04-01', false);
+    await postSettlementVoucher(payable, '2026-04-01', false);
     expect(count(await close('2026-04'), 'marketplace')).toBe(1);
     const line = await bankLineId('2026-04-25');
     await voucherOf(payable, { bankLineId: line });
     expect(count(await close('2026-04'), 'marketplace')).toBe(0);
+  });
+
+  it('counts a settlement whose reversed monthly voucher is replaced by a live whole-settlement voucher as awaiting payout, while excluding genuinely half-reversed multi-month settlements (#5647)', async () => {
+    // (a) A payable settlement whose reversed monthly voucher ('2026-04-01') is replaced by a live whole-settlement voucher (NULL) stands posted and awaits payout.
+    expect(count(await close('2026-04'), 'marketplace')).toBe(0);
+    const wholeReplaced = await deliveredSettlement('tiktok_shop', '2026-04-05', '2026-04-15', { sales: 10000, commission: 1000 });
+    await postSettlementVoucher(wholeReplaced, '2026-04-01', true);
+    expect(count(await close('2026-04'), 'marketplace')).toBe(1);
+    await postSettlementVoucher(wholeReplaced, null, false);
+    expect(count(await close('2026-04'), 'marketplace')).toBe(1);
+    const paidWholeLine = await bankLineId('2026-04-26');
+    await voucherOf(wholeReplaced, { bankLineId: paidWholeLine });
+    expect(count(await close('2026-04'), 'marketplace')).toBe(0);
+
+    // (b) A genuinely half-reversed multi-month settlement (one month reversed with no live replacement while another month still stands) is excluded from awaiting payout and from to-post while the live month remains.
+    expect(count(await close('2026-12'), 'marketplace')).toBe(0);
+    const halfReversed = await insertDeliveredSettlement('lazada', '2026-11-20', '2026-12-10', [
+      { deliveredAt: '2026-11-25', sales: 10000, commission: 1000 },
+      { deliveredAt: '2026-12-05', sales: 20000, commission: 2000 },
+    ]);
+    expect(count(await close('2026-12'), 'marketplace')).toBe(1);
+    const novEntry = await postSettlementVoucher(halfReversed, '2026-11-01', false);
+    const decEntry = await postSettlementVoucher(halfReversed, '2026-12-01', false);
+    expect(count(await close('2026-12'), 'marketplace')).toBe(1);
+
+    // Reverse only November: December still stands, so openMarketplace counts neither to-post nor awaiting payout.
+    await reverseSettlementEntry(novEntry);
+    expect(count(await close('2026-12'), 'marketplace')).toBe(0);
+
+    // Replacing the reversed November voucher restores awaiting payout; reversing all remaining live vouchers moves it back to to-post, and replacing multiple reversed months with one live whole-settlement voucher restores awaiting payout until paid.
+    const novReplacement = await postSettlementVoucher(halfReversed, '2026-11-01', false);
+    expect(count(await close('2026-12'), 'marketplace')).toBe(1);
+
+    await reverseSettlementEntry(novReplacement);
+    await reverseSettlementEntry(decEntry);
+    expect(count(await close('2026-12'), 'marketplace')).toBe(1);
+
+    await postSettlementVoucher(halfReversed, null, false);
+    expect(count(await close('2026-12'), 'marketplace')).toBe(1);
+
+    const paidMultiLine = await bankLineId('2026-12-15');
+    await voucherOf(halfReversed, { bankLineId: paidMultiLine });
+    expect(count(await close('2026-12'), 'marketplace')).toBe(0);
   });
 
   it('excludes a bank line named in uppercase by a pending payout proposal, and reopens a line whose payout voucher was reversed', async () => {

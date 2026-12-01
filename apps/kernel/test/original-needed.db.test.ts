@@ -11,8 +11,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { ORIGINAL_ITEMS_MAX, createOrg, kernelCommands, kernelQueries, receiveInbound, upsertIdentity } from '@ludy/kernel';
-import { Runtime, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { FILE_INGEST_WRITES, INBOUND_RECEIVE_WRITES, ORIGINAL_ITEMS_MAX, createOrg, ingestFile, kernelCommands, kernelQueries, receiveInbound, upsertIdentity } from '@ludy/kernel';
+import { Runtime, fileKey, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { processInboundEmail } from '../src/inbound.ts';
@@ -452,12 +452,24 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     }
   });
 
-  it('declares writes on kernel.inbound.receive covering inbox_item and its other written tables (#1710, #2319)', async () => {
+  it('declares writes on kernel.inbound.receive and kernel.file.ingest (#1710, #2319, #5411)', async () => {
+    expect(INBOUND_RECEIVE_WRITES.map((w) => w.table)).toEqual([
+      'ludy_kernel.inbound_message',
+      'ludy_kernel.org_usage',
+      'ludy_kernel.inbox_item',
+    ]);
     expect(receiveInbound.writes?.map((w) => w.table)).toEqual([
       'ludy_kernel.inbound_message',
       'ludy_kernel.org_usage',
-      'ludy_kernel.file',
       'ludy_kernel.inbox_item',
+    ]);
+    expect(FILE_INGEST_WRITES.map((w) => w.table)).toEqual([
+      'ludy_kernel.file',
+      'ludy_kernel.extraction',
+    ]);
+    expect(ingestFile.writes?.map((w) => w.table)).toEqual([
+      'ludy_kernel.file',
+      'ludy_kernel.extraction',
     ]);
     // Both a hint-raising email and an attachment-ingesting email succeed under the runtime's TEST_MANIFESTS #1710 check.
     const hintMail = await mail(`declared-writes-hint-${randomUUID()}`, `Mã tra cứu: DECLARED1710`);
@@ -548,5 +560,78 @@ suite('original-needed Inbox items on PostgreSQL (#2286)', () => {
     } finally {
       await admin((c) => c.query(`DELETE FROM ludy_kernel.inbox_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [otherOrgId, cappedIds]));
     }
+  });
+
+  it('runs kernel.file.ingest including cross-entity duplicate re-extraction under live declared-writes enforcement (#1710, #5411)', async () => {
+    const branchId = await admin(async (c) => {
+      const existing = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND NOT is_default ORDER BY created_at LIMIT 1`,
+        [orgId],
+      );
+      if (existing.rows[0]?.id) return existing.rows[0].id;
+      const inserted = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh W23-5', 'branch', $2) RETURNING id`,
+        [orgId, users.owner],
+      );
+      return inserted.rows[0]?.id as string;
+    });
+    const bytes = new TextEncoder().encode(`w23-5-ingest-${randomUUID()}`);
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(orgId, sha256);
+    const generation = await store.put(storageKey, bytes);
+    const baseInput = {
+      filename: 'hd-w23-5.png',
+      contentType: 'image/png',
+      sizeBytes: bytes.byteLength,
+      sha256,
+      storageKey,
+      generation,
+      source: 'upload' as const,
+    };
+
+    const first = await rt.execute<{ fileId: string; duplicate: boolean }>(
+      'kernel.file.ingest',
+      baseInput,
+      { actor: asUser(users.owner), orgId },
+    );
+    expect(first.duplicate).toBe(false);
+
+    // Record a failed first extraction in the default entity so a cross-entity duplicate upload triggers readAgainIn -> kernel.file.reextract.
+    await expect(
+      worker.execute(
+        'kernel.extraction.record',
+        {
+          fileId: first.fileId,
+          method: 'image_ai',
+          status: 'failed',
+          result: null,
+          checks: [],
+          error: 'Không đọc được chứng từ',
+          proposal: null,
+        },
+        { actor: { type: 'system', component: 'extract.worker' }, orgId },
+      ),
+    ).resolves.toMatchObject({ duplicate: false, proposalId: null });
+
+    const second = await rt.execute<{ fileId: string; duplicate: boolean }>(
+      'kernel.file.ingest',
+      { ...baseInput, legalEntityId: branchId },
+      { actor: asUser(users.owner), orgId },
+    );
+    expect(second).toEqual({ fileId: first.fileId, duplicate: true });
+
+    const runs = await admin(async (c) =>
+      (
+        await c.query<{ version: number; status: string; legal_entity_id: string }>(
+          `SELECT version, status, legal_entity_id FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2 ORDER BY version`,
+          [orgId, first.fileId],
+        )
+      ).rows,
+    );
+    expect(runs).toEqual([
+      { version: 1, status: 'failed', legal_entity_id: expect.any(String) },
+      { version: 2, status: 'pending', legal_entity_id: branchId },
+    ]);
+    expect(runs[0]?.legal_entity_id).not.toBe(branchId);
   });
 });

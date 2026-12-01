@@ -24,7 +24,7 @@ const suite = ADMIN ? describe : describe.skip;
 const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest();
 
 suite('the pairing code of the MCP endpoint (#4591)', () => {
-  const dbName = `crove_test_mcp_pairing_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_pairing_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -52,7 +52,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     runtime.execute<{ expiresAt: string }>('kernel.mcp.pairing.issue', { label, codeHash: sha(code).toString('hex') }, { actor, orgId: org });
   // The redeem as the API login runs it (the app pool), with the token the API made for it.
   async function redeem(code: string, token = newToken()): Promise<{ rows: Array<{ grant_id: string; org_id: string; expires_at: Date }>; token: string }> {
-    const { rows } = await appPool.query<{ grant_id: string; org_id: string; expires_at: Date }>(`SELECT grant_id, org_id, expires_at FROM crove_kernel.mcp_pairing_redeem($1::bytea, $2::bytea)`, [sha(code), sha(token)]);
+    const { rows } = await appPool.query<{ grant_id: string; org_id: string; expires_at: Date }>(`SELECT grant_id, org_id, expires_at FROM ludy_kernel.mcp_pairing_redeem($1::bytea, $2::bytea)`, [sha(code), sha(token)]);
     return { rows, token };
   }
   async function refusal(promise: Promise<unknown>): Promise<DomainError> {
@@ -64,8 +64,8 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     }
     throw new Error('expected a refusal');
   }
-  const grantCount = async () => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.agent_grant WHERE org_id = $1`, [orgId])).rows[0]?.n ?? 0;
-  const setRole = (userId: string, role: string) => q(`UPDATE crove_kernel.tenant_member SET role = $3 WHERE org_id = $1 AND user_id = $2`, [orgId, userId, role]);
+  const grantCount = async () => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE org_id = $1`, [orgId])).rows[0]?.n ?? 0;
+  const setRole = (userId: string, role: string) => q(`UPDATE ludy_kernel.tenant_member SET role = $3 WHERE org_id = $1 AND user_id = $2`, [orgId, userId, role]);
   // A fresh org each time something has to be broken (a role, a kill switch) without touching the others.
   const freshOrg = async (): Promise<string> => (await createOrg(runtime, person(users.owner), `Org ${randomUUID().slice(0, 6)}`)).orgId;
 
@@ -80,9 +80,9 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appPool = createDbPool({ connectionString: app.toString(), max: 12 }, dbIds);
     pools.push(appPool);
@@ -92,7 +92,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
       users[key] = await upsertIdentity(db, { issuer: 'mcp-pairing', subject: `${key}-${randomUUID()}`, email: `${key}-${randomUUID().slice(0, 8)}@mcp-pairing.test`, name: key });
     }
     orgId = (await createOrg(runtime, person(users.owner), 'Pairing org')).orgId;
-    await q(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, users.admin, users.member]);
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgId, users.admin, users.member]);
   }, 300_000);
 
   afterAll(async () => {
@@ -127,20 +127,20 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     const made = await issue(code, 'Only a hash', person(users.owner), org);
     expect(new Date(made.expiresAt).getTime() - Date.now()).toBeGreaterThan(9 * 60_000);
     expect(new Date(made.expiresAt).getTime() - Date.now()).toBeLessThanOrEqual(10 * 60_000);
-    const record = await q<{ key_hash: Buffer; payload: Record<string, unknown>; grant_id: string | null; consumed_at: Date | null }>(`SELECT key_hash, payload, grant_id, consumed_at FROM crove_kernel.oauth_record WHERE model = 'PairingCode' AND key_hash = $1`, [sha(code)]);
+    const record = await q<{ key_hash: Buffer; payload: Record<string, unknown>; grant_id: string | null; consumed_at: Date | null }>(`SELECT key_hash, payload, grant_id, consumed_at FROM ludy_kernel.oauth_record WHERE model = 'PairingCode' AND key_hash = $1`, [sha(code)]);
     expect(record.rowCount).toBe(1);
     expect(record.rows[0]?.consumed_at).toBeNull();
     expect(record.rows[0]?.payload).toEqual({ orgId: org, userId: users.owner, label: 'Only a hash', scopes: ['ludy.read'] });
     const everything = await q<{ blob: string }>(
-      `SELECT (SELECT coalesce(string_agg(payload::text || encode(key_hash, 'hex') || coalesce(grant_id, '') || coalesce(uid, ''), ' '), '') FROM crove_kernel.oauth_record)
-           || (SELECT coalesce(string_agg(detail::text || coalesce(input_sha256, ''), ' '), '') FROM crove_kernel.audit_event WHERE org_id = $1) AS blob`,
+      `SELECT (SELECT coalesce(string_agg(payload::text || encode(key_hash, 'hex') || coalesce(grant_id, '') || coalesce(uid, ''), ' '), '') FROM ludy_kernel.oauth_record)
+           || (SELECT coalesce(string_agg(detail::text || coalesce(input_sha256, ''), ' '), '') FROM ludy_kernel.audit_event WHERE org_id = $1) AS blob`,
       [org],
     );
     expect(everything.rows[0]?.blob).not.toContain(code);
     // The audit rows of the org name the label and the end of the code, never the code's hash either (the hash is the record's key, nothing else's).
-    const trail = (await q<{ blob: string }>(`SELECT coalesce(string_agg(detail::text || coalesce(input_sha256, ''), ' '), '') AS blob FROM crove_kernel.audit_event WHERE org_id = $1`, [org])).rows[0]?.blob;
+    const trail = (await q<{ blob: string }>(`SELECT coalesce(string_agg(detail::text || coalesce(input_sha256, ''), ' '), '') AS blob FROM ludy_kernel.audit_event WHERE org_id = $1`, [org])).rows[0]?.blob;
     expect(trail).not.toContain(sha(code).toString('hex'));
-    const audit = await q<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.pairing.issue'`, [org]);
+    const audit = await q<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.pairing.issue'`, [org]);
     expect(audit.rows[0]?.detail).toMatchObject({ label: 'Only a hash' });
   });
 
@@ -150,7 +150,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     expect((await refusal(issue(newCode(), 'The sixth', person(users.owner), org))).code).toBe('MCP_PAIRING_TOO_MANY');
     // A used code frees its place.
     const code = newCode();
-    await q(`DELETE FROM crove_kernel.oauth_record WHERE model = 'PairingCode' AND payload ->> 'orgId' = $1`, [org]);
+    await q(`DELETE FROM ludy_kernel.oauth_record WHERE model = 'PairingCode' AND payload ->> 'orgId' = $1`, [org]);
     await issue(code, 'After the clean-up', person(users.owner), org);
   });
 
@@ -162,33 +162,33 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.org_id).toBe(orgId);
     expect(await grantCount()).toBe(before + 1);
-    const grant = (await q<{ id: string; user_id: string; client_id: string; client_name: string; scopes: string[]; kind: string; oauth_grant_id: string; expires_at: Date; created_at: Date }>(`SELECT * FROM crove_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, rows[0]?.grant_id])).rows[0];
+    const grant = (await q<{ id: string; user_id: string; client_id: string; client_name: string; scopes: string[]; kind: string; oauth_grant_id: string; expires_at: Date; created_at: Date }>(`SELECT * FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, rows[0]?.grant_id])).rows[0];
     expect(grant).toMatchObject({ user_id: users.owner, client_name: 'Sales agent', scopes: ['ludy.read'], kind: 'company' });
     expect(grant?.client_id.startsWith('pairing:')).toBe(true);
     const days = ((grant?.expires_at.getTime() ?? 0) - (grant?.created_at.getTime() ?? 0)) / 86_400_000;
     expect(days).toBeGreaterThan(29.9);
     expect(days).toBeLessThanOrEqual(30.01);
     // The token record: the key is the token's SHA-256 and the grant's authorization id is the record's grant, so a revoke destroys it.
-    const record = await q<{ payload: Record<string, unknown>; grant_id: string }>(`SELECT payload, grant_id FROM crove_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(token)]);
+    const record = await q<{ payload: Record<string, unknown>; grant_id: string }>(`SELECT payload, grant_id FROM ludy_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(token)]);
     expect(record.rowCount).toBe(1);
     expect(record.rows[0]?.grant_id).toBe(grant?.oauth_grant_id);
     expect(record.rows[0]?.payload).toEqual({ grantId: grant?.id, orgId, userId: users.owner, clientId: grant?.client_id, scopes: ['ludy.read'] });
     // Neither the code nor the token is anywhere in the store, the grants or the audit log.
     const everything = (
       await q<{ blob: string }>(
-        `SELECT (SELECT coalesce(string_agg(payload::text || encode(key_hash, 'hex') || coalesce(grant_id, '') || coalesce(uid, ''), ' '), '') FROM crove_kernel.oauth_record)
-             || (SELECT coalesce(string_agg(g::text, ' '), '') FROM crove_kernel.agent_grant g)
-             || (SELECT coalesce(string_agg(detail::text || coalesce(input_sha256, ''), ' '), '') FROM crove_kernel.audit_event) AS blob`,
+        `SELECT (SELECT coalesce(string_agg(payload::text || encode(key_hash, 'hex') || coalesce(grant_id, '') || coalesce(uid, ''), ' '), '') FROM ludy_kernel.oauth_record)
+             || (SELECT coalesce(string_agg(g::text, ' '), '') FROM ludy_kernel.agent_grant g)
+             || (SELECT coalesce(string_agg(detail::text || coalesce(input_sha256, ''), ' '), '') FROM ludy_kernel.audit_event) AS blob`,
       )
     ).rows[0]?.blob;
     expect(everything).not.toContain(code);
     expect(everything).not.toContain(token);
     expect(everything).not.toContain(token.slice(4));
     // The system's audit row says what happened and to which grant.
-    const audit = await q<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.pairing_redeem' AND target_id = $2`, [orgId, rows[0]?.grant_id]);
+    const audit = await q<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.pairing_redeem' AND target_id = $2`, [orgId, rows[0]?.grant_id]);
     expect(audit.rows[0]?.detail).toMatchObject({ mcpPairing: true, mcpClientName: 'Sales agent', issuedBy: users.owner });
     // The grant stands exactly as an OAuth grant does: the endpoint's own checks accept it.
-    const verified = await q(`SELECT 1 FROM crove_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grant?.id, grant?.client_id]);
+    const verified = await q(`SELECT 1 FROM ludy_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grant?.id, grant?.client_id]);
     expect(verified.rowCount).toBe(1);
   });
 
@@ -210,22 +210,22 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     expect(await grantCount()).toBe(before + 1);
     // Only the winner's token is stored.
     const winner = results.find((r) => r.rows.length === 1);
-    const stored = await q(`SELECT 1 FROM crove_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = ANY($1::bytea[])`, [results.map((r) => sha(r.token))]);
+    const stored = await q(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = ANY($1::bytea[])`, [results.map((r) => sha(r.token))]);
     expect(stored.rowCount).toBe(1);
-    expect((await q(`SELECT 1 FROM crove_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(winner?.token ?? '')])).rowCount).toBe(1);
+    expect((await q(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(winner?.token ?? '')])).rowCount).toBe(1);
   });
 
   it('refuses an expired code, a wrong one and a malformed hash alike, and makes nothing', async () => {
     const code = newCode();
     await issue(code);
-    await q(`UPDATE crove_kernel.oauth_record SET expires_at = now() - interval '1 second' WHERE model = 'PairingCode' AND key_hash = $1`, [sha(code)]);
+    await q(`UPDATE ludy_kernel.oauth_record SET expires_at = now() - interval '1 second' WHERE model = 'PairingCode' AND key_hash = $1`, [sha(code)]);
     const before = await grantCount();
     expect((await redeem(code)).rows).toHaveLength(0);
     expect((await redeem(newCode())).rows).toHaveLength(0);
     // Neither a short hash nor no hash reaches the tables.
-    const short = await appPool.query(`SELECT * FROM crove_kernel.mcp_pairing_redeem($1::bytea, $2::bytea)`, [Buffer.from('short'), sha(newToken())]);
+    const short = await appPool.query(`SELECT * FROM ludy_kernel.mcp_pairing_redeem($1::bytea, $2::bytea)`, [Buffer.from('short'), sha(newToken())]);
     expect(short.rowCount).toBe(0);
-    const nothing = await appPool.query(`SELECT * FROM crove_kernel.mcp_pairing_redeem(NULL::bytea, NULL::bytea)`);
+    const nothing = await appPool.query(`SELECT * FROM ludy_kernel.mcp_pairing_redeem(NULL::bytea, NULL::bytea)`);
     expect(nothing.rowCount).toBe(0);
     // A code does not open a token's record, nor a token a code's.
     const token = newToken();
@@ -238,54 +238,54 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
 
   it('refuses a code whose person lost their role, or whose org has a kill switch on, and consumes it', async () => {
     const org = await freshOrg();
-    await q(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org, users.admin]);
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org, users.admin]);
     const lost = newCode();
     await issue(lost, 'Admin made', person(users.admin), org);
-    await q(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
     expect((await redeem(lost)).rows).toHaveLength(0);
-    await q(`UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
     // The code was consumed by the refused redeem: restoring the role does not bring it back.
     expect((await redeem(lost)).rows).toHaveLength(0);
     const stopped = newCode();
     await issue(stopped, 'Stopped org', person(users.owner), org);
-    await q(`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [org, users.owner]);
+    await q(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [org, users.owner]);
     expect((await redeem(stopped)).rows).toHaveLength(0);
-    expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.agent_grant WHERE org_id = $1`, [org])).rows[0]?.n).toBe(0);
+    expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE org_id = $1`, [org])).rows[0]?.n).toBe(0);
     // And no new code while it is on.
     expect((await refusal(issue(newCode(), 'While stopped', person(users.owner), org))).status).toBe(403);
   });
 
   it('deletes a pending code when its person loses the role, is removed or is disabled, so giving the role back does not revive it', async () => {
     const org = await freshOrg();
-    await q(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org, users.admin]);
-    const pendingFor = async (code: string) => (await q(`SELECT 1 FROM crove_kernel.oauth_record WHERE model = 'PairingCode' AND key_hash = $1`, [sha(code)])).rowCount;
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org, users.admin]);
+    const pendingFor = async (code: string) => (await q(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'PairingCode' AND key_hash = $1`, [sha(code)])).rowCount;
     // Demoted and promoted again inside the 10 minutes.
     const a = newCode();
     await issue(a, 'Demoted', person(users.admin), org);
     expect(await pendingFor(a)).toBe(1);
-    await q(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
     expect(await pendingFor(a)).toBe(0);
-    await q(`UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
     expect((await redeem(a)).rows).toHaveLength(0);
     // Removed and added again.
     const b = newCode();
     await issue(b, 'Removed', person(users.admin), org);
-    await q(`DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
+    await q(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
     expect(await pendingFor(b)).toBe(0);
-    await q(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org, users.admin]);
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [org, users.admin]);
     expect((await redeem(b)).rows).toHaveLength(0);
     // Another person's code in the same org is not touched.
     const c = newCode();
     await issue(c, 'Owner code', person(users.owner), org);
-    await q(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, users.admin]);
     expect(await pendingFor(c)).toBe(1);
     // A disabled account loses its codes in every org.
     const d = newCode();
     await issue(d, 'Disabled', person(users.owner), org);
-    await q(`UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.owner]);
+    await q(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.owner]);
     expect(await pendingFor(d)).toBe(0);
     expect(await pendingFor(c)).toBe(0);
-    await q(`UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.owner]);
+    await q(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.owner]);
   });
 
   it('ends the token with the grant: a revoke destroys its record at once, and a lost role closes the grant', async () => {
@@ -293,25 +293,25 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     await issue(code, 'To revoke');
     const { rows, token } = await redeem(code);
     const grantId = rows[0]?.grant_id as string;
-    const clientId = (await q<{ client_id: string }>(`SELECT client_id FROM crove_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, grantId])).rows[0]?.client_id as string;
+    const clientId = (await q<{ client_id: string }>(`SELECT client_id FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, grantId])).rows[0]?.client_id as string;
     await runtime.execute('kernel.mcp.grant.revoke', { grantId }, { actor: person(users.admin), orgId });
-    expect((await q(`SELECT 1 FROM crove_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(token)])).rowCount).toBe(0);
-    expect((await q(`SELECT 1 FROM crove_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grantId, clientId])).rowCount).toBe(0);
+    expect((await q(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(token)])).rowCount).toBe(0);
+    expect((await q(`SELECT 1 FROM ludy_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grantId, clientId])).rowCount).toBe(0);
     // A second grant: its person is no longer an owner or admin, so the standing check closes it before any record is looked at.
     const code2 = newCode();
     await issue(code2, 'By an admin', person(users.admin));
     const second = await redeem(code2);
     const grant2 = second.rows[0]?.grant_id as string;
-    const client2 = (await q<{ client_id: string }>(`SELECT client_id FROM crove_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, grant2])).rows[0]?.client_id as string;
-    expect((await q(`SELECT 1 FROM crove_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grant2, client2])).rowCount).toBe(1);
+    const client2 = (await q<{ client_id: string }>(`SELECT client_id FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, grant2])).rows[0]?.client_id as string;
+    expect((await q(`SELECT 1 FROM ludy_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grant2, client2])).rowCount).toBe(1);
     await setRole(users.admin, 'member');
-    expect((await q(`SELECT 1 FROM crove_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grant2, client2])).rowCount).toBe(0);
-    expect((await q(`SELECT 1 FROM crove_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(second.token)])).rowCount).toBe(0);
+    expect((await q(`SELECT 1 FROM ludy_kernel.mcp_grant_verify($1::uuid, $2::text)`, [grant2, client2])).rowCount).toBe(0);
+    expect((await q(`SELECT 1 FROM ludy_kernel.oauth_record WHERE model = 'PairingToken' AND key_hash = $1`, [sha(second.token)])).rowCount).toBe(0);
     await setRole(users.admin, 'admin');
   });
 
   it('gives the two functions to the API login alone, with a pinned search path', async () => {
-    for (const fn of ['crove_kernel.mcp_pairing_issue(bytea,text)', 'crove_kernel.mcp_pairing_redeem(bytea,bytea)']) {
+    for (const fn of ['ludy_kernel.mcp_pairing_issue(bytea,text)', 'ludy_kernel.mcp_pairing_redeem(bytea,bytea)']) {
       const { rows: logins, activeAllowed } = await admin((c) => auditRoleFunctionExecute(c, dbIds, fn, ['crove_app'], 'non_system'));
       expect(logins.some((r) => r.rolname === activeAllowed[0] && r.ok), `${fn}: the API login executes it`).toBe(true);
       for (const { rolname, ok, expected } of logins) expect(ok, `${fn}: ${rolname}`).toBe(expected);
@@ -322,7 +322,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     const app = createDbClient({ connectionString: new URL(appPool.options.connectionString as string).toString() }, dbIds);
     await app.connect();
     try {
-      await expect(app.query(`SELECT 1 FROM crove_kernel.oauth_record LIMIT 1`)).rejects.toMatchObject({ code: '42501' });
+      await expect(app.query(`SELECT 1 FROM ludy_kernel.oauth_record LIMIT 1`)).rejects.toMatchObject({ code: '42501' });
     } finally {
       await app.end();
     }

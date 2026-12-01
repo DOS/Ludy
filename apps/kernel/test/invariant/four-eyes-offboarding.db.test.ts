@@ -28,7 +28,7 @@ const LEDGER_COMMAND = 'finance.voucher.record';
 const suite = ADMIN ? describe : describe.skip;
 
 suite('four-eyes while an org is offboarding (#2064)', () => {
-  const dbName = `crove_test_foureyes_off_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_foureyes_off_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -57,7 +57,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       return { ok: true as const, value: await fn(c) };
     } catch (error) {
       const e = error as { code?: string; message: string };
@@ -73,14 +73,14 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors)
            VALUES ($1, 't2064', $2, 'T2064', '{}', $3::uuid[], $4) RETURNING id`,
           [orgId, LEDGER_COMMAND, [owner, second], JSON.stringify([{ type: 'user', id: author }])],
         )
       ).rows[0]?.id as string,
     );
   const gate = (id: string) => (c: pg.Client) =>
-    c.query<{ d: Record<string, unknown> }>('SELECT crove_kernel.proposal_approve($1::uuid, 1, gen_random_uuid()) AS d', [id]).then((r) => r.rows[0]?.d);
+    c.query<{ d: Record<string, unknown> }>('SELECT ludy_kernel.proposal_approve($1::uuid, 1, gen_random_uuid()) AS d', [id]).then((r) => r.rows[0]?.d);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -92,9 +92,9 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
     pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
@@ -104,10 +104,10 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     second = await upsertIdentity(db, { issuer: 't2064', subject: randomUUID(), email: 'admin@t2064.test', name: null });
     ({ orgId } = await createOrg(runtime, asUser(owner), 'Công ty đang đóng'));
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, second]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, second]);
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
       await c.query('COMMIT');
     });
   }, 300_000);
@@ -132,7 +132,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     const decided = await createDb(pool)
       .transaction()
       .execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${orgId}::uuid, ${contextToken(owner, orgId)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(owner, orgId)}::text)`.execute(trx);
         return decideApproval(
           trx,
           orgId,
@@ -142,7 +142,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
         );
       });
     expect(decided).toMatchObject({ reason: 'four_eyes', eligibleCount: 2 });
-    expect(await admin(async (c) => (await c.query<{ s: string }>('SELECT status AS s FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0]?.s)).toBe('pending');
+    expect(await admin(async (c) => (await c.query<{ s: string }>('SELECT status AS s FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0]?.s)).toBe('pending');
 
     // One way on: the owner demotes the admin, an audited R3 change; the owner is then the sole eligible approver.
     await runtime.execute('kernel.member.change_role', { userId: second, role: 'member' }, { actor: asMfa(owner), orgId });
@@ -150,7 +150,7 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
       async (c) =>
         (
           await c.query<{ detail: Record<string, unknown> }>(
-            `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok'`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok'`,
             [orgId],
           )
         ).rows,
@@ -161,6 +161,6 @@ suite('four-eyes while an org is offboarding (#2064)', () => {
     // The other: an owner may always reject it.
     const other = await proposal();
     await runtime.execute('kernel.proposal.reject', { id: other, reason: 'Tổ chức đang đóng' }, { actor: asUser(owner), orgId });
-    expect(await admin(async (c) => (await c.query<{ s: string }>('SELECT status AS s FROM crove_kernel.proposal WHERE id = $1', [other])).rows[0]?.s)).toBe('rejected');
+    expect(await admin(async (c) => (await c.query<{ s: string }>('SELECT status AS s FROM ludy_kernel.proposal WHERE id = $1', [other])).rows[0]?.s)).toBe('rejected');
   });
 });

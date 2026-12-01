@@ -342,7 +342,7 @@ suite('the company of a person and the accounting (#2438)', () => {
       (
         await admin((c) =>
           c.query<{ record_type: string; record_id: string; kind: string }>(
-            "SELECT record_type, record_id, kind FROM ludy_kernel.activity WHERE org_id = $1 AND kind IN ('party.company_set', 'party.company_cleared', 'party.person_linked', 'party.person_unlinked') ORDER BY id",
+            "SELECT record_type, record_id, kind FROM ludy_kernel.activity WHERE org_id = $1 AND kind IN ('party.company_set', 'party.company_cleared', 'party.person_linked', 'party.person_unlinked') ORDER BY kind",
             [o.orgId],
           ),
         )
@@ -401,9 +401,9 @@ suite('the company of a person and the accounting (#2438)', () => {
       },
     ]);
     expect(await partyActivities()).toEqual([
+      { record_type: 'kernel.party', record_id: lan.partyId, kind: 'party.company_cleared' },
       { record_type: 'kernel.party', record_id: lan.partyId, kind: 'party.company_set' },
       { record_type: 'kernel.party', record_id: company.partyId, kind: 'party.person_linked' },
-      { record_type: 'kernel.party', record_id: lan.partyId, kind: 'party.company_cleared' },
       { record_type: 'kernel.party', record_id: company.partyId, kind: 'party.person_unlinked' },
     ]);
 

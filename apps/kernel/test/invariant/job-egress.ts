@@ -59,10 +59,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
-  // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into crove-media, a service of the stack itself (its network has no route out), which returns
-  // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only crove-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
+  // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into ludy-media, a service of the stack itself (its network has no route out), which returns
+  // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only ludy-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   meetingsImportExtractor: [],
-  // The input cap of crove-media, a number the import job reads to refuse a recording set before opening any part (#3175, Zoom multi-part join): it reaches nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
+  // The input cap of ludy-media, a number the import job reads to refuse a recording set before opening any part (#3175, Zoom multi-part join): it reaches nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   meetingsImportMediaInputBytes: [],
   // The reply drafter of packages/agent (CV8, #2310): the model reads a conversation's text and writes a draft.
   conversationWriter: ['provider:ai'],
@@ -736,7 +736,7 @@ function routesOf(node: N, sources: Sources, known: Known, seen: Set<N> = new Se
     if (p.type === 'IfStatement' && p.consequent === child) events = events ?? readable(() => eventsOf(p.test, sources, known));
     if (p.type === 'ConditionalExpression' && p.consequent === child) events = events ?? readable(() => eventsOf(p.test, sources, known));
     const call = parentOf(p);
-    // The relay: the callback over the rows crove_kernel.outbox_claim returned.
+    // The relay: the callback over the rows ludy_kernel.outbox_claim returned.
     if (p.type === 'ArrowFunctionExpression' && call?.type === 'CallExpression' && textOf(call.callee) === 'rows.map') {
       let block: N | undefined = call;
       while (block && block.type !== 'BlockStatement') block = parentOf(block);

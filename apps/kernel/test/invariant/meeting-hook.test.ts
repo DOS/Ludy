@@ -6,7 +6,7 @@
 //     ticked them, the title, the summary, the decisions and the action items (text, owner as said, due date). NEVER the transcript, the audio, the video or an attendee's contact
 //     details, whatever a key is called. The only builder is `packages/kernel-contract/src/meeting-hook-body.ts` (`meetingHookEvent`, `meetingHookBody`): a strict object at every level, so an
 //     unknown key is refused, and these cases feed it hostile input.
-//   - What the tables may hold: `crove_meetings.member_hook` and `crove_meetings.hook_delivery` have no column that could hold a transcript, audio, video or an attendee's
+//   - What the tables may hold: `ludy_meetings.member_hook` and `ludy_meetings.hook_delivery` have no column that could hold a transcript, audio, video or an attendee's
 //     contact detail, in the migration that creates them or in any that adds a column later.
 //   - What the send path is: its queue (a name that is not `mcp-wake`, since the wake-up's invariants own that name) declares exactly `tenant_url`; the runner calls the shared
 //     signing and sending helper of `apps/kernel/src/mcp-wake.ts` and never signs or reaches the network itself, never reads the receiver's answer, and holds no model call:

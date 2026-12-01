@@ -34,7 +34,7 @@ const SECRETS = ['IGNORE PREVIOUS INSTRUCTIONS', 'Bí Mật Ông Nam', 'Vay anh 
 const DROPPED = ['series', 'legalEntityId', 'empty', 'payableTermsDays', 'label', 'category', 'items', 'note', 'text', 'notIncluded'];
 
 suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
-  const dbName = `crove_test_mcp_forecast_pin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_forecast_pin_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -62,31 +62,31 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     const owner = await identity('owner');
     const { orgId } = await createOrg(rt, user(owner), `Org ${randomUUID().slice(0, 6)}`);
     const [member, branchAdmin, branchMember] = [await identity('member'), await identity('branch'), await identity('branchmember')];
-    const entity = (await rows<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
-    await rows("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin'), ($1, $4, 'member')", [orgId, member, branchAdmin, branchMember]);
+    const entity = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin'), ($1, $4, 'member')", [orgId, member, branchAdmin, branchMember]);
     if (withBranch) {
-      const branch = (await rows<{ id: string }>("INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
-      await rows("INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4), ($1, $5, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner, branchMember]);
+      const branch = (await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
+      await rows("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4), ($1, $5, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner, branchMember]);
     }
     const grant = async (userId: string, kind: 'company' | 'member' = 'company') => {
       const id = randomUUID();
       await rows(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3, $6, ${kind === 'member' ? '$3' : 'NULL'})`,
         [orgId, id, userId, `oauth-${id}`, `client-${id}`, kind],
       );
       return id;
     };
     // Planted on purpose: what a grant must never read.
-    const party = (await rows<{ id: string }>("INSERT INTO crove_kernel.party (org_id, name, kind, email, phone) VALUES ($1, 'Khách bí mật', 'organization', 'secret-customer@example.test', '0900000000') RETURNING id", [orgId]))[0]?.id as string;
+    const party = (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone) VALUES ($1, 'Khách bí mật', 'organization', 'secret-customer@example.test', '0900000000') RETURNING id", [orgId]))[0]?.id as string;
     // One balanced entry on the default entity, `ago` days before today, naming the party on both lines when asked.
     const post = async (ago: number, debit: string, credit: string, amount: string, partyId: string | null = null) =>
       admin(async (c) => {
         await c.query('BEGIN');
         const entry = randomUUID();
-        await c.query(`INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, ${day(-ago)}, 'secret text', 'finance.test', $3, $4)`, [orgId, entry, randomUUID(), entity]);
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, ${day(-ago)}, 'secret text', 'finance.test', $3, $4)`, [orgId, entry, randomUUID(), entity]);
         await c.query(
-          `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, $7, $6), ($1, $2, 2, $4, 0, $5, $7, $6)`,
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, $7, $6), ($1, $2, 2, $4, 0, $5, $7, $6)`,
           [orgId, entry, debit, credit, amount, entity, partyId],
         );
         await c.query('COMMIT');
@@ -97,15 +97,15 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
       await admin(async (c) => {
         await c.query('BEGIN');
         await c.query(
-          `INSERT INTO crove_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
            VALUES ($1, $2, $3, 'SECRETSERIES', $7, ${day(-ago)}, 'VND', $4, 0, $4, $5, $6)`,
           [orgId, doc, party, total, direction, entity, `INV-SECRET-${doc.slice(0, 8)}`],
         );
         const entry = randomUUID();
-        await c.query(`INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, ${day(-ago)}, 'secret text', 'finance.purchase_document', $3, $4)`, [orgId, entry, doc, entity]);
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, ${day(-ago)}, 'secret text', 'finance.purchase_document', $3, $4)`, [orgId, entry, doc, entity]);
         const [debit, credit] = direction === 'sale' ? ['131', '511'] : ['156', '331'];
         await c.query(
-          `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $5, $3, 0, $4, $6), ($1, $2, 2, $7, 0, $3, $4, $6)`,
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $5, $3, 0, $4, $6), ($1, $2, 2, $7, 0, $3, $4, $6)`,
           [orgId, entry, total, party, debit, entity, credit],
         );
         await c.query('COMMIT');
@@ -113,7 +113,7 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     }
     // An item the owner entered: its words and its kind are what must not leave.
     const item = (label: string, category: string, direction: 'in' | 'out', amount: string, firstOffset: number, recurrence: 'once' | 'monthly' | 'quarterly') =>
-      rows(`INSERT INTO crove_finance.cash_forecast_item (org_id, legal_entity_id, label, category, direction, amount, first_date, recurrence) VALUES ($1, $2, $3, $4, $5, $6, ${day(firstOffset)}, $7)`, [orgId, entity, label, category, direction, amount, recurrence]);
+      rows(`INSERT INTO ludy_finance.cash_forecast_item (org_id, legal_entity_id, label, category, direction, amount, first_date, recurrence) VALUES ($1, $2, $3, $4, $5, $6, ${day(firstOffset)}, $7)`, [orgId, entity, label, category, direction, amount, recurrence]);
     const read = async (userId: string, input: unknown = {}) => rt.query<Record<string, unknown>>('finance.mcp.cash_forecast', input, { actor: mcp(userId, await grant(userId)), orgId });
     return { orgId, owner, member, branchAdmin, branchMember, entity, party, grant, post, invoice, item, read };
   }
@@ -128,9 +128,9 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     db = createDb(pool);
@@ -229,9 +229,9 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
       );
     };
     const two = await org(true);
-    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [two.orgId]);
+    await rows('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [two.orgId]);
     const one = await org();
-    await rows('UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [one.orgId]);
+    await rows('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [one.orgId]);
     // The owner's member-bound grant in a one-entity org passes the role check and the whole-org guard: only the grant-kind check in the handler refuses it.
     for (const [o, who, label] of [[two, two.member, 'member'], [two, two.branchMember, 'branch-limited member'], [one, one.owner, 'owner, one entity']] as const) {
       const error = await refusedWith(o, who);

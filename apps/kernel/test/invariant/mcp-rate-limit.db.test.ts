@@ -43,17 +43,17 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(
       adminUrl,
-      { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw', crove_prober: 'test-prober-pw' },
+      { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw', ludy_prober: 'test-prober-pw' },
       dbIds,
     );
 
     const app = new URL(adminUrl);
-    app.username = dbIds.roleName('crove_app');
+    app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
     appUrl = app.toString();
 
     const worker = new URL(adminUrl);
-    worker.username = dbIds.roleName('crove_worker');
+    worker.username = dbIds.roleName('ludy_worker');
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
@@ -79,7 +79,7 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     const { rows: execRows, activeAllowed } = await auditRoleFunctionExecute(
       adminClient,
       dbIds,
-      'crove_kernel.mcp_rate_limit_take(text,text,integer,integer)',
+      'ludy_kernel.mcp_rate_limit_take(text,text,integer,integer)',
       ['crove_app'],
       'non_system',
     );
@@ -88,14 +88,14 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     expect(execRows.filter((r) => r.ok !== r.expected)).toEqual([]);
 
     const publicExec = await adminClient.query<{ ok: boolean }>(
-      `SELECT pg_catalog.has_function_privilege('public', 'crove_kernel.mcp_rate_limit_take(text,text,integer,integer)'::regprocedure, 'EXECUTE') AS ok`,
+      `SELECT pg_catalog.has_function_privilege('public', 'ludy_kernel.mcp_rate_limit_take(text,text,integer,integer)'::regprocedure, 'EXECUTE') AS ok`,
     );
     expect(publicExec.rows[0]?.ok).toBe(false);
 
     const privRows = await auditRoleTablePrivileges(
       adminClient,
       dbIds,
-      'crove_kernel.mcp_rate_limit',
+      'ludy_kernel.mcp_rate_limit',
       ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
       'non_system',
     );
@@ -137,15 +137,15 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     );
     expect(guard.rows).toHaveLength(1);
 
-    await expect(appPool.query('SELECT count(*) FROM crove_kernel.mcp_rate_limit')).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT count(*) FROM ludy_kernel.mcp_rate_limit')).rejects.toMatchObject({ code: '42501' });
     await expect(
       appPool.query(
-        'INSERT INTO crove_kernel.mcp_rate_limit (bucket, key_hash, expires_at) VALUES ($1, $2, now())',
+        'INSERT INTO ludy_kernel.mcp_rate_limit (bucket, key_hash, expires_at) VALUES ($1, $2, now())',
         ['mcp_addr', shaHex('x')],
       ),
     ).rejects.toMatchObject({ code: '42501' });
     await expect(
-      workerClient.query('SELECT allowed, retry_after_seconds FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)', [
+      workerClient.query('SELECT allowed, retry_after_seconds FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)', [
         'mcp_addr',
         shaHex('worker'),
         10,
@@ -178,7 +178,7 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     ];
     for (const args of badCalls) {
       await expect(
-        appPool.query('SELECT allowed, retry_after_seconds FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)', args),
+        appPool.query('SELECT allowed, retry_after_seconds FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)', args),
       ).rejects.toMatchObject({ code: '22023' });
     }
   });
@@ -189,7 +189,7 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     const results = await Promise.all(
       Array.from({ length: 12 }, () =>
         appPool.query<{ allowed: boolean; retry_after_seconds: number | null }>(
-          'SELECT allowed, retry_after_seconds FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
+          'SELECT allowed, retry_after_seconds FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
           ['oauth_register_addr', k1, 5, 60],
         ),
       ),
@@ -203,13 +203,13 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     expect(refused.every((r) => (r.retry_after_seconds ?? 0) >= 1 && (r.retry_after_seconds ?? 0) <= 60)).toBe(true);
 
     const otherKey = await appPool.query<{ allowed: boolean }>(
-      'SELECT allowed FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
+      'SELECT allowed FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
       ['oauth_register_addr', k2, 5, 60],
     );
     expect(otherKey.rows[0]?.allowed).toBe(true);
 
     const otherBucket = await appPool.query<{ allowed: boolean }>(
-      'SELECT allowed FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
+      'SELECT allowed FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
       ['mcp_grant', k1, 5, 60],
     );
     expect(otherBucket.rows[0]?.allowed).toBe(true);
@@ -219,41 +219,41 @@ describe.skipIf(!ADMIN)('mcp_rate_limit DB invariants (#3978)', () => {
     const key = shaHex('expiry-key');
     for (let i = 0; i < 2; i += 1) {
       const res = await appPool.query<{ allowed: boolean }>(
-        'SELECT allowed FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
+        'SELECT allowed FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
         ['oauth_pairing_addr', key, 2, 60],
       );
       expect(res.rows[0]?.allowed).toBe(true);
     }
     const blocked = await appPool.query<{ allowed: boolean; retry_after_seconds: number | null }>(
-      'SELECT allowed, retry_after_seconds FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
+      'SELECT allowed, retry_after_seconds FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
       ['oauth_pairing_addr', key, 2, 60],
     );
     expect(blocked.rows[0]?.allowed).toBe(false);
     expect(blocked.rows[0]?.retry_after_seconds).toBeGreaterThanOrEqual(1);
 
-    await adminClient.query(`DELETE FROM crove_kernel.mcp_rate_limit`);
+    await adminClient.query(`DELETE FROM ludy_kernel.mcp_rate_limit`);
     const staleHash = shaHex('stale-sweep');
     await adminClient.query(
-      `INSERT INTO crove_kernel.mcp_rate_limit (bucket, key_hash, created_at, expires_at)
+      `INSERT INTO ludy_kernel.mcp_rate_limit (bucket, key_hash, created_at, expires_at)
        SELECT 'mcp_addr', $1, now() - interval '2 minutes', now() - interval '1 second'
        FROM pg_catalog.generate_series(1, 150)`,
       [staleHash],
     );
 
     const afterExpiry = await appPool.query<{ allowed: boolean }>(
-      'SELECT allowed FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
+      'SELECT allowed FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)',
       ['oauth_pairing_addr', key, 2, 60],
     );
     expect(afterExpiry.rows[0]?.allowed).toBe(true);
 
     const remainingAfterFirst = await adminClient.query<{ n: string }>(
-      `SELECT count(*) AS n FROM crove_kernel.mcp_rate_limit WHERE expires_at <= now()`,
+      `SELECT count(*) AS n FROM ludy_kernel.mcp_rate_limit WHERE expires_at <= now()`,
     );
     expect(Number(remainingAfterFirst.rows[0]?.n)).toBe(50);
 
-    await appPool.query('SELECT allowed FROM crove_kernel.mcp_rate_limit_take($1, $2, $3, $4)', ['oauth_pairing_addr', key, 2, 60]);
+    await appPool.query('SELECT allowed FROM ludy_kernel.mcp_rate_limit_take($1, $2, $3, $4)', ['oauth_pairing_addr', key, 2, 60]);
     const remainingAfterSecond = await adminClient.query<{ n: string }>(
-      `SELECT count(*) AS n FROM crove_kernel.mcp_rate_limit WHERE expires_at <= now()`,
+      `SELECT count(*) AS n FROM ludy_kernel.mcp_rate_limit WHERE expires_at <= now()`,
     );
     expect(Number(remainingAfterSecond.rows[0]?.n)).toBe(0);
   });

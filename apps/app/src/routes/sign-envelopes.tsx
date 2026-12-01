@@ -1883,33 +1883,43 @@ export function SignEnvelopesPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          canWriteSign ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDiffOpen(true)}
-                data-testid="sign-open-version-diff-btn"
-              >
-                {t('diff.openButton')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDrafterOpen(true)}
-                data-testid="sign-open-drafter-btn"
-              >
-                {t('drafter.openButton')}
-              </Button>
-              <Button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                data-testid="sign-new-envelope-btn"
-              >
-                {t('createButton')}
-              </Button>
-            </div>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/o/$slug/sign/verify"
+              params={{ slug }}
+              className={buttonVariants({ variant: 'outline' })}
+              data-testid="sign-verify-link"
+            >
+              {t('navVerify')}
+            </Link>
+            {canWriteSign ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDiffOpen(true)}
+                  data-testid="sign-open-version-diff-btn"
+                >
+                  {t('diff.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDrafterOpen(true)}
+                  data-testid="sign-open-drafter-btn"
+                >
+                  {t('drafter.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  data-testid="sign-new-envelope-btn"
+                >
+                  {t('createButton')}
+                </Button>
+              </>
+            ) : null}
+          </div>
         }
       />
 
