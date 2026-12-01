@@ -73,14 +73,19 @@ import {
   zYoutubeCommentsSet,
   YOUTUBE_COMMENT_SCOPE,
   YOUTUBE_MODERATE_UNITS,
+  YOUTUBE_ORG_DAILY_BUDGET_MAX,
+  YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   YOUTUBE_POLL_BUDGET_UNITS,
   YOUTUBE_POLL_MAX_UNITS,
   YOUTUBE_POLL_RETRY_MINUTES,
   YOUTUBE_POLL_DELAYS_MINUTES,
   YOUTUBE_REPLY_UNITS,
+  youtubeOrgBudgetAllowed,
+  youtubeOrgQuotaNow,
   youtubePollAllowed,
   youtubePollDelayMinutes,
   youtubeQuotaNow,
+  type YoutubeOrgQuotaState,
   type YoutubeCommentsStatus,
   zSavedReplyId,
   zSavedReplyInput,
@@ -89,6 +94,7 @@ import {
   SAVED_REPLIES_MAX,
   CONVERSATION_DRAFT_MESSAGES,
   CONVERSATION_OTHERS_MAX,
+  CONVERSATION_OTHER_PREVIEW_CHARS,
   CONVERSATION_COMPOSING_EVERY_SECONDS,
   CONVERSATION_COMPOSING_SECONDS,
   zConversationComposing,
@@ -139,7 +145,7 @@ import { z } from 'zod';
 import { zId, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
+import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { createMailMessage } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -246,6 +252,19 @@ interface ConnectionRow {
   scopes: string[];
   updated_at: Date;
 }
+// Per-org daily Google/YouTube quota cap configuration (#3149).
+export interface ConversationQuotaOptions {
+  youtubeOrgDailyBudget?: number | undefined;
+}
+
+function normalizeYoutubeOrgDailyBudget(value?: number): number {
+  if (value === undefined) return YOUTUBE_ORG_DAILY_BUDGET_UNITS;
+  if (!Number.isInteger(value) || value < 1 || value > YOUTUBE_ORG_DAILY_BUDGET_MAX) {
+    throw new Error(`YOUTUBE_ORG_DAILY_BUDGET_INVALID: must be an integer from 1 to ${YOUTUBE_ORG_DAILY_BUDGET_MAX}`);
+  }
+  return value;
+}
+
 // A YouTube connection's quota counters (#3134), as the pure functions of the contract read them.
 async function youtubeQuotaRow(ctx: Pick<QueryContext, 'trx' | 'orgId'>, connectionId: string, lock = false) {
   const query = ctx.trx
@@ -258,15 +277,137 @@ async function youtubeQuotaRow(ctx: Pick<QueryContext, 'trx' | 'orgId'>, connect
   return (lock ? query.forUpdate() : query).executeTakeFirst();
 }
 
-// A reply to a YouTube comment is refused up front while Google has said the project's quota is spent (a call would be refused anyway, and costs a
-// unit): the person is told when sending is possible again. Sending resumes by itself after the reset, as the block ends.
-async function refuseWhileYoutubeQuotaSpent(ctx: Pick<QueryContext, 'trx' | 'orgId'>, now: Date, connectionId: string, act: 'reply' | 'hide' = 'reply'): Promise<void> {
-  const row = await youtubeQuotaRow(ctx, connectionId);
-  if (row?.quota_blocked_until && row.quota_blocked_until.getTime() > now.getTime()) {
-    const until = { until: row.quota_blocked_until.toISOString() };
+// Reads all YouTube connections of the org (active and revoked, so disconnecting and reconnecting cannot bypass the daily cap)
+// and aggregates the org's Pacific-day total units and active project-quota block (#3149).
+async function youtubeOrgQuotaRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
+  return ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until'])
+    .where('org_id', '=', ctx.orgId)
+    .where('provider', '=', 'youtube')
+    .execute();
+}
+
+async function youtubeOrgQuota(ctx: Pick<QueryContext, 'trx' | 'orgId'>, now: Date): Promise<YoutubeOrgQuotaState> {
+  const rows = await youtubeOrgQuotaRows(ctx);
+  return youtubeOrgQuotaNow(
+    rows.map((r) => ({ resetAt: r.quota_reset_at, pollUnits: r.quota_poll_units, replyUnits: r.quota_reply_units, blockedUntil: r.quota_blocked_until })),
+    now,
+  );
+}
+
+// Reads all YouTube connections of the org (active and revoked, so disconnecting and reconnecting cannot bypass the daily cap)
+// together with units reserved by queued or in-flight YouTube replies and pending hides in a single SQL statement (#3149).
+// Using one MVCC snapshot prevents a READ COMMITTED split-snapshot race if reply_record/hide_record commits between reads.
+async function youtubeOrgQuotaWithInFlight(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  now: Date,
+  excludeMessageId?: string,
+): Promise<{ org: YoutubeOrgQuotaState; inFlightUnits: number }> {
+  const { rows } = await sql<{
+    quota_reset_at: Date | null;
+    quota_poll_units: number;
+    quota_reply_units: number;
+    quota_blocked_until: Date | null;
+    in_flight_units: string;
+  }>`
+    WITH yt_channels AS (
+      SELECT id, quota_reset_at, quota_poll_units, quota_reply_units, quota_blocked_until
+      FROM ludy_kernel.channel_connection
+      WHERE org_id = ${ctx.orgId}::uuid AND provider = 'youtube'
+    ),
+    in_flight AS (
+      SELECT coalesce(sum(
+        (CASE WHEN m.send_state IN ('queued', 'sending') THEN ${YOUTUBE_REPLY_UNITS} ELSE 0 END)
+        + (CASE WHEN m.hide_request IS NOT NULL THEN ${YOUTUBE_MODERATE_UNITS} ELSE 0 END)
+      ), 0)::text AS units
+      FROM ludy_kernel.conversation_message m
+      JOIN yt_channels c ON c.id = m.channel_connection_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND (m.send_state IN ('queued', 'sending') OR m.hide_request IS NOT NULL)
+        AND (${excludeMessageId ?? null}::uuid IS NULL OR m.id <> ${excludeMessageId ?? null}::uuid)
+    )
+    SELECT c.quota_reset_at, c.quota_poll_units, c.quota_reply_units, c.quota_blocked_until, f.units AS in_flight_units
+    FROM yt_channels c
+    CROSS JOIN in_flight f`.execute(ctx.trx);
+  const org = youtubeOrgQuotaNow(
+    rows.map((r) => ({ resetAt: r.quota_reset_at, pollUnits: r.quota_poll_units, replyUnits: r.quota_reply_units, blockedUntil: r.quota_blocked_until })),
+    now,
+  );
+  return { org, inFlightUnits: Number(rows[0]?.in_flight_units ?? 0) };
+}
+
+// Lock hierarchy Level 0 (acquired before any channel_connection, conversation, or conversation_message FOR UPDATE lock)
+// to serialize per-org YouTube quota reservations without deadlocking with channel_connection -> conversation_message locks (#3149).
+async function lockYoutubeOrgQuota(ctx: CommandContext): Promise<void> {
+  await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.youtube_quota', ctx.orgId));
+}
+
+// Unlocked peeks used before Level 0 acquisition so non-YouTube channels pay zero advisory lock overhead.
+async function isYoutubeConversation(ctx: Pick<QueryContext, 'trx' | 'orgId'>, conversationId: string): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.conversation as cv')
+    .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'cv.org_id').onRef('c.id', '=', 'cv.channel_connection_id'))
+    .select('c.provider')
+    .where('cv.org_id', '=', ctx.orgId)
+    .where('cv.id', '=', conversationId)
+    .executeTakeFirst();
+  return row?.provider === 'youtube';
+}
+
+async function isYoutubeMessage(ctx: Pick<QueryContext, 'trx' | 'orgId'>, messageId: string): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.conversation_message as m')
+    .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.channel_connection_id'))
+    .select('c.provider')
+    .where('m.org_id', '=', ctx.orgId)
+    .where('m.id', '=', messageId)
+    .executeTakeFirst();
+  return row?.provider === 'youtube';
+}
+
+// A reply or hide on a YouTube comment is refused up front while Google has said the project's quota is spent,
+// or when the org has reached its fair-share daily YouTube quota cap (#3134, #3149).
+async function refuseWhileYoutubeQuotaSpent(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  now: Date,
+  act: 'reply' | 'hide' = 'reply',
+  orgBudget: number = YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  excludeMessageId?: string,
+): Promise<void> {
+  const { org, inFlightUnits: inFlight } = await youtubeOrgQuotaWithInFlight(ctx, now, excludeMessageId);
+  const cost = act === 'hide' ? YOUTUBE_MODERATE_UNITS : YOUTUBE_REPLY_UNITS;
+  const check = youtubeOrgBudgetAllowed(org, now, cost, orgBudget, inFlight);
+  if (check.allowed) return;
+  if (check.reason === 'blocked') {
+    const until = { until: check.until.toISOString() };
     if (act === 'hide') throw new DomainError('YOUTUBE_QUOTA_SPENT', 409, 'Hạn mức YouTube trong ngày đã hết, chưa ẩn hay hiện lại được bình luận. Làm lại được sau khi hạn mức đặt lại', until);
     throw new DomainError('YOUTUBE_QUOTA_SPENT', 409, 'Hạn mức YouTube trong ngày đã hết, chưa gửi được trả lời. Sẽ gửi lại được sau khi hạn mức đặt lại', until);
   }
+  const detail = { until: check.until.toISOString(), used: String(org.totalUnits + inFlight), budget: String(orgBudget) };
+  if (act === 'hide') {
+    throw new DomainError('YOUTUBE_ORG_QUOTA_SPENT', 409, 'Tổ chức đã dùng hết hạn mức YouTube được chia trong ngày, chưa ẩn hay hiện lại được bình luận. Làm lại được sau khi hạn mức đặt lại', detail);
+  }
+  throw new DomainError('YOUTUBE_ORG_QUOTA_SPENT', 409, 'Tổ chức đã dùng hết hạn mức YouTube được chia trong ngày, chưa gửi được trả lời. Sẽ gửi lại được sau khi hạn mức đặt lại', detail);
+}
+
+// Records Google's project-level quota refusal from a reply or hide call onto the channel row (#3149),
+// holding subsequent replies, hides, and polls until the Pacific midnight reset.
+async function blockYoutubeQuota(ctx: CommandContext, connectionId: string, retryAt?: string): Promise<void> {
+  const row = await youtubeQuotaRow(ctx, connectionId, true);
+  if (row?.provider !== 'youtube') return;
+  const q = youtubeQuotaNow({ resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until }, ctx.now);
+  const parsed = retryAt ? new Date(retryAt) : null;
+  const maxBlockMs = ctx.now.getTime() + 48 * HOUR_MS;
+  const target = parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() > ctx.now.getTime() && parsed.getTime() <= maxBlockMs ? parsed : q.resetAt;
+  const blockedUntil = q.blockedUntil && q.blockedUntil.getTime() > target.getTime() ? q.blockedUntil : target;
+  const nextPollAt = row.comments_enabled && (!row.history_next_at || row.history_next_at.getTime() < blockedUntil.getTime()) ? blockedUntil : row.history_next_at;
+  await ctx.trx
+    .updateTable('ludy_kernel.channel_connection')
+    .set({ quota_reset_at: q.resetAt, quota_poll_units: q.pollUnits, quota_reply_units: q.replyUnits, quota_blocked_until: blockedUntil, history_next_at: nextPollAt })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', connectionId)
+    .execute();
 }
 
 // `lock`: the intake reads the connection under a key-share lock held to the end of its transaction (#3299). A disconnect holds the row for update,
@@ -286,10 +427,13 @@ async function connectionOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>, connection
 // else the fallback. What a platform says in words may name a person, so it never lands in a row (ADR-0037).
 const code = (value: string | undefined, fallback: string): string => (value !== undefined && /^[A-Za-z0-9_.:-]{1,60}$/.test(value) ? value : fallback);
 
-const previewOf = (body: string): string => {
+// The last words of a thread on one line, cut to `max` characters with an ellipsis (the list's preview, and the shorter one of the contact panel, #3722).
+const previewOf = (body: string, max: number = CONVERSATION_PREVIEW_CHARS): string => {
   const flat = body.replace(/\s+/g, ' ').trim();
-  return flat.length <= CONVERSATION_PREVIEW_CHARS ? flat : `${flat.slice(0, CONVERSATION_PREVIEW_CHARS - 1)}…`;
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 };
+// How much of another thread's last message the contact panel's read takes from the database (#3722): enough for its short preview after spaces fold.
+const OTHER_PREVIEW_READ_CHARS = 1000;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Telegram Business threads (#3191): a thread `b:<chat id>:<business connection id>` is answered only through the account it came in on, and only
@@ -315,6 +459,30 @@ const businessBlockError = (block: BusinessReplyBlock): DomainError =>
     : block === 'business_stopped'
       ? new DomainError('BUSINESS_ACCOUNT_STOPPED', 409, 'Tài khoản Telegram Business này chưa được cho phép hoặc đã ngắt, nên chưa trả lời được')
       : new DomainError('BUSINESS_ACCOUNT_READ_ONLY', 409, 'Bot chưa có quyền trả lời của tài khoản Telegram Business này');
+
+// Whether the platform's free-reply window is closed for this thread: either the stored deadline passed, or an
+// outbound-only Meta direct thread (Messenger / Instagram DM) has no observed customer message so neither the 24h
+// standard window nor the 7d HUMAN_AGENT window is known to be open.
+const isReplyWindowClosed = (
+  provider: string,
+  kind: ConversationKind,
+  externalThreadId: string,
+  replyWindowUntil: Date | null,
+  lastInboundAt: Date | null,
+  nowMs: number,
+): boolean => {
+  if (replyWindowUntil && replyWindowUntil.getTime() < nowMs) return true;
+  if (
+    (provider === 'facebook_page' || provider === 'instagram') &&
+    kind === 'direct' &&
+    !externalThreadId.startsWith('private:') &&
+    replyWindowUntil === null &&
+    lastInboundAt === null
+  ) {
+    return true;
+  }
+  return false;
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Intake
@@ -893,8 +1061,9 @@ async function ingestEvent(
 
   const sentAt = new Date(event.at);
   // Before opening a new direct thread on an outbound echo, check whether this echo is the platform's confirmation of an in-flight
-  // one-shot private reply (`external_thread_id LIKE 'private:%'`) whose Graph answer did not reach us. Matching here avoids creating
-  // an empty ghost thread under the PSID and works even when the original comment had no `from.id`.
+  // one-shot private reply (`external_thread_id LIKE 'private:%'`) for this exact customer (`identity_id = identity.id`) whose Graph
+  // answer did not reach us. Scoping by `identity_id` prevents an outbound echo to another customer with the same body from settling
+  // this private reply and dropping the other customer's echo.
   if (event.direction === 'out' && event.kind === 'direct') {
     const privateConvs = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
@@ -902,6 +1071,7 @@ async function ingestEvent(
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('kind', '=', 'direct')
+      .where('identity_id', '=', identity.id)
       .where('external_thread_id', 'like', 'private:%')
       .execute();
     if (privateConvs.length > 0) {
@@ -943,6 +1113,40 @@ async function ingestEvent(
           .where('state', 'in', ['started', 'ambiguous'])
           .execute();
         return 'stored';
+      }
+    }
+  }
+
+  // Link a customer's Messenger/Instagram DM answer (and subsequent messages) to their existing private-reply conversation
+  // when no separate PSID/IGSID thread exists yet, keeping parent_conversation_id, assignee, and reply history intact.
+  if (
+    event.kind === 'direct' &&
+    !event.threadId.startsWith('private:') &&
+    (provider === 'facebook_page' || provider === 'instagram' || provider === 'sandbox')
+  ) {
+    const existingDirect = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('kind', '=', 'direct')
+      .where('external_thread_id', '=', event.threadId)
+      .executeTakeFirst();
+    if (!existingDirect) {
+      const privateThread = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('external_thread_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', connectionId)
+        .where('kind', '=', 'direct')
+        .where('identity_id', '=', identity.id)
+        .where('external_thread_id', 'like', 'private:%')
+        .orderBy(sql`last_message_at DESC NULLS LAST`)
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (privateThread) {
+        event = { ...event, threadId: privateThread.external_thread_id };
       }
     }
   }
@@ -1372,8 +1576,8 @@ export const conversationGet = defineQuery({
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
     if (!connection || connection.status !== 'active') reason = 'channel_inactive';
-    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || parent?.external_thread_id?.startsWith('private:')) reason = 'not_supported';
-    else if (row.reply_window_until && row.reply_window_until.getTime() < Date.now()) reason = 'window_closed';
+    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
+    else if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, parent?.external_thread_id ?? '', row.reply_window_until, row.last_inbound_at, Date.now())) reason = 'window_closed';
     else reason = (await businessReplyBlock(ctx, row.channel_connection_id, connection.provider, parent?.external_thread_id ?? '', row.reply_window_until, Date.now())) ?? null;
     let gap: ConversationDetail['gap'] = null;
     const lastAt = row.last_message_at;
@@ -1391,12 +1595,21 @@ export const conversationGet = defineQuery({
       .executeTakeFirst();
     const lastCustomer = [...messages].find((m) => m.direction === 'in' && m.platform_removed_at === null && m.body.trim() !== '');
     const suggestions = lastCustomer && lastCustomer.seq === row.last_seq ? matchSavedReplies(lastCustomer.body, await savedRepliesOf(ctx), 3) : [];
-    // The customer's other threads that this reader may read (row-level security), for the contact panel: what they are and where they stand.
+    // The customer's other threads that this reader may read (row-level security), for the contact panel: what they are, where they stand, and what tells
+    // them apart (#3722): the email subject, the first words of the last message and the reader's unread mark, read by the list's own rule in the same
+    // statement (at most CONVERSATION_OTHERS_MAX rows, each a seek on the thread's last message and the reader's read mark). The message is read under
+    // its own row-level security like the list's preview, and only its head leaves the database: the preview is far shorter than that.
     const otherRows = row.identity_id
       ? await ctx.trx
           .selectFrom('ludy_kernel.conversation as o')
           .innerJoin('ludy_kernel.channel_connection as oc', (j) => j.onRef('oc.org_id', '=', 'o.org_id').onRef('oc.id', '=', 'o.channel_connection_id'))
-          .select(['o.id', 'o.kind', 'o.status', 'o.channel_connection_id', 'oc.provider', 'oc.display_name', 'o.last_message_at'])
+          .select(['o.id', 'o.kind', 'o.status', 'o.channel_connection_id', 'oc.provider', 'oc.display_name', 'o.last_message_at', 'o.subject', 'o.last_seq'])
+          .select([
+            sql<string | null>`(SELECT pg_catalog.left(m.body, ${OTHER_PREVIEW_READ_CHARS}) FROM ludy_kernel.conversation_message m
+              WHERE m.org_id = o.org_id AND m.conversation_id = o.id ORDER BY m.seq DESC LIMIT 1)`.as('preview'),
+            sql<number | null>`(SELECT r.last_read_seq FROM ludy_kernel.conversation_read r
+              WHERE r.org_id = o.org_id AND r.conversation_id = o.id AND r.user_id = ${me}::uuid)`.as('read_seq'),
+          ])
           .where('o.org_id', '=', ctx.orgId)
           .where('o.identity_id', '=', row.identity_id)
           .where('o.id', '<>', input.conversationId)
@@ -1413,6 +1626,9 @@ export const conversationGet = defineQuery({
         status: o.status as ConversationSummary['status'],
         channel: { connectionId: o.channel_connection_id, provider: o.provider, displayName: o.display_name },
         lastMessageAt: iso(o.last_message_at),
+        subject: o.kind === 'email' ? o.subject : null,
+        preview: previewOf(o.preview ?? '', CONVERSATION_OTHER_PREVIEW_CHARS),
+        unread: o.last_seq > (o.read_seq ?? 0),
       })),
       draft: draftRow ? { id: draftRow.id, state: draftRow.state as 'requested' | 'live', source: draftRow.source, body: draftRow.state === 'live' ? draftRow.body : null, tainted: true as const } : null,
       suggestions,
@@ -1483,37 +1699,40 @@ async function draftContactName(ctx: CommandContext, conversation: Pick<Conversa
   return contactNameOf({ partyName: party?.name ?? null, displayName: identity?.display_name ?? null });
 }
 
-export const conversationReply = defineCommand({
-  name: 'kernel.conversation.reply',
-  input: zConversationReply,
-  // Visible to the customer, through a platform call the worker makes after this commits (an effect outside Ludy).
-  risk: 'R2',
-  sideEffect: 'external',
-  access: WRITERS,
-  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
-  handler: async (ctx, input): Promise<{ messageId: string; seq: number }> => {
-    const me = requireUser(ctx);
-    refuseUnfilledPlaceholder(input.body);
-    const conversation = await lockConversation(ctx, input.conversationId);
-    const connection = await connectionOf(ctx, conversation.channel_connection_id);
-    if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
-    const rules = conversationRules(connection.provider);
-    if (!rules || !rules.kinds.includes(conversation.kind) || conversation.external_thread_id.startsWith('private:')) {
-      throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
-    }
-    const replyMax =
-      connection.provider === 'facebook_page' && conversation.kind === 'direct'
-        ? CONVERSATION_FACEBOOK_DIRECT_MAX
-        : connection.provider === 'instagram' && conversation.kind === 'direct'
-          ? CONVERSATION_INSTAGRAM_DIRECT_MAX
-          : rules.replyMax;
-    if (input.body.length > replyMax) throw new DomainError('REPLY_TOO_LONG', 422, `Câu trả lời dài tối đa ${replyMax} ký tự`, { max: String(replyMax) });
-    if (conversation.reply_window_until && conversation.reply_window_until.getTime() < ctx.now.getTime()) {
-      throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
-    }
-    const businessBlock = await businessReplyBlock(ctx, conversation.channel_connection_id, connection.provider, conversation.external_thread_id, conversation.reply_window_until, ctx.now.getTime());
-    if (businessBlock) throw businessBlockError(businessBlock);
-    if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, connection.id);
+export function conversationReplyCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.reply',
+    input: zConversationReply,
+    // Visible to the customer, through a platform call the worker makes after this commits (an effect outside Ludy).
+    risk: 'R2',
+    sideEffect: 'external',
+    access: WRITERS,
+    target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+    handler: async (ctx, input): Promise<{ messageId: string; seq: number }> => {
+      const me = requireUser(ctx);
+      refuseUnfilledPlaceholder(input.body);
+      if (await isYoutubeConversation(ctx, input.conversationId)) await lockYoutubeOrgQuota(ctx);
+      const conversation = await lockConversation(ctx, input.conversationId);
+      const connection = await connectionOf(ctx, conversation.channel_connection_id);
+      if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+      const rules = conversationRules(connection.provider);
+      if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+        throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
+      }
+      const replyMax =
+        connection.provider === 'facebook_page' && conversation.kind === 'direct'
+          ? CONVERSATION_FACEBOOK_DIRECT_MAX
+          : connection.provider === 'instagram' && conversation.kind === 'direct'
+            ? CONVERSATION_INSTAGRAM_DIRECT_MAX
+            : rules.replyMax;
+      if (input.body.length > replyMax) throw new DomainError('REPLY_TOO_LONG', 422, `Câu trả lời dài tối đa ${replyMax} ký tự`, { max: String(replyMax) });
+      if (isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
+        throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+      }
+      const businessBlock = await businessReplyBlock(ctx, conversation.channel_connection_id, connection.provider, conversation.external_thread_id, conversation.reply_window_until, ctx.now.getTime());
+      if (businessBlock) throw businessBlockError(businessBlock);
+      if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'reply', orgBudget);
     // The guarantee against two people answering one customer: a message newer than the one the sender saw.
     if (input.lastSeenSeq !== conversation.last_seq) {
       throw new DomainError('CONVERSATION_MOVED', 409, 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời', { lastSeq: String(conversation.last_seq) });
@@ -1589,13 +1808,16 @@ export const conversationReply = defineCommand({
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
     ctx.audit({ conversation_id: conversation.id, message_id: message.id, length: input.body.length, ...(usedDraft ? { draft_id: input.draftId } : {}) });
     return { messageId: message.id, seq };
-  },
-});
+    },
+  });
+}
+export const conversationReply = conversationReplyCommand();
 
-// Sends a one-shot private reply in Messenger to a customer's comment on a Facebook Page post (CV4, #2308, plan section 7): opens a `direct`
-// conversation linked to the comment thread (`parent_conversation_id`) with `external_thread_id = 'private:' + comment.external_message_id`,
-// queues the message, and emits `REPLY_QUEUED`. When the customer answers in Messenger, Meta delivers a standard `messages` webhook under
-// their PSID and the conversation continues there.
+// Sends a one-shot private reply in Messenger or Instagram to a customer's comment (CV4, #2308, plan section 7): opens a `direct`
+// conversation linked to the comment thread (`parent_conversation_id`) with `external_thread_id = 'private:' + comment.external_message_id`
+// and `reply_window_until = comment.sent_at + 7d`, queues the message, and emits `REPLY_QUEUED`. When the customer answers in Messenger
+// or Instagram and no separate PSID/IGSID thread exists yet, their answer links into this private-reply conversation so the comment link,
+// assignee, and reply history stay intact.
 export const conversationReplyPrivately = defineCommand({
   name: 'kernel.conversation.reply_privately',
   input: zConversationPrivateReply,
@@ -1606,18 +1828,27 @@ export const conversationReplyPrivately = defineCommand({
   handler: async (ctx, input): Promise<ConversationPrivateReplied> => {
     const me = requireUser(ctx);
     refuseUnfilledPlaceholder(input.body);
+    const initial = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('conversation_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!initial) throw messageNotFound();
+    // Lock the parent conversation before locking the comment row to match conversationEraseContact's lock order and avoid 40P01 deadlocks.
+    const parentConv = await lockConversation(ctx, initial.conversation_id);
     const comment = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select(['id', 'conversation_id', 'channel_connection_id', 'kind', 'direction', 'external_message_id', 'author_identity_id', 'sent_at', 'platform_removed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
+      .where('conversation_id', '=', parentConv.id)
       .forUpdate()
       .executeTakeFirst();
     if (!comment) throw messageNotFound();
     if (comment.kind !== 'comment_thread' || comment.direction !== 'in' || comment.platform_removed_at !== null || !comment.external_message_id) {
       throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Chỉ có thể trả lời riêng cho bình luận của khách hàng');
     }
-    const parentConv = await lockConversation(ctx, comment.conversation_id);
     const connection = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'status', 'scopes'])
@@ -1661,6 +1892,7 @@ export const conversationReplyPrivately = defineCommand({
       .limit(1)
       .executeTakeFirst();
     const externalThreadId = `private:${comment.external_message_id}`;
+    const privateReplyDeadline = new Date(comment.sent_at.getTime() + 7 * 24 * HOUR_MS);
     await ctx.trx
       .insertInto('ludy_kernel.conversation')
       .values({
@@ -1672,6 +1904,7 @@ export const conversationReplyPrivately = defineCommand({
         parent_conversation_id: parentConv.id,
         identity_id: identityId,
         party_id: linked?.party_id ?? null,
+        reply_window_until: privateReplyDeadline,
         status: 'pending',
         assignee_user_id: me,
         opened_at: ctx.now,
@@ -1727,6 +1960,7 @@ export const conversationReplyPrivately = defineCommand({
       .set({
         last_seq: seq,
         last_message_at: ctx.now,
+        reply_window_until: directConv.reply_window_until ?? privateReplyDeadline,
         status: 'pending',
         resolved_at: null,
         resolved_by: null,
@@ -1799,7 +2033,7 @@ async function queueEmailReply(ctx: CommandContext, conversation: ConversationRo
 
 export interface ReplyWork {
   action: 'none' | 'call';
-  reason?: 'in_flight' | 'settled' | 'channel_inactive';
+  reason?: 'in_flight' | 'settled' | 'channel_inactive' | 'quota_blocked' | 'quota_org_budget';
   messageId?: string;
   callKey?: string;
   provider?: string;
@@ -1828,40 +2062,52 @@ async function staleCall(ctx: CommandContext, key: string): Promise<boolean> {
 
 // Decides whether the worker sends a reply now, and records the call as started first (committed before the platform is
 // called). A message already being sent, or settled, is not sent again.
-export const conversationReplyBegin = defineCommand({
-  name: 'kernel.conversation.reply_begin',
-  input: z.strictObject({ messageId: zId }),
-  // Commits the call as started; the worker then makes it, an effect outside Ludy.
-  risk: 'R2',
-  sideEffect: 'external',
-  access: 'system',
-  target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
-  handler: async (ctx, input): Promise<ReplyWork> => {
-    requireSystem(ctx);
-    const message = await lockMessage(ctx, input.messageId);
-    if (message.direction !== 'out') return { action: 'none', reason: 'settled' };
-    // An email reply goes through the mail queue, which sends it and settles the message (settleEmailReply): there is no platform call here.
-    if (message.kind === 'email') return { action: 'none', reason: 'settled' };
-    if (message.send_state === 'sending') {
-      if (await staleCall(ctx, replyCallKey(message.id, message.send_attempt))) {
-        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'unknown', send_error_code: 'WORKER_LOST' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-        await ctx.trx
-          .updateTable('ludy_kernel.external_call')
-          .set({ state: 'ambiguous', error_kind: 'unknown', error_code: 'WORKER_LOST', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('key', '=', replyCallKey(message.id, message.send_attempt))
-          .where('state', '=', 'started')
-          .execute();
-        return { action: 'none', reason: 'settled' };
+export function conversationReplyBeginCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.reply_begin',
+    input: z.strictObject({ messageId: zId }),
+    // Commits the call as started; the worker then makes it, an effect outside Ludy.
+    risk: 'R2',
+    sideEffect: 'external',
+    access: 'system',
+    target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
+    handler: async (ctx, input): Promise<ReplyWork> => {
+      requireSystem(ctx);
+      const message = await lockMessage(ctx, input.messageId);
+      if (message.direction !== 'out') return { action: 'none', reason: 'settled' };
+      // An email reply goes through the mail queue, which sends it and settles the message (settleEmailReply): there is no platform call here.
+      if (message.kind === 'email') return { action: 'none', reason: 'settled' };
+      if (message.send_state === 'sending') {
+        if (await staleCall(ctx, replyCallKey(message.id, message.send_attempt))) {
+          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'unknown', send_error_code: 'WORKER_LOST' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+          await ctx.trx
+            .updateTable('ludy_kernel.external_call')
+            .set({ state: 'ambiguous', error_kind: 'unknown', error_code: 'WORKER_LOST', updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('key', '=', replyCallKey(message.id, message.send_attempt))
+            .where('state', '=', 'started')
+            .execute();
+          return { action: 'none', reason: 'settled' };
+        }
+        return { action: 'none', reason: 'in_flight' };
       }
-      return { action: 'none', reason: 'in_flight' };
-    }
-    if (message.send_state !== 'queued') return { action: 'none', reason: 'settled' };
-    const connection = await connectionOf(ctx, message.channel_connection_id);
-    if (!connection || connection.status !== 'active' || !conversationRules(connection.provider)) {
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'CHANNEL_NOT_ACTIVE' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-      return { action: 'none', reason: 'channel_inactive' };
-    }
+      if (message.send_state !== 'queued') return { action: 'none', reason: 'settled' };
+      const connection = await connectionOf(ctx, message.channel_connection_id);
+      if (!connection || connection.status !== 'active' || !conversationRules(connection.provider)) {
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'CHANNEL_NOT_ACTIVE' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        return { action: 'none', reason: 'channel_inactive' };
+      }
+      // Fail fast without calling YouTube when Google's quota was already exhausted by an earlier reply/poll,
+      // or when the org's daily fair-share budget can no longer fit this reply (#3149).
+      if (connection.provider === 'youtube') {
+        const org = await youtubeOrgQuota(ctx, ctx.now);
+        const check = youtubeOrgBudgetAllowed(org, ctx.now, YOUTUBE_REPLY_UNITS, orgBudget);
+        if (!check.allowed) {
+          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'YOUTUBE_QUOTA' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+          return { action: 'none', reason: check.reason === 'blocked' ? 'quota_blocked' : 'quota_org_budget' };
+        }
+      }
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
       .innerJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'ludy_kernel.conversation.org_id').onRef('i.id', '=', 'ludy_kernel.conversation.identity_id'))
@@ -1887,6 +2133,9 @@ export const conversationReplyBegin = defineCommand({
       .execute();
     await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'sending', send_error_code: null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
     ctx.audit({ message_id: message.id, attempt: message.send_attempt });
+    // Once a customer has answered a private-reply thread in Messenger/Instagram (`lastInboundAt !== null`), send follow-up replies
+    // to their PSID/IGSID (`conversation.contact`) instead of re-sending `recipient.comment_id`.
+    const threadId = conversation.thread.startsWith('private:') && conversation.lastInboundAt !== null ? conversation.contact : conversation.thread;
     return {
       action: 'call',
       messageId: message.id,
@@ -1895,14 +2144,16 @@ export const conversationReplyBegin = defineCommand({
       connectionId: connection.id,
       connectionVersion: connection.updated_at.toISOString(),
       kind: message.kind,
-      threadId: conversation.thread,
+      threadId,
       postId: conversation.post,
       contactId: conversation.contact,
       lastInboundAt: conversation.lastInboundAt ? conversation.lastInboundAt.toISOString() : null,
       text: message.body,
     };
-  },
-});
+    },
+  });
+}
+export const conversationReplyBegin = conversationReplyBeginCommand();
 
 const zErrorKind = z.enum(['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient']);
 // What a call row keeps of the platform's id of an accepted reply: only for Telegram, the part after the last colon.
@@ -1920,8 +2171,12 @@ interface CallSet {
   external_ref?: string;
 }
 const zCallResult = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('accepted'), externalId: z.string().min(1).max(300) }),
-  z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional() }),
+  z.strictObject({
+    kind: z.literal('accepted'),
+    externalId: z.string().min(1).max(300),
+    recipientId: z.string().min(1).max(200).refine((value) => !value.includes('\u0000'), 'NUL character').optional(),
+  }),
+  z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional(), retryAt: z.iso.datetime({ offset: true }).optional() }),
   z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional() }),
 ]);
 
@@ -1954,15 +2209,87 @@ export const conversationReplyRecord = defineCommand({
     requireSystem(ctx);
     // A YouTube reply adds to the connection's quota under its row's lock (countYoutubeReplyUnits). The erase of a channel locks the channel's row and
     // then deletes its messages, so this takes the two in the same order (channel, then message) for YouTube: otherwise the two could wait for each other.
-    const own = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('channel_connection_id').where('org_id', '=', ctx.orgId).where('id', '=', input.messageId).executeTakeFirst();
+    const own = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['channel_connection_id', 'conversation_id', 'send_attempt', 'send_state'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
+    let psidIdentity: { id: string; party_id: string | null } | undefined;
+    let privateConv: ConversationRow | undefined;
+    if (
+      own &&
+      ownChannel &&
+      input.result.kind === 'accepted' &&
+      input.result.recipientId &&
+      input.callKey === replyCallKey(input.messageId, own.send_attempt) &&
+      (own.send_state === 'sending' || own.send_state === 'unknown' || own.send_state === 'sent')
+    ) {
+      const candidate = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'identity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', own.conversation_id)
+        .where('kind', '=', 'direct')
+        .where('external_thread_id', 'like', 'private:%')
+        .executeTakeFirst();
+      if (candidate) {
+        const oldIdentity = candidate.identity_id
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select('display_name')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', candidate.identity_id)
+              .executeTakeFirst()
+          : undefined;
+        // Acquire locks in the same order as ingestEvent (conversation_identity -> conversation -> conversation_message).
+        psidIdentity = await ctx.trx
+          .insertInto('ludy_kernel.conversation_identity')
+          .values({
+            org_id: ctx.orgId,
+            provider: ownChannel.provider,
+            external_user_id: input.result.recipientId,
+            display_name: oldIdentity?.display_name ?? null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .onConflict((oc) =>
+            oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
+              display_name: sql<string | null>`COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name)`,
+              updated_at: ctx.now,
+            }),
+          )
+          .returning(['id', 'party_id'])
+          .executeTakeFirstOrThrow();
+        privateConv = (await ctx.trx
+          .selectFrom('ludy_kernel.conversation')
+          .select(CONVERSATION_COLUMNS)
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', candidate.id)
+          .forUpdate()
+          .executeTakeFirst()) as ConversationRow | undefined;
+      }
+    }
     const message = await lockMessage(ctx, input.messageId);
     const current = replyCallKey(message.id, message.send_attempt);
     const { result } = input;
+    const linkPrivateRecipient = async () => {
+      if (!privateConv || !psidIdentity) return;
+      const nextPartyId = privateConv.party_id ?? psidIdentity.party_id ?? null;
+      if (privateConv.identity_id === psidIdentity.id && privateConv.party_id === nextPartyId) return;
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({ identity_id: psidIdentity.id, party_id: nextPartyId, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', privateConv.id)
+        .execute();
+    };
     // The echo of the message may have settled it already; a stale call's answer is ignored.
     if (input.callKey !== current) return { state: message.send_state ?? 'none' };
     if (message.send_state === 'sent') {
+      await linkPrivateRecipient();
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
         .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now, ...(result.kind === 'accepted' ? { external_ref: callRefOf(ownChannel?.provider, result.externalId) } : {}) })
@@ -1983,6 +2310,7 @@ export const conversationReplyRecord = defineCommand({
         .where('key', '=', current)
         .execute();
     if (result.kind === 'accepted') {
+      await linkPrivateRecipient();
       // The platform's id may already belong to a message the echo stored first.
       const clash = await ctx.trx
         .selectFrom('ludy_kernel.conversation_message')
@@ -2002,8 +2330,13 @@ export const conversationReplyRecord = defineCommand({
       return { state: 'sent' };
     }
     if (result.kind === 'rejected') {
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: code(result.code, result.error.toUpperCase()) }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      const failure = code(result.code, result.error.toUpperCase());
+      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: failure }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
       await call({ state: 'failed', error_kind: result.error, error_code: code(result.code, result.error) });
+      // A reply refused for YouTube's project quota holds subsequent replies, hides, and polls until reset (#3149).
+      if (ownChannel?.provider === 'youtube' && failure === 'YOUTUBE_QUOTA') {
+        await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
+      }
       return { state: 'failed' };
     }
     await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'unknown', send_error_code: code(result.code, 'UNKNOWN') }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
@@ -2014,16 +2347,19 @@ export const conversationReplyRecord = defineCommand({
 
 // A person settles a reply the platform refused or left unclear: send it again as a new attempt (for an unclear one, the
 // person has looked on the platform and found it did not go out), or record that it did go out.
-export const conversationReplySettle = defineCommand({
-  name: 'kernel.conversation.reply_settle',
-  input: zConversationSettle,
-  risk: 'R2',
-  sideEffect: 'external',
-  access: WRITERS,
-  target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
-  handler: async (ctx, input): Promise<{ messageId: string; state: string }> => {
-    requireUser(ctx);
-    const message = await lockMessage(ctx, input.messageId);
+export function conversationReplySettleCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.reply_settle',
+    input: zConversationSettle,
+    risk: 'R2',
+    sideEffect: 'external',
+    access: WRITERS,
+    target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
+    handler: async (ctx, input): Promise<{ messageId: string; state: string }> => {
+      requireUser(ctx);
+      if (input.action === 'retry' && (await isYoutubeMessage(ctx, input.messageId))) await lockYoutubeOrgQuota(ctx);
+      const message = await lockMessage(ctx, input.messageId);
     if (message.direction !== 'out' || (message.send_state !== 'failed' && message.send_state !== 'unknown')) {
       throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này không cần xử lý thêm');
     }
@@ -2056,14 +2392,21 @@ export const conversationReplySettle = defineCommand({
       throw new DomainError('SEND_UNKNOWN_NO_RESEND', 409, 'Tin nhắn này có thể đã đến khách. Hãy kiểm tra trên kênh rồi đánh dấu là đã gửi, không gửi lại bằng nút');
     }
     if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
-    const thread = await ctx.trx.selectFrom('ludy_kernel.conversation').select(['reply_window_until', 'last_seq', 'external_thread_id']).where('org_id', '=', ctx.orgId).where('id', '=', message.conversation_id).executeTakeFirst();
+    const thread = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['kind', 'reply_window_until', 'last_inbound_at', 'last_seq', 'external_thread_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.conversation_id)
+      .executeTakeFirst();
     // The same rule as a new reply: a newer message means the customer's words changed what is worth saying, so an earlier reply is not
     // sent after it; a person writes a new one.
     if (thread && thread.last_seq > message.seq) throw new DomainError('CONVERSATION_MOVED', 409, 'Hội thoại vừa có tin mới nên chưa gửi lại. Hãy đọc tin mới rồi viết câu trả lời mới');
-    if (thread?.reply_window_until && thread.reply_window_until.getTime() < ctx.now.getTime()) throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+    if (thread && isReplyWindowClosed(connection.provider, thread.kind as ConversationKind, thread.external_thread_id, thread.reply_window_until, thread.last_inbound_at, ctx.now.getTime())) {
+      throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+    }
     const businessBlock = thread ? await businessReplyBlock(ctx, message.channel_connection_id, connection.provider, thread.external_thread_id, thread.reply_window_until, ctx.now.getTime()) : null;
     if (businessBlock) throw businessBlockError(businessBlock);
-    if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, connection.id);
+    if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'reply', orgBudget);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       // A new attempt has no platform id yet: the earlier attempt's id would let its late status mark this one (and a failed attempt keeps none a status could use).
@@ -2076,47 +2419,54 @@ export const conversationReplySettle = defineCommand({
     else await ctx.emit(REPLY_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
     ctx.audit({ message_id: message.id, action: 'retry', attempt: message.send_attempt + 1 });
     return { messageId: message.id, state: 'queued' };
-  },
-});
+    },
+  });
+}
+export const conversationReplySettle = conversationReplySettleCommand();
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Hiding a comment
 // ---------------------------------------------------------------------------------------------------------------------
 
-export const conversationHide = defineCommand({
-  name: 'kernel.conversation.hide',
-  input: zConversationHide,
-  // Hides or shows the comment on the platform, through a call the worker makes after this commits.
-  risk: 'R2',
-  sideEffect: 'external',
-  access: WRITERS,
-  target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
-  handler: async (ctx, input): Promise<{ messageId: string }> => {
-    const me = requireUser(ctx);
-    const message = await lockMessage(ctx, input.messageId);
-    if (message.kind !== 'comment_thread' || message.direction !== 'in' || message.platform_removed_at) throw new DomainError('HIDE_NOT_SUPPORTED', 409, 'Chỉ ẩn được bình luận của khách');
-    const connection = await connectionOf(ctx, message.channel_connection_id);
-    if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
-    if (!conversationRules(connection.provider)?.canHide) throw new DomainError('HIDE_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ ẩn bình luận');
-    // YouTube (#3808): the call needs the comment scope, which a grant made before it (or one the owner narrowed) may lack: refused with the way out, nothing queued.
-    if (connection.provider === 'youtube' && !connection.scopes.includes(YOUTUBE_COMMENT_SCOPE)) {
-      throw new DomainError('YOUTUBE_SCOPE_MISSING', 409, 'Kênh YouTube này chưa cấp quyền bình luận, hãy kết nối lại kênh để ẩn bình luận');
-    }
-    const already = input.hidden ? message.hidden_at !== null : message.hidden_at === null;
-    if (already && message.hide_request === null) return { messageId: message.id };
-    // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent, like a reply.
-    if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, connection.id, 'hide');
-    await ctx.trx
-      .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: message.hide_attempt + 1, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', message.id)
-      .execute();
-    await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
-    ctx.audit({ message_id: message.id, hidden: input.hidden });
-    return { messageId: message.id };
-  },
-});
+export function conversationHideCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.hide',
+    input: zConversationHide,
+    // Hides or shows the comment on the platform, through a call the worker makes after this commits.
+    risk: 'R2',
+    sideEffect: 'external',
+    access: WRITERS,
+    target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
+    handler: async (ctx, input): Promise<{ messageId: string }> => {
+      const me = requireUser(ctx);
+      if (await isYoutubeMessage(ctx, input.messageId)) await lockYoutubeOrgQuota(ctx);
+      const message = await lockMessage(ctx, input.messageId);
+      if (message.kind !== 'comment_thread' || message.direction !== 'in' || message.platform_removed_at) throw new DomainError('HIDE_NOT_SUPPORTED', 409, 'Chỉ ẩn được bình luận của khách');
+      const connection = await connectionOf(ctx, message.channel_connection_id);
+      if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+      if (!conversationRules(connection.provider)?.canHide) throw new DomainError('HIDE_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ ẩn bình luận');
+      // YouTube (#3808): the call needs the comment scope, which a grant made before it (or one the owner narrowed) may lack: refused with the way out, nothing queued.
+      if (connection.provider === 'youtube' && !connection.scopes.includes(YOUTUBE_COMMENT_SCOPE)) {
+        throw new DomainError('YOUTUBE_SCOPE_MISSING', 409, 'Kênh YouTube này chưa cấp quyền bình luận, hãy kết nối lại kênh để ẩn bình luận');
+      }
+      const already = input.hidden ? message.hidden_at !== null : message.hidden_at === null;
+      if (already && message.hide_request === null) return { messageId: message.id };
+      // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
+      if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: message.hide_attempt + 1, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', message.id)
+        .execute();
+      await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
+      ctx.audit({ message_id: message.id, hidden: input.hidden });
+      return { messageId: message.id };
+    },
+  });
+}
+export const conversationHide = conversationHideCommand();
 
 export interface HideWork {
   action: 'none' | 'call';
@@ -2132,51 +2482,64 @@ export interface HideWork {
 const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
 
 // Records the hide call as started (or, for a call made again, one more time: hiding is idempotent on the platform).
-export const conversationHideBegin = defineCommand({
-  name: 'kernel.conversation.hide_begin',
-  input: z.strictObject({ messageId: zId }),
-  risk: 'R2',
-  sideEffect: 'external',
-  access: 'system',
-  target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
-  handler: async (ctx, input): Promise<HideWork> => {
-    requireSystem(ctx);
-    const message = await lockMessage(ctx, input.messageId);
-    if (!message.hide_request || !message.external_message_id) return { action: 'none' };
-    const connection = await connectionOf(ctx, message.channel_connection_id);
-    if (!connection || connection.status !== 'active') {
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'CHANNEL_NOT_ACTIVE', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-      return { action: 'none' };
-    }
-    const callKey = hideCallKey(message.id, message.hide_attempt);
-    const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
-    if (!call) {
-      await ctx.trx
-        .insertInto('ludy_kernel.external_call')
-        .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
-        .execute();
-    } else if (call.state === 'started' || call.state === 'ambiguous') {
-      // Made again: the same hide, which the platform treats as one.
-      await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
-    } else {
-      return { action: 'none' };
-    }
-    return {
-      action: 'call',
-      messageId: message.id,
-      callKey,
-      provider: connection.provider,
-      connectionId: connection.id,
-      connectionVersion: connection.updated_at.toISOString(),
-      externalMessageId: message.external_message_id,
-      hidden: message.hide_request === 'hide',
-    };
-  },
-});
+export function conversationHideBeginCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.hide_begin',
+    input: z.strictObject({ messageId: zId }),
+    risk: 'R2',
+    sideEffect: 'external',
+    access: 'system',
+    target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
+    handler: async (ctx, input): Promise<HideWork> => {
+      requireSystem(ctx);
+      const message = await lockMessage(ctx, input.messageId);
+      if (!message.hide_request || !message.external_message_id) return { action: 'none' };
+      const connection = await connectionOf(ctx, message.channel_connection_id);
+      if (!connection || connection.status !== 'active') {
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'CHANNEL_NOT_ACTIVE', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        return { action: 'none' };
+      }
+      // Fail fast without calling YouTube when Google's quota is already blocked or the org's daily fair-share budget cannot fit 50 units (#3149).
+      if (connection.provider === 'youtube') {
+        const org = await youtubeOrgQuota(ctx, ctx.now);
+        const check = youtubeOrgBudgetAllowed(org, ctx.now, YOUTUBE_MODERATE_UNITS, orgBudget);
+        if (!check.allowed) {
+          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'YOUTUBE_QUOTA', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+          return { action: 'none' };
+        }
+      }
+      const callKey = hideCallKey(message.id, message.hide_attempt);
+      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
+      if (!call) {
+        await ctx.trx
+          .insertInto('ludy_kernel.external_call')
+          .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
+          .execute();
+      } else if (call.state === 'started' || call.state === 'ambiguous') {
+        // Made again: the same hide, which the platform treats as one.
+        await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
+      } else {
+        return { action: 'none' };
+      }
+      return {
+        action: 'call',
+        messageId: message.id,
+        callKey,
+        provider: connection.provider,
+        connectionId: connection.id,
+        connectionVersion: connection.updated_at.toISOString(),
+        externalMessageId: message.external_message_id,
+        hidden: message.hide_request === 'hide',
+      };
+    },
+  });
+}
+export const conversationHideBegin = conversationHideBeginCommand();
 
 const zHideResult = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('done') }),
-  z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional() }),
+  z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional(), retryAt: z.iso.datetime({ offset: true }).optional() }),
   z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional() }),
 ]);
 
@@ -2191,7 +2554,8 @@ export const conversationHideRecord = defineCommand({
     requireSystem(ctx);
     // A YouTube hide adds to the connection's quota under its row's lock, so (as for a reply) the channel's row is locked before the message's.
     const own = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('channel_connection_id').where('org_id', '=', ctx.orgId).where('id', '=', input.messageId).executeTakeFirst();
-    if (own && (await youtubeQuotaRow(ctx, own.channel_connection_id, false))?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
+    const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
+    if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
     const message = await lockMessage(ctx, input.messageId);
     if (!message.hide_request || input.callKey !== hideCallKey(message.id, message.hide_attempt)) return { state: 'stale' };
     const { result } = input;
@@ -2230,6 +2594,10 @@ export const conversationHideRecord = defineCommand({
       .where('id', '=', message.id)
       .execute();
     await settle({ state: 'failed', error_kind: result.error, error_code: failure });
+    // A hide refused for YouTube's project quota holds subsequent replies, hides, and polls until reset (#3149).
+    if (ownChannel?.provider === 'youtube' && failure === 'YOUTUBE_QUOTA') {
+      await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
+    }
     return { state: 'failed' };
   },
 });
@@ -3371,68 +3739,97 @@ export interface HistoryWork {
   action: 'call' | 'none';
   provider?: string;
   since?: string;
+  scopes?: string[];
 }
 
-export const conversationHistoryBegin = defineCommand({
-  name: 'kernel.conversation.history_begin',
-  input: zConversationHistoryBegin,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
-  handler: async (ctx, input): Promise<HistoryWork> => {
-    requireSystem(ctx);
-    const row = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.connectionId)
-      .executeTakeFirst();
-    if (!row || row.status !== 'active') return { action: 'none' };
-    // A Facebook Page connected without pages_read_user_content or an Instagram account connected without instagram_manage_comments
-    // has no comment-reading permission for history reconciliation: mark its sync timestamp so the sweep does not ask again for an
-    // hour, and make no platform call.
-    if (
-      (row.provider === 'facebook_page' && !row.scopes.includes('pages_read_user_content')) ||
-      (row.provider === 'instagram' && !row.scopes.includes('instagram_manage_comments')) ||
-      // A Threads profile connected without the "also read and answer replies" opt-in (#3133) has no reply-reading permission.
-      (row.provider === 'threads' && !row.scopes.includes('threads_read_replies'))
-    ) {
-      await ctx.trx
-        .updateTable('ludy_kernel.channel_connection')
-        .set({ history_synced_at: ctx.now })
+export function conversationHistoryBeginCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.history_begin',
+    input: zConversationHistoryBegin,
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: 'system',
+    target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+    handler: async (ctx, input): Promise<HistoryWork> => {
+      requireSystem(ctx);
+      const row = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
-        .execute();
-      return { action: 'none' };
-    }
-    // A YouTube channel is read only after its owner's opt-in, and only within the connection's daily unit budget (#3134): a poll that might not fit
-    // the rest of the day's budget does not start, and neither does one while Google's own quota is spent. No platform call is made; the next
-    // look is when the budget resets or the block ends, so the relay does not ask again each pass.
-    if (row.provider === 'youtube') {
-      const quota = await youtubeQuotaRow(ctx, input.connectionId);
-      const held = async (until: Date): Promise<HistoryWork> => {
-        await ctx.trx.updateTable('ludy_kernel.channel_connection').set({ history_next_at: until }).where('org_id', '=', ctx.orgId).where('id', '=', input.connectionId).execute();
+        .executeTakeFirst();
+      if (!row || row.status !== 'active') return { action: 'none' };
+      // A Facebook Page or Instagram connection with neither comment-reading scope nor messaging+metadata subscription scope
+      // has nothing for history/subscription reconciliation: mark its sync timestamp so the sweep does not ask again for an
+      // hour, and make no platform call. Messaging-only Pages (pages_messaging + pages_manage_metadata) still run so the adapter
+      // can repair failed subscribed_apps calls without reading comment history.
+      const fbCanSync =
+        row.scopes.includes('pages_read_user_content') ||
+        (row.scopes.includes('pages_manage_metadata') && row.scopes.includes('pages_messaging'));
+      const igCanSync =
+        row.scopes.includes('instagram_manage_comments') ||
+        (row.scopes.includes('pages_manage_metadata') && row.scopes.includes('instagram_manage_messages'));
+      if (
+        (row.provider === 'facebook_page' && !fbCanSync) ||
+        (row.provider === 'instagram' && !igCanSync) ||
+        // A Threads profile connected without the "also read and answer replies" opt-in (#3133) has no reply-reading permission.
+        (row.provider === 'threads' && !row.scopes.includes('threads_read_replies'))
+      ) {
+        await ctx.trx
+          .updateTable('ludy_kernel.channel_connection')
+          .set({ history_synced_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .execute();
         return { action: 'none' };
-      };
-      if (!quota?.comments_enabled || !quota.scopes.includes(YOUTUBE_COMMENT_SCOPE)) return held(new Date(ctx.now.getTime() + HOUR_MS));
-      const allowed = youtubePollAllowed({ resetAt: quota.quota_reset_at, pollUnits: quota.quota_poll_units, replyUnits: quota.quota_reply_units, blockedUntil: quota.quota_blocked_until }, ctx.now, YOUTUBE_POLL_MAX_UNITS);
-      if (!allowed.allowed) return held(allowed.until);
-    }
-    // Back to the last read, or to the connection's start, and never further than the window.
-    const floor = new Date(ctx.now.getTime() - HISTORY_WINDOW_DAYS * 24 * HOUR_MS);
-    const from = row.history_synced_at ?? row.connected_at;
-    // A YouTube poll reads back a margin before the last one ended (#3134): a comment published while the poll ran, or listed late, is dated before the
-    // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
-    const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
-    return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString() };
-  },
-});
+      }
+      // A YouTube channel is read only after its owner's opt-in, within both the connection's daily polling budget (#3134)
+      // and the org's daily fair-share Google quota cap (#3149): a poll that might not fit does not start, and neither does
+      // one while Google's own quota is spent. No platform call is made; the next look is when the budget resets or the block ends.
+      if (row.provider === 'youtube') {
+        await lockYoutubeOrgQuota(ctx);
+        const quota = await youtubeQuotaRow(ctx, input.connectionId);
+        const held = async (until: Date): Promise<HistoryWork> => {
+          await ctx.trx.updateTable('ludy_kernel.channel_connection').set({ history_next_at: until }).where('org_id', '=', ctx.orgId).where('id', '=', input.connectionId).execute();
+          return { action: 'none' };
+        };
+        if (!quota?.comments_enabled || !quota.scopes.includes(YOUTUBE_COMMENT_SCOPE)) return held(new Date(ctx.now.getTime() + HOUR_MS));
+        const allowed = youtubePollAllowed({ resetAt: quota.quota_reset_at, pollUnits: quota.quota_poll_units, replyUnits: quota.quota_reply_units, blockedUntil: quota.quota_blocked_until }, ctx.now, YOUTUBE_POLL_MAX_UNITS);
+        if (!allowed.allowed) return held(allowed.until);
+        const { org: orgQuota, inFlightUnits: inFlight } = await youtubeOrgQuotaWithInFlight(ctx, ctx.now);
+        const orgAllowed = youtubeOrgBudgetAllowed(orgQuota, ctx.now, YOUTUBE_POLL_MAX_UNITS, orgBudget, inFlight);
+        if (!orgAllowed.allowed) {
+          // If only queued/in-flight sends pushed the org over its cap (committed usage alone still fits),
+          // back off for a short retry interval rather than holding until Pacific midnight in case a queued send fails.
+          if (orgAllowed.reason === 'org_budget' && inFlight > 0 && orgQuota.totalUnits + YOUTUBE_POLL_MAX_UNITS <= orgBudget) {
+            const retryAt = new Date(ctx.now.getTime() + YOUTUBE_POLL_RETRY_MINUTES * 60_000);
+            return held(retryAt.getTime() < orgAllowed.until.getTime() ? retryAt : orgAllowed.until);
+          }
+          return held(orgAllowed.until);
+        }
+      }
+      // Back to the last read, or to the connection's start, and never further than the window.
+      const floor = new Date(ctx.now.getTime() - HISTORY_WINDOW_DAYS * 24 * HOUR_MS);
+      const from = row.history_synced_at ?? row.connected_at;
+      // A YouTube poll reads back a margin before the last one ended (#3134): a comment published while the poll ran, or listed late, is dated before the
+      // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
+      const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
+      return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(), scopes: [...row.scopes] };
+    },
+  });
+}
+export const conversationHistoryBegin = conversationHistoryBeginCommand();
 
 // The counters and the next poll after a YouTube pass: its units are added to the day's (a period that ended starts a new one), a pass that found
 // nothing new waits longer (15, 30, 60, then 120 minutes), a failed one waits 30 minutes (120 when only a person can fix it), and Google's own quota
-// spent holds polling until its reset. The next poll also waits for the budget's reset when the rest of the day's budget cannot hold one more.
-async function youtubeRecord(ctx: CommandContext, connectionId: string, quota: NonNullable<z.infer<typeof zConversationHistoryRecord>['quota']>): Promise<{ counted: boolean }> {
+// spent holds polling until its reset. The next poll also waits for the budget's reset when the rest of the connection's or org's day cannot hold one more.
+async function youtubeRecord(
+  ctx: CommandContext,
+  connectionId: string,
+  quota: NonNullable<z.infer<typeof zConversationHistoryRecord>['quota']>,
+  orgBudget: number,
+): Promise<{ counted: boolean }> {
   const row = await youtubeQuotaRow(ctx, connectionId, true);
   if (row?.provider !== 'youtube') return { counted: false };
   const state = { resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until };
@@ -3443,8 +3840,17 @@ async function youtubeRecord(ctx: CommandContext, connectionId: string, quota: N
   const waitMinutes = quota.outcome === 'ok' ? youtubePollDelayMinutes(idle) : quota.outcome === 'retry' ? YOUTUBE_POLL_RETRY_MINUTES : 120;
   let next = new Date(ctx.now.getTime() + waitMinutes * 60_000);
   if (blockedUntil && blockedUntil.getTime() > next.getTime()) next = blockedUntil;
-  const after = youtubePollAllowed({ resetAt: q.resetAt, pollUnits, replyUnits: q.replyUnits, blockedUntil }, next, YOUTUBE_POLL_MAX_UNITS);
+  const updatedState = { resetAt: q.resetAt, pollUnits, replyUnits: q.replyUnits, blockedUntil };
+  const after = youtubePollAllowed(updatedState, next, YOUTUBE_POLL_MAX_UNITS);
   if (!after.allowed && after.until.getTime() > next.getTime()) next = after.until;
+  const orgRows = await youtubeOrgQuotaRows(ctx);
+  const orgStates = orgRows.map((r) =>
+    r.id === connectionId
+      ? updatedState
+      : { resetAt: r.quota_reset_at, pollUnits: r.quota_poll_units, replyUnits: r.quota_reply_units, blockedUntil: r.quota_blocked_until },
+  );
+  const afterOrg = youtubeOrgBudgetAllowed(youtubeOrgQuotaNow(orgStates, next), next, YOUTUBE_POLL_MAX_UNITS, orgBudget);
+  if (!afterOrg.allowed && afterOrg.until.getTime() > next.getTime()) next = afterOrg.until;
   await ctx.trx
     .updateTable('ludy_kernel.channel_connection')
     .set({ quota_reset_at: q.resetAt, quota_poll_units: pollUnits, quota_reply_units: q.replyUnits, quota_blocked_until: blockedUntil, history_idle_polls: idle, history_next_at: next })
@@ -3454,37 +3860,41 @@ async function youtubeRecord(ctx: CommandContext, connectionId: string, quota: N
   return { counted: true };
 }
 
-export const conversationHistoryRecord = defineCommand({
-  name: 'kernel.conversation.history_record',
-  input: zConversationHistoryRecord,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
-  handler: async (ctx, input): Promise<{ complete: boolean }> => {
-    requireSystem(ctx);
-    // A YouTube pass (#3134) also counts its units against the day's budget and sets when the next poll is due; a failed pass leaves the gap and the
-    // last-read time alone.
-    const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota) : null;
-    if (input.quota && quota?.counted && input.quota.outcome !== 'ok') {
-      ctx.audit({ connection_id: input.connectionId, complete: false, outcome: input.quota.outcome, units: input.quota.units });
-      return { complete: false };
-    }
-    // A read that reached back everywhere leaves no gap (and clears an older one); else the period is kept for the threads to show.
-    await ctx.trx
-      .updateTable('ludy_kernel.channel_connection')
-      .set(
-        input.complete
-          ? { history_synced_at: ctx.now, gap_from: null, gap_to: null }
-          : { history_synced_at: ctx.now, gap_from: input.gapFrom ? new Date(input.gapFrom) : null, gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now },
-      )
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.connectionId)
-      .execute();
-    ctx.audit({ connection_id: input.connectionId, complete: input.complete });
-    return { complete: input.complete };
-  },
-});
+export function conversationHistoryRecordCommand(options: ConversationQuotaOptions = {}) {
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineCommand({
+    name: 'kernel.conversation.history_record',
+    input: zConversationHistoryRecord,
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: 'system',
+    target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+    handler: async (ctx, input): Promise<{ complete: boolean }> => {
+      requireSystem(ctx);
+      // A YouTube pass (#3134) also counts its units against the day's budget and sets when the next poll is due; a failed pass leaves the gap and the
+      // last-read time alone.
+      const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;
+      if (input.quota && quota?.counted && input.quota.outcome !== 'ok') {
+        ctx.audit({ connection_id: input.connectionId, complete: false, outcome: input.quota.outcome, units: input.quota.units });
+        return { complete: false };
+      }
+      // A read that reached back everywhere leaves no gap (and clears an older one); else the period is kept for the threads to show.
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set(
+          input.complete
+            ? { history_synced_at: ctx.now, gap_from: null, gap_to: null }
+            : { history_synced_at: ctx.now, gap_from: input.gapFrom ? new Date(input.gapFrom) : null, gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now },
+        )
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.connectionId)
+        .execute();
+      ctx.audit({ connection_id: input.connectionId, complete: input.complete });
+      return { complete: input.complete };
+    },
+  });
+}
+export const conversationHistoryRecord = conversationHistoryRecordCommand();
 
 export interface ProfileWork {
   action: 'call' | 'none';
@@ -3874,41 +4284,68 @@ export const conversationAutoDraftSet = defineCommand({
   },
 });
 
-// The opt-in and the day's quota units of the org's YouTube connections (#3134), for the Channels screen: what Ludy counted for each connection (the
-// project's own total is Google's). A period that ended reads as zero.
-export const conversationYoutubeComments = defineQuery({
-  name: 'kernel.conversation.youtube_comments',
-  input: z.strictObject({}),
-  access: ALL,
-  handler: async (ctx): Promise<YoutubeCommentsStatus[]> => {
-    const now = new Date();
-    const rows = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'display_name', 'scopes', 'comments_enabled', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until', 'history_next_at', 'history_synced_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('provider', '=', 'youtube')
-      .where('status', '=', 'active')
-      .orderBy('display_name')
-      .orderBy('id')
-      .execute();
-    return rows.map((row) => {
-      const q = youtubeQuotaNow({ resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until }, now);
-      return {
-        connectionId: row.id,
-        displayName: row.display_name,
-        enabled: row.comments_enabled,
-        scopeGranted: row.scopes.includes(YOUTUBE_COMMENT_SCOPE),
-        pollUnitsUsed: q.pollUnits,
-        pollBudget: YOUTUBE_POLL_BUDGET_UNITS,
-        replyUnitsUsed: q.replyUnits,
-        resetAt: q.resetAt.toISOString(),
-        blockedUntil: q.blockedUntil ? q.blockedUntil.toISOString() : null,
-        nextPollAt: row.comments_enabled && row.history_next_at ? row.history_next_at.toISOString() : null,
-        lastPolledAt: row.comments_enabled && row.history_synced_at ? row.history_synced_at.toISOString() : null,
-      };
-    });
-  },
-});
+// The opt-in and the day's quota units of the org's YouTube connections (#3134, #3149), for the Channels screen:
+// what Ludy counted for each connection and for the org as a whole (the project's own total is Google's).
+// A period that ended reads as zero. Access matches kernel.channel.list and social.channel.waiting (access: ALL,
+// returning operational display_name and usage counters to viewers, while filtering rows by ludy_kernel.channel_access
+// when a member or viewer is scoped to specific channels).
+export function conversationYoutubeCommentsQuery(options: ConversationQuotaOptions & { now?: (() => Date) | undefined } = {}) {
+  const clock = options.now ?? (() => new Date());
+  const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
+  return defineQuery({
+    name: 'kernel.conversation.youtube_comments',
+    input: z.strictObject({}),
+    access: ALL,
+    handler: async (ctx): Promise<YoutubeCommentsStatus[]> => {
+      const now = clock();
+      const allRows = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'status', 'display_name', 'scopes', 'comments_enabled', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until', 'history_next_at', 'history_synced_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'youtube')
+        .orderBy('display_name')
+        .orderBy('id')
+        .execute();
+      // Org-wide fair-share totals and active project-quota blocks aggregate across all YouTube rows of the org (active and revoked).
+      const org = youtubeOrgQuotaNow(
+        allRows.map((row) => ({ resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until })),
+        now,
+      );
+      let allowedIds: ReadonlySet<string> | null = null;
+      if (ctx.actor.type === 'user' && ctx.role !== 'owner' && ctx.role !== 'admin') {
+        const accessRows = await ctx.trx
+          .selectFrom('ludy_kernel.channel_access')
+          .select('channel_connection_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', '=', ctx.actor.userId)
+          .execute();
+        if (accessRows.length > 0) allowedIds = new Set(accessRows.map((r) => r.channel_connection_id));
+      }
+      return allRows
+        .filter((row) => row.status === 'active' && (allowedIds === null || allowedIds.has(row.id)))
+        .map((row) => {
+          const q = youtubeQuotaNow({ resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until }, now);
+          const effectiveBlockedUntil = org.blockedUntil ?? q.blockedUntil;
+          return {
+            connectionId: row.id,
+            displayName: row.display_name,
+            enabled: row.comments_enabled,
+            scopeGranted: row.scopes.includes(YOUTUBE_COMMENT_SCOPE),
+            pollUnitsUsed: q.pollUnits,
+            pollBudget: YOUTUBE_POLL_BUDGET_UNITS,
+            replyUnitsUsed: q.replyUnits,
+            orgUnitsUsed: org.totalUnits,
+            orgBudget,
+            resetAt: q.resetAt.toISOString(),
+            blockedUntil: effectiveBlockedUntil ? effectiveBlockedUntil.toISOString() : null,
+            nextPollAt: row.comments_enabled && row.history_next_at ? row.history_next_at.toISOString() : null,
+            lastPolledAt: row.comments_enabled && row.history_synced_at ? row.history_synced_at.toISOString() : null,
+          };
+        });
+    },
+  });
+}
+export const conversationYoutubeComments = conversationYoutubeCommentsQuery();
 
 // The owner's or an admin's switch to read and answer a YouTube channel's comments (#3134): reading spends the Google project's quota and stores the
 // commenters' words, so it is a person's choice, off by default. It needs the comment scope (the connect dialog asks for it; a grant without it
@@ -3954,8 +4391,10 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
   const connection = await connectionOf(ctx, conversation.channel_connection_id);
   const rules = connection ? conversationRules(connection.provider) : null;
-  if (!rules || !rules.kinds.includes(conversation.kind)) throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
-  if (conversation.reply_window_until && conversation.reply_window_until.getTime() < ctx.now.getTime()) {
+  if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+    throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
+  }
+  if (connection && isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
     throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
   }
   // Nor for a Telegram Business thread nobody may answer (its account is stopped, not allowed, read-only or has no window): no model call is spent on it.
@@ -4149,50 +4588,79 @@ export const conversationDraftDiscard = defineCommand({
 });
 
 
-export const conversationCommands = [
-  conversationAddressIssue,
-  conversationEmailIngest,
-  conversationIngest,
-  conversationReply,
-  conversationReplyPrivately,
-  conversationReplyBegin,
-  conversationReplyRecord,
-  conversationReplySettle,
-  conversationHide,
-  conversationHideBegin,
-  conversationHideRecord,
-  conversationAssign,
-  conversationResolve,
-  conversationReopen,
-  conversationNoteAdd,
-  conversationLinkContact,
-  conversationFollowUp,
-  conversationSetIntent,
-  conversationMarkRead,
-  conversationComposing,
-  conversationSetAvailability,
-  conversationSandboxComment,
-  conversationRetentionSet,
-  conversationPersonalDataFind,
-  conversationEraseContact,
-  conversationPurgeExpired,
-  conversationEraseConnection,
-  conversationEraseChannel,
-  conversationHistoryBegin,
-  conversationHistoryRecord,
-  conversationProfileBegin,
-  conversationProfileApply,
-  conversationSyncRequest,
-  conversationAttachmentRequest,
-  conversationAttachmentRecord,
-  conversationSavedReplyCreate,
-  conversationSavedReplyUpdate,
-  conversationSavedReplyDelete,
-  conversationAutoDraftSet,
-  conversationYoutubeCommentsSet,
-  conversationDraftRequest,
-  conversationDraftEnqueue,
-  conversationDraftRecord,
-  conversationDraftDiscard,
-];
-export const conversationQueries = [conversationTasks, conversationList, conversationIntentSource, conversationContactCandidates, conversationAvailability, conversationToday, conversationCounts, conversationPostCounts, conversationGet, conversationRetention, conversationChannelCounts, conversationAttachmentSource, conversationAttachmentGet, conversationSavedReplyList, conversationAutoDraft, conversationYoutubeComments, conversationDraftSource];
+export function buildConversationCommands(options: ConversationQuotaOptions = {}) {
+  const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
+  return [
+    conversationAddressIssue,
+    conversationEmailIngest,
+    conversationIngest,
+    hasCustomBudget ? conversationReplyCommand(options) : conversationReply,
+    conversationReplyPrivately,
+    hasCustomBudget ? conversationReplyBeginCommand(options) : conversationReplyBegin,
+    conversationReplyRecord,
+    hasCustomBudget ? conversationReplySettleCommand(options) : conversationReplySettle,
+    hasCustomBudget ? conversationHideCommand(options) : conversationHide,
+    hasCustomBudget ? conversationHideBeginCommand(options) : conversationHideBegin,
+    conversationHideRecord,
+    conversationAssign,
+    conversationResolve,
+    conversationReopen,
+    conversationNoteAdd,
+    conversationLinkContact,
+    conversationFollowUp,
+    conversationSetIntent,
+    conversationMarkRead,
+    conversationComposing,
+    conversationSetAvailability,
+    conversationSandboxComment,
+    conversationRetentionSet,
+    conversationPersonalDataFind,
+    conversationEraseContact,
+    conversationPurgeExpired,
+    conversationEraseConnection,
+    conversationEraseChannel,
+    hasCustomBudget ? conversationHistoryBeginCommand(options) : conversationHistoryBegin,
+    hasCustomBudget ? conversationHistoryRecordCommand(options) : conversationHistoryRecord,
+    conversationProfileBegin,
+    conversationProfileApply,
+    conversationSyncRequest,
+    conversationAttachmentRequest,
+    conversationAttachmentRecord,
+    conversationSavedReplyCreate,
+    conversationSavedReplyUpdate,
+    conversationSavedReplyDelete,
+    conversationAutoDraftSet,
+    conversationYoutubeCommentsSet,
+    conversationDraftRequest,
+    conversationDraftEnqueue,
+    conversationDraftRecord,
+    conversationDraftDiscard,
+  ];
+}
+export const conversationCommands = buildConversationCommands();
+
+export function buildConversationQueries(options: ConversationQuotaOptions & { now?: (() => Date) | undefined } = {}) {
+  const youtubeComments = options.now !== undefined || options.youtubeOrgDailyBudget !== undefined
+    ? conversationYoutubeCommentsQuery(options)
+    : conversationYoutubeComments;
+  return [
+    conversationTasks,
+    conversationList,
+    conversationIntentSource,
+    conversationContactCandidates,
+    conversationAvailability,
+    conversationToday,
+    conversationCounts,
+    conversationPostCounts,
+    conversationGet,
+    conversationRetention,
+    conversationChannelCounts,
+    conversationAttachmentSource,
+    conversationAttachmentGet,
+    conversationSavedReplyList,
+    conversationAutoDraft,
+    youtubeComments,
+    conversationDraftSource,
+  ];
+}
+export const conversationQueries = buildConversationQueries();

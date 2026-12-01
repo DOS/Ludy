@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FacebookPagePublisher, parseFacebookNotices, parseInstagramNotices } from '@ludy/channel';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -76,7 +77,9 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
   // A local server standing in for the platform's media host: what it answers for each path is set per test.
   let media: Server;
   let mediaBase = '';
+  let mediaPort = 0;
   const answers = new Map<string, { status?: number; type?: string; body: Buffer | string; location?: string }>();
+  const mediaHits = new Set<string>();
   const egress = { allowed: () => true, anyPort: true, httpsOnly: false };
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
@@ -181,6 +184,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
 
   beforeAll(async () => {
     media = createServer((req, res) => {
+      if (req.url) mediaHits.add(req.url);
       const answer = answers.get(req.url ?? '');
       if (!answer) {
         res.writeHead(404).end();
@@ -190,7 +194,8 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       res.end(answer.body);
     });
     await new Promise<void>((resolve) => media.listen(0, '127.0.0.1', resolve));
-    mediaBase = `http://127.0.0.1:${(media.address() as AddressInfo).port}`;
+    mediaPort = (media.address() as AddressInfo).port;
+    mediaBase = `http://127.0.0.1:${mediaPort}`;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
@@ -546,6 +551,455 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect((await doomed()).map((d) => d.storage_key)).toEqual([reserved]);
       await rows("UPDATE ludy_kernel.conversation_blob_doomed SET claimed_until = now() - interval '1 minute'");
       await settle(o);
+    });
+  });
+
+  describe('Facebook and Instagram comment images (#3300)', () => {
+    const PAGE_ID = '100200300400500';
+    const POST_ID = `${PAGE_ID}_900800700600500`;
+    const IG_ID = '17841400000000001';
+    const IG_MEDIA_ID = '18000000000000099';
+    const FB_TOKEN = JSON.stringify({ accessToken: 'p'.repeat(24) });
+    const metaEgress = {
+      resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+      allowed: () => true,
+      anyPort: true,
+      httpsOnly: false,
+    };
+    const ssrfEgress = {
+      resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+      anyPort: true,
+      httpsOnly: false,
+    };
+    const hostUrl = (host: string, path: string) => `http://${host}:${mediaPort}${path}`;
+    const ingestMeta = (o: Org, events: unknown[], connectionId = o.connectionId) =>
+      worker.execute('kernel.conversation.ingest', { connectionId, events }, { actor: SYSTEM, orgId: o.orgId });
+
+    it('ingests Facebook comment images from webhook and reconcile backfill, fetches via FACEBOOK_MEDIA_HOSTS, and shows them in the thread', async () => {
+      const o = await org('facebook_page');
+      const nowSec = Math.floor(Date.now() / 1000) - 60;
+      const webhookBody = new TextEncoder().encode(
+        JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: PAGE_ID,
+              time: nowSec,
+              changes: [
+                {
+                  field: 'feed',
+                  value: {
+                    item: 'comment',
+                    verb: 'add',
+                    comment_id: '900800700600500_701',
+                    post_id: POST_ID,
+                    parent_id: POST_ID,
+                    created_time: nowSec,
+                    photo: 'https://scontent.xx.fbcdn.net/v/fb-webhook-photo.png',
+                    from: { id: '777888901', name: 'Nguyễn Lan' },
+                  },
+                },
+                // Second comment initially arrives without photo URL in webhook; reconcile brings the photo later.
+                {
+                  field: 'feed',
+                  value: {
+                    item: 'comment',
+                    verb: 'add',
+                    comment_id: '900800700600500_702',
+                    post_id: POST_ID,
+                    parent_id: POST_ID,
+                    created_time: nowSec + 5,
+                    message: 'Mình gửi ảnh mẫu này nhé',
+                    from: { id: '777888902', name: 'Trần Minh' },
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const [notice] = parseFacebookNotices(webhookBody);
+      expect(notice?.events).toHaveLength(2);
+      await ingestMeta(o, notice?.events ?? []);
+
+      // Reconcile brings the photo attachment for the second comment and repeats the first (must not duplicate).
+      const historyAt = new Date((nowSec + 5) * 1000).toISOString();
+      const historyResult = await new FacebookPagePublisher({ appSecret: 's'.repeat(32) }, async (input, init) => {
+        const u = new URL(input);
+        if (init?.method === 'POST' && u.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) return new Response(JSON.stringify({ success: true }), { status: 200 });
+        if (u.pathname === `/v24.0/${PAGE_ID}/published_posts`) return new Response(JSON.stringify({ data: [{ id: POST_ID }] }), { status: 200 });
+        if (u.pathname === `/v24.0/${POST_ID}/comments`) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: '900800700600500_701',
+                  message: '',
+                  created_time: new Date(nowSec * 1000).toISOString(),
+                  from: { id: '777888901', name: 'Nguyễn Lan' },
+                  attachment: { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/fb-webhook-photo.png' } } },
+                },
+                {
+                  id: '900800700600500_702',
+                  message: 'Mình gửi ảnh mẫu này nhé',
+                  created_time: historyAt,
+                  from: { id: '777888902', name: 'Trần Minh' },
+                  attachment: { type: 'photo', media: { image: { src: 'https://lookaside.fbsbx.com/fb-reconcile-photo.png' } } },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: { message: 'unexpected', code: 1 } }), { status: 500 });
+      }).conversations!.history!({
+        secret: FB_TOKEN,
+        externalAccountId: PAGE_ID,
+        since: new Date((nowSec - 60) * 1000),
+        maxChats: 10,
+      });
+      expect(historyResult.kind).toBe('ok');
+      if (historyResult.kind !== 'ok') return;
+      await ingestMeta(o, historyResult.events);
+      // Reconciling a second time does not duplicate attachments.
+      await ingestMeta(o, historyResult.events);
+
+      const pending = await attachments(o);
+      expect(pending).toHaveLength(2);
+      expect(pending.every((a) => a.state === 'pending')).toBe(true);
+      const due = (await dueConversationAttachments(workerDb)).filter((d) => d.orgId === o.orgId);
+      expect(due).toHaveLength(2);
+      expect(await requestConversationAttachments(worker, due)).toBe(2);
+
+      const bytes1 = png();
+      const bytes2 = png();
+      answers.set('/fb-webhook-photo.png', { type: 'image/png', body: bytes1 });
+      answers.set('/fb-reconcile-photo.png', { type: 'image/png', body: bytes2 });
+      const first = pending.find((a) => a.source_url?.includes('fb-webhook-photo.png'))!;
+      const second = pending.find((a) => a.source_url?.includes('fb-reconcile-photo.png'))!;
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.xx.fbcdn.net', '/fb-webhook-photo.png'), o.orgId, first.id]);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('lookaside.fbsbx.com', '/fb-reconcile-photo.png'), o.orgId, second.id]);
+
+      // Fetch without `hosts` override so the real `mediaHostsOf('facebook_page')` (FACEBOOK_MEDIA_HOSTS) is exercised.
+      expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: o.orgId, connectionId: o.connectionId, action: 'attachment', attachmentId: first.id })).toBe('stored');
+      expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: o.orgId, connectionId: o.connectionId, action: 'attachment', attachmentId: second.id })).toBe('stored');
+
+      const detail1 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, '900800700600500_701') }, { actor: asUser(o.owner), orgId: o.orgId });
+      expect(detail1.messages[0]?.body).toBe('[Khách gửi ảnh]');
+      expect(detail1.messages[0]?.attachments).toEqual([{ id: first.id, contentType: 'image/png', width: 2, height: 3 }]);
+
+      const detail2 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, '900800700600500_702') }, { actor: asUser(o.owner), orgId: o.orgId });
+      expect(detail2.messages[0]?.body).toBe('Mình gửi ảnh mẫu này nhé');
+      expect(detail2.messages[0]?.attachments).toEqual([{ id: second.id, contentType: 'image/png', width: 2, height: 3 }]);
+
+      // Zero rows in ludy_kernel.file and zero source URL leaks in audit_event / outbox_event.
+      expect(Number((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1', [o.orgId]))[0]?.n)).toBe(0);
+      const leaks = await rows<{ n: string }>(
+        `SELECT (SELECT count(*) FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text ~ '(fbcdn|fbsbx)')
+              + (SELECT count(*) FROM ludy_kernel.outbox_event WHERE org_id = $1 AND payload::text ~ '(fbcdn|fbsbx)') AS n`,
+        [o.orgId],
+      );
+      expect(Number(leaks[0]?.n)).toBe(0);
+    });
+
+    it('enforces FACEBOOK_MEDIA_HOSTS and INSTAGRAM_MEDIA_HOSTS allowlists, SSRF private-IP checks, and redirect hops on comment images', async () => {
+      const fb = await org('facebook_page');
+      const ig = await org('instagram');
+      const nowSec = Math.floor(Date.now() / 1000) - 30;
+
+      // Instagram comment image from cdninstagram.com succeeds through INSTAGRAM_MEDIA_HOSTS.
+      const igBytes = png();
+      answers.set('/ig-comment-ok.png', { type: 'image/png', body: igBytes });
+      const [igNotice] = parseInstagramNotices(
+        new TextEncoder().encode(
+          JSON.stringify({
+            object: 'instagram',
+            entry: [
+              {
+                id: IG_ID,
+                time: nowSec,
+                changes: [
+                  {
+                    field: 'comments',
+                    value: {
+                      id: '17900000000000801',
+                      text: '',
+                      timestamp: nowSec,
+                      from: { id: '900100200300400', username: 'linh.ig' },
+                      media: { id: IG_MEDIA_ID },
+                      attachments: [{ type: 'image', payload: { url: 'https://scontent.cdninstagram.com/ig-comment-ok.png' } }],
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      await ingestMeta(ig, igNotice?.events ?? []);
+      const [igPending] = await attachments(ig);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.cdninstagram.com', '/ig-comment-ok.png'), ig.orgId, igPending!.id]);
+      expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: ig.orgId, connectionId: ig.connectionId, action: 'attachment', attachmentId: igPending!.id })).toBe('stored');
+      const igDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(ig, '17900000000000801') }, { actor: asUser(ig.owner), orgId: ig.orgId });
+      expect(igDetail.messages[0]?.attachments).toEqual([{ id: igPending!.id, contentType: 'image/png', width: 2, height: 3 }]);
+
+      // Disallowed hosts (including cdninstagram.com on facebook_page), redirect to disallowed host, SSRF to loopback, and SVG are all dropped.
+      answers.set('/blocked-evil.png', { type: 'image/png', body: png() });
+      answers.set('/blocked-spoof.png', { type: 'image/png', body: png() });
+      answers.set('/blocked-ig-on-fb.png', { type: 'image/png', body: png() });
+      answers.set('/ssrf-loopback.png', { type: 'image/png', body: png() });
+      answers.set('/redir-to-evil', { status: 302, body: '', location: hostUrl('evil.example', '/redir-target.png') });
+      answers.set('/redir-target.png', { type: 'image/png', body: png() });
+      answers.set('/fb-svg.png', { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' });
+      mediaHits.clear();
+
+      const badCases: Array<{ id: string; sourceUrl: string; useSsrf?: boolean }> = [
+        { id: '900800700600500_801', sourceUrl: hostUrl('evil.example', '/blocked-evil.png') },
+        { id: '900800700600500_802', sourceUrl: hostUrl('fbcdn.net.evil.test', '/blocked-spoof.png') },
+        { id: '900800700600500_803', sourceUrl: hostUrl('scontent.cdninstagram.com', '/blocked-ig-on-fb.png') },
+        { id: '900800700600500_804', sourceUrl: hostUrl('scontent.xx.fbcdn.net', '/ssrf-loopback.png'), useSsrf: true },
+        { id: '900800700600500_805', sourceUrl: hostUrl('scontent.xx.fbcdn.net', '/redir-to-evil') },
+        { id: '900800700600500_806', sourceUrl: hostUrl('scontent.xx.fbcdn.net', '/fb-svg.png') },
+      ];
+      for (const item of badCases) {
+        const [n] = parseFacebookNotices(
+          new TextEncoder().encode(
+            JSON.stringify({
+              object: 'page',
+              entry: [
+                {
+                  id: PAGE_ID,
+                  time: nowSec,
+                  changes: [
+                    {
+                      field: 'feed',
+                      value: {
+                        item: 'comment',
+                        verb: 'add',
+                        comment_id: item.id,
+                        post_id: POST_ID,
+                        parent_id: POST_ID,
+                        created_time: nowSec,
+                        photo: 'https://scontent.xx.fbcdn.net/v/placeholder.png',
+                        from: { id: `u-${item.id}`, name: 'Khách thử' },
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+        );
+        await ingestMeta(fb, n?.events ?? []);
+        const [row] = (await attachments(fb)).slice(-1);
+        await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [item.sourceUrl, fb.orgId, row!.id]);
+        const outcome = await runConversationAttachment(
+          { runtime: worker, store, egress: item.useSsrf ? ssrfEgress : metaEgress },
+          { orgId: fb.orgId, connectionId: fb.connectionId, action: 'attachment', attachmentId: row!.id },
+        );
+        expect(outcome, item.id).toBe('dropped');
+      }
+
+      // Blocked hosts, SSRF loopback, and disallowed redirect targets must never be fetched.
+      for (const unreached of ['/blocked-evil.png', '/blocked-spoof.png', '/blocked-ig-on-fb.png', '/ssrf-loopback.png', '/redir-target.png']) {
+        expect(mediaHits.has(unreached), unreached).toBe(false);
+      }
+      expect(await attachments(fb)).toEqual([]);
+      expect(blobsOf(fb)).toEqual([]);
+      const bodies = await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1', [fb.orgId]);
+      expect(bodies.map((b) => b.body)).toEqual(Array(badCases.length).fill('[Khách gửi ảnh]'));
+    });
+
+    it('enforces comment-thread read permissions, channel_access limits, and cross-tenant isolation on comment images', async () => {
+      const fb = await org('facebook_page');
+      const otherOrg = await org('facebook_page');
+      const nowSec = Math.floor(Date.now() / 1000) - 20;
+      const bytes = png();
+      answers.set('/fb-rbac.png', { type: 'image/png', body: bytes });
+
+      const [notice] = parseFacebookNotices(
+        new TextEncoder().encode(
+          JSON.stringify({
+            object: 'page',
+            entry: [
+              {
+                id: PAGE_ID,
+                time: nowSec,
+                changes: [
+                  {
+                    field: 'feed',
+                    value: {
+                      item: 'comment',
+                      verb: 'add',
+                      comment_id: '900800700600500_901',
+                      post_id: POST_ID,
+                      parent_id: POST_ID,
+                      created_time: nowSec,
+                      photo: 'https://scontent.xx.fbcdn.net/v/fb-rbac.png',
+                      from: { id: '777888991', name: 'Khách Bình Luận' },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      await ingestMeta(fb, notice?.events ?? []);
+      const [row] = await attachments(fb);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.xx.fbcdn.net', '/fb-rbac.png'), fb.orgId, row!.id]);
+      expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: fb.orgId, connectionId: fb.connectionId, action: 'attachment', attachmentId: row!.id })).toBe('stored');
+
+      // Comment images follow comment_thread access: owner, admin, member (without direct.read), and viewer can read.
+      const countFor = (user: string) => asMember(fb.orgId, user, async (c) => (await c.query('SELECT count(*)::int AS n FROM ludy_kernel.conversation_attachment')).rows[0].n as number);
+      for (const user of [fb.owner, fb.admin, fb.lan, fb.viewer]) {
+        expect(await countFor(user), user).toBe(1);
+        const res = await bytesRoute(fb, user, row!.id);
+        expect(res.status, user).toBe(200);
+        expect(sniffConversationImage(res.bytes)).toBe('image/png');
+        expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+        expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+        expect(res.headers.get('cache-control')).toBe('private, no-store');
+      }
+      // Restricting `lan` to another channel hides this comment's image on table, query, and bytes route.
+      await rows('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [fb.orgId, fb.lan, fb.otherConnectionId, fb.owner]);
+      expect(await countFor(fb.lan)).toBe(0);
+      expect((await bytesRoute(fb, fb.lan, row!.id)).status).toBe(404);
+      await expect(rt.query('kernel.conversation.attachment_get', { attachmentId: row!.id }, { actor: asUser(fb.lan), orgId: fb.orgId })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' });
+
+      // Cross-tenant isolation: another org's owner cannot read the attachment.
+      expect((await bytesRoute(otherOrg, otherOrg.owner, row!.id)).status).toBe(404);
+      await expect(rt.query('kernel.conversation.attachment_get', { attachmentId: row!.id }, { actor: asUser(otherOrg.owner), orgId: otherOrg.orgId })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' });
+      expect((await bytesRoute(fb, null, row!.id)).status).toBe(401);
+    });
+
+    it('erases, purges by retention, and removes stored comment images and their blobs cleanly', async () => {
+      const fb = await org('facebook_page');
+      const ig = await org('instagram');
+      const nowSec = Math.floor(Date.now() / 1000) - 20;
+
+      const storeFbComment = async (commentId: string, contactId: string, path: string) => {
+        answers.set(path, { type: 'image/png', body: png() });
+        const [n] = parseFacebookNotices(
+          new TextEncoder().encode(
+            JSON.stringify({
+              object: 'page',
+              entry: [
+                {
+                  id: PAGE_ID,
+                  time: nowSec,
+                  changes: [
+                    {
+                      field: 'feed',
+                      value: {
+                        item: 'comment',
+                        verb: 'add',
+                        comment_id: commentId,
+                        post_id: POST_ID,
+                        parent_id: POST_ID,
+                        created_time: nowSec,
+                        photo: `https://scontent.xx.fbcdn.net${path}`,
+                        from: { id: contactId, name: `Khách ${contactId}` },
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+        );
+        await ingestMeta(fb, n?.events ?? []);
+        const [row] = (await attachments(fb)).filter((a) => a.state === 'pending').slice(-1);
+        await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.xx.fbcdn.net', path), fb.orgId, row!.id]);
+        expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: fb.orgId, connectionId: fb.connectionId, action: 'attachment', attachmentId: row!.id })).toBe('stored');
+        return row!;
+      };
+
+      // 1. Contact erasure removes the commenter's comment image and blob while leaving another commenter's intact.
+      const toErase = await storeFbComment('900800700600500_951', '888111', '/fb-erase-1.png');
+      const toRemove = await storeFbComment('900800700600500_952', '888222', '/fb-remove-1.png');
+      const toKeep = await storeFbComment('900800700600500_953', '888333', '/fb-keep-1.png');
+      expect(blobsOf(fb)).toHaveLength(3);
+
+      await rt.execute('kernel.conversation.erase_contact', { conversationId: await threadOf(fb, '900800700600500_951'), confirm: true }, { actor: asMfa(fb.owner), orgId: fb.orgId });
+      await sweepConversationBlobs({ workerDb, store, force: true });
+      expect(store.blobs.has(toErase.storage_key)).toBe(false);
+      expect(store.blobs.has(toRemove.storage_key)).toBe(true);
+      expect(store.blobs.has(toKeep.storage_key)).toBe(true);
+
+      // 2. Platform comment removal webhook blanks the comment and removes its stored image + blob.
+      const [removeNotice] = parseFacebookNotices(
+        new TextEncoder().encode(
+          JSON.stringify({
+            object: 'page',
+            entry: [
+              {
+                id: PAGE_ID,
+                time: nowSec + 10,
+                changes: [
+                  {
+                    field: 'feed',
+                    value: {
+                      item: 'comment',
+                      verb: 'remove',
+                      comment_id: '900800700600500_952',
+                      post_id: POST_ID,
+                      parent_id: POST_ID,
+                      created_time: nowSec + 10,
+                      from: { id: '888222', name: 'Khách 888222' },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      await ingestMeta(fb, removeNotice?.events ?? []);
+      await sweepConversationBlobs({ workerDb, store, force: true });
+      expect(store.blobs.has(toRemove.storage_key)).toBe(false);
+      expect(store.blobs.has(toKeep.storage_key)).toBe(true);
+      expect((await attachments(fb)).map((a) => a.id)).toEqual([toKeep.id]);
+
+      // 3. Retention purge removes an expired Instagram comment image and its blob.
+      answers.set('/ig-expire.png', { type: 'image/png', body: png() });
+      const [igNotice] = parseInstagramNotices(
+        new TextEncoder().encode(
+          JSON.stringify({
+            object: 'instagram',
+            entry: [
+              {
+                id: IG_ID,
+                time: nowSec,
+                changes: [
+                  {
+                    field: 'comments',
+                    value: {
+                      id: '17900000000000951',
+                      text: '',
+                      timestamp: nowSec,
+                      from: { id: '900100200300951', username: 'khach.cu' },
+                      media: { id: IG_MEDIA_ID },
+                      attachments: [{ type: 'image', payload: { url: 'https://scontent.cdninstagram.com/ig-expire.png' } }],
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      await ingestMeta(ig, igNotice?.events ?? []);
+      const [igRow] = await attachments(ig);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.cdninstagram.com', '/ig-expire.png'), ig.orgId, igRow!.id]);
+      expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: ig.orgId, connectionId: ig.connectionId, action: 'attachment', attachmentId: igRow!.id })).toBe('stored');
+      expect(blobsOf(ig)).toEqual([igRow!.storage_key]);
+
+      await rows("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [ig.orgId]);
+      expect(await purgeExpiredConversations({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await attachments(ig)).toEqual([]);
+      await sweepConversationBlobs({ workerDb, store, force: true });
+      expect(blobsOf(ig)).toEqual([]);
     });
   });
 });

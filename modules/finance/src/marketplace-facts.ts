@@ -6,15 +6,35 @@
 import { sql } from 'kysely';
 import { zMarketplaceBalanceInput, type MarketplaceFacts } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
+import type { BooksRow } from './books.ts';
 import { loadMarketplaceBalance } from './marketplace-balance.ts';
-import { halfReversedSettlements } from './marketplace-half-reversed.ts';
+import { halfReversedSlotHaving, settlementSlotStateCte, standingSettlementWhere } from './marketplace-half-reversed.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
-import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
+import { offeredMonths, separateReturnCached } from './marketplace-settlement-vat.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+async function settlementsHalfReversedCount(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<number> {
+  // Flat 2-stage aggregation avoids deeply nested RLS SubPlans (14+ table refs) timing out under un-analyzed bulk sets while preserving exact whole-settlement and monthly slot semantics.
+  const { rows } = await sql<{ n: string }>`
+    WITH standing AS MATERIALIZED (
+      SELECT s.id
+      FROM ludy_finance.channel_settlement s
+      WHERE ${standingSettlementWhere(ctx.orgId, legalEntityId)}
+    ),
+    ${settlementSlotStateCte(ctx.orgId)}
+    SELECT pg_catalog.count(*)::text AS n
+    FROM (
+      SELECT ss.settlement_id
+      FROM slot_state ss
+      GROUP BY ss.settlement_id
+      HAVING ${halfReversedSlotHaving()}
+    ) half_reversed`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
 
 export const marketplaceFacts = defineQuery({
   name: 'finance.marketplace.facts',
@@ -40,19 +60,20 @@ export const marketplaceFacts = defineQuery({
     let toPost = 0;
     let toMatch = 0;
     const vatMemo = new Map<string, SettlementVatRate | null>();
+    const booksCache = new Map<string, Promise<BooksRow[]>>();
     for (const s of standing) {
       const m = months.get(s.id) ?? { months: [], waiting: 0 };
       const p = postings.get(s.id) ?? [];
       const hasLivePosting = p.some((x) => !x.reversed);
       // A settlement with no live voucher waits to be posted when a month has something to post (known with the VAT rates: #4303 S3b) or its sales wait for a delivery day.
-      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnOn(ctx, s.legal_entity_id, s.period_end), vatMemo) : { months: m.months };
+      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnCached(ctx, s.legal_entity_id, s.period_end, booksCache), vatMemo) : { months: m.months };
       if (!hasLivePosting && (offered.months.length > 0 || m.waiting > 0)) toPost += 1;
       if (settlementPosted(p)) toMatch += 1;
     }
     return {
       settlementsToPost: toPost,
       payoutsToMatch: toMatch,
-      settlementsHalfReversed: (await halfReversedSettlements(ctx, input.legalEntityId)).length,
+      settlementsHalfReversed: await settlementsHalfReversedCount(ctx, input.legalEntityId),
       awaitingPayout: toMoney(sum(balance.rows.map((r) => money(r.awaitingPayout)).filter((v) => v.gt(0)))),
       feesAwaitingInvoice: toMoney(sum(balance.rows.map((r) => money(r.feesAwaitingInvoice)).filter((v) => v.gt(0)))),
     };

@@ -387,6 +387,7 @@ export const mcpSignRenewals = defineQuery({
         ON e.org_id = o.org_id AND e.id = o.envelope_id
       WHERE o.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
+        AND o.superseded_by_envelope_id IS NULL
         AND e.status = 'completed'
         AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
         AND ${withinWindowSql}
@@ -402,6 +403,7 @@ export const mcpSignRenewals = defineQuery({
       .select(['e.title as env_title', 'e.source_kind as env_source_kind'])
       .where('o.org_id', '=', ctx.orgId)
       .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'not in', [...CONFIDENTIAL_SOURCE_KINDS])
       .where(withinWindowSql)

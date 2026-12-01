@@ -6,7 +6,7 @@ Accounting Law 88/2015, Art. 41 keeps the documents behind the books for at leas
 
 | | |
 |---|---|
-| Which files | The original file of every invoice posted to the journal (purchases and sales: `ludy_finance.purchase_document.source_file_id` of a document with a journal entry). Files never posted (a proposal still waiting or rejected, an email attachment that was not an invoice, Social images) keep the bucket's default. Ludy stores no filed tax return file yet; when it does, it joins this list. |
+| Which files | The original file of every invoice posted to the journal (purchases and sales: `ludy_finance.purchase_document.source_file_id` of a document with a journal entry, and any attached original e-invoice XML file (`ludy_kernel.extraction.file_id`) linked to that document's `proposal_id` via `ludy_kernel.extraction.original_of_proposal_id`, #2334). Files never posted (a proposal still waiting or rejected, an email attachment that was not an invoice, Social images) keep the bucket's default. Ludy stores no filed tax return file yet; when it does, it joins this list. |
 | From when | The time the entry was posted (the journal entry's `created_at`). A file posted again (an invoice recorded again after a reversal voided its first document) is held from its latest posting. |
 | How long | `EVIDENCE_LOCK_DAYS` (default 3650, 10 years), rounded up to the whole second. |
 | How | An S3 Object Lock retention in **GOVERNANCE** mode on the exact object version the file row records (owner decision on #1009): an operator with `s3:BypassGovernanceRetention` can still lift it, for a court order or a mistake. A version that already has a longer retention, or a COMPLIANCE one, keeps it. |

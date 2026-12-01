@@ -45,7 +45,7 @@ export interface CrmFollowupQuote {
   total: string;
   // A day, YYYY-MM-DD.
   validUntil: string;
-  // The address the customer opens the quote at, or null when no link was made.
+  // The address the customer opens the quote at, or the place it takes in the text until the person uses it (the API passes CRM_FOLLOWUP_LINK_SLOT, #3114), or null for no link.
   url: string | null;
 }
 

@@ -9,13 +9,14 @@ import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
+import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput, QuoteLinkCreated } from '@ludy/kernel-contract';
+import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -154,7 +155,9 @@ import {
   proposeEnvelopeKycCheck,
   proposeEnvelopeObligations,
   proposeSignContractDraftClauses,
+  proposeSignFollowupDraft,
   signAi,
+  suggestEnvelopeFieldLogic,
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
@@ -777,6 +780,12 @@ export function createRpcHandler(
   const okrAi = hrOkrAi(
     conversationReader?.hrOkrCheckinDraft
       ? { hrOkrCheckinDraft: conversationReader.hrOkrCheckinDraft.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const receiptOcrCoworker = hrReceiptOcrAi(
+    conversationReader?.receiptOcr
+      ? { receiptOcr: conversationReader.receiptOcr.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -1580,6 +1589,28 @@ export function createRpcHandler(
           submit: os.hr.self.businessTrips.submit.handler(hrCommand('hr.self.business_trip.submit')),
           cancel: os.hr.self.businessTrips.cancel.handler(hrCommand('hr.self.business_trip.cancel')),
         },
+        businessTripExpenses: {
+          list: os.hr.self.businessTripExpenses.list.handler(hrQuery('hr.self.business_trip_expense.list')),
+          submit: os.hr.self.businessTripExpenses.submit.handler(hrCommand('hr.self.business_trip_expense.submit')),
+          submitDraft: os.hr.self.businessTripExpenses.submitDraft.handler(hrCommand('hr.self.business_trip_expense.submit_draft')),
+          cancel: os.hr.self.businessTripExpenses.cancel.handler(hrCommand('hr.self.business_trip_expense.cancel')),
+          ocrAutofill: os.hr.self.businessTripExpenses.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR chứng từ công tác');
+            return inHr(context, (orgId, actor) =>
+              runHrReceiptOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'self',
+                input,
+                ai: receiptOcrCoworker,
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
+        },
         requestDraft: os.hr.self.requestDraft.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             draftSelfHrRequest(
@@ -1659,8 +1690,15 @@ export function createRpcHandler(
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
+        decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
+        },
+        geofence: {
+          list: os.hr.attendance.geofence.list.handler(hrQuery('hr.attendance.geofence.list')),
+          create: os.hr.attendance.geofence.create.handler(hrCommand('hr.attendance.geofence.create')),
+          update: os.hr.attendance.geofence.update.handler(hrCommand('hr.attendance.geofence.update')),
+          toggle: os.hr.attendance.geofence.toggle.handler(hrCommand('hr.attendance.geofence.toggle')),
         },
         anomaliesBrief: os.hr.attendance.anomaliesBrief.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
@@ -1695,6 +1733,27 @@ export function createRpcHandler(
         approveL1: os.hr.businessTrips.approveL1.handler(hrCommand('hr.business_trip.approve_l1')),
         approveFinal: os.hr.businessTrips.approveFinal.handler(hrCommand('hr.business_trip.approve_final')),
         reject: os.hr.businessTrips.reject.handler(hrCommand('hr.business_trip.reject')),
+        expenses: {
+          list: os.hr.businessTrips.expenses.list.handler(hrQuery('hr.business_trip_expense.list')),
+          approve: os.hr.businessTrips.expenses.approve.handler(hrCommand('hr.business_trip_expense.approve')),
+          reject: os.hr.businessTrips.expenses.reject.handler(hrCommand('hr.business_trip_expense.reject')),
+          ocrAutofill: os.hr.businessTrips.expenses.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR chứng từ công tác');
+            return inHr(context, (orgId, actor) =>
+              runHrReceiptOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'admin',
+                input,
+                ai: receiptOcrCoworker,
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
+        },
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
@@ -2474,8 +2533,8 @@ export function createRpcHandler(
                   ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
                   : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
             const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
-            const makeLink = (quoteId: string) => runtime.execute<QuoteLinkCreated>('crm.quote.create_link', { quoteId }, { actor, orgId });
-            return draftCrmFollowup({ ai: followupCoworker, publicUrl: channels?.publicUrl ?? '', makeLink }, orgId, actor.userId, source, input.hint);
+            // No link is made here (#3114): the person's own crm.quotes.createLink makes it when they use the text.
+            return draftCrmFollowup({ ai: followupCoworker }, orgId, actor.userId, source, input.hint);
           }),
         ),
       },
@@ -6632,8 +6691,10 @@ export function createRpcHandler(
         ),
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
+        lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
+        create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         update: os.sign.envelope.update.handler(signCommand('sign.envelope.update')),
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
@@ -6690,6 +6751,19 @@ export function createRpcHandler(
           ),
         ),
         get: os.sign.ai.get.handler(signQuery('sign.ai_analysis.get')),
+        suggest_logic: os.sign.ai.suggest_logic.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestEnvelopeFieldLogic({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              envelopeId: input.envelopeId,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>
@@ -6737,6 +6811,20 @@ export function createRpcHandler(
           ),
         ),
         renderPdf: os.sign.drafter.renderPdf.handler(signQuery('sign.drafter.render_pdf')),
+        renderFollowupPdf: os.sign.drafter.renderFollowupPdf.handler(signQuery('sign.drafter.render_followup_pdf')),
+        proposeFollowup: os.sign.drafter.proposeFollowup.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            proposeSignFollowupDraft({
+              ai: signDrafterCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       template: {
         list: os.sign.template.list.handler(signQuery('sign.template.list')),

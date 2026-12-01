@@ -308,6 +308,27 @@ export type AgentTable = Refine<
   }
 >;
 
+// External coworker entitlements and per-member coworker chat threads (#5681, #5673).
+export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
+export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
+export const ORG_COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
+export type OrgCoworkerEntitlementStatus = (typeof ORG_COWORKER_ENTITLEMENT_STATUSES)[number];
+
+export type OrgCoworkerEntitlementTable = Refine<
+  G.KernelOrgCoworkerEntitlementTable,
+  {
+    coworker_key: OrgCoworkerKey;
+    status: OrgCoworkerEntitlementStatus;
+  }
+>;
+
+export type MemberCoworkerThreadTable = Refine<
+  G.KernelMemberCoworkerThreadTable,
+  {
+    coworker_key: OrgCoworkerKey;
+  }
+>;
+
 export const POSITION_STATUSES = ['active', 'paused', 'archived'] as const;
 export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
@@ -1134,6 +1155,8 @@ export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as 
 // A visitor's ask from a manage link (#1319), and the worker's answer to it.
 export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
+// How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
+export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
 export type CrmBookingTable = Refine<
   G.CrmBookingTable,
   {
@@ -1142,6 +1165,7 @@ export type CrmBookingTable = Refine<
     meeting_state: Generated<(typeof BOOKING_MEETING_STATES)[number]>;
     manage_action: (typeof BOOKING_MANAGE_ACTIONS)[number] | null;
     manage_outcome: (typeof BOOKING_MANAGE_OUTCOMES)[number] | null;
+    deal_link_source: (typeof BOOKING_DEAL_LINK_SOURCES)[number] | null;
   }
 >;
 
@@ -1357,11 +1381,20 @@ export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
 export const HR_ATTENDANCE_STATUSES = ['present', 'half_day', 'missing_checkout', 'adjusted'] as const;
 export type HrAttendanceStatus = (typeof HR_ATTENDANCE_STATUSES)[number];
+export const HR_GEOFENCE_ENFORCEMENT_MODES = ['advisory', 'strict'] as const;
+export type HrGeofenceEnforcementMode = (typeof HR_GEOFENCE_ENFORCEMENT_MODES)[number];
+export const HR_ATTENDANCE_GEOFENCE_STATUSES = ['not_configured', 'verified', 'out_of_zone', 'unverified'] as const;
+export type HrAttendanceGeofenceStatus = (typeof HR_ATTENDANCE_GEOFENCE_STATUSES)[number];
+export const HR_ATTENDANCE_EXCEPTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type HrAttendanceExceptionStatus = (typeof HR_ATTENDANCE_EXCEPTION_STATUSES)[number];
 export type HrAttendanceLogTable = Refine<
   G.HrAttendanceLogTable,
   {
     check_in_method: Generated<HrAttendanceMethod>;
     status: Generated<HrAttendanceStatus>;
+    geofence_status: Generated<HrAttendanceGeofenceStatus>;
+    checkout_geofence_status: HrAttendanceGeofenceStatus | null;
+    exception_status: HrAttendanceExceptionStatus | null;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -1369,6 +1402,14 @@ export type HrAttendanceLogTable = Refine<
 export type HrAttendanceQrConfigTable = Refine<
   G.HrAttendanceQrConfigTable,
   { legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
+export type HrWorkplaceGeofenceTable = Refine<
+  G.HrWorkplaceGeofenceTable,
+  {
+    enforcement_mode: Generated<HrGeofenceEnforcementMode>;
+    legal_entity_id: LegalEntityColumn;
+  },
   'legal_entity_id'
 >;
 export const HR_ONBOARDING_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
@@ -1433,6 +1474,25 @@ export type HrBusinessTripRequestTable = Refine<
   G.HrBusinessTripRequestTable,
   {
     status: Generated<HrBusinessTripStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_BUSINESS_TRIP_EXPENSE_CATEGORIES = ['transport', 'lodging', 'meal', 'client_hospitality', 'other'] as const;
+export type HrBusinessTripExpenseCategory = (typeof HR_BUSINESS_TRIP_EXPENSE_CATEGORIES)[number];
+export const HR_BUSINESS_TRIP_EXPENSE_STATUSES = ['draft', 'submitted', 'approved', 'rejected', 'cancelled'] as const;
+export type HrBusinessTripExpenseStatus = (typeof HR_BUSINESS_TRIP_EXPENSE_STATUSES)[number];
+export const HR_BUSINESS_TRIP_EXPENSE_SETTLEMENT_MODES = ['payroll', 'voucher'] as const;
+export type HrBusinessTripExpenseSettlementMode = (typeof HR_BUSINESS_TRIP_EXPENSE_SETTLEMENT_MODES)[number];
+export const HR_RECEIPT_MIME_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const;
+export type HrReceiptMimeType = (typeof HR_RECEIPT_MIME_TYPES)[number];
+export type HrBusinessTripExpenseTable = Refine<
+  G.HrBusinessTripExpenseTable,
+  {
+    category: HrBusinessTripExpenseCategory;
+    receipt_mime_type: HrReceiptMimeType | null;
+    status: Generated<HrBusinessTripExpenseStatus>;
+    settlement_mode: HrBusinessTripExpenseSettlementMode | null;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -1800,6 +1860,8 @@ export const SIGN_SOURCE_KINDS = [
   'meeting_minutes',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
@@ -1818,6 +1880,8 @@ export const SIGN_FIELD_TYPES = [
   'stamp',
   'date',
   'text',
+  'number',
+  'formula',
   'checkbox',
   'dropdown',
   'radio',
@@ -1917,6 +1981,7 @@ export type SignEnvelopeTable = Refine<
     source_kind: Generated<SignSourceKind>;
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
+    relationship_kind: SignRelationshipKind | null;
   }
 >;
 
@@ -2042,6 +2107,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
@@ -2068,6 +2134,7 @@ type Refined = Tables<{
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;
   'ludy_meetings.chat_channel': MeetingsChatChannelTable;
@@ -2170,6 +2237,8 @@ type Refined = Tables<{
   'ludy_kernel.mail_suppression': MailSuppressionTable;
   'ludy_kernel.mail_event': MailEventTable;
   'ludy_kernel.native_push_device': NativePushDeviceTable;
+  'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
+  'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;

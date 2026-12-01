@@ -487,6 +487,209 @@ suite('the original XML after the PDF on PostgreSQL (#2269)', () => {
     });
   });
 
+  it('compares extraction timestamps against decided_at at microsecond UTC precision (#5658)', async () => {
+    const pdf = await readPdf('5017');
+    const pdfPreFail = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const xml = await readXml('5017');
+    expect(xml.proposalId).toBe(pdf.proposalId);
+    const failExtractor = { fromText: async () => null, fromImage: async () => null };
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, pdfPreFail.version);
+    await rt.execute('kernel.proposal.reject', { id: pdf.proposalId, reason: 'x' }, { actor: asUser(users.approver), orgId });
+
+    // Place the XML reading before an exact millisecond boundary `ms`, the pre-decision PDF failure 400 us into `ms`,
+    // and `decided_at` 500 us into `ms` (100 us later, within the exact same JS millisecond).
+    const msIso = await admin(async (c) => {
+      await c.query(`SET session_replication_role = replica`);
+      const { rows } = await c.query<{ ms_iso: string }>(
+        `SELECT pg_catalog.to_char((pg_catalog.date_trunc('milliseconds', pg_catalog.now()) - interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ms_iso`,
+      );
+      const ms = rows[0]?.ms_iso as string;
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz - interval '20 milliseconds' WHERE org_id = $1 AND file_id = $2 AND version = 1`,
+        [orgId, pdf.fileId, ms],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz - interval '10 milliseconds' WHERE org_id = $1 AND file_id = $2`,
+        [orgId, xml.fileId, ms],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz + interval '400 microseconds' WHERE org_id = $1 AND file_id = $2 AND version = $4`,
+        [orgId, pdf.fileId, ms, pdfPreFail.version],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.proposal SET decided_at = $3::timestamptz + interval '500 microseconds' WHERE org_id = $1 AND id = $2`,
+        [orgId, pdf.proposalId, ms],
+      );
+      return ms;
+    });
+
+    const beforeDecisionBoundary = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect('decided_at_iso' in beforeDecisionBoundary).toBe(false);
+    expect(beforeDecisionBoundary.extraction).toEqual({
+      version: 1,
+      status: 'done',
+      error: null,
+      inFlight: false,
+      proposalVersion: 1,
+    });
+
+    // A post-decision PDF re-read failure 100 us after `decided_at` (600 us into the same millisecond `ms`) surfaces.
+    const pdfPostFail = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, pdfPostFail.version);
+    const times = await admin(async (c) => {
+      await c.query(`SET session_replication_role = replica`);
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz + interval '600 microseconds' WHERE org_id = $1 AND file_id = $2 AND version = $4`,
+        [orgId, pdf.fileId, msIso, pdfPostFail.version],
+      );
+      const preRow = (
+        await c.query<{ created_at: Date }>(
+          `SELECT created_at FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2 AND version = $3`,
+          [orgId, pdf.fileId, pdfPreFail.version],
+        )
+      ).rows[0];
+      const postRow = (
+        await c.query<{ created_at: Date }>(
+          `SELECT created_at FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2 AND version = $3`,
+          [orgId, pdf.fileId, pdfPostFail.version],
+        )
+      ).rows[0];
+      const propRow = (
+        await c.query<{ decided_at: Date }>(
+          `SELECT decided_at FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+          [orgId, pdf.proposalId],
+        )
+      ).rows[0];
+      return {
+        preMs: preRow?.created_at.getTime(),
+        decidedMs: propRow?.decided_at.getTime(),
+        postMs: postRow?.created_at.getTime(),
+      };
+    });
+    expect(times.decidedMs).toEqual(expect.any(Number));
+    expect(times.preMs).toBe(times.decidedMs);
+    expect(times.postMs).toBe(times.decidedMs);
+
+    const afterDecisionBoundary = await rt.query<{
+      extraction: { version: number; status: string; error: string | null; proposalVersion: number | null; inFlight: boolean } | null;
+    }>('kernel.inbox.get', { id: pdf.proposalId }, { actor: asUser(users.owner), orgId });
+    expect('decided_at_iso' in afterDecisionBoundary).toBe(false);
+    expect(afterDecisionBoundary.extraction).toEqual({
+      version: pdfPostFail.version,
+      status: 'failed',
+      error: expect.any(String),
+      inFlight: false,
+      proposalVersion: null,
+    });
+  });
+
+  it('compares extraction run_at against proposal decided_at at microsecond UTC precision in kernel.files.recent (#5680)', async () => {
+    const pdf = await readPdf('5018');
+    const preRun = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+
+    // Place version 1 before `ms` and the pre-decision re-read 400 us into `ms` (> 15 min ago so it is stale, allowing reject).
+    const preTimes = await admin(async (c) => {
+      await c.query(`SET session_replication_role = replica`);
+      const { rows } = await c.query<{ ms_iso: string }>(
+        `SELECT pg_catalog.to_char((pg_catalog.date_trunc('milliseconds', pg_catalog.now()) - interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ms_iso`,
+      );
+      const ms = rows[0]?.ms_iso as string;
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz - interval '20 milliseconds' WHERE org_id = $1 AND file_id = $2 AND version = 1`,
+        [orgId, pdf.fileId, ms],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz + interval '400 microseconds' WHERE org_id = $1 AND file_id = $2 AND version = $4`,
+        [orgId, pdf.fileId, ms, preRun.version],
+      );
+      return { ms };
+    });
+
+    await rt.execute('kernel.proposal.reject', { id: pdf.proposalId, reason: 'x' }, { actor: asUser(users.approver), orgId });
+    const preBoundaryTimes = await admin(async (c) => {
+      await c.query(`SET session_replication_role = replica`);
+      await c.query(
+        `UPDATE ludy_kernel.proposal SET decided_at = $3::timestamptz + interval '500 microseconds' WHERE org_id = $1 AND id = $2`,
+        [orgId, pdf.proposalId, preTimes.ms],
+      );
+      const preRow = (
+        await c.query<{ created_at: Date }>(
+          `SELECT created_at FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2 AND version = $3`,
+          [orgId, pdf.fileId, preRun.version],
+        )
+      ).rows[0];
+      const propRow = (
+        await c.query<{ decided_at: Date }>(
+          `SELECT decided_at FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+          [orgId, pdf.proposalId],
+        )
+      ).rows[0];
+      return { preMs: preRow?.created_at.getTime(), decidedMs: propRow?.decided_at.getTime() };
+    });
+    expect(preBoundaryTimes.decidedMs).toEqual(expect.any(Number));
+    expect(preBoundaryTimes.preMs).toBe(preBoundaryTimes.decidedMs);
+
+    const recentFile = async () =>
+      (
+        await rt.query<Array<{ id: string; status: string; error: string | null; proposalId: string | null; proposalStatus: string | null; version: number | null }>>(
+          'kernel.files.recent',
+          {},
+          { actor: asUser(users.owner), orgId },
+        )
+      ).find((f) => f.id === pdf.fileId);
+
+    // Pre-decision stale pending run (100 us before decided_at, same JS millisecond) preserves 'proposed'.
+    const preStaleStatus = await recentFile();
+    expect(preStaleStatus).toMatchObject({ id: pdf.fileId, status: 'proposed', proposalId: pdf.proposalId, proposalStatus: 'rejected', version: preRun.version });
+    expect('run_at_iso' in preStaleStatus!).toBe(false);
+    expect('decided_at_iso' in preStaleStatus!).toBe(false);
+
+    // Completing that pre-decision re-read as failed (same 400 us timestamp) still preserves 'proposed'.
+    const failExtractor = { fromText: async () => null, fromImage: async () => null };
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, preRun.version);
+    expect(await recentFile()).toMatchObject({ id: pdf.fileId, status: 'proposed', proposalId: pdf.proposalId, proposalStatus: 'rejected', version: preRun.version });
+
+    // A post-decision stale pending re-read 100 us after decided_at (600 us into the same millisecond) surfaces as 'failed'.
+    const postRun = await rt.execute<{ version: number }>('kernel.file.reextract', { fileId: pdf.fileId }, { actor: asUser(users.owner), orgId });
+    const postMs = await admin(async (c) => {
+      await c.query(`SET session_replication_role = replica`);
+      await c.query(
+        `UPDATE ludy_kernel.extraction SET created_at = $3::timestamptz + interval '600 microseconds' WHERE org_id = $1 AND file_id = $2 AND version = $4`,
+        [orgId, pdf.fileId, preTimes.ms, postRun.version],
+      );
+      const postRow = (
+        await c.query<{ created_at: Date }>(
+          `SELECT created_at FROM ludy_kernel.extraction WHERE org_id = $1 AND file_id = $2 AND version = $3`,
+          [orgId, pdf.fileId, postRun.version],
+        )
+      ).rows[0];
+      return postRow?.created_at.getTime();
+    });
+    expect(postMs).toBe(preBoundaryTimes.decidedMs);
+
+    expect(await recentFile()).toMatchObject({
+      id: pdf.fileId,
+      status: 'failed',
+      error: expect.stringMatching(/quá lâu/),
+      proposalId: pdf.proposalId,
+      proposalStatus: 'rejected',
+      version: postRun.version,
+    });
+
+    // Completing that post-decision re-read as failed (still 600 us into the same millisecond) keeps status 'failed'.
+    await extractAndPropose({ runtime: worker, store, extractor: failExtractor as never, extract, today: () => '2026-10-13' }, orgId, pdf.fileId, postRun.version);
+    expect(await recentFile()).toMatchObject({
+      id: pdf.fileId,
+      status: 'failed',
+      error: expect.any(String),
+      proposalId: pdf.proposalId,
+      proposalStatus: 'rejected',
+      version: postRun.version,
+    });
+  });
+
   it('includes both PDF and XML file histories in kernel.proposal.timeline and enforces org_id + le_scope (#2326)', async () => {
     const defaultEntity = await admin(
       async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string,

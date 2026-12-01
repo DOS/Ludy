@@ -29,6 +29,10 @@ export interface AuthUser {
   // Set when the request carried a Ludy extension token (issue #2582): the token, its one org and its scopes. The
   // user is the token's member; there is no browser session (sessionId is empty, email and name are not loaded).
   extension?: ExtensionIdentity;
+  // Verified identity provider issuer and subject from the signed JWT (matching ludy_kernel.user_account(issuer, subject)).
+  // Absent on extension tokens and unverified callers.
+  issuer?: string;
+  subject?: string;
 }
 
 export interface VerifiedToken {
@@ -213,7 +217,7 @@ export function createAuthenticator(
   liveCheck: LiveCheck | null = createLiveCheck(config),
 ) {
   // Caches only the identity mapping; no authorization decision. Assurance and session come from every token.
-  const cache = new Map<string, { user: Pick<AuthUser, 'userId' | 'email' | 'name'>; expires: number }>();
+  const cache = new Map<string, { user: Pick<AuthUser, 'userId' | 'email' | 'name' | 'issuer' | 'subject'>; expires: number }>();
   // AUTH_ALLOWED_EMAILS for the credential that carries no email (issue #3223); null while the list is unset.
   const accountAccess = createAccountEmailAccess(config.AUTH_ALLOWED_EMAILS);
 
@@ -257,7 +261,7 @@ export function createAuthenticator(
         acceptedOauthClient: config.AUTH_OAUTH_CLIENT_ID ?? null,
       }),
     );
-    const user = { userId, email: verified.email, name: verified.name };
+    const user = { userId, email: verified.email, name: verified.name, issuer, subject: verified.subject };
     cache.set(key, { user, expires: Date.now() + 5 * 60_000 });
     if (cache.size > 10_000) cache.clear();
     return { ...user, ...perToken };

@@ -835,7 +835,12 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       </ConfirmDialog>
     ) : null;
   const lastRun = item.extraction;
-  const lastRunFailed = lastRun !== null && lastRun.status === 'failed' && lastRun.version !== lastRun.proposalVersion;
+  // A pending run older than REEXTRACT_STALE_MINUTES keeps status 'pending' in the DB while the query returns
+  // inFlight: false and STALE_RUN_ERROR, so treat that stale state as a failed run too (#5658).
+  const lastRunFailed =
+    lastRun !== null &&
+    (lastRun.status === 'failed' || (lastRun.status === 'pending' && !lastRun.inFlight && lastRun.error !== null)) &&
+    lastRun.version !== lastRun.proposalVersion;
   // After a fresh code the step-up prompt repeats the refused request as sent, not the page as it is now: if someone
   // saved a new revision meanwhile, the kernel answers STALE_REVISION instead of approving what this user never saw.
   // The same idempotency key keeps it one approval.

@@ -75,7 +75,6 @@ export interface LatestExtraction {
   inFlight: boolean;
   // The legal entity whose document the file is (#1280); a re-extraction stays in it.
   legalEntityId: string;
-  createdAt: Date;
   createdAtIso: string;
 }
 
@@ -83,7 +82,7 @@ export interface LatestExtraction {
 export async function latestExtraction(ctx: QueryContext, fileId: string): Promise<LatestExtraction | undefined> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.extraction')
-    .select(['id', 'version', 'status', 'error', 'legal_entity_id', 'created_at', extractionCreatedAtIso.as('created_at_iso'), pendingSince.as('fresh')])
+    .select(['id', 'version', 'status', 'error', 'legal_entity_id', extractionCreatedAtIso.as('created_at_iso'), pendingSince.as('fresh')])
     .where('org_id', '=', ctx.orgId)
     .where('file_id', '=', fileId)
     .orderBy('version', 'desc')
@@ -99,7 +98,6 @@ export async function latestExtraction(ctx: QueryContext, fileId: string): Promi
     error,
     inFlight,
     legalEntityId: row.legal_entity_id,
-    createdAt: new Date(row.created_at),
     createdAtIso: row.created_at_iso,
   };
 }

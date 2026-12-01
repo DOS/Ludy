@@ -38,7 +38,7 @@ import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
 import { conversationProposalCommands } from './engage-proposals.ts';
-import { conversationCommands } from './conversations.ts';
+import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
 import {
@@ -91,6 +91,7 @@ import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
+import { coworkerChatCommands } from './coworker-chat.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -1265,7 +1266,6 @@ const otherKernelCommands = [
   ...channelCommands,
   ...extensionCommands,
   ...mcpCommands,
-  ...conversationCommands,
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
@@ -1292,6 +1292,7 @@ const otherKernelCommands = [
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
+  ...coworkerChatCommands,
 ];
 
 // The kernel's commands; options.orgCreateLimits sets the org creation limits (default DEFAULT_ORG_CREATE_LIMITS),
@@ -1312,6 +1313,8 @@ export function buildKernelCommands(
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
     apps?: HomeLayoutAppsOptions;
+    // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
+    youtubeOrgDailyBudget?: number | undefined;
   } = {},
 ) {
   return [
@@ -1322,6 +1325,7 @@ export function buildKernelCommands(
       ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
       : createInvite,
     ...otherKernelCommands,
+    ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),

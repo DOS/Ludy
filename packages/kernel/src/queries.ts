@@ -46,7 +46,7 @@ import { agentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
 import { mcpQueries } from './mcp.ts';
-import { conversationQueries } from './conversations.ts';
+import { buildConversationQueries, conversationQueries } from './conversations.ts';
 import { inviteQueries } from './invites.ts';
 import { mailQueries } from './mail.ts';
 import { timelineQueries } from './timeline.ts';
@@ -80,6 +80,7 @@ import { partyQueries } from './parties.ts';
 import { aiBudgetQueries } from './ai-budget.ts';
 import { usageQueries } from './usage-limits.ts';
 import { homeLayoutQueries, type HomeLayoutAppsOptions } from './home-layout.ts';
+import { coworkerChatQueries } from './coworker-chat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -419,6 +420,7 @@ export const inboxGet = defineQuery({
     const row = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
       .selectAll()
+      .select(sql<string | null>`pg_catalog.to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('decided_at_iso'))
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .executeTakeFirst();
@@ -471,7 +473,7 @@ export const inboxGet = defineQuery({
           originalRun?.inFlight !== true &&
           own !== undefined &&
           latest.createdAtIso > own.created_at_iso &&
-          (row.decided_at === null || latest.createdAt.getTime() >= new Date(row.decided_at).getTime()) &&
+          (row.decided_at_iso === null || latest.createdAtIso >= row.decided_at_iso) &&
           (originalRun === undefined || latest.createdAtIso > originalRun.createdAtIso)));
     const shown = readElsewhere ? (pdfAfterDecision ? latest : originalRun) : latest;
     const proposalVersion = readElsewhere && pdfAfterDecision ? null : (own?.version ?? null);
@@ -782,7 +784,18 @@ export function kernelQueries(
   options: OrgDetailOptions & {
     overview?: readonly OverviewContribution[];
     apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
+    // Optional clock injection for time-sensitive queries such as kernel.conversation.youtube_comments (#3149).
+    now?: (() => Date) | undefined;
+    // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
+    youtubeOrgDailyBudget?: number | undefined;
   },
 ) {
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...conversationQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries];
+  const convQueries =
+    options.now !== undefined || options.youtubeOrgDailyBudget !== undefined
+      ? buildConversationQueries({
+          ...(options.now !== undefined ? { now: options.now } : {}),
+          ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
+        })
+      : conversationQueries;
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...convQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries, ...coworkerChatQueries];
 }

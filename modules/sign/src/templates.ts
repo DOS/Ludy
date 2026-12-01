@@ -28,7 +28,7 @@ import {
   type zSignTemplateDirectLinkDetail,
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
-import { tableWrite } from '@ludy/kernel-contract';
+import { tableWrite, validateSignFieldLogicGraph } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import {
   assertCanUseProjectAcceptanceSource,
@@ -61,12 +61,16 @@ import {
   formatSignMicroNorm,
   normalizeNormalizedFieldBoxes,
   parseDetectedTags,
+  parseFieldCondition,
+  parseFieldFormula,
   parseFieldOptions,
   parsePageDimensions,
   parseSharedSummary,
   requireSignSourceFile,
   sanitizeSharedSummaryForWrite,
   sendDraftEnvelope,
+  serializeFieldCondition,
+  serializeFieldFormula,
   serializeFieldOptionsForType,
   toSignMicroNorm,
   userIdOf,
@@ -724,6 +728,9 @@ export const templateGet = defineQuery({
         'required',
         'font_size_pt',
         'options_json',
+        'field_key',
+        'condition_json',
+        'formula_json',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', tpl.id)
@@ -781,6 +788,7 @@ export const templateGet = defineQuery({
         templateRoleId: f.template_role_id,
         roleKey: roleKeyById.get(f.template_role_id) ?? 'r1',
         docIndex: f.doc_index ?? 1,
+        fieldKey: f.field_key ?? null,
         fieldType: f.field_type,
         pageNumber: f.page_number,
         xNorm: Number(f.x_norm),
@@ -791,6 +799,8 @@ export const templateGet = defineQuery({
         required: f.required,
         fontSizePt: f.font_size_pt,
         options: parseFieldOptions(f.options_json),
+        condition: parseFieldCondition(f.condition_json),
+        formula: parseFieldFormula(f.formula_json),
       })),
       directLink,
     };
@@ -964,6 +974,9 @@ export const templateCreate = defineCommand({
       'required',
       'font_size_pt',
       'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
       'created_at',
       'updated_at',
     ]),
@@ -1369,6 +1382,9 @@ export const templateCreate = defineCommand({
             'required',
             'font_size_pt',
             'options_json',
+            'field_key',
+            'condition_json',
+            'formula_json',
           ])
           .where('org_id', '=', ctx.orgId)
           .where('envelope_id', '=', sourceMeta.sourceEnvelopeId)
@@ -1388,12 +1404,15 @@ export const templateCreate = defineCommand({
           const roleId = signerToTemplateRoleId.get(f.signer_id);
           if (!roleId) return [];
           const clonedOptions = parseFieldOptions(f.options_json);
+          const clonedCondition = parseFieldCondition(f.condition_json);
+          const clonedFormula = parseFieldFormula(f.formula_json);
           return [
             {
               org_id: ctx.orgId,
               template_id: tpl.id,
               template_role_id: roleId,
               doc_index: targetDocIndex,
+              field_key: f.field_key ?? null,
               field_type: f.field_type,
               page_number: f.page_number,
               x_norm: String(f.x_norm),
@@ -1404,6 +1423,8 @@ export const templateCreate = defineCommand({
               required: f.required,
               font_size_pt: f.font_size_pt,
               options_json: clonedOptions ? JSON.stringify(clonedOptions) : null,
+              condition_json: clonedCondition ? JSON.stringify(clonedCondition) : null,
+              formula_json: clonedFormula ? JSON.stringify(clonedFormula) : null,
               created_at: ctx.now,
               updated_at: ctx.now,
             },
@@ -2141,6 +2162,9 @@ export const templateFieldsSet = defineCommand({
       'required',
       'font_size_pt',
       'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
       'created_at',
       'updated_at',
     ]),
@@ -2167,7 +2191,7 @@ export const templateFieldsSet = defineCommand({
 
     const roles = await ctx.trx
       .selectFrom('ludy_sign.template_role')
-      .select(['id', 'role_key', 'signer_role'])
+      .select(['id', 'role_key', 'signer_role', 'routing_order'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', row.id)
       .forShare()
@@ -2210,8 +2234,23 @@ export const templateFieldsSet = defineCommand({
       }
       const docPageCount = docRows.length > 0 ? (targetDoc?.page_count ?? null) : row.page_count;
       const box = normalizeNormalizedFieldBoxes([f], docPageCount)[0]!;
-      return { ...box, resolvedRoleId: targetRole.id, docIndex };
+      return { ...box, resolvedRoleId: targetRole.id, resolvedRoutingOrder: targetRole.routing_order, docIndex };
     });
+
+    const logicCheck = validateSignFieldLogicGraph(
+      normalized.map((f) => ({
+        fieldKey: f.fieldKey ?? null,
+        fieldType: f.fieldType,
+        ownerId: f.resolvedRoleId,
+        routingOrder: f.resolvedRoutingOrder,
+        condition: f.condition ?? null,
+        formula: f.formula ?? null,
+      })),
+      { routingMode: row.routing_mode },
+    );
+    if (!logicCheck.ok) {
+      throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid field logic');
+    }
 
     await ctx.trx
       .deleteFrom('ludy_sign.template_field')
@@ -2228,6 +2267,7 @@ export const templateFieldsSet = defineCommand({
             template_id: row.id,
             template_role_id: f.resolvedRoleId,
             doc_index: f.docIndex,
+            field_key: f.fieldKey ?? null,
             field_type: f.fieldType,
             page_number: f.pageNumber,
             x_norm: f.xStr,
@@ -2238,6 +2278,8 @@ export const templateFieldsSet = defineCommand({
             required: f.required,
             font_size_pt: f.fontSizePt ?? null,
             options_json: serializeFieldOptionsForType(f.fieldType, f.options),
+            condition_json: serializeFieldCondition(f.fieldType, f.condition),
+            formula_json: serializeFieldFormula(f.fieldType, f.formula),
             created_at: ctx.now,
             updated_at: ctx.now,
           })),
@@ -3022,6 +3064,9 @@ export const templateInstantiate = defineCommand({
       'proposed_by_ai',
       'font_size_pt',
       'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
       'created_at',
       'updated_at',
     ]),
@@ -3281,6 +3326,9 @@ export const templateInstantiate = defineCommand({
         'required',
         'font_size_pt',
         'options_json',
+        'field_key',
+        'condition_json',
+        'formula_json',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', tpl.id)
@@ -3463,6 +3511,8 @@ export const templateInstantiate = defineCommand({
       const signer = signerByTemplateRoleId.get(f.template_role_id);
       if (!signer) return [];
       const instOptions = parseFieldOptions(f.options_json);
+      const instCondition = parseFieldCondition(f.condition_json);
+      const instFormula = parseFieldFormula(f.formula_json);
       const targetEnvDocId = envDocByIndex.get(f.doc_index ?? 1) ?? doc1EnvDocId;
       return [
         {
@@ -3470,6 +3520,7 @@ export const templateInstantiate = defineCommand({
           envelope_id: env.id,
           document_id: targetEnvDocId,
           signer_id: signer.id,
+          field_key: f.field_key ?? null,
           field_type: f.field_type,
           page_number: f.page_number,
           x_norm: formatSignMicroNorm(toSignMicroNorm(Number(f.x_norm))),
@@ -3481,6 +3532,8 @@ export const templateInstantiate = defineCommand({
           proposed_by_ai: false,
           font_size_pt: f.font_size_pt,
           options_json: instOptions ? JSON.stringify(instOptions) : null,
+          condition_json: instCondition ? JSON.stringify(instCondition) : null,
+          formula_json: instFormula ? JSON.stringify(instFormula) : null,
           created_at: ctx.now,
           updated_at: ctx.now,
         },
@@ -3492,7 +3545,7 @@ export const templateInstantiate = defineCommand({
         ? await ctx.trx
             .insertInto('ludy_sign.field')
             .values(fieldInsertValues)
-            .returning(['id', 'signer_id', 'field_type', 'page_number'])
+            .returning(['id', 'signer_id', 'field_key', 'field_type', 'page_number', 'condition_json', 'formula_json'])
             .execute()
         : [];
 

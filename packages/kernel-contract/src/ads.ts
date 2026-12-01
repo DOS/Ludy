@@ -38,6 +38,12 @@ export const ADS_RESULTS_MAX_KEYS = 50;
 export const ADS_REQUEST_MIN_SECONDS = 60;
 // Days the sync runs of an account are kept (the daily sweep prunes older ones).
 export const ADS_SYNC_RUN_DAYS = 90;
+// Days settled ads object state-read rows (ads.state:<launch>:<ms>) are kept in external_call;
+// the newest settled row of each launch is always kept regardless of age (#3385, #3419).
+export const ADS_STATE_READ_RETENTION_DAYS = 30;
+// Default and maximum rows removed per ads.object.prune_state_reads command transaction (#3385).
+export const ADS_STATE_READ_PRUNE_BATCH = 1000;
+export const ADS_STATE_READ_PRUNE_MAX_BATCH = 5000;
 // How a sync fails, as the channel layer types an error.
 export const ADS_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdsErrorKind = (typeof ADS_ERROR_KINDS)[number];
@@ -184,6 +190,8 @@ export const zAdsCapSetPayload = z
 // refuses when they changed since, so a stop made after the request is not undone by it.
 export const zAdsLaunchesUnblockPayload = z.strictObject({ blockedSince: z.string().min(1).max(64) });
 
+// The longest Facebook Page name a plan's card carries (#3344), in characters, after it is cut to one plain line.
+export const ADS_PAGE_NAME_MAX = 200;
 // A pending or decided proposal of this kind as the screens show it: what it changes, in one shape.
 export const zAdsChange = z.discriminatedUnion('change', [
   z.object({ change: z.literal('write_enable') }),
@@ -213,6 +221,11 @@ export const zAdsChange = z.discriminatedUnion('change', [
     // Who wrote the plan and which fields the AI coworker drafted and nobody has changed since: AI output is tainted, and the card says it (DESIGN.md 2).
     origin: z.enum(['human', 'ai']),
     aiFields: z.array(z.string().max(64)),
+    // The display name of the Facebook Page the plan runs as (#3344), read by the server when the card is read: the org's own active Page connection only,
+    // one plain line (capped at ADS_PAGE_NAME_MAX code points, up to 2x UTF-16 code units), never a token or the platform's id. null when the plan names no
+    // Page or the connection is not an active Page of the org; absent from a server that does not send it yet. Either way the card keeps its general words.
+    // The Page's own words: data, never an instruction.
+    pageName: z.string().max(ADS_PAGE_NAME_MAX * 2).nullable().optional(),
   }),
   // What can start or raise spend on a running ad (W4, #3835): the largest amount the launch can spend with the change is what the approver signs.
   z.object({

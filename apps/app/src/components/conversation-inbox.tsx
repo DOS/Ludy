@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -86,14 +86,21 @@ export interface Member {
   email: string;
 }
 
+export function canWriteDirectConversations(role: string | null | undefined, permissions: readonly string[] = []): boolean {
+  if (role === 'owner' || role === 'admin') return true;
+  return role === 'member' && permissions.includes(CONVERSATION_DIRECT_READ_PERMISSION);
+}
+
 export function useMe() {
   const org = useQuery(orpc.org.get.queryOptions());
   const me = useQuery(orpc.me.get.queryOptions());
   const role = org.data?.role;
+  const permissions = org.data?.permissions ?? [];
   return {
     userId: me.data?.userId ?? null,
     members: (org.data?.members ?? []) as readonly Member[],
     canWrite: role === 'owner' || role === 'admin' || role === 'member',
+    canWriteDirect: canWriteDirectConversations(role, permissions),
     isAdmin: role === 'owner' || role === 'admin',
   };
 }
@@ -807,7 +814,7 @@ export function ConversationThread({
   const t = useTranslations('conversations');
   const f = useFormat();
   const contactName = useContactName();
-  const { userId, members, canWrite, isAdmin } = useMe();
+  const { userId, members, canWrite, canWriteDirect, isAdmin } = useMe();
   const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
@@ -986,7 +993,7 @@ export function ConversationThread({
           )}
           <ol className="space-y-2" aria-label={t('messages')}>
             {data.messages.map((m) => (
-              <MessageRow key={m.id} message={m} detail={data} members={members} userId={userId} canWrite={canWrite} contact={contactName(c.contact)} aiOff={aiOff} imageEnabled={!hideThreadContent} onOpenConversation={onOpenConversation} />
+              <MessageRow key={m.id} message={m} detail={data} members={members} userId={userId} canWrite={canWrite} canWriteDirect={canWriteDirect} contact={contactName(c.contact)} aiOff={aiOff} imageEnabled={!hideThreadContent} onOpenConversation={onOpenConversation} />
             ))}
           </ol>
           {c.composing.length > 0 && <ComposingNote userIds={c.composing} members={members} />}
@@ -1065,7 +1072,70 @@ function MessageImage({ attachment, enabled = true }: { attachment: Conversation
   );
 }
 
-export function MessageRow({ message: m, detail, members, userId, canWrite, contact, aiOff = false, imageEnabled = true, onOpenConversation }: { message: ConversationMessage; detail: ConversationDetail; members: readonly Member[]; userId: string | null; canWrite: boolean; contact: string; aiOff?: boolean; imageEnabled?: boolean; onOpenConversation?: ((id: string) => void) | undefined }) {
+export function PrivateReplyForm({
+  messageId,
+  provider,
+  onClose,
+  onOpenConversation,
+}: {
+  messageId: string;
+  provider: string;
+  onClose: () => void;
+  onOpenConversation?: ((id: string) => void) | undefined;
+}) {
+  const t = useTranslations('conversations');
+  const [privateText, setPrivateText] = useState('');
+  const privateReply = useMutation({
+    mutationFn: () => client.conversations.replyPrivately({ messageId, body: privateText.trim() }),
+    onSuccess: (done) => {
+      setPrivateText('');
+      onClose();
+      refresh();
+      if (onOpenConversation) onOpenConversation(done.conversationId);
+    },
+  });
+  return (
+    <form
+      className="space-y-2 border-t border-border pt-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (privateText.trim()) privateReply.mutate();
+      }}
+    >
+      <label className="block space-y-1">
+        <span className="block text-sm font-medium text-foreground">{t('privateReplyLabel')}</span>
+        <Textarea
+          rows={2}
+          maxLength={provider === 'instagram' ? CONVERSATION_INSTAGRAM_DIRECT_MAX : CONVERSATION_FACEBOOK_DIRECT_MAX}
+          value={privateText}
+          placeholder={t('privateReplyPlaceholder')}
+          onChange={(e) => setPrivateText(e.target.value)}
+          data-testid="conversation-private-reply-text"
+        />
+      </label>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" className={TOUCH_BUTTON} loading={privateReply.isPending} disabled={privateText.trim() === ''} data-testid="conversation-private-reply-send">
+          {t('privateReplySend')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          className={TOUCH_BUTTON}
+          variant="ghost"
+          onClick={() => {
+            privateReply.reset();
+            onClose();
+          }}
+        >
+          {t('cancel')}
+        </Button>
+      </div>
+      {privateReply.error && <ErrorText>{errorMessage(privateReply.error)}</ErrorText>}
+    </form>
+  );
+}
+
+export function MessageRow({ message: m, detail, members, userId, canWrite, canWriteDirect = false, contact, aiOff = false, imageEnabled = true, onOpenConversation }: { message: ConversationMessage; detail: ConversationDetail; members: readonly Member[]; userId: string | null; canWrite: boolean; canWriteDirect?: boolean; contact: string; aiOff?: boolean; imageEnabled?: boolean; onOpenConversation?: ((id: string) => void) | undefined }) {
   const t = useTranslations('conversations');
   const f = useFormat();
   const mine = m.direction === 'out';
@@ -1075,16 +1145,6 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, cont
   const settle = useMutation({ mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }), onSuccess: refresh });
   const hide = useMutation({ mutationFn: (hidden: boolean) => client.conversations.hide({ messageId: m.id, hidden }), onSuccess: refresh });
   const [privateOpen, setPrivateOpen] = useState(false);
-  const [privateText, setPrivateText] = useState('');
-  const privateReply = useMutation({
-    mutationFn: () => client.conversations.replyPrivately({ messageId: m.id, body: privateText.trim() }),
-    onSuccess: (done) => {
-      setPrivateText('');
-      setPrivateOpen(false);
-      refresh();
-      if (onOpenConversation) onOpenConversation(done.conversationId);
-    },
-  });
   // Only where the platform's hide is confirmed (the provider's rules): Threads' is not until its live check (#3133). The thread says whether this channel's
   // grant allows it now (a YouTube channel without the comment scope shows no button, #3808); an older answer without the field keeps the provider's rule.
   const canHide = canWrite && detail.conversation.kind === 'comment_thread' && !mine && !m.removed && Boolean(conversationRules(detail.conversation.channel.provider)?.canHide) && detail.hideAllowed !== false;
@@ -1171,48 +1231,19 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, cont
               <Badge variant="outline" data-testid="conversation-private-reply-badge">{t('privateReplySent')}</Badge>
             )
           )}
-          {supportsPrivateReply && !m.privateReplyConversationId && canWrite && withinPrivateWindow && (
+          {supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && (
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" data-testid="conversation-private-reply-button" onClick={() => setPrivateOpen((v) => !v)}>
               {t('privateReplyOpen')}
             </Button>
           )}
         </div>
-        {privateOpen && (
-          <form
-            className="space-y-2 border-t border-border pt-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (privateText.trim()) privateReply.mutate();
-            }}
-          >
-            <Textarea
-              aria-label={t('privateReplyLabel')}
-              rows={2}
-              maxLength={detail.conversation.channel.provider === 'instagram' ? CONVERSATION_INSTAGRAM_DIRECT_MAX : CONVERSATION_FACEBOOK_DIRECT_MAX}
-              value={privateText}
-              placeholder={t('privateReplyPlaceholder')}
-              onChange={(e) => setPrivateText(e.target.value)}
-              data-testid="conversation-private-reply-text"
-            />
-            <div className="flex gap-2">
-              <Button type="submit" size="sm" className={TOUCH_BUTTON} loading={privateReply.isPending} disabled={privateText.trim() === ''} data-testid="conversation-private-reply-send">
-                {t('privateReplySend')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                className={TOUCH_BUTTON}
-                variant="ghost"
-                onClick={() => {
-                  setPrivateOpen(false);
-                  privateReply.reset();
-                }}
-              >
-                {t('cancel')}
-              </Button>
-            </div>
-            {privateReply.error && <ErrorText>{errorMessage(privateReply.error)}</ErrorText>}
-          </form>
+        {supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && privateOpen && (
+          <PrivateReplyForm
+            messageId={m.id}
+            provider={detail.conversation.channel.provider}
+            onClose={() => setPrivateOpen(false)}
+            onOpenConversation={onOpenConversation}
+          />
         )}
         {(settle.error || hide.error) && <ErrorText>{errorMessage(settle.error ?? hide.error)}</ErrorText>}
       </div>

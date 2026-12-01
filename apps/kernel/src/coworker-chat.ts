@@ -1,0 +1,789 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Authenticated HTTP+SSE relay for external AI coworker chat (#5682, Refs #5673).
+// Enforces session auth, tenant membership, server-derived OAuth (issuer, subject) binding,
+// vy.use permission, active org entitlement, all 4 kill-switch scopes, AiMeter budget checks,
+// per-member active-turn concurrency limits, and sanitized SSE output.
+import { randomUUID } from 'node:crypto';
+import type { Context, Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import {
+  AiBudgetExhaustedError,
+  AiMeterMissingError,
+  EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
+  EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
+  ExternalAgentHttpError,
+  ExternalAgentNotConfiguredError,
+  ExternalAgentStreamError,
+  ExternalAgentValidationError,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  type AiMeter,
+  type ExternalAgentChatPort,
+  type ExternalAgentStreamEvent,
+  withAiScope,
+} from '@ludy/agent';
+import { plainLine, zId } from '@ludy/kernel-contract';
+import {
+  COWORKER_EXTERNAL_ID_MAX_LEN,
+  sanitizeCoworkerThreadTitle,
+  zBoundedExternalId,
+  zCoworkerEntitlementStatus,
+  zCoworkerKey,
+  type CoworkerChatPreflightResult,
+  type CoworkerEntitlementView,
+  type CoworkerThreadView,
+} from '@ludy/kernel';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { z } from 'zod';
+import { guardAiMeter } from './ai-meter.ts';
+import { actorOf, type AuthUser } from './auth.ts';
+import { ConcurrencyLimiter } from './concurrency.ts';
+import type { Config } from './config.ts';
+
+const SUBJECT_MAX_LEN = 256;
+const STEALTH_AND_CF_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
+
+function hasAsciiControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
+const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
+const TURN_BUSY_RETRY_SECONDS = 2;
+
+const SSE_HEADERS = {
+  'content-type': 'text/event-stream; charset=utf-8',
+  'cache-control': 'no-store',
+  'x-accel-buffering': 'no',
+  'x-content-type-options': 'nosniff',
+} as const;
+
+const zPutEntitlementBody = z.object({
+  status: zCoworkerEntitlementStatus,
+  externalAgentId: zBoundedExternalId.nullable().optional(),
+  externalGrantId: zBoundedExternalId.nullable().optional(),
+});
+
+const zCreateThreadBody = z.object({
+  title: z.string().max(1000).nullable().optional(),
+});
+
+const zSendMessageBody = z.object({
+  text: z
+    .string()
+    .refine((value) => {
+      const bytes = Buffer.byteLength(value, 'utf8');
+      return bytes >= 1 && bytes <= EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES;
+    }, `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`),
+  idempotencyKey: z
+    .string()
+    .regex(EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE, 'invalid idempotencyKey')
+    .optional(),
+});
+
+const zInterruptBody = z.object({
+  runId: zBoundedExternalId.optional(),
+});
+
+export interface CoworkerChatRouteDeps {
+  config: Config;
+  runtime: Runtime;
+  externalAgentChat: ExternalAgentChatPort;
+  aiMeter?: ((actor: UserActor) => AiMeter) | undefined;
+  turnSlots?: ConcurrencyLimiter | undefined;
+  problem: (c: Context, error: unknown) => Response;
+}
+
+export interface VerifiedMemberOauthSubject {
+  issuer: string;
+  subject: string;
+}
+
+function stripSseStealthControls(text: string): string {
+  return text.replace(STEALTH_AND_CF_RE, '');
+}
+
+/**
+ * Resolves the authenticated member's verified OAuth (issuer, subject) strictly server-side from AuthUser.
+ * Never reads client headers/bodies and fails closed for extension tokens or unverified accounts.
+ */
+export function resolveVerifiedMemberSubject(
+  user: AuthUser,
+  expectedIssuer: string,
+): VerifiedMemberOauthSubject {
+  if (user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+      rule: 'extension_scope',
+    });
+  }
+  const issuer = typeof user.issuer === 'string' ? user.issuer.trim() : '';
+  const subject = typeof user.subject === 'string' ? user.subject.trim() : '';
+  if (
+    issuer === '' ||
+    subject === '' ||
+    issuer !== expectedIssuer ||
+    subject.length > SUBJECT_MAX_LEN ||
+    hasAsciiControlChars(issuer) ||
+    hasAsciiControlChars(subject)
+  ) {
+    throw new DomainError(
+      'OAUTH_IDENTITY_REQUIRED',
+      403,
+      'Tài khoản cần đăng nhập hợp lệ để trò chuyện với đồng nghiệp AI',
+    );
+  }
+  return { issuer, subject };
+}
+
+function assertAllowedBrowserOrigin(c: Context, config: Config): void {
+  const origin = c.req.header('origin');
+  if (origin !== undefined) {
+    const reqOrigin = new URL(c.req.url).origin;
+    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
+    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
+    const permitted =
+      origin === reqOrigin ||
+      origin === publicOrigin ||
+      origin === appOrigin ||
+      config.CORS_ALLOWED_ORIGINS.includes(origin);
+    if (!permitted) {
+      throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu không hợp lệ');
+    }
+    return;
+  }
+  if (c.req.header('sec-fetch-site') === 'cross-site') {
+    throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu không hợp lệ');
+  }
+}
+
+function requireParamOrgId(c: Context): string {
+  const parsed = zId.safeParse(c.req.param('orgId'));
+  if (!parsed.success) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tổ chức này');
+  }
+  return parsed.data;
+}
+
+function requireParamCoworkerKey(c: Context) {
+  const parsed = zCoworkerKey.safeParse(c.req.param('key'));
+  if (!parsed.success) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đồng nghiệp AI này');
+  }
+  return parsed.data;
+}
+
+function requireParamThreadId(c: Context): string {
+  const parsed = zId.safeParse(c.req.param('threadId'));
+  if (!parsed.success) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+  }
+  return parsed.data;
+}
+
+async function readOptionalJsonBody(c: Context): Promise<unknown> {
+  const text = await c.req.text();
+  if (text.trim().length === 0) return {};
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new DomainError('INVALID', 422, 'Dữ liệu JSON không hợp lệ');
+  }
+}
+
+function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSeconds?: number } {
+  if (error instanceof DomainError) return { domainError: error };
+  if (error instanceof ExternalAgentNotConfiguredError) {
+    return {
+      domainError: new DomainError(
+        'EXTERNAL_AGENT_NOT_CONFIGURED',
+        503,
+        'Tính năng đồng nghiệp AI chưa được cấu hình trên máy chủ này',
+      ),
+    };
+  }
+  if (error instanceof ExternalAgentValidationError) {
+    return { domainError: new DomainError('INVALID', 422, 'Yêu cầu trò chuyện không hợp lệ') };
+  }
+  if (error instanceof AiBudgetExhaustedError) {
+    return {
+      domainError: new DomainError(
+        'AI_BUDGET_EXHAUSTED',
+        422,
+        'Vy đang tạm dừng hoặc đã hết ngân sách tháng này; sổ sách và mọi việc không cần AI vẫn chạy bình thường',
+      ),
+    };
+  }
+  if (error instanceof AiMeterMissingError) {
+    return { domainError: new DomainError('AI_METER_MISSING', 503, 'Bộ đếm ngân sách AI chưa sẵn sàng') };
+  }
+  if (error instanceof ExternalAgentHttpError) {
+    if (error.status === 401 || error.status === 403) {
+      return { domainError: new DomainError('EXTERNAL_AGENT_AUTH_FAILED', 503, 'Không thể xác thực với cổng đồng nghiệp AI') };
+    }
+    if (error.status === 404) {
+      return { domainError: new DomainError('EXTERNAL_AGENT_NOT_FOUND', 404, 'Không tìm thấy phiên hoặc tác tử AI bên ngoài') };
+    }
+    if (error.status === 408 || error.status === 504) {
+      return { domainError: new DomainError('EXTERNAL_AGENT_TIMEOUT', 503, 'Cổng đồng nghiệp AI phản hồi quá thời gian') };
+    }
+    if (error.status === 429) {
+      const retryAfterSeconds =
+        error.retryAfterMs !== null && error.retryAfterMs > 0
+          ? Math.max(1, Math.ceil(error.retryAfterMs / 1000))
+          : 5;
+      return {
+        domainError: new DomainError('RATE_LIMITED', 429, 'Quá nhiều yêu cầu tới đồng nghiệp AI, hãy thử lại sau'),
+        retryAfterSeconds,
+      };
+    }
+    if (error.status >= 400 && error.status < 500) {
+      return { domainError: new DomainError('EXTERNAL_AGENT_REJECTED', 422, 'Yêu cầu trò chuyện bị cổng đồng nghiệp AI từ chối') };
+    }
+    return { domainError: new DomainError('EXTERNAL_AGENT_UNAVAILABLE', 503, 'Cổng đồng nghiệp AI tạm thời không phản hồi') };
+  }
+  if (error instanceof ExternalAgentStreamError) {
+    return { domainError: new DomainError('EXTERNAL_AGENT_STREAM_ERROR', 503, 'Luồng phản hồi từ đồng nghiệp AI bị gián đoạn') };
+  }
+  return { domainError: error };
+}
+
+function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId: string): ExternalAgentStreamEvent {
+  const sessionId = expectedSessionId;
+  switch (event.type) {
+    case 'session.status_running':
+      return {
+        type: 'session.status_running',
+        sessionId,
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+      };
+    case 'agent.message_delta':
+      return {
+        type: 'agent.message_delta',
+        sessionId,
+        delta: stripSseStealthControls(event.delta),
+        ...(event.messageId !== undefined ? { messageId: stripSseStealthControls(event.messageId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+      };
+    case 'agent.message_snapshot':
+      return {
+        type: 'agent.message_snapshot',
+        sessionId,
+        text: stripSseStealthControls(event.text),
+        ...(event.messageId !== undefined ? { messageId: stripSseStealthControls(event.messageId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+      };
+    case 'agent.message':
+      return {
+        type: 'agent.message',
+        sessionId,
+        messageId: stripSseStealthControls(event.messageId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
+        role: event.role,
+        text: stripSseStealthControls(event.text),
+        ...(event.createdAt !== undefined ? { createdAt: stripSseStealthControls(event.createdAt).slice(0, 64) } : {}),
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+      };
+    case 'session.status_idle':
+      return {
+        type: 'session.status_idle',
+        sessionId,
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+      };
+    case 'session.error':
+      return {
+        type: 'session.error',
+        sessionId,
+        code: stripSseStealthControls(event.code).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
+        message: stripSseStealthControls(event.message).slice(0, 500),
+        ...(event.retryable !== undefined ? { retryable: event.retryable } : {}),
+        ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+        ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
+      };
+  }
+}
+
+function encodeSseFrame(encoder: TextEncoder, event: ExternalAgentStreamEvent): Uint8Array {
+  const idLine = event.eventId ? `id: ${event.eventId.replace(/[\r\n\0]/g, '')}\n` : '';
+  return encoder.encode(`${idLine}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+}
+
+function respondError(c: Context, problem: (c: Context, error: unknown) => Response, error: unknown): Response {
+  const mapped = coworkerChatError(error);
+  if (mapped.retryAfterSeconds !== undefined) {
+    c.header('retry-after', String(mapped.retryAfterSeconds));
+  }
+  return problem(c, mapped.domainError);
+}
+
+/**
+ * Mounts authenticated coworker entitlement, thread, and SSE chat relay routes under /api/orgs/:orgId/coworkers*.
+ * Must be mounted after the global /api/* bearer authentication middleware.
+ */
+export function mountCoworkerChatRoutes(
+  app: Hono<{ Variables: { user: AuthUser } }>,
+  deps: CoworkerChatRouteDeps,
+): void {
+  const { config, runtime, externalAgentChat, aiMeter, problem } = deps;
+  const externalAgentEnabled = externalAgentChat !== NOOP_EXTERNAL_AGENT_CHAT_PORT;
+  const turnSlots =
+    deps.turnSlots ??
+    new ConcurrencyLimiter({
+      total: DEFAULT_CONCURRENT_TURNS_TOTAL,
+      perKey: DEFAULT_CONCURRENT_TURNS_PER_MEMBER,
+    });
+  const encoder = new TextEncoder();
+
+  app.get('/api/orgs/:orgId/coworkers', async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = requireParamOrgId(c);
+      const { entitlements } = await runtime.query<{ entitlements: CoworkerEntitlementView[] }>(
+        'kernel.coworker.entitlement.list',
+        {},
+        { actor: actorOf(user), orgId },
+      );
+      return c.json({ enabled: externalAgentEnabled, coworkers: entitlements });
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.put('/api/orgs/:orgId/coworkers/:key', bodyLimit({ maxSize: 16 * 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertAllowedBrowserOrigin(c, config);
+      const orgId = requireParamOrgId(c);
+      const coworkerKey = requireParamCoworkerKey(c);
+      const rawBody: unknown = await c.req.json().catch(() => null);
+      const parsed = zPutEntitlementBody.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new DomainError('INVALID', 422, 'Thông tin quyền đồng nghiệp AI không hợp lệ');
+      }
+      const entitlement = await runtime.execute<CoworkerEntitlementView>(
+        'kernel.coworker.entitlement.set',
+        {
+          coworkerKey,
+          status: parsed.data.status,
+          ...(parsed.data.externalAgentId !== undefined ? { externalAgentId: parsed.data.externalAgentId } : {}),
+          ...(parsed.data.externalGrantId !== undefined ? { externalGrantId: parsed.data.externalGrantId } : {}),
+        },
+        { actor: actorOf(user), orgId },
+      );
+      return c.json({ entitlement });
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.get('/api/orgs/:orgId/coworkers/:key/threads', async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = requireParamOrgId(c);
+      const coworkerKey = requireParamCoworkerKey(c);
+      const includeArchived = c.req.query('includeArchived') === 'true';
+      const limitRaw = c.req.query('limit');
+      const limit = limitRaw !== undefined ? Number(limitRaw) : undefined;
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+        throw new DomainError('INVALID', 422, 'Giới hạn danh sách cuộc trò chuyện không hợp lệ');
+      }
+      const { threads } = await runtime.query<{ threads: CoworkerThreadView[] }>(
+        'kernel.coworker.thread.list',
+        { coworkerKey, includeArchived, ...(limit !== undefined ? { limit } : {}) },
+        { actor: actorOf(user), orgId },
+      );
+      return c.json({ threads });
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.post('/api/orgs/:orgId/coworkers/:key/threads', bodyLimit({ maxSize: 16 * 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      assertAllowedBrowserOrigin(c, config);
+      const verified = resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+      const orgId = requireParamOrgId(c);
+      const coworkerKey = requireParamCoworkerKey(c);
+      const rawBody: unknown = await readOptionalJsonBody(c);
+      const parsed = zCreateThreadBody.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new DomainError('INVALID', 422, 'Thông tin tạo cuộc trò chuyện không hợp lệ');
+      }
+      const actor = actorOf(user);
+      const preflight = await runtime.query<CoworkerChatPreflightResult>(
+        'kernel.coworker.chat.preflight',
+        {
+          coworkerKey,
+          mode: 'create_thread',
+          requireConfigured: externalAgentEnabled,
+        },
+        { actor, orgId },
+      );
+      if (!externalAgentEnabled) {
+        throw new ExternalAgentNotConfiguredError();
+      }
+      const entitlement = preflight.entitlement;
+      if (!entitlement?.externalAgentId || !entitlement.externalGrantId) {
+        throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
+      }
+      const title = sanitizeCoworkerThreadTitle(parsed.data.title);
+      const session = await externalAgentChat.createSession({
+        agentId: entitlement.externalAgentId,
+        scope: {
+          grantId: entitlement.externalGrantId,
+          memberId: verified.subject,
+        },
+        ...(title !== null ? { title } : {}),
+        signal: c.req.raw.signal,
+      });
+      const thread = await runtime.execute<CoworkerThreadView>(
+        'kernel.coworker.thread.create',
+        {
+          coworkerKey,
+          externalAgentId: session.agentId,
+          externalSessionId: session.sessionId,
+          ...(title !== null ? { title } : {}),
+        },
+        { actor, orgId },
+      );
+      return c.json({ thread }, 201);
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.post(
+    '/api/orgs/:orgId/coworkers/:key/threads/:threadId/messages',
+    bodyLimit({ maxSize: 64 * 1024 }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      try {
+        const user = c.get('user');
+        assertAllowedBrowserOrigin(c, config);
+        const verified = resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+        const orgId = requireParamOrgId(c);
+        const coworkerKey = requireParamCoworkerKey(c);
+        const threadId = requireParamThreadId(c);
+        const rawBody: unknown = await c.req.json().catch(() => null);
+        const parsed = zSendMessageBody.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new DomainError('INVALID', 422, 'Nội dung tin nhắn không hợp lệ');
+        }
+
+        const actor = actorOf(user);
+        const preflight = await runtime.query<CoworkerChatPreflightResult>(
+          'kernel.coworker.chat.preflight',
+          {
+            coworkerKey,
+            threadId,
+            mode: 'send_message',
+            requireConfigured: externalAgentEnabled,
+          },
+          { actor, orgId },
+        );
+        if (!externalAgentEnabled) {
+          throw new ExternalAgentNotConfiguredError();
+        }
+        const entitlement = preflight.entitlement;
+        const thread = preflight.thread;
+        if (!entitlement?.externalAgentId || !entitlement.externalGrantId || !thread) {
+          throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
+        }
+        if (!aiMeter) {
+          throw new AiMeterMissingError('kernel.coworker_chat');
+        }
+
+        const slotKey = `${orgId}:${user.userId}`;
+        const releaseSlot = turnSlots.tryAcquire(slotKey);
+        if (!releaseSlot) {
+          c.header('retry-after', String(TURN_BUSY_RETRY_SECONDS));
+          throw new DomainError('CHAT_TURN_BUSY', 429, 'Bạn đang có cuộc hội thoại đang chạy; hãy chờ hoàn tất hoặc dừng lại');
+        }
+
+        const turnAbort = new AbortController();
+        const onClientAbort = () => turnAbort.abort(c.req.raw.signal.reason);
+        if (c.req.raw.signal.aborted) {
+          releaseSlot();
+          turnAbort.abort(c.req.raw.signal.reason);
+          return c.body(null, 400);
+        }
+        c.req.raw.signal.addEventListener('abort', onClientAbort, { once: true });
+
+        const guardedMeter = guardAiMeter(aiMeter(actor), {
+          isStopped: async () => {
+            const check = await runtime.query<{ stopped: boolean }>(
+              'kernel.coworker.kill_switch.check',
+              { agentTargets: [...preflight.killSwitchTargets] },
+              { actor, orgId },
+            );
+            return check.stopped;
+          },
+          stoppedError: () =>
+            new DomainError('KILL_SWITCH_ON', 403, 'Tính năng đồng nghiệp AI đang tạm dừng theo công tắc khẩn cấp'),
+          checkStoppedAfterAdmit: true,
+        });
+
+        let meterAdmitted = false;
+        let meterRecorded = false;
+        const trackedMeter: AiMeter = {
+          admit: async (call) => {
+            meterAdmitted = true;
+            return guardedMeter.admit(call);
+          },
+          record: async (call, usage, reservationId) => {
+            meterRecorded = true;
+            return guardedMeter.record(call, usage, reservationId);
+          },
+          ...(guardedMeter.release
+            ? { release: (call, reservationId) => guardedMeter.release!(call, reservationId) }
+            : {}),
+        };
+
+        const cleanup = () => {
+          c.req.raw.signal.removeEventListener('abort', onClientAbort);
+          releaseSlot();
+        };
+
+        const idempotencyKey = parsed.data.idempotencyKey ?? randomUUID();
+
+        try {
+          const iterator = externalAgentChat
+            .sendMessage({
+              agentId: thread.externalAgentId,
+              sessionId: thread.externalSessionId,
+              scope: {
+                grantId: entitlement.externalGrantId,
+                memberId: verified.subject,
+              },
+              text: parsed.data.text,
+              idempotencyKey,
+              signal: turnAbort.signal,
+            })[Symbol.asyncIterator]();
+
+          const first = await withAiScope({ orgId, meter: trackedMeter }, () => iterator.next());
+          let observedUsage: { inputTokens: number; outputTokens: number } | null = null;
+          const trackUsage = (event: ExternalAgentStreamEvent) => {
+            if ((event.type === 'agent.message' || event.type === 'session.status_idle') && event.usage) {
+              observedUsage = {
+                inputTokens: event.usage.inputTokens ?? 0,
+                outputTokens: event.usage.outputTokens ?? 0,
+              };
+            }
+          };
+          if (!first.done) trackUsage(first.value);
+
+          let firstPending = first.done ? null : first.value;
+          let streamFinished = first.done;
+
+          const body = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              try {
+                if (firstPending !== null) {
+                  controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(firstPending, thread.externalSessionId)));
+                  firstPending = null;
+                }
+                while (!streamFinished) {
+                  const step = await withAiScope({ orgId, meter: trackedMeter }, () => iterator.next());
+                  if (step.done) {
+                    streamFinished = true;
+                    break;
+                  }
+                  trackUsage(step.value);
+                  controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(step.value, thread.externalSessionId)));
+                }
+                if (!meterAdmitted && !meterRecorded && observedUsage) {
+                  const call = {
+                    feature: 'kernel.coworker_chat' as const,
+                    module: 'kernel',
+                    orgId,
+                    agentId: null,
+                    memberRunId: null,
+                  };
+                  const reservationId = await trackedMeter.admit(call);
+                  await trackedMeter.record(call, observedUsage, typeof reservationId === 'string' ? reservationId : undefined);
+                }
+                await runtime
+                  .execute('kernel.coworker.thread.update', { threadId: thread.id, touch: true }, { actor, orgId })
+                  .catch(() => {});
+                controller.close();
+              } catch (streamError: unknown) {
+                if (!turnAbort.signal.aborted) {
+                  const mapped = coworkerChatError(streamError);
+                  const errCode =
+                    mapped.domainError instanceof DomainError
+                      ? mapped.domainError.code
+                      : 'EXTERNAL_AGENT_STREAM_ERROR';
+                  const errMessage =
+                    mapped.domainError instanceof DomainError
+                      ? mapped.domainError.message
+                      : 'Luồng phản hồi từ đồng nghiệp AI bị gián đoạn';
+                  const errorEvent: ExternalAgentStreamEvent = {
+                    type: 'session.error',
+                    sessionId: thread.externalSessionId,
+                    code: errCode,
+                    message: plainLine(errMessage, 500),
+                  };
+                  try {
+                    controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(errorEvent, thread.externalSessionId)));
+                  } catch {
+                    // Stream already closed by client.
+                  }
+                }
+                try {
+                  controller.close();
+                } catch {
+                  // Stream already closed.
+                }
+              } finally {
+                cleanup();
+              }
+            },
+            async cancel() {
+              turnAbort.abort();
+              await iterator.return?.().catch(() => {});
+              cleanup();
+            },
+          });
+
+          return new Response(body, { status: 200, headers: SSE_HEADERS });
+        } catch (error: unknown) {
+          turnAbort.abort();
+          cleanup();
+          throw error;
+        }
+      } catch (error) {
+        return respondError(c, problem, error);
+      }
+    },
+  );
+
+  app.get('/api/orgs/:orgId/coworkers/:key/threads/:threadId/events', async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      const verified = resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+      const orgId = requireParamOrgId(c);
+      const coworkerKey = requireParamCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const cursor = c.req.query('cursor')?.trim();
+      if (cursor !== undefined && (cursor === '' || cursor.length > 256 || hasAsciiControlChars(cursor))) {
+        throw new DomainError('INVALID', 422, 'Con trỏ sự kiện không hợp lệ');
+      }
+      const limitRaw = c.req.query('limit');
+      const limit = limitRaw !== undefined ? Number(limitRaw) : undefined;
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) {
+        throw new DomainError('INVALID', 422, 'Giới hạn sự kiện không hợp lệ');
+      }
+      const actor = actorOf(user);
+      const preflight = await runtime.query<CoworkerChatPreflightResult>(
+        'kernel.coworker.chat.preflight',
+        {
+          coworkerKey,
+          threadId,
+          mode: 'list_events',
+          requireConfigured: externalAgentEnabled,
+        },
+        { actor, orgId },
+      );
+      if (!externalAgentEnabled) {
+        throw new ExternalAgentNotConfiguredError();
+      }
+      const entitlement = preflight.entitlement;
+      const thread = preflight.thread;
+      if (!entitlement?.externalGrantId || !thread) {
+        throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
+      }
+      const page = await externalAgentChat.listEvents({
+        agentId: thread.externalAgentId,
+        sessionId: thread.externalSessionId,
+        scope: {
+          grantId: entitlement.externalGrantId,
+          memberId: verified.subject,
+        },
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        signal: c.req.raw.signal,
+      });
+      return c.json({
+        events: page.events.map((event) => sanitizeStreamEvent(event, thread.externalSessionId)),
+        nextCursor: page.nextCursor,
+      });
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.post(
+    '/api/orgs/:orgId/coworkers/:key/threads/:threadId/interrupt',
+    bodyLimit({ maxSize: 4 * 1024 }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      try {
+        const user = c.get('user');
+        assertAllowedBrowserOrigin(c, config);
+        const verified = resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+        const orgId = requireParamOrgId(c);
+        const coworkerKey = requireParamCoworkerKey(c);
+        const threadId = requireParamThreadId(c);
+        const rawBody: unknown = await readOptionalJsonBody(c);
+        const parsed = zInterruptBody.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new DomainError('INVALID', 422, 'Thông tin dừng phiên không hợp lệ');
+        }
+        const actor = actorOf(user);
+        const preflight = await runtime.query<CoworkerChatPreflightResult>(
+          'kernel.coworker.chat.preflight',
+          {
+            coworkerKey,
+            threadId,
+            mode: 'interrupt',
+            requireConfigured: externalAgentEnabled,
+          },
+          { actor, orgId },
+        );
+        if (!externalAgentEnabled) {
+          throw new ExternalAgentNotConfiguredError();
+        }
+        const entitlement = preflight.entitlement;
+        const thread = preflight.thread;
+        if (!entitlement?.externalGrantId || !thread) {
+          throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
+        }
+        const result = await externalAgentChat.interruptRun({
+          agentId: thread.externalAgentId,
+          sessionId: thread.externalSessionId,
+          scope: {
+            grantId: entitlement.externalGrantId,
+            memberId: verified.subject,
+          },
+          ...(parsed.data.runId !== undefined ? { runId: parsed.data.runId } : {}),
+          signal: c.req.raw.signal,
+        });
+        return c.json(result);
+      } catch (error) {
+        return respondError(c, problem, error);
+      }
+    },
+  );
+}

@@ -26,13 +26,29 @@ import {
 } from '@ludy/agent';
 import {
   SIGN_PLAYBOOK_MAX_TOTAL_CHARS,
+  SIGN_UNCONDITIONAL_FIELD_TYPES,
+  extractSignConditionReferences,
+  extractSignFormulaReferences,
+  isReservedSignFieldKey,
+  parseSignFormulaAst,
+  validateSignFieldLogicGraph,
+  zSignFieldCondition,
+  zSignFieldFormula,
+  zSignFieldKey,
   type Contact,
   type SalesOrder,
+  type SignAiFieldKeyPatch,
+  type SignAiLogicSuggestion,
+  type SignAiSuggestLogicResult,
   type SignDiffCompareInput,
   type SignDiffCompareResult,
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignEnvelopeObligationRecordContract,
+  type SignFieldCondition,
+  type SignFieldFormula,
+  type SignFollowupDraftAiInput,
+  type SignFollowupDraftAiResult,
   type SignEnvelopePlaybookCheckRecord,
   type SignKycAiOutcomeContract,
   type SignKycAnalyzeResult,
@@ -68,7 +84,9 @@ import {
   type SignAiRiskClause,
   type SignAiSource,
   type SignDiffSourceResult,
+  type SignFollowupAiSourceResult,
   type SignKycSource,
+  type SignLogicSuggestSource,
   type SignObligationSource,
   type SignPacketConsistencySource,
   type SignPlaybookSource,
@@ -88,6 +106,8 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkKycAttachment'
       | 'checkPacketConsistency'
       | 'prefillTemplateVariables'
+      | 'proposeAddendumDraft'
+      | 'suggestFieldLogic'
     >
   >;
 
@@ -1769,6 +1789,408 @@ export async function prefillSignTemplateVariables(
       warning: null,
       costDisplay: null,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface ProposeSignFollowupDraftParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  input: SignFollowupDraftAiInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}
+
+export async function proposeSignFollowupDraft(
+  params: ProposeSignFollowupDraftParams,
+): Promise<SignFollowupDraftAiResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  const source = await runtime.query<SignFollowupAiSourceResult>(
+    'sign.drafter.followup_source',
+    { parentEnvelopeId: input.parentEnvelopeId },
+    { actor, orgId },
+  );
+
+  if (!ai.reader?.proposeAddendumDraft || source.aiStopped) {
+    return {
+      ai: 'off',
+      suggestedTitle: null,
+      suggestedEffectiveDate: null,
+      suggestedExpiryDate: null,
+      clauses: [],
+    };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return {
+      ai: 'busy',
+      suggestedTitle: null,
+      suggestedEffectiveDate: null,
+      suggestedExpiryDate: null,
+      clauses: [],
+    };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const propose = ai.reader.proposeAddendumDraft.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      propose({
+        relationshipKind: input.relationshipKind,
+        parentTitle: source.parentTitle,
+        parentCertificateCode: source.parentCertificateCode,
+        parentCompletedAt: source.parentCompletedAt,
+        counterpartyName: source.counterpartyName,
+        effectiveDate: input.effectiveDate ?? source.effectiveDate,
+        expiryDate: source.expiryDate,
+        newExpiryDate: input.newExpiryDate ?? null,
+        contractValue: source.contractValue,
+        currency: source.currency,
+        parties: source.parties.map((p) => ({ name: p.name, roleLabel: p.roleLabel })),
+        instructions: input.instructions ?? null,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return {
+        ai: 'off',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+
+    if (aiRes.kind === 'none') {
+      return {
+        ai: aiRes.code === 'REFUSED' ? 'failed' : 'used',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+
+    return {
+      ai: 'used',
+      suggestedTitle: aiRes.suggestedTitle,
+      suggestedEffectiveDate: aiRes.suggestedEffectiveDate,
+      suggestedExpiryDate: aiRes.suggestedExpiryDate,
+      clauses: aiRes.clauses,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return {
+        ai: 'off',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return {
+        ai: 'budget',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] followup addendum draft failed', error instanceof Error ? error.name : typeof error);
+    return {
+      ai: 'failed',
+      suggestedTitle: null,
+      suggestedEffectiveDate: null,
+      suggestedExpiryDate: null,
+      clauses: [],
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+function candidateFieldKeyForLogic(
+  label: string | null,
+  fieldType: string,
+  index: number,
+  usedKeys: Set<string>,
+): string {
+  const ascii = (label ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\u0111/g, 'd')
+    .replace(/\u0110/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  let base = ascii && /^[a-z]/.test(ascii) ? ascii.slice(0, 48) : `${fieldType}_${index + 1}`;
+  if (!/^[a-z]/.test(base)) base = `f_${base}`.slice(0, 48);
+  let candidate = base;
+  let suffix = 2;
+  while (usedKeys.has(candidate) || isReservedSignFieldKey(candidate)) {
+    candidate = `${base.slice(0, 56)}_${suffix}`;
+    suffix += 1;
+  }
+  usedKeys.add(candidate);
+  return candidate;
+}
+
+export interface SuggestEnvelopeLogicParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  envelopeId: string;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}
+
+export async function suggestEnvelopeFieldLogic(
+  params: SuggestEnvelopeLogicParams,
+): Promise<SignAiSuggestLogicResult> {
+  const { ai, runtime, orgId, actor, envelopeId } = params;
+  const source = await runtime.query<SignLogicSuggestSource>(
+    'sign.ai.logic_source',
+    { envelopeId },
+    { actor, orgId },
+  );
+
+  if (!ai.reader?.suggestFieldLogic || source.aiStopped) {
+    return { ai: 'off', suggestions: [] };
+  }
+  if (source.status !== 'draft') {
+    return { ai: 'not_draft', suggestions: [] };
+  }
+  if (source.fields.length < 2) {
+    return { ai: 'used', suggestions: [] };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return { ai: 'busy', suggestions: [] };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignLogicSuggestSource>(
+      'sign.ai.logic_source',
+      { envelopeId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const usedKeys = new Set<string>();
+    const originallyUnkeyedIds = new Set<string>();
+    for (const f of source.fields) {
+      if (f.fieldKey && zSignFieldKey.safeParse(f.fieldKey).success) {
+        usedKeys.add(f.fieldKey);
+      } else {
+        originallyUnkeyedIds.add(f.id);
+      }
+    }
+    const assignedKeyByFieldId = new Map<string, string>();
+    const fieldIdByAssignedKey = new Map<string, string>();
+    const fieldById = new Map(source.fields.map((f) => [f.id, f]));
+    const requestFields = source.fields.map((f, idx) => {
+      const resolvedKey =
+        f.fieldKey && zSignFieldKey.safeParse(f.fieldKey).success
+          ? f.fieldKey
+          : candidateFieldKeyForLogic(f.label, f.fieldType, idx, usedKeys);
+      assignedKeyByFieldId.set(f.id, resolvedKey);
+      fieldIdByAssignedKey.set(resolvedKey, f.id);
+      return {
+        fieldId: f.id,
+        fieldKey: resolvedKey,
+        fieldType: f.fieldType,
+        label: f.label,
+        signerOrder: f.signerOrder,
+      };
+    });
+
+    const suggest = ai.reader.suggestFieldLogic.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      suggest({
+        envelopeTitle: source.title,
+        routingMode: source.routingMode,
+        fields: requestFields,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return { ai: 'off', suggestions: [] };
+    }
+
+    if (aiRes.kind === 'none') {
+      return { ai: 'used', suggestions: [] };
+    }
+
+    const workingGraph = source.fields.map((f) => ({
+      id: f.id,
+      fieldKey: assignedKeyByFieldId.get(f.id) ?? f.fieldKey,
+      fieldType: f.fieldType,
+      ownerId: f.signerId,
+      routingOrder: f.signerOrder,
+      condition: f.condition,
+      formula: f.formula,
+    }));
+    const workingIdxById = new Map(workingGraph.map((item, idx) => [item.id, idx]));
+
+    const suggestions: SignAiLogicSuggestion[] = [];
+    const seenFieldIds = new Set<string>();
+    const touchedUnkeyedIds = new Set<string>();
+
+    for (const rawItem of aiRes.suggestions) {
+      const targetField = fieldById.get(rawItem.fieldId);
+      const targetIdx = workingIdxById.get(rawItem.fieldId);
+      if (!targetField || targetIdx === undefined || seenFieldIds.has(rawItem.fieldId)) {
+        continue;
+      }
+
+      const expectedKey = assignedKeyByFieldId.get(targetField.id);
+      if (!expectedKey) continue;
+
+      let validatedCondition: SignFieldCondition | null = null;
+      if (rawItem.condition) {
+        if (SIGN_UNCONDITIONAL_FIELD_TYPES.has(targetField.fieldType)) {
+          continue;
+        }
+        const parsedCond = zSignFieldCondition.safeParse({
+          mode: rawItem.condition.mode,
+          rules: rawItem.condition.rules.map((r) => ({
+            fieldKey: r.fieldKey,
+            op: r.op,
+            ...(r.value !== null && r.value !== undefined ? { value: r.value } : {}),
+          })),
+        });
+        if (!parsedCond.success) continue;
+        validatedCondition = parsedCond.data;
+      }
+
+      let validatedFormula: SignFieldFormula | null = null;
+      if (rawItem.formula) {
+        if (targetField.fieldType !== 'formula') {
+          continue;
+        }
+        const parsedFormula = zSignFieldFormula.safeParse({
+          expression: rawItem.formula.expression,
+          decimals: rawItem.formula.decimals,
+          ...(rawItem.formula.currency ? { currency: rawItem.formula.currency } : {}),
+        });
+        if (!parsedFormula.success) continue;
+        const astCheck = parseSignFormulaAst(parsedFormula.data.expression);
+        if (!astCheck.ok) continue;
+        validatedFormula = parsedFormula.data;
+      }
+
+      if (!validatedCondition && !validatedFormula) {
+        continue;
+      }
+
+      const snapshot = workingGraph[targetIdx]!;
+      const nextNode = {
+        ...snapshot,
+        condition: validatedCondition ?? snapshot.condition,
+        formula: validatedFormula ?? snapshot.formula,
+      };
+      workingGraph[targetIdx] = nextNode;
+
+      const graphCheck = validateSignFieldLogicGraph(workingGraph, { routingMode: source.routingMode });
+      if (!graphCheck.ok) {
+        workingGraph[targetIdx] = snapshot;
+        continue;
+      }
+
+      seenFieldIds.add(targetField.id);
+      if (originallyUnkeyedIds.has(targetField.id)) {
+        touchedUnkeyedIds.add(targetField.id);
+      }
+      for (const refKey of extractSignConditionReferences(validatedCondition)) {
+        const depId = fieldIdByAssignedKey.get(refKey);
+        if (depId && originallyUnkeyedIds.has(depId)) {
+          touchedUnkeyedIds.add(depId);
+        }
+      }
+      if (validatedFormula) {
+        for (const refKey of extractSignFormulaReferences(validatedFormula.expression)) {
+          const depId = fieldIdByAssignedKey.get(refKey);
+          if (depId && originallyUnkeyedIds.has(depId)) {
+            touchedUnkeyedIds.add(depId);
+          }
+        }
+      }
+
+      suggestions.push({
+        fieldId: targetField.id,
+        fieldKey: expectedKey,
+        reason: rawItem.reason.trim().slice(0, 400) || 'De xuat logic tu dong',
+        ...(validatedCondition ? { condition: validatedCondition } : { condition: null }),
+        ...(validatedFormula ? { formula: validatedFormula } : { formula: null }),
+        proposedByAi: true,
+      });
+    }
+
+    const fieldKeyPatches: SignAiFieldKeyPatch[] = [];
+    for (const fid of touchedUnkeyedIds) {
+      const assigned = assignedKeyByFieldId.get(fid);
+      if (assigned) {
+        fieldKeyPatches.push({ fieldId: fid, fieldKey: assigned });
+      }
+    }
+
+    return {
+      ai: 'used',
+      suggestions,
+      ...(fieldKeyPatches.length > 0 ? { fieldKeyPatches } : {}),
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return { ai: 'off', suggestions: [] };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return { ai: 'budget', suggestions: [] };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] logic suggest failed', error instanceof Error ? error.name : typeof error);
+    return { ai: 'failed', suggestions: [] };
   } finally {
     ticket.release();
   }

@@ -3,8 +3,11 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   FACEBOOK_MAX_NOTICE_BYTES,
+  FACEBOOK_MEDIA_HOSTS,
   FacebookPagePublisher,
+  INSTAGRAM_MEDIA_HOSTS,
   InstagramPublisher,
+  mediaHostAllowed,
   metaSignatureOk,
   parseFacebookNotice,
   parseFacebookNotices,
@@ -549,7 +552,23 @@ describe('FacebookPageConversations adapter (#2307)', () => {
     });
     expect(resClosed).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
 
-    // 4. Private reply to comment (`threadId: "private:<comment_id>"`)
+    // 3b. Missing/invalid lastInboundAt on an outbound-only thread -> rejected locally with FB_WINDOW_CLOSED (never silently sends RESPONSE)
+    expect(
+      await conversations.reply({
+        secret: TOKEN,
+        externalAccountId: PAGE_ID,
+        kind: 'direct',
+        threadId: psid,
+        postId: null,
+        contactId: psid,
+        text: 'Outbound only thread',
+        lastInboundAt: null,
+        callKey: 'dm-null',
+      }),
+    ).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
+    expect(sentPayloads).toHaveLength(2);
+
+    // 4. Private reply to comment (`threadId: "private:<comment_id>"`) returns recipientId for linking customer answers
     const resPriv = await conversations.reply({
       secret: TOKEN,
       externalAccountId: PAGE_ID,
@@ -560,7 +579,7 @@ describe('FacebookPageConversations adapter (#2307)', () => {
       text: 'Chào bạn, tiệm nhắn riêng báo giá nhé!',
       callKey: 'priv-1',
     });
-    expect(resPriv).toEqual({ kind: 'accepted', externalId: 'm_out_3' });
+    expect(resPriv).toEqual({ kind: 'accepted', externalId: 'm_out_3', recipientId: psid });
     expect(sentPayloads[2]).toEqual({
       recipient: { comment_id: '900800700600500_111' },
       message: { text: 'Chào bạn, tiệm nhắn riêng báo giá nhé!' },
@@ -627,6 +646,67 @@ describe('FacebookPageConversations adapter (#2307)', () => {
         callKey: 'err-551',
       }),
     ).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_RECIPIENT_UNAVAILABLE' });
+  });
+
+  it('repairs Messenger-only Page subscriptions during history sync without reading published_posts (#2658)', async () => {
+    const calls: Array<{ method: string; path: string; fields: string | null }> = [];
+    const fetchOk: Fetch = async (input, init) => {
+      const url = new URL(input);
+      const form = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+      calls.push({ method: init?.method ?? 'GET', path: url.pathname, fields: form.get('subscribed_fields') });
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      throw new Error(`unexpected call ${init?.method ?? 'GET'} ${url.pathname}`);
+    };
+    const conversations = new FacebookPagePublisher({ appSecret: SECRET }, fetchOk).conversations!;
+    const res = await conversations.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_show_list', 'pages_manage_posts', 'pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(res).toEqual({ kind: 'ok', events: [], complete: true, oldest: null });
+    expect(calls).toEqual([
+      { method: 'POST', path: `/v24.0/${PAGE_ID}/subscribed_apps`, fields: 'messages,message_echoes' },
+    ]);
+
+    // Transient subscribe failure on Messenger-only grant asks the queue to retry instead of succeeding silently.
+    const fetchErr: Fetch = async () => new Response(JSON.stringify({ error: { message: 'temporarily unavailable', code: 2 } }), { status: 503 });
+    const errRes = await new FacebookPagePublisher({ appSecret: SECRET }, fetchErr).conversations!.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(errRes).toMatchObject({ kind: 'failed', retry: true });
+
+    // Combined scopes still fall back from feed,messages,message_echoes -> feed -> messages,message_echoes on permission errors.
+    const fallbackFields: string[] = [];
+    const fetchFallback: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        const fields = new URLSearchParams(String(init.body ?? '')).get('subscribed_fields') ?? '';
+        fallbackFields.push(fields);
+        if (fields === 'messages,message_echoes') return new Response(JSON.stringify({ success: true }), { status: 200 });
+        return new Response(JSON.stringify({ error: { message: 'permission denied', code: 10 } }), { status: 403 });
+      }
+      if (url.pathname === `/v24.0/${PAGE_ID}/published_posts`) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      throw new Error(`unexpected fallback call ${url.pathname}`);
+    };
+    const fallbackRes = await new FacebookPagePublisher({ appSecret: SECRET }, fetchFallback).conversations!.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(fallbackRes).toEqual({ kind: 'ok', events: [], complete: true, oldest: null });
+    expect(fallbackFields).toEqual(['feed,messages,message_echoes', 'feed', 'messages,message_echoes']);
   });
 });
 
@@ -894,6 +974,20 @@ describe('parseInstagramNotices & InstagramConversations (#2309)', () => {
     });
     expect(dmTooLong).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'IG_TEXT_LENGTH' });
 
+    expect(
+      await conversations.reply({
+        secret: IG_SECRET,
+        externalAccountId: IG_ID,
+        kind: 'direct',
+        threadId: IGSID,
+        postId: null,
+        contactId: IGSID,
+        text: 'Outbound only IG thread',
+        lastInboundAt: null,
+        callKey: 'ig-dm-null',
+      }),
+    ).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
+
     // 3. Private reply to an Instagram comment
     const privReply = await conversations.reply({
       secret: IG_SECRET,
@@ -905,7 +999,7 @@ describe('parseInstagramNotices & InstagramConversations (#2309)', () => {
       text: 'Shop gửi báo giá qua tin nhắn riêng nhé!',
       callKey: 'ig-priv-1',
     });
-    expect(privReply).toEqual({ kind: 'accepted', externalId: 'ig_out_4' });
+    expect(privReply).toEqual({ kind: 'accepted', externalId: 'ig_out_4', recipientId: IGSID });
     expect(calls[3]?.json).toEqual({
       recipient: { comment_id: '17900000000000111' },
       message: { text: 'Shop gửi báo giá qua tin nhắn riêng nhé!' },
@@ -967,5 +1061,662 @@ describe('parseInstagramNotices & InstagramConversations (#2309)', () => {
         },
       ],
     });
+  });
+});
+
+describe('Facebook and Instagram comment images (#3300)', () => {
+  const IG_ID = '17841400000000001';
+  const IG_MEDIA_ID = '18000000000000099';
+  const IG_SECRET = JSON.stringify({ accessToken: 'p'.repeat(24), pageId: PAGE_ID });
+
+  it('extracts customer image URLs on Facebook feed comment webhooks and keeps placeholders for non-images, bad URLs, and Page comments', () => {
+    const now = 1762000700 * 1000;
+    const payload = {
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_ID,
+          time: 1762000600,
+          changes: [
+            // 1. Photo-only customer comment (`value.photo`) -> '[Khách gửi ảnh]' + attachment
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_301',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000601,
+                photo: 'https://scontent.xx.fbcdn.net/v/t39.30808-6/photo-only.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 2. Customer comment with text and `value.photo` -> keeps text + attachment
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_302',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000602,
+                message: 'Mẫu này còn không shop?',
+                photo: 'https://scontent-hkg4-1.xx.fbcdn.net/v/with-text.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 3. Customer comment with Graph `attachment` album + duplicate URLs + >5 cap + non-photo child skipped
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_303',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000603,
+                photo: 'https://scontent.xx.fbcdn.net/v/a1.jpg',
+                attachment: {
+                  type: 'album',
+                  subattachments: {
+                    data: [
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/a1.jpg' } } },
+                      { type: 'video', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/video-thumb.jpg' } } },
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/a2.jpg' } } },
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/a3.jpg' } } },
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/a4.jpg' } } },
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/a5.jpg' } } },
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/a6-dropped.jpg' } } },
+                    ],
+                  },
+                },
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 4. Customer comment with messaging-style `attachments` array
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_304',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000604,
+                attachments: [
+                  { type: 'image', payload: { url: 'https://lookaside.fbsbx.com/comment-img.png' } },
+                  { type: 'audio', payload: { url: 'https://lookaside.fbsbx.com/comment-audio.mp3' } },
+                ],
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 5. Video comment carrying both `video` and a `photo` poster thumbnail -> placeholder only, no attachment
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_305',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000605,
+                video: 'https://video.xx.fbcdn.net/v/clip.mp4',
+                photo: 'https://scontent.xx.fbcdn.net/v/video-poster.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 6. Non-image Graph attachments (sticker, share, animated_image_share) -> placeholder only
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_306',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000606,
+                attachment: { type: 'sticker', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/sticker.png' } } },
+                photo: 'https://scontent.xx.fbcdn.net/v/sticker-fallback.png',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_307',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000607,
+                attachment: { type: 'share', media: { image: { src: 'https://external.xx.fbcdn.net/v/link-og.jpg' } } },
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_308',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000608,
+                attachment: { type: 'animated_image_share', media: { image: { src: 'https://external.xx.fbcdn.net/v/gif-frame.jpg' } } },
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 7. Invalid URLs (plain http, embedded credentials, NUL byte, >2000 chars) -> placeholder only
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_309',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000609,
+                photo: 'http://scontent.xx.fbcdn.net/v/insecure.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_310',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000610,
+                photo: 'https://user:pass@scontent.xx.fbcdn.net/v/cred.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_311',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000611,
+                photo: `https://scontent.xx.fbcdn.net/${'x'.repeat(2000)}`,
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_312',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000612,
+                photo: 'https://scontent.xx.fbcdn.net/v/nul\u0000.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 8. Outbound Page comment with photo -> never fetched (CV5c), keeps Page placeholder
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: '900800700600500_313',
+                post_id: POST_ID,
+                parent_id: '900800700600500_301',
+                created_time: 1762000613,
+                photo: 'https://scontent.xx.fbcdn.net/v/page-photo.jpg',
+                from: { id: PAGE_ID, name: 'Tiệm Bánh An Nhiên' },
+              },
+            },
+            // 9. Edited comment with photo -> keeps `edited: true` and attachment
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'edited',
+                comment_id: '900800700600500_302',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000614,
+                message: 'Mẫu này còn size M không shop?',
+                photo: 'https://scontent.xx.fbcdn.net/v/edited.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+            // 10. Remove verb with photo present -> removed only, no attachments
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'remove',
+                comment_id: '900800700600500_301',
+                post_id: POST_ID,
+                parent_id: POST_ID,
+                created_time: 1762000615,
+                photo: 'https://scontent.xx.fbcdn.net/v/photo-only.jpg',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const notices = parseFacebookNotices(new TextEncoder().encode(JSON.stringify(payload)), now);
+    expect(notices).toHaveLength(1);
+    const byId = new Map<string, ReturnType<typeof parseFacebookNotices>[number]['events']>();
+    for (const ev of notices[0]?.events ?? []) {
+      const list = byId.get(ev.messageId) ?? [];
+      list.push(ev);
+      byId.set(ev.messageId, list);
+    }
+
+    expect(byId.get('900800700600500_301')?.[0]).toMatchObject({
+      kind: 'comment_thread',
+      direction: 'in',
+      text: '[Khách gửi ảnh]',
+      attachments: [{ kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/t39.30808-6/photo-only.jpg' }],
+    });
+    expect(byId.get('900800700600500_301')?.[1]).toMatchObject({
+      removed: true,
+      text: '',
+    });
+    expect(byId.get('900800700600500_301')?.[1]).not.toHaveProperty('attachments');
+
+    expect(byId.get('900800700600500_302')?.[0]).toMatchObject({
+      text: 'Mẫu này còn không shop?',
+      attachments: [{ kind: 'image', url: 'https://scontent-hkg4-1.xx.fbcdn.net/v/with-text.jpg' }],
+    });
+    expect(byId.get('900800700600500_302')?.[1]).toMatchObject({
+      edited: true,
+      text: 'Mẫu này còn size M không shop?',
+      attachments: [{ kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/edited.jpg' }],
+    });
+
+    expect(byId.get('900800700600500_303')?.[0]).toMatchObject({
+      text: '[Khách gửi ảnh]',
+      attachments: [
+        { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/a1.jpg' },
+        { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/a2.jpg' },
+        { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/a3.jpg' },
+        { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/a4.jpg' },
+        { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/a5.jpg' },
+      ],
+    });
+    expect(byId.get('900800700600500_304')?.[0]).toMatchObject({
+      text: '[Khách gửi ảnh]',
+      attachments: [{ kind: 'image', url: 'https://lookaside.fbsbx.com/comment-img.png' }],
+    });
+
+    for (const id of [
+      '900800700600500_305',
+      '900800700600500_306',
+      '900800700600500_307',
+      '900800700600500_308',
+      '900800700600500_309',
+      '900800700600500_310',
+      '900800700600500_311',
+      '900800700600500_312',
+    ]) {
+      const ev = byId.get(id)?.[0];
+      expect(ev?.text, id).toBe('[Khách gửi bình luận đính kèm]');
+      expect(ev, id).not.toHaveProperty('attachments');
+    }
+
+    const pageEv = byId.get('900800700600500_313')?.[0];
+    expect(pageEv).toMatchObject({ direction: 'out', text: '[Trang đã gửi bình luận đính kèm]' });
+    expect(pageEv).not.toHaveProperty('attachments');
+  });
+
+  it('requests comment attachments during Facebook Page history reconcile and keeps placeholders for non-images and Page replies', async () => {
+    let requestedFields: string | null = null;
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      if (url.pathname === `/v24.0/${PAGE_ID}/published_posts`) {
+        return new Response(JSON.stringify({ data: [{ id: POST_ID }] }), { status: 200 });
+      }
+      if (url.pathname === `/v24.0/${POST_ID}/comments`) {
+        requestedFields = url.searchParams.get('fields');
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: '900800700600500_401',
+                message: '',
+                created_time: '2026-11-04T10:00:00+0000',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+                attachment: {
+                  type: 'photo',
+                  media: { image: { src: 'https://scontent.xx.fbcdn.net/v/history-photo.jpg' } },
+                },
+              },
+              {
+                id: '900800700600500_402',
+                message: 'Ảnh chụp chi tiết đây ạ',
+                created_time: '2026-11-04T10:01:00+0000',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+                attachment: {
+                  type: 'album',
+                  subattachments: {
+                    data: [
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/h1.jpg' } } },
+                      { type: 'photo', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/h2.jpg' } } },
+                      { type: 'video_inline', media: { image: { src: 'https://scontent.xx.fbcdn.net/v/vthumb.jpg' } } },
+                    ],
+                  },
+                },
+              },
+              {
+                id: '900800700600500_403',
+                message: '',
+                created_time: '2026-11-04T10:02:00+0000',
+                from: { id: '777888999', name: 'Nguyễn Lan' },
+                attachment: {
+                  type: 'sticker',
+                  media: { image: { src: 'https://scontent.xx.fbcdn.net/v/sticker.png' } },
+                },
+              },
+              {
+                id: '900800700600500_404',
+                parent: { id: '900800700600500_401' },
+                message: '',
+                created_time: '2026-11-04T10:03:00+0000',
+                from: { id: PAGE_ID, name: 'Tiệm Bánh An Nhiên' },
+                attachment: {
+                  type: 'photo',
+                  media: { image: { src: 'https://scontent.xx.fbcdn.net/v/page-reply-photo.jpg' } },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'unexpected', code: 1 } }), { status: 500 });
+    };
+
+    const history = await new FacebookPagePublisher({ appSecret: SECRET }, fetchImpl).conversations!.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+    });
+    expect(requestedFields).toContain('attachment{type,media,subattachments{type,media}}');
+    expect(history.kind).toBe('ok');
+    if (history.kind !== 'ok') return;
+    expect(history.events).toEqual([
+      {
+        kind: 'comment_thread',
+        threadId: '900800700600500_401',
+        postId: POST_ID,
+        messageId: '900800700600500_401',
+        direction: 'in',
+        contact: { id: '777888999', name: 'Nguyễn Lan' },
+        text: '[Khách gửi ảnh]',
+        at: '2026-11-04T10:00:00.000Z',
+        attachments: [{ kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/history-photo.jpg' }],
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '900800700600500_402',
+        postId: POST_ID,
+        messageId: '900800700600500_402',
+        direction: 'in',
+        contact: { id: '777888999', name: 'Nguyễn Lan' },
+        text: 'Ảnh chụp chi tiết đây ạ',
+        at: '2026-11-04T10:01:00.000Z',
+        attachments: [
+          { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/h1.jpg' },
+          { kind: 'image', url: 'https://scontent.xx.fbcdn.net/v/h2.jpg' },
+        ],
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '900800700600500_403',
+        postId: POST_ID,
+        messageId: '900800700600500_403',
+        direction: 'in',
+        contact: { id: '777888999', name: 'Nguyễn Lan' },
+        text: '[Khách gửi bình luận đính kèm]',
+        at: '2026-11-04T10:02:00.000Z',
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '900800700600500_401',
+        postId: POST_ID,
+        messageId: '900800700600500_404',
+        direction: 'out',
+        contact: { id: 'commenter:900800700600500_401' },
+        text: '[Trang đã gửi bình luận đính kèm]',
+        at: '2026-11-04T10:03:00.000Z',
+      },
+    ]);
+  });
+
+  it('extracts customer image URLs on Instagram comment webhooks and history rows without breaking IG Graph fields', async () => {
+    const now = 1762000801 * 1000;
+    const payload = {
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          time: 1762000700,
+          changes: [
+            {
+              field: 'comments',
+              value: {
+                id: '17900000000000501',
+                text: '',
+                timestamp: 1762000701,
+                from: { id: '900100200300400', username: 'linh.nguyen' },
+                media: { id: IG_MEDIA_ID, media_product_type: 'FEED' },
+                attachments: [{ type: 'image', payload: { url: 'https://scontent.cdninstagram.com/v/ig-comment-1.jpg' } }],
+              },
+            },
+            {
+              field: 'live_comments',
+              value: {
+                id: '17900000000000502',
+                text: 'Ảnh mẫu này nè',
+                timestamp: 1762000702,
+                from: { id: '900100200300400', username: 'linh.nguyen' },
+                media: { id: IG_MEDIA_ID },
+                attachment: { type: 'photo', media: { image: { src: 'https://scontent.cdninstagram.com/v/ig-comment-2.jpg' } } },
+              },
+            },
+            {
+              field: 'comments',
+              value: {
+                id: '17900000000000503',
+                text: '',
+                timestamp: 1762000703,
+                from: { id: '900100200300400', username: 'linh.nguyen' },
+                media: { id: IG_MEDIA_ID },
+                attachment: { type: 'sticker', media: { image: { src: 'https://scontent.cdninstagram.com/v/ig-sticker.png' } } },
+              },
+            },
+            {
+              field: 'comments',
+              value: {
+                id: '17900000000000504',
+                parent_id: '17900000000000501',
+                text: '',
+                timestamp: 1762000704,
+                from: { id: IG_ID, username: 'quan.a' },
+                media: { id: IG_MEDIA_ID },
+                attachments: [{ type: 'image', payload: { url: 'https://scontent.cdninstagram.com/v/own-reply.jpg' } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const notices = parseInstagramNotices(new TextEncoder().encode(JSON.stringify(payload)), now);
+    expect(notices[0]?.events).toEqual([
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000501',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000501',
+        direction: 'in',
+        contact: { id: '900100200300400', name: 'linh.nguyen' },
+        text: '[Khách gửi ảnh]',
+        at: new Date(1762000701 * 1000).toISOString(),
+        attachments: [{ kind: 'image', url: 'https://scontent.cdninstagram.com/v/ig-comment-1.jpg' }],
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000502',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000502',
+        direction: 'in',
+        contact: { id: '900100200300400', name: 'linh.nguyen' },
+        text: 'Ảnh mẫu này nè',
+        at: new Date(1762000702 * 1000).toISOString(),
+        attachments: [{ kind: 'image', url: 'https://scontent.cdninstagram.com/v/ig-comment-2.jpg' }],
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000503',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000503',
+        direction: 'in',
+        contact: { id: '900100200300400', name: 'linh.nguyen' },
+        text: '[Khách gửi bình luận đính kèm]',
+        at: new Date(1762000703 * 1000).toISOString(),
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000501',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000504',
+        direction: 'out',
+        contact: { id: 'commenter:17900000000000501' },
+        text: '[Trang đã gửi bình luận đính kèm]',
+        at: new Date(1762000704 * 1000).toISOString(),
+      },
+    ]);
+
+    let igFields: string | null = null;
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      if (url.pathname === `/v24.0/${IG_ID}/media`) {
+        return new Response(JSON.stringify({ data: [{ id: IG_MEDIA_ID }] }), { status: 200 });
+      }
+      if (url.pathname === `/v24.0/${IG_MEDIA_ID}/comments`) {
+        igFields = url.searchParams.get('fields');
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: '17900000000000601',
+                text: '',
+                timestamp: '2026-11-04T10:00:00+0000',
+                from: { id: '900100200300400', username: 'khach.ig' },
+                hidden: false,
+                attachments: [{ type: 'image', payload: { url: 'https://scontent.cdninstagram.com/v/ig-hist-1.jpg' } }],
+                replies: {
+                  data: [
+                    {
+                      id: '17900000000000602',
+                      text: '',
+                      timestamp: '2026-11-04T10:01:00+0000',
+                      from: { id: '900100200300401', username: 'ban.ig' },
+                      hidden: false,
+                      attachment: { type: 'photo', media: { image: { src: 'https://scontent.cdninstagram.com/v/ig-hist-reply.jpg' } } },
+                    },
+                    {
+                      id: '17900000000000603',
+                      text: '',
+                      timestamp: '2026-11-04T10:02:00+0000',
+                      from: { id: IG_ID, username: 'quan.a' },
+                      hidden: false,
+                      photo: 'https://scontent.cdninstagram.com/v/ig-self.jpg',
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'unexpected', code: 1 } }), { status: 500 });
+    };
+
+    const igHistory = await new InstagramPublisher({ appSecret: SECRET }, fetchImpl).conversations.history!({
+      secret: IG_SECRET,
+      externalAccountId: IG_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+    });
+    // Instagram Graph API IGComment does not expose an `attachment` field; keep the query fields valid.
+    expect(igFields).toBe('id,text,timestamp,hidden,from{id,username},replies{id,text,timestamp,hidden,from{id,username}}');
+    expect(igHistory.kind).toBe('ok');
+    if (igHistory.kind !== 'ok') return;
+    expect(igHistory.events).toEqual([
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000601',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000601',
+        direction: 'in',
+        hidden: false,
+        contact: { id: '900100200300400', name: 'khach.ig' },
+        text: '[Khách gửi ảnh]',
+        at: '2026-11-04T10:00:00.000Z',
+        attachments: [{ kind: 'image', url: 'https://scontent.cdninstagram.com/v/ig-hist-1.jpg' }],
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000601',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000602',
+        direction: 'in',
+        hidden: false,
+        contact: { id: '900100200300401', name: 'ban.ig' },
+        text: '[Khách gửi ảnh]',
+        at: '2026-11-04T10:01:00.000Z',
+        attachments: [{ kind: 'image', url: 'https://scontent.cdninstagram.com/v/ig-hist-reply.jpg' }],
+      },
+      {
+        kind: 'comment_thread',
+        threadId: '17900000000000601',
+        postId: IG_MEDIA_ID,
+        messageId: '17900000000000603',
+        direction: 'out',
+        hidden: false,
+        contact: { id: 'commenter:17900000000000601' },
+        text: '[Trang đã gửi bình luận đính kèm]',
+        at: '2026-11-04T10:02:00.000Z',
+      },
+    ]);
+  });
+
+  it('enforces FACEBOOK_MEDIA_HOSTS and INSTAGRAM_MEDIA_HOSTS label boundaries', () => {
+    for (const host of ['fbcdn.net', 'scontent.xx.fbcdn.net', 'scontent-hkg4-1.xx.fbcdn.net', 'lookaside.fbsbx.com']) {
+      expect(mediaHostAllowed(host, FACEBOOK_MEDIA_HOSTS), host).toBe(true);
+      expect(mediaHostAllowed(host, INSTAGRAM_MEDIA_HOSTS), host).toBe(true);
+    }
+    expect(mediaHostAllowed('scontent.cdninstagram.com', INSTAGRAM_MEDIA_HOSTS)).toBe(true);
+    expect(mediaHostAllowed('scontent.cdninstagram.com', FACEBOOK_MEDIA_HOSTS)).toBe(false);
+    for (const bad of ['notfbcdn.net', 'fbcdn.net.evil.test', 'cdninstagram.com.evil.test', 'evil.example', '127.0.0.1', 'localhost', '']) {
+      expect(mediaHostAllowed(bad, FACEBOOK_MEDIA_HOSTS), bad).toBe(false);
+      expect(mediaHostAllowed(bad, INSTAGRAM_MEDIA_HOSTS), bad).toBe(false);
+    }
   });
 });

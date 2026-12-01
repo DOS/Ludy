@@ -125,6 +125,18 @@ suite('social link cards on PostgreSQL (#1498)', () => {
     await expect(worker.query('social.media.file', { fileId: other }, { actor: { type: 'system', component: 'social.publisher' }, orgId: o.orgId })).rejects.toMatchObject({ code: 'MEDIA_NOT_FOUND' });
   });
 
+  it('does not hand the publisher a file of another org, even one a post of its own org uses (#2208)', async () => {
+    const a = await org();
+    const b = await org();
+    const thumb = await image(a);
+    const linkedin = await connection(a, 'linkedin');
+    await exec<{ postId: string }>(a, 'social.post.create', { body: 'Mời bạn ghé', linkUrl: LINK, channels: [{ connectionId: linkedin, settings: { linkCard: card(thumb) } }] });
+    const publisher = { type: 'system' as const, component: 'social.publisher' };
+    // Readable in its own org, a not-found in any other.
+    await expect(worker.query('social.media.file', { fileId: thumb }, { actor: publisher, orgId: a.orgId })).resolves.toMatchObject({ contentType: 'image/png' });
+    await expect(worker.query('social.media.file', { fileId: thumb }, { actor: publisher, orgId: b.orgId })).rejects.toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+  });
+
   it("refuses an image over Bluesky's 1,000,000 bytes, of another type or not uploaded for Social, and a card of another shape", async () => {
     const o = await org();
     const linkedin = await connection(o, 'linkedin');

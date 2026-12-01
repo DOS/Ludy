@@ -28,17 +28,17 @@ import {
 } from './port.ts';
 
 export const MISA_BASE_URL = 'https://developer.misa.vn/apis/itg/meinvoice';
-export const MISA_HOSTS = ['developer.misa.vn'] as const;
+export const MISA_HOSTS = Object.freeze(['developer.misa.vn'] as const);
 
 // The limits of the document, as data: invoices per publishing request, lines per invoice, and sequential requests per series.
-export const MISA_LIMITS = { batchSize: 30, maxLinesPerInvoice: 400 } as const;
+export const MISA_LIMITS = Object.freeze({ batchSize: 30, maxLinesPerInvoice: 400 } as const);
 
 // What the owner must have done before `misa` may be named: the issues stay refused until they are done and written in the issue (issue #2503). Each entry is turned off by
 // adding its number to MISA_GATES_DONE in a PR that links the issue comment that says it is done; nothing else enables the adapter.
-export const MISA_GATES = [
-  { issue: 2506, what: 'a person who can read the primary text checked the plan against Decree 254/2026 and Circular 91/2026' },
-  { issue: 2507, what: 'the owner finished the MISA registration and click-through acceptance for the production app' },
-] as const;
+export const MISA_GATES = Object.freeze([
+  Object.freeze({ issue: 2506, what: 'a person who can read the primary text checked the plan against Decree 254/2026 and Circular 91/2026' } as const),
+  Object.freeze({ issue: 2507, what: 'the owner finished the MISA registration and click-through acceptance for the production app' } as const),
+] as const);
 export const MISA_GATES_DONE: readonly number[] = Object.freeze([]);
 
 export function misaBlockers(done: readonly number[] = MISA_GATES_DONE): readonly { issue: number; what: string }[] {
@@ -67,7 +67,7 @@ export interface MisaOptions {
 }
 
 // The fields the org types to connect, in the order the form shows them. ClientID and ClientSecret are the app's (issued by MISA to the owner's developer app).
-export const MISA_CONNECT_FIELDS = ['clientId', 'clientSecret', 'taxCode', 'username', 'password'] as const;
+export const MISA_CONNECT_FIELDS = Object.freeze(['clientId', 'clientSecret', 'taxCode', 'username', 'password'] as const);
 
 interface Credentials {
   clientId: string;
@@ -185,10 +185,21 @@ export class Num {
 const num = (value: string): Num => new Num(value);
 
 function json(value: unknown): string {
-  if (value instanceof Num) return value.text;
+  if (value instanceof Num) {
+    const decimal = value.text;
+    if (!isDecimal(decimal)) {
+      throw new RangeError('MISA decimal value must be an exact decimal string');
+    }
+    return decimal;
+  }
   if (Array.isArray(value)) return `[${value.map(json).join(',')}]`;
   if (isObj(value)) return `{${Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => `${JSON.stringify(k)}:${json(v)}`).join(',')}}`;
   return JSON.stringify(value) ?? 'null';
+}
+
+// Test-only seam inside @ludy/einvoice (never re-exported from src/index.ts), so package unit tests verify json()'s defensive Num check.
+export function serializeMisaJsonForTest(value: unknown): string {
+  return json(value);
 }
 
 const fractionDigits = (value: string): number => value.split('.')[1]?.length ?? 0;
@@ -259,6 +270,13 @@ function invoiceData(request: EInvoiceRequest, series: string, original: EInvoic
       VATAmount: num(line.vatAmount),
     });
   }
+  const taxRateInfo: Obj[] = [];
+  for (const [rate, sum] of byRate.entries()) {
+    const taxableText = fromMinor(sum.taxable);
+    const vatText = fromMinor(sum.vat);
+    if (!isDecimal(taxableText) || !isDecimal(vatText)) return 'invalid_data';
+    taxRateInfo.push({ VATRateName: rate, AmountWithoutVATOC: num(taxableText), VATAmountOC: num(vatText) });
+  }
   const buyer = request.buyer;
   const data: Obj = {
     RefID: request.key,
@@ -289,7 +307,7 @@ function invoiceData(request: EInvoiceRequest, series: string, original: EInvoic
     TotalAmountOC: num(request.total),
     TotalAmount: num(request.total),
     OriginalInvoiceDetail: details,
-    TaxRateInfo: [...byRate.entries()].map(([rate, sum]) => ({ VATRateName: rate, AmountWithoutVATOC: num(fromMinor(sum.taxable)), VATAmountOC: num(fromMinor(sum.vat)) })),
+    TaxRateInfo: taxRateInfo,
     // Digits are the ones the figures carry, so MISA rounds nothing the caller computed.
     OptionUserDefined: {
       MainCurrency: 'VND',

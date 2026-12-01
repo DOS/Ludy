@@ -38,6 +38,8 @@ export interface YouTubeConversationApi {
   token(secret: string): string | null;
   // When the day's quota resets (the next midnight Pacific time).
   quotaResetAt(): Date;
+  // Clock for validating upstream comment timestamps; defaults to wall clock when omitted (#3149).
+  now?: (() => Date) | undefined;
 }
 
 interface Classified {
@@ -65,11 +67,11 @@ function classify(api: YouTubeConversationApi, error: unknown): Classified {
 }
 
 const clean = (value: string): string => value.replaceAll('\u0000', '');
-const timeOf = (value: unknown): string | null => {
+const timeOf = (value: unknown, nowMs: number): string | null => {
   if (typeof value !== 'string' || value.length > 40) return null;
   const ms = Date.parse(value);
   // YouTube's comments start in 2005; nothing more than a day ahead.
-  return Number.isFinite(ms) && ms >= Date.UTC(2005, 0, 1) && ms <= Date.now() + 86_400_000 ? new Date(ms).toISOString() : null;
+  return Number.isFinite(ms) && ms >= Date.UTC(2005, 0, 1) && ms <= nowMs + 86_400_000 ? new Date(ms).toISOString() : null;
 };
 
 interface CommentResource {
@@ -96,9 +98,9 @@ interface ListAnswer<T> {
 
 // One comment as an event: the thread is the top-level comment's id, the post the video. The channel's own comments are the business's (`out`);
 // the author's channel id is the customer's external id (class pii), and the display name is what YouTube shows.
-function eventOf(accountId: string, threadId: string, videoId: string, comment: CommentResource | undefined): InboundConversationEvent | null {
+function eventOf(accountId: string, threadId: string, videoId: string, comment: CommentResource | undefined, nowMs: number): InboundConversationEvent | null {
   const id = typeof comment?.id === 'string' ? comment.id : '';
-  const at = timeOf(comment?.snippet?.publishedAt);
+  const at = timeOf(comment?.snippet?.publishedAt, nowMs);
   if (!comment || !COMMENT_ID.test(id) || !at) return null;
   const authorId = typeof comment.snippet?.authorChannelId?.value === 'string' ? comment.snippet.authorChannelId.value : '';
   const own = authorId === accountId;
@@ -194,6 +196,7 @@ export class YouTubeConversations implements ConversationAdapter {
       return { kind: 'failed', retry, code, units };
     };
     const sinceMs = input.since.getTime();
+    const nowMs = (this.api.now ? this.api.now().getTime() : Date.now());
     const events: InboundConversationEvent[] = [];
     const incomplete: ThreadResource[] = [];
     let oldestMs: number | null = null;
@@ -215,7 +218,7 @@ export class YouTubeConversations implements ConversationAdapter {
       for (const thread of Array.isArray(answer?.items) ? answer.items : []) {
         const threadId = typeof thread?.id === 'string' ? thread.id : '';
         const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : '';
-        const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment);
+        const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
         if (!COMMENT_ID.test(threadId) || !VIDEO_ID.test(videoId) || !top) continue;
         const topMs = Date.parse(top.at);
         if (oldestMs === null || topMs < oldestMs) oldestMs = topMs;
@@ -227,7 +230,7 @@ export class YouTubeConversations implements ConversationAdapter {
         events.push(top);
         const replies = Array.isArray(thread.replies?.comments) ? thread.replies.comments : [];
         for (const reply of replies) {
-          const event = eventOf(input.externalAccountId, threadId, videoId, reply);
+          const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
           if (event && Date.parse(event.at) >= sinceMs) events.push(event);
         }
         const total = Number(thread.snippet?.totalReplyCount);
@@ -254,7 +257,7 @@ export class YouTubeConversations implements ConversationAdapter {
         // More replies than one page holds: what follows is not read in this poll (the cap on a poll's units), and the read says so.
         if (typeof answer.body.nextPageToken === 'string' && answer.body.nextPageToken !== '') complete = false;
         for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
-          const event = eventOf(input.externalAccountId, threadId, videoId, reply);
+          const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
           if (event && Date.parse(event.at) >= sinceMs) events.push(event);
         }
       } catch (error) {
