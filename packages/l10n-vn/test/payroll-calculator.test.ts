@@ -834,3 +834,41 @@ describe('sickness and maternity BHXH leave in monthly payroll (Stage 4B)', () =
     ).toBe('6461538');
   });
 });
+
+describe('non-taxable business trip expense reimbursement (#5420 Stage 8A)', () => {
+  it('adds expenseReimbursement directly to net pay without affecting gross, BHXH, PIT, or casual 2M threshold', () => {
+    const baseline = calculatePayroll(employment(), month('2026-08'));
+    const reimbursed = calculatePayroll(employment(), month('2026-08', { expenseReimbursement: '3000000' }));
+
+    expect(baseline.expenseReimbursement).toBe('0');
+    expect(baseline.breakdown.pay.expenseReimbursement).toBeUndefined();
+
+    expect(reimbursed.gross).toBe(baseline.gross);
+    expect(reimbursed.employeeInsurance).toBe(baseline.employeeInsurance);
+    expect(reimbursed.employerInsurance).toBe(baseline.employerInsurance);
+    expect(reimbursed.unionFee).toBe(baseline.unionFee);
+    expect(reimbursed.taxableIncome).toBe(baseline.taxableIncome);
+    expect(reimbursed.pit).toBe(baseline.pit);
+    expect(reimbursed.employerCost).toBe(baseline.employerCost);
+    expect(reimbursed.expenseReimbursement).toBe('3000000');
+    expect(reimbursed.breakdown.pay.expenseReimbursement).toBe('3000000');
+    expect(reimbursed.net).toBe('20780000');
+
+    // Casual / no-contract worker below the 2,000,000 VND 10% withholding threshold claiming 3,000,000 VND hotel receipts:
+    // taxableIncome stays 1,500,000 (< 2,000,000), PIT stays 0, and net is 4,500,000 VND.
+    const casualBelow = calculatePayroll(
+      employment({ contract: 'none', contractTermMonths: null, insured: false, baseWage: '1500000' }),
+      month('2026-08', { expenseReimbursement: '3000000' }),
+    );
+    expect(casualBelow.gross).toBe('1500000');
+    expect(casualBelow.taxableIncome).toBe('1500000');
+    expect(casualBelow.breakdown.tax.mode).toBe('below_threshold');
+    expect(casualBelow.pit).toBe('0');
+    expect(casualBelow.expenseReimbursement).toBe('3000000');
+    expect(casualBelow.net).toBe('4500000');
+
+    expect(() => calculatePayroll(employment(), month('2026-08', { expenseReimbursement: '-1' }))).toThrow(
+      /expenseReimbursement is negative/,
+    );
+  });
+});
