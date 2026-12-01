@@ -246,7 +246,7 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     orgId: string,
     actorUserId: string,
     tag: string,
-    sourceKind: 'standalone' | 'hr_contract' = 'standalone',
+    sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes' = 'standalone',
     sourceId: string | null = null,
   ): Promise<{ envelopeId: string; certificateCode: string }> {
     const src = await ingestPdf(actorUserId, orgId, `${tag}-src`, 'sign_document');
@@ -327,6 +327,7 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
       "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'admin'), ($1::uuid, $3::uuid, 'member')",
       [orgA, adminA, memberA],
     );
+    await adminPool.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgA]);
   }, 120_000);
 
   afterAll(async () => {
@@ -374,11 +375,21 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     );
 
     // Completed meeting_minutes parent rejected by both command and envelope_guard()
-    const mmParent = await createCompletedParent(orgA, ownerA, 'mm-parent');
+    const meetingId = randomUUID();
     await adminPool!.query(
-      "UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid, source_revision = 'legacy', retained_org_visible = true, retained_reader_ids = ARRAY[$4::uuid] WHERE org_id = $1::uuid AND id = $2::uuid",
-      [orgA, mmParent.envelopeId, randomUUID(), ownerA],
+      `INSERT INTO ludy_meetings.meeting
+         (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
+          consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1::uuid, $2::uuid, 'Hop giao ban tuan', 'vi', now() - interval '1 hour', now() - interval '30 minutes', 1800, $3::uuid, 'org', 'ready',
+               'told_at_start', $3::uuid, now(), '1.0', current_date + 20, current_date + 365)`,
+      [orgA, meetingId, ownerA],
     );
+    await adminPool!.query(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+       VALUES ($1::uuid, $2::uuid, 'Tom tat cuoc hop', '["Thong qua bien ban"]'::jsonb, 'manual', 'published')`,
+      [orgA, meetingId],
+    );
+    const mmParent = await createCompletedParent(orgA, ownerA, 'mm-parent', 'meeting_minutes', meetingId);
     await expect(
       runtime.execute(
         'sign.envelope.create_followup',
