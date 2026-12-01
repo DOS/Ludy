@@ -568,7 +568,7 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     // Clear live AI lease so org_purge is not blocked by active run/task pins.
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.task SET checkout_run_id = NULL, lock_expires_at = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, tAgent]);
-      await c.query(`UPDATE ludy_kernel.ai_run SET status = 'completed', finished_at = now() WHERE org_id = $1 AND id = $2`, [org.orgId, liveRunId]);
+      await c.query(`UPDATE ludy_kernel.ai_run SET status = 'succeeded', finished_at = now() WHERE org_id = $1 AND id = $2`, [org.orgId, liveRunId]);
     });
 
     await rt.execute('kernel.org.offboard', { confirmSlug: org.slug }, { actor: asMfa(owner.userId), orgId: org.orgId });
@@ -577,9 +577,9 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
         `UPDATE ludy_kernel.audit_event
-            SET occurred_at = $1
-          WHERE org_id = $2 AND command IN ('kernel.org.offboard', 'kernel.org.export.record')`,
-        [new Date(Date.now() - 32 * DAY), org.orgId],
+            SET occurred_at = CASE WHEN command = 'kernel.org.offboard' THEN $1 ELSE $2 END
+          WHERE org_id = $3 AND command IN ('kernel.org.offboard', 'kernel.org.export.record')`,
+        [new Date(Date.now() - 33 * DAY), new Date(Date.now() - 32 * DAY), org.orgId],
       );
       await c.query('COMMIT');
     });
