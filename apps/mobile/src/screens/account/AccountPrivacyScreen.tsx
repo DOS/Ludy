@@ -244,6 +244,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
         <Body>{t('account.erasureIntro')}</Body>
         <SecondaryButton
           label={erasureExpanded ? t('account.erasureToggleHide') : t('account.erasureToggleOpen')}
+          expanded={erasureExpanded}
           onPress={() => setErasureExpanded((prev) => !prev)}
         />
         {erasureExpanded ? (
