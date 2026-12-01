@@ -81,7 +81,7 @@ export type ContractRouter = {
   bank: typeof financeContractParts.bank;
   bankFeeds: typeof financeContractParts.bankFeeds;
   bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
-  ads: adsContract,
+  ads: typeof adsContract;
   chart: typeof inboxContractParts.chart;
   agents: typeof inboxContractParts.agents;
   ai: typeof inboxContractParts.ai;
