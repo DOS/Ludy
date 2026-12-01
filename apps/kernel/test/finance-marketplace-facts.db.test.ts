@@ -308,36 +308,36 @@ suite('the Sàn line facts on PostgreSQL (#2516 slice E)', () => {
       );
       await a.query(
         `INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net)
-         SELECT $1, s_id, $2, 'shopee', (DATE '2020-01-01' + i), (DATE '2020-01-01' + i), 9000 FROM tmp_bulk_hr`,
+         SELECT $1::uuid, s_id, $2::uuid, 'shopee', (DATE '2020-01-01' + i), (DATE '2020-01-01' + i), 9000 FROM tmp_bulk_hr`,
         [orgA, entity],
       );
       await a.query(
         `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
-         SELECT $1, v_rev_id, DATE '2026-11-10', 'Reversed month', gen_random_uuid(), s_id, DATE '2026-09-01', $2 FROM tmp_bulk_hr
+         SELECT $1::uuid, v_rev_id, DATE '2026-11-10', 'Reversed month', gen_random_uuid(), s_id, DATE '2026-09-01', $2::uuid FROM tmp_bulk_hr
          UNION ALL
-         SELECT $1, v_live_id, DATE '2026-11-10', 'Standing month', gen_random_uuid(), s_id, DATE '2026-10-01', $2 FROM tmp_bulk_hr`,
+         SELECT $1::uuid, v_live_id, DATE '2026-11-10', 'Standing month', gen_random_uuid(), s_id, DATE '2026-10-01', $2::uuid FROM tmp_bulk_hr`,
         [orgA, entity],
       );
       await a.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         SELECT $1, e_rev_orig_id, DATE '2026-11-10', 'Settlement posting', 'finance.journal_voucher', v_rev_id, $2 FROM tmp_bulk_hr
+         SELECT $1::uuid, e_rev_orig_id, DATE '2026-11-10', 'Settlement posting', 'finance.journal_voucher', v_rev_id, $2::uuid FROM tmp_bulk_hr
          UNION ALL
-         SELECT $1, e_live_orig_id, DATE '2026-11-10', 'Settlement posting', 'finance.journal_voucher', v_live_id, $2 FROM tmp_bulk_hr`,
+         SELECT $1::uuid, e_live_orig_id, DATE '2026-11-10', 'Settlement posting', 'finance.journal_voucher', v_live_id, $2::uuid FROM tmp_bulk_hr`,
         [orgA, entity],
       );
       await a.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
-         SELECT $1, e_rev_id, DATE '2026-11-11', 'Reversal', 'kernel.proposal', gen_random_uuid(), e_rev_orig_id, $2 FROM tmp_bulk_hr`,
+         SELECT $1::uuid, e_rev_id, DATE '2026-11-11', 'Reversal', 'kernel.proposal', gen_random_uuid(), e_rev_orig_id, $2::uuid FROM tmp_bulk_hr`,
         [orgA, entity],
       );
       await a.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
-         SELECT $1, e_rev_orig_id, 1, '131', 10000, 0 FROM tmp_bulk_hr
-         UNION ALL SELECT $1, e_rev_orig_id, 2, '511', 0, 10000 FROM tmp_bulk_hr
-         UNION ALL SELECT $1, e_live_orig_id, 1, '131', 10000, 0 FROM tmp_bulk_hr
-         UNION ALL SELECT $1, e_live_orig_id, 2, '511', 0, 10000 FROM tmp_bulk_hr
-         UNION ALL SELECT $1, e_rev_id, 1, '131', 0, 10000 FROM tmp_bulk_hr
-         UNION ALL SELECT $1, e_rev_id, 2, '511', 10000, 0 FROM tmp_bulk_hr`,
+         SELECT $1::uuid, e_rev_orig_id, 1, '131', 10000, 0 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_rev_orig_id, 2, '511', 0, 10000 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_live_orig_id, 1, '131', 10000, 0 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_live_orig_id, 2, '511', 0, 10000 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_rev_id, 1, '131', 0, 10000 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_rev_id, 2, '511', 10000, 0 FROM tmp_bulk_hr`,
         [orgA],
       );
       await a.query('COMMIT');
