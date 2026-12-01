@@ -5,7 +5,7 @@
 // optional metered Vy addendum clause drafting ('sign.addendum_draft' shown under tainted 'De xuat' badge),
 // or direct PDF / .docx file upload, plus optional signer list copy.
 import { useMutation } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   SIGN_CONTRACT_CURRENCIES,
@@ -30,6 +30,7 @@ import {
   isSignDocxFile,
   signApi,
   uploadSignPdf,
+  type SignDocxConvertCompletedResult,
 } from '../../lib/sign-api.ts';
 import {
   base64ToPdfBytes,
@@ -125,6 +126,7 @@ export function FollowupEnvelopeDialog({
   onCreated,
 }: FollowupEnvelopeDialogProps) {
   const t = useTranslations('sign.followup');
+  const tSign = useTranslations('sign');
 
   const initialEffective = defaultTodayVnIso();
   const initialCurrency: SignContractCurrency = defaultCurrency === 'USD' ? 'USD' : 'VND';
@@ -143,10 +145,22 @@ export function FollowupEnvelopeDialog({
   ]);
   const [clausesEdited, setClausesEdited] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [docxStatus, setDocxStatus] = useState<DocxConversionStatus | null>(null);
+  const [inspectingFile, setInspectingFile] = useState(false);
+  const [docxStatus, setDocxStatus] = useState<DocxConversionStatus>('idle');
+  const [docxResult, setDocxResult] = useState<SignDocxConvertCompletedResult | null>(null);
   const [copySigners, setCopySigners] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const pickTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pickTokenRef.current += 1;
+    };
+  }, []);
 
   const handleKindChange = (nextKind: SignRelationshipKind) => {
     setRelationshipKind(nextKind);
@@ -234,15 +248,14 @@ export function FollowupEnvelopeDialog({
           throw new Error(t('validationFileRequired'));
         }
         if (isSignDocxFile(selectedFile)) {
-          setDocxStatus({ state: 'converting', filename: selectedFile.name });
-          const converted = await convertSignDocx(selectedFile);
-          setDocxStatus({
-            state: 'ready',
-            filename: selectedFile.name,
-            pageCount: converted.pageCount,
-            warnings: converted.warnings,
-          });
-          sourceFileId = converted.pdfFileId;
+          let converted = docxResult;
+          if (!converted) {
+            setDocxStatus('converting');
+            converted = await convertSignDocx(selectedFile);
+            setDocxResult(converted);
+            setDocxStatus('ready');
+          }
+          sourceFileId = converted.fileId;
           sourceDocxSha256 = converted.sourceDocxSha256;
         } else {
           const uploaded = await uploadSignPdf(selectedFile);
@@ -328,10 +341,50 @@ export function FollowupEnvelopeDialog({
       onCreated(created.envelopeId);
     },
     onError: (err) => {
-      setDocxStatus((prev) => (prev?.state === 'converting' ? null : prev));
+      setDocxStatus((prev) => (prev === 'converting' ? 'error' : prev));
       setFormError(errorMessage(err));
     },
   });
+
+  const handleUploadFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const token = ++pickTokenRef.current;
+    setFormError(null);
+    setDocxStatus('idle');
+    setDocxResult(null);
+    const file = event.target.files?.[0] ?? null;
+    if (!file) {
+      setInspectingFile(false);
+      setSelectedFile(null);
+      return;
+    }
+    setInspectingFile(true);
+    const checked = await inspectSelectedSignUploadFile(file);
+    if (!mountedRef.current || pickTokenRef.current !== token) return;
+    setInspectingFile(false);
+    if (!checked.ok) {
+      setSelectedFile(null);
+      setDocxStatus('idle');
+      setDocxResult(null);
+      setFormError(tSign(checked.errorKey));
+      return;
+    }
+    setSelectedFile(file);
+    setDirty(true);
+    if (checked.kind === 'docx') {
+      setDocxStatus('converting');
+      try {
+        const converted = await convertSignDocx(file);
+        if (!mountedRef.current || pickTokenRef.current !== token) return;
+        setDocxResult(converted);
+        setDocxStatus('ready');
+      } catch (err) {
+        if (!mountedRef.current || pickTokenRef.current !== token) return;
+        setSelectedFile(null);
+        setDocxStatus('error');
+        setFormError(errorMessage(err));
+      }
+    }
+  };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -348,7 +401,10 @@ export function FollowupEnvelopeDialog({
       busy={submitMutation.isPending}
       dirty={dirty}
       submitLabel={submitMutation.isPending ? t('creatingButton') : t('createButton')}
-      submitDisabled={sourceMode === 'upload' && !selectedFile}
+      submitDisabled={
+        sourceMode === 'upload' &&
+        (!selectedFile || inspectingFile || docxStatus === 'converting' || docxStatus === 'error')
+      }
       onClose={onClose}
       onSubmit={handleSubmit}
     >
@@ -642,29 +698,11 @@ export function FollowupEnvelopeDialog({
               type="file"
               accept={SIGN_UPLOAD_ACCEPT}
               className="max-md:min-h-11"
-              onChange={(e) => {
-                const file = e.target.files?.[0] ?? null;
-                if (!file) {
-                  setSelectedFile(null);
-                  setDocxStatus(null);
-                  return;
-                }
-                const errKey = inspectSelectedSignUploadFile(file);
-                if (errKey) {
-                  setSelectedFile(null);
-                  setDocxStatus(null);
-                  setFormError(t('uploadInvalidFile'));
-                  return;
-                }
-                setFormError(null);
-                setSelectedFile(file);
-                setDocxStatus(null);
-                setDirty(true);
-              }}
+              onChange={(e) => void handleUploadFileChange(e)}
               data-testid="followup-file-input"
             />
           </div>
-          {docxStatus ? <DocxConversionNotice status={docxStatus} /> : null}
+          <DocxConversionNotice status={docxStatus} result={docxResult} />
         </div>
       )}
 

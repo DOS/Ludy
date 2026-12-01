@@ -30,10 +30,10 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       params,
       className,
     }: {
-      children?: ReactNode;
+      children?: ReactNode | undefined;
       to: string;
-      params?: Record<string, string>;
-      className?: string;
+      params?: Record<string, string> | undefined;
+      className?: string | undefined;
     }) =>
       createElement(
         'a',
