@@ -797,11 +797,13 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
     const earlyUpload = await directUploadAudio(meetingId);
     expect(earlyUpload.status).toBe(403);
     expect(earlyUpload.body?.code).toBe('IMPORT_ONLY');
+    expect(measureCalls.map((m) => [...m])).toEqual([[...OTHER_OGG]]);
 
     // Worker sweep hands off the job -> runMeetingsImport downloads parts sequentially through real guardedStream and joins via POST /join-audio.
     const job = await jobFor(m4aId);
     expect(job).toMatchObject({ id: m4aId, provider: 'zoom', externalId: UUID_M4A, hasAudio: true, sizeBytes: 7400 });
     expect(await runJob(job)).toBe('staged');
+    expect(measureCalls).toHaveLength(1);
 
     // Verify sequential download order (p1 -> p2-redir -> cdn p2 -> p3), one open connection at a time, and Authorization stripped on CDN redirect hop.
     expect(maxOpenDownloadStreams).toBe(1);
@@ -830,8 +832,7 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
     const claimed = await claimAudioImport(meetingId, m4aId);
     expect(claimed.status).toBe(200);
     expect(claimed.body).toMatchObject({ fileId: expect.any(String) });
-    expect(measureCalls).toHaveLength(1);
-    expect([...(measureCalls[0] ?? [])]).toEqual([...JOINED_OPUS]);
+    expect(measureCalls.map((m) => [...m])).toEqual([[...OTHER_OGG], [...JOINED_OPUS]]);
 
     expect(await rowOf(m4aId)).toMatchObject({ status: 'imported', staging_key: null, error_code: null, meeting_id: meetingId });
     expect(await audioSegmentCount(meetingId)).toBe(1);
@@ -869,6 +870,7 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
 
     const claimed = await claimAudioImport(meetingId, mp4Id);
     expect(claimed.status).toBe(200);
+    expect(measureCalls.map((m) => [...m])).toEqual([[...JOINED_OPUS]]);
     expect(await rowOf(mp4Id)).toMatchObject({ status: 'imported', staging_key: null, meeting_id: meetingId });
     expect(await audioSegmentCount(meetingId)).toBe(1);
     expect(await videoCount(meetingId)).toBe(0);
@@ -916,7 +918,8 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
     // Previous empty meeting from failed try 404 was cleaned up on retry.
     expect((await sqlAdmin<{ n: string }>('SELECT count(*) AS n FROM ludy_meetings.meeting WHERE id = $1', [meeting404])).rows[0]?.n).toBe('0');
 
-    // 3. Part 2 body is truncated short of its declared Content-Length -> retries while attempts remain, fails cleanly at final attempt.
+    // 3. Part 2 body is truncated short of its declared Content-Length -> guardedStream throws EgressError('network'),
+    // which classify() treats as retryable 'platform_unavailable' and settles cleanly at the final attempt.
     downloadRequests.length = 0;
     freshMeetingOverride.set(UUID_FAIL_HTTP, [
       m4aFile('fail-1', daysAgoIso(4, '08:00:00'), 2000, '/rec/download/fail-p1'),
@@ -927,7 +930,7 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
     const meetingTruncated = String(tryTruncated.body.meetingId);
     expect(await runJob(await jobFor(failId), 3)).toBe('failed');
     expect(joinCalls).toEqual([]);
-    await assertFailedCleanly(meetingTruncated, 'download_failed');
+    await assertFailedCleanly(meetingTruncated, 'platform_unavailable');
 
     // 4. Mock POST /join-audio rejects corrupted part with 422 malformed_media -> fails cleanly as invalid_media.
     freshMeetingOverride.set(UUID_FAIL_HTTP, [
