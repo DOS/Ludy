@@ -1781,6 +1781,8 @@ export const vi = {
       reexport: 'Xác nhận xuất lại',
       reexportHint: 'Việc xuất lại được ghi vào nhật ký.',
       stepUp: 'tải file chuyển khoản nhà cung cấp',
+      accountErased: 'Số tài khoản đã xóa',
+      accountEnding: 'Số tài khoản đuôi {last4}',
     },
     bank: {
       open: 'Ngân hàng',
@@ -1810,6 +1812,8 @@ export const vi = {
       erase: 'Xóa dữ liệu ngân hàng của nhà cung cấp',
       eraseHint: 'Dành cho nhà cung cấp là cá nhân yêu cầu xóa dữ liệu: các tài khoản ngừng dùng và số tài khoản, tên chủ tài khoản không thể đọc lại được nữa. Không hoàn tác được.',
       eraseConfirm: 'Xóa dữ liệu ngân hàng',
+      accountErased: 'Số tài khoản đã xóa',
+      accountEnding: 'Số tài khoản đuôi {last4}',
     },
     columns: {
       name: 'Tên',
