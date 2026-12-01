@@ -186,8 +186,8 @@ export function ContactAttention({ partyId, canEdit }: { partyId: string; canEdi
       onMutate: (variables) => {
         setPendingKey(`${variables.kind}:${variables.targetId}`);
       },
-      onSuccess: () => {
-        void invalidateAfterSeen(partyId);
+      onSuccess: (_data, variables) => {
+        void invalidateAfterSeen(variables.partyId);
       },
       onSettled: () => {
         setPendingKey(null);

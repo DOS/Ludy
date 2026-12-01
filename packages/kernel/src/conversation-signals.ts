@@ -33,14 +33,21 @@ export const conversationUnansweredSignals = defineQuery({
     // A person's own session only: no agent or system context, and no AI app's grant (see above).
     if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     // A party and the parties marked as its duplicates are one contact (#5264): the CRM answers the kept party of a deal, and a thread may still name the duplicate it
-    // was opened on, so a thread counts for an asked id when it names that id, or when it names a duplicate of it (and the duplicate itself was not asked).
-    const asked = sql.join(input.partyIds.map((id) => sql`${id}::uuid`));
+    // was opened on, so resolve the asked parties and their duplicates on ludy_kernel.party first (BitmapOr on party_pkey + party_duplicate_of_idx), then probe
+    // ludy_kernel.conversation via conversation_party_idx.
     const { rows } = await sql<{ party_id: string; conversation_id: string; since: Date }>`
+      WITH asked_party AS (
+        SELECT p.org_id, p.id,
+               CASE WHEN p.id = ANY(${input.partyIds}::uuid[]) THEN p.id ELSE p.duplicate_of END AS asked_id
+        FROM ludy_kernel.party p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND (p.id = ANY(${input.partyIds}::uuid[]) OR p.duplicate_of = ANY(${input.partyIds}::uuid[]))
+      )
       SELECT DISTINCT ON (t.party_id) t.party_id, t.conversation_id, t.since
       FROM (
-        SELECT CASE WHEN c.party_id IN (${asked}) THEN c.party_id ELSE p.duplicate_of END AS party_id, c.id AS conversation_id, w.since
-        FROM ludy_kernel.conversation c
-        JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
+        SELECT ap.asked_id AS party_id, c.id AS conversation_id, w.since
+        FROM asked_party ap
+        JOIN ludy_kernel.conversation c ON c.org_id = ap.org_id AND c.party_id = ap.id
         CROSS JOIN LATERAL (
           SELECT pg_catalog.min(m.received_at) AS since
           FROM ludy_kernel.conversation_message m
@@ -50,7 +57,6 @@ export const conversationUnansweredSignals = defineQuery({
                                   WHERE o.org_id = c.org_id AND o.conversation_id = c.id AND o.direction = 'out'), 0)
         ) w
         WHERE c.org_id = ${ctx.orgId}::uuid AND c.status = 'new' AND w.since IS NOT NULL
-          AND (c.party_id IN (${asked}) OR p.duplicate_of IN (${asked}))
       ) t
       ORDER BY t.party_id, t.since, t.conversation_id`.execute(ctx.trx);
     // The answer is held to the contract before it leaves: two ids and an instant per party and nothing else.
