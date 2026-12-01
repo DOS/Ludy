@@ -4,7 +4,7 @@
 // huge quantities end as `too_large`; a provider's own text never reaches the log. The real database path is in marketplace-connection.db.test.ts.
 import { describe, expect, it, vi } from 'vitest';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import { MARKETPLACE_CSV_MAX_ROWS, MarketplaceProviderError, type MarketplaceOrderPage, type MarketplaceProvider } from '@ludy/mod-finance';
+import { MARKETPLACE_CSV_MAX_ROWS, MarketplaceProviderError, type MarketplaceIncomeLine, type MarketplaceOrderPage, type MarketplaceProvider } from '@ludy/mod-finance';
 import { sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { hostBoundFetch } from '../src/marketplace-adapter-kit.ts';
 import { LAZADA_HOSTS, lazadaMarketplace } from '../src/marketplace-lazada.ts';
@@ -632,5 +632,95 @@ describe('orders cursor separator safety in pollPage (#4306)', () => {
       expect(ingests()).toHaveLength(0);
       expect(puts).toHaveLength(0);
     }
+  });
+});
+
+describe('income leg maxPages bounding (#4306)', () => {
+  const incomeLine = (paidAt: string): MarketplaceIncomeLine => ({
+    orderNo: '2611A1',
+    paidAt,
+    sales: '100000',
+    sellerDiscount: '5000',
+    commission: '4000',
+    serviceFee: '3000',
+    paymentFee: '2000',
+    shipping: '8000',
+    taxWithheld: '0',
+    refund: '0',
+    other: '0',
+    net: '78000',
+  });
+
+  const setupIncome = (totalDays: number, initialCursor: string | null = null) => {
+    const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const asked: Array<string | null> = [];
+    let cursor = initialCursor;
+    const runtime = {
+      query: async (name: string) =>
+        name === 'finance.marketplace_connection.last_settlement_end'
+          ? null
+          : { action: 'poll', id: CONNECTION, channelConnectionId: '33333333-3333-4333-8333-333333333333', adapter: 'sandbox', platform: 'shopee', legalEntityId: '44444444-4444-4444-8444-444444444444', cursor, lastPollState: 'ok', lastPolledAt: null, ...TARGET_EXTRAS },
+      execute: async (name: string, input: Record<string, unknown>) => {
+        executed.push({ name, input });
+        if (name === 'finance.marketplace_connection.record_poll' && typeof input.cursor === 'string') cursor = input.cursor;
+        return name === 'finance.marketplace_connection.ingest_page' ? { fileId: '55555555-5555-4555-8555-555555555555', duplicate: false } : {};
+      },
+    } as unknown as Runtime;
+    const store = { put: async (_k: string, bytes: Uint8Array) => `content:${sha256Hex(bytes)}` } as unknown as BlobStore;
+    const listIncome = vi.fn(async (_secret: string, _platform: string, since: string | null) => {
+      asked.push(since);
+      const day = since === null ? 10 : Number(since.slice(2).split('-')[2]);
+      const nextDay = day + 1;
+      const pageIndex = asked.length;
+      return {
+        lines: [incomeLine(`2026-11-${String(day).padStart(2, '0')}`)],
+        nextCursor: `d:2026-11-${String(nextDay).padStart(2, '0')}`,
+        more: pageIndex < totalDays,
+      };
+    });
+    const provider = {
+      id: 'sandbox',
+      hosts: [],
+      connectFields: [],
+      capabilities: { platforms: {} },
+      listOrders: async () => ({ orders: [], nextCursor: null }),
+      listIncome,
+      testConnection: async () => 'works',
+      orderFinance: async () => null,
+      listStock: async () => [],
+    } as unknown as MarketplaceProvider;
+    const run = (maxPages?: number) => runMarketplacePoll({ runtime, broker: {} as CredentialBroker, store, providers: { sandbox: provider } }, { orgId: ORG, connectionId: CONNECTION }, maxPages);
+    const polls = () => executed.filter((e) => e.name === 'finance.marketplace_connection.record_poll').map((e) => e.input);
+    const ingests = () => executed.filter((e) => e.name === 'finance.marketplace_connection.ingest_page');
+    return { run, asked, listIncome, polls, ingests, stored: () => cursor };
+  };
+
+  it('bounds listIncome calls by custom maxPages and advances the income cursor across pages', async () => {
+    const job = setupIncome(4, 'o:2026-11-01');
+    expect(await job.run(2)).toEqual({ state: 'ok', orders: 0, staged: true });
+    expect(job.listIncome).toHaveBeenCalledTimes(2);
+    expect(job.asked).toEqual([null, 'd:2026-11-11']);
+    expect(job.ingests()).toHaveLength(2);
+    expect(job.polls()).toEqual([
+      { id: CONNECTION, leg: 'income', state: 'ok', cursor: 'o:2026-11-01|d:2026-11-11' },
+      { id: CONNECTION, leg: 'income', state: 'ok', cursor: 'o:2026-11-01|d:2026-11-12' },
+    ]);
+    expect(job.stored()).toBe('o:2026-11-01|d:2026-11-12');
+  });
+
+  it('clamps maxPages below 1 to a single listIncome call', async () => {
+    const zero = setupIncome(4);
+    expect(await zero.run(0)).toEqual({ state: 'ok', orders: 0, staged: true });
+    expect(zero.listIncome).toHaveBeenCalledTimes(1);
+    expect(zero.asked).toEqual([null]);
+    expect(zero.ingests()).toHaveLength(1);
+    expect(zero.polls()).toEqual([{ id: CONNECTION, leg: 'income', state: 'ok', cursor: '|d:2026-11-11' }]);
+  });
+
+  it('keeps MARKETPLACE_MAX_PAGES_PER_RUN as the default cap when maxPages is omitted', async () => {
+    const job = setupIncome(MARKETPLACE_MAX_PAGES_PER_RUN + 2);
+    expect(await job.run()).toEqual({ state: 'ok', orders: 0, staged: true });
+    expect(job.listIncome).toHaveBeenCalledTimes(MARKETPLACE_MAX_PAGES_PER_RUN);
+    expect(job.ingests()).toHaveLength(MARKETPLACE_MAX_PAGES_PER_RUN);
   });
 });
