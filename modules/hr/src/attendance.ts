@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HR Stage 5C (#4447): Web/PWA 1-click attendance check-in/out, office QR stamp,
-// deterministic anomaly checks, audited Ly narration snapshot, and monthly payroll rollup via decimal.js.
+// HR Stage 5C (#4447) & Stage 8B (#5423): Web/PWA 1-click attendance check-in/out, office QR stamp,
+// opt-in workplace GPS Haversine + WiFi BSSID/SSID verification strictly at tap time,
+// deterministic anomaly checks, audited Ly narration snapshot, human exception approval,
+// and monthly payroll rollup via decimal.js.
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
@@ -12,6 +14,7 @@ import {
   zHrAttendanceAdjust,
   zHrAttendanceAnomaliesAsk,
   zHrAttendanceAnomaliesAudit,
+  zHrAttendanceExceptionDecide,
   zHrAttendanceList,
   zHrAttendanceQrRotate,
   zHrAttendanceRollupToPayroll,
@@ -19,6 +22,10 @@ import {
   zHrSelfAttendanceCheckIn,
   zHrSelfAttendanceCheckOut,
   zHrSelfAttendanceList,
+  zHrWorkplaceGeofenceCreate,
+  zHrWorkplaceGeofenceList,
+  zHrWorkplaceGeofenceToggle,
+  zHrWorkplaceGeofenceUpdate,
   type HrAdminAttendanceRow,
   type HrAttendanceAdjust,
   type HrAttendanceAnomaliesAsk,
@@ -26,6 +33,9 @@ import {
   type HrAttendanceAnomaliesSnapshot,
   type HrAttendanceAnomaly,
   type HrAttendanceAnomalyKind,
+  type HrAttendanceExceptionDecide,
+  type HrAttendanceExceptionStatus,
+  type HrAttendanceGeofenceStatus,
   type HrAttendanceList,
   type HrAttendanceListResult,
   type HrAttendanceLogView,
@@ -36,6 +46,7 @@ import {
   type HrAttendanceRollupToPayroll,
   type HrAttendanceStatus,
   type HrAttendanceSummary,
+  type HrGeofenceEnforcementMode,
   type HrOvertimeDayKind,
   type HrPayBasis,
   type HrPayrollInputs,
@@ -43,6 +54,13 @@ import {
   type HrSelfAttendanceCheckOut,
   type HrSelfAttendanceList,
   type HrSelfAttendanceListResult,
+  type HrSelfGeofencePolicy,
+  type HrWorkplaceGeofenceCreate,
+  type HrWorkplaceGeofenceList,
+  type HrWorkplaceGeofenceListResult,
+  type HrWorkplaceGeofenceToggle,
+  type HrWorkplaceGeofenceUpdate,
+  type HrWorkplaceGeofenceView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
@@ -72,7 +90,177 @@ export const HALF_DAY_THRESHOLD_MINUTES = 360;
 export const SHORT_DAY_ANOMALY_MINUTES = 240;
 export const LONG_DAY_ANOMALY_MINUTES = 600;
 export const REGULAR_SHIFT_MINUTES = 540;
+const EARTH_RADIUS_METERS = 6_371_000;
 const QR_HASH_PREFIX = 'crove-attendance-qr:v1:';
+const CANONICAL_BSSID_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+
+/** Normalizes a WiFi BSSID MAC string (e.g. `AA-BB-CC-DD-EE-FF` or `a:b:c:d:e:f`) into canonical `aa:bb:cc:dd:ee:ff`. */
+export function normalizeWifiBssid(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (CANONICAL_BSSID_RE.test(trimmed)) return trimmed;
+  const parts = trimmed.split(/[:-]/);
+  if (parts.length === 6 && parts.every((p) => /^[0-9a-f]{1,2}$/.test(p))) {
+    return parts.map((p) => p.padStart(2, '0')).join(':');
+  }
+  const hexOnly = trimmed.replace(/\./g, '');
+  if (/^[0-9a-f]{12}$/.test(hexOnly)) {
+    return hexOnly.match(/.{2}/g)!.join(':');
+  }
+  return null;
+}
+
+/** Deterministic spherical Earth Haversine distance in rounded meters (0..50_000_000). */
+export function computeHaversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  const clamped = Math.min(1, Math.max(0, a));
+  const c = 2 * Math.atan2(Math.sqrt(clamped), Math.sqrt(1 - clamped));
+  return Math.min(50_000_000, Math.max(0, Math.round(EARTH_RADIUS_METERS * c)));
+}
+
+export interface WorkplaceGeofenceRuleInput {
+  id: string;
+  name: string;
+  latitude: number | null;
+  longitude: number | null;
+  radiusMeters: number;
+  wifiBssid: string | null;
+  wifiSsid: string | null;
+  enforcementMode: HrGeofenceEnforcementMode;
+  requireOnCheckout?: boolean;
+}
+
+export interface EvaluatedGeofenceVerdict {
+  configured: boolean;
+  geofenceId: string | null;
+  geofenceName: string | null;
+  status: HrAttendanceGeofenceStatus;
+  distanceMeters: number | null;
+  wifiVerified: boolean | null;
+  enforcementMode: HrGeofenceEnforcementMode | null;
+  strictBlocked: boolean;
+}
+
+/** Pure deterministic evaluation of one-shot check-in/out coordinates & WiFi against active workplace geofences. */
+export function evaluateWorkplaceGeofences(
+  geofences: readonly WorkplaceGeofenceRuleInput[],
+  probe: {
+    phase?: 'checkin' | 'checkout';
+    latitude?: number | null | undefined;
+    longitude?: number | null | undefined;
+    wifiBssid?: string | null | undefined;
+    wifiSsid?: string | null | undefined;
+  },
+): EvaluatedGeofenceVerdict {
+  const phase = probe.phase ?? 'checkin';
+  const applicable =
+    phase === 'checkout' ? geofences.filter((g) => Boolean(g.requireOnCheckout)) : geofences;
+  if (applicable.length === 0) {
+    return {
+      configured: false,
+      geofenceId: null,
+      geofenceName: null,
+      status: 'not_configured',
+      distanceMeters: null,
+      wifiVerified: null,
+      enforcementMode: null,
+      strictBlocked: false,
+    };
+  }
+
+  const hasCoords =
+    typeof probe.latitude === 'number' &&
+    typeof probe.longitude === 'number' &&
+    Number.isFinite(probe.latitude) &&
+    Number.isFinite(probe.longitude) &&
+    probe.latitude >= -90 &&
+    probe.latitude <= 90 &&
+    probe.longitude >= -180 &&
+    probe.longitude <= 180;
+  const normBssid = normalizeWifiBssid(probe.wifiBssid) ?? (probe.wifiBssid?.trim().toLowerCase() || null);
+  const normSsid = probe.wifiSsid?.trim().toLowerCase() || null;
+  const hasSignal = hasCoords || normBssid !== null || normSsid !== null;
+
+  let anyStrict = false;
+  let matched: {
+    id: string;
+    name: string;
+    dist: number | null;
+    wifi: boolean | null;
+    mode: HrGeofenceEnforcementMode;
+  } | null = null;
+  let ref: {
+    id: string;
+    name: string;
+    dist: number | null;
+    wifiConfigured: boolean;
+    mode: HrGeofenceEnforcementMode;
+  } | null = null;
+
+  for (const g of applicable) {
+    if (g.enforcementMode === 'strict') anyStrict = true;
+    const dist =
+      g.latitude !== null && g.longitude !== null && hasCoords
+        ? computeHaversineMeters(probe.latitude!, probe.longitude!, g.latitude, g.longitude)
+        : null;
+    const gpsOk = dist !== null && dist <= g.radiusMeters;
+    const wifiConfigured = g.wifiBssid !== null || g.wifiSsid !== null;
+    const gBssid = normalizeWifiBssid(g.wifiBssid);
+    const gSsid = g.wifiSsid?.trim().toLowerCase() || null;
+    const wifiOk =
+      gBssid !== null
+        ? normBssid !== null && normBssid === gBssid
+        : gSsid !== null
+          ? normSsid !== null && normSsid === gSsid
+          : false;
+
+    if (!ref || (dist !== null && (ref.dist === null || dist < ref.dist))) {
+      ref = { id: g.id, name: g.name, dist, wifiConfigured, mode: g.enforcementMode };
+    }
+    if (gpsOk || wifiOk) {
+      if (!matched || (dist !== null && (matched.dist === null || dist < matched.dist))) {
+        matched = {
+          id: g.id,
+          name: g.name,
+          dist,
+          wifi: wifiConfigured ? wifiOk : null,
+          mode: g.enforcementMode,
+        };
+      }
+    }
+  }
+
+  if (matched) {
+    return {
+      configured: true,
+      geofenceId: matched.id,
+      geofenceName: matched.name,
+      status: 'verified',
+      distanceMeters: matched.dist,
+      wifiVerified: matched.wifi,
+      enforcementMode: matched.mode,
+      strictBlocked: false,
+    };
+  }
+
+  return {
+    configured: true,
+    geofenceId: ref?.id ?? null,
+    geofenceName: ref?.name ?? null,
+    status: hasSignal ? 'out_of_zone' : 'unverified',
+    distanceMeters: ref?.dist ?? null,
+    wifiVerified:
+      hasSignal && ref?.wifiConfigured && (normBssid !== null || normSsid !== null) ? false : null,
+    enforcementMode: anyStrict ? 'strict' : ref?.mode ?? 'advisory',
+    strictBlocked: anyStrict,
+  };
+}
 
 /** Extracts the raw QR secret from either a direct token or an app check-in link containing `#qr=...` or `?qr=...`. */
 export function normalizeAttendanceQrToken(raw: string): string {
@@ -153,7 +341,7 @@ function elapsedMinutes(checkedInAt: Date, checkedOutAt: Date): number {
   return Math.min(1440, Math.max(0, diff));
 }
 
-/** Deterministic anomaly classification (0 LLM tokens): weekend/holiday work, missing checkout, < 4h, > 10h. */
+/** Deterministic anomaly classification (0 LLM tokens): weekend/holiday work, missing checkout, < 4h, > 10h, unapproved out_of_zone. */
 export function detectAttendanceAnomalies(row: {
   workDate: string;
   today: string;
@@ -161,6 +349,9 @@ export function detectAttendanceAnomalies(row: {
   checkedOutAt: Date | null;
   workedMinutes: number | null;
   status: HrAttendanceStatus;
+  geofenceStatus?: HrAttendanceGeofenceStatus | null | undefined;
+  checkoutGeofenceStatus?: HrAttendanceGeofenceStatus | null | undefined;
+  exceptionStatus?: HrAttendanceExceptionStatus | null | undefined;
 }): HrAttendanceAnomalyKind[] {
   const out: HrAttendanceAnomalyKind[] = [];
   if (isVietnamHoliday(row.workDate)) {
@@ -182,6 +373,14 @@ export function detectAttendanceAnomalies(row: {
   if (row.workedMinutes !== null && row.workedMinutes > LONG_DAY_ANOMALY_MINUTES) {
     out.push('long_day');
   }
+  const hasZoneAlert =
+    row.geofenceStatus === 'out_of_zone' ||
+    row.geofenceStatus === 'unverified' ||
+    row.checkoutGeofenceStatus === 'out_of_zone' ||
+    row.checkoutGeofenceStatus === 'unverified';
+  if (hasZoneAlert && row.exceptionStatus !== 'approved') {
+    out.push('out_of_zone');
+  }
   return out;
 }
 
@@ -190,6 +389,11 @@ function formatDecimalString(dec: ReturnType<typeof money>, scale: number): stri
   if (!fixed.includes('.')) return fixed;
   const trimmed = fixed.replace(/\.?0+$/, '');
   return trimmed === '' || trimmed === '-0' ? '0' : trimmed;
+}
+
+function formatCoord(val: number | null | undefined): string | null {
+  if (val === null || val === undefined) return null;
+  return val.toFixed(6);
 }
 
 export interface AttendanceRollupEntry {
@@ -308,8 +512,6 @@ export function computeEmployeeAttendanceRollup(args: {
   const paidLeaveDec = money(args.paidLeaveDays);
   const workingDaysDec = money(args.workingDays);
   const scheduledCapDec = money(scheduledMonSatDays);
-  // Cap standard working days to the calendar's actual Mon-Sat count (e.g. Feb = 24), and credit Mon-Sat public holidays
-  // within the employee's active employment dates per VN Labor Code Art. 112 without double-counting daysNotEmployed.
   const effectiveWorkingDaysDec = workingDaysDec.lt(scheduledCapDec) ? workingDaysDec : scheduledCapDec;
   const compensatedDec = workedDaysDec
     .plus(paidHolidayDays)
@@ -345,8 +547,6 @@ export function computeEmployeeAttendanceRollup(args: {
   }
 
   const nightHoursDec = money(ordinaryNightMinutes).div(60).toDecimalPlaces(2);
-  // VN Labor Code Art. 112: hourly employments with a contractual daily schedule receive paid public holiday hours
-  // for Mon-Sat public holidays inside [hireDate, endedOn], kept separate from holiday overtime (Art. 98).
   const scheduledHoursDec =
     args.scheduledHoursPerDay !== null && args.scheduledHoursPerDay !== undefined
       ? money(args.scheduledHoursPerDay)
@@ -429,6 +629,36 @@ async function loadShiftWindowsMap(
   return out;
 }
 
+function toWorkplaceGeofenceView(row: {
+  id: string;
+  legal_entity_id: string;
+  name: string;
+  latitude: string | null;
+  longitude: string | null;
+  radius_meters: number;
+  wifi_bssid: string | null;
+  wifi_ssid: string | null;
+  enforcement_mode: HrGeofenceEnforcementMode;
+  require_on_checkout: boolean;
+  enabled: boolean;
+  updated_at: Date;
+}): HrWorkplaceGeofenceView {
+  return {
+    id: row.id,
+    legalEntityId: row.legal_entity_id,
+    name: row.name,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    radiusMeters: row.radius_meters,
+    wifiBssid: row.wifi_bssid,
+    wifiSsid: row.wifi_ssid,
+    enforcementMode: row.enforcement_mode,
+    requireOnCheckout: row.require_on_checkout,
+    enabled: row.enabled,
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
 function toAttendanceLogView(
   row: {
     id: string;
@@ -441,10 +671,20 @@ function toAttendanceLogView(
     worked_minutes: number | null;
     status: HrAttendanceStatus;
     note: string | null;
+    geofence_id?: string | null;
+    geofence_status?: HrAttendanceGeofenceStatus;
+    geofence_distance_meters?: number | null;
+    wifi_verified?: boolean | null;
+    checkout_geofence_status?: HrAttendanceGeofenceStatus | null;
+    checkout_distance_meters?: number | null;
+    checkout_wifi_verified?: boolean | null;
+    exception_status?: HrAttendanceExceptionStatus | null;
+    exception_decided_at?: Date | null;
     updated_at: Date;
   },
   today: string,
   shift: ShiftTemplateWindow | null = null,
+  geofenceName: string | null = null,
 ): HrAttendanceLogView {
   const workDate = isoDateOnly(row.work_date);
   const adherence = computeShiftAdherence({
@@ -463,6 +703,9 @@ function toAttendanceLogView(
     );
     nightMinutes = computeShiftAdjustedNightMinutes(row.checked_in_at, creditedEnd, regularMins);
   }
+  const geofenceStatus = row.geofence_status ?? 'not_configured';
+  const checkoutGeofenceStatus = row.checkout_geofence_status ?? null;
+  const exceptionStatus = row.exception_status ?? null;
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
@@ -481,12 +724,25 @@ function toAttendanceLogView(
       checkedOutAt: row.checked_out_at,
       workedMinutes: row.worked_minutes,
       status: row.status,
+      geofenceStatus,
+      checkoutGeofenceStatus,
+      exceptionStatus,
     }),
     shiftTemplateCode: shift?.code ?? null,
     shiftTemplateName: shift?.name ?? null,
     lateMinutes: adherence.lateMinutes,
     earlyLeaveMinutes: adherence.earlyLeaveMinutes,
     nightMinutes,
+    geofenceId: row.geofence_id ?? null,
+    geofenceName,
+    geofenceStatus,
+    geofenceDistanceMeters: row.geofence_distance_meters ?? null,
+    wifiVerified: row.wifi_verified ?? null,
+    checkoutGeofenceStatus,
+    checkoutDistanceMeters: row.checkout_distance_meters ?? null,
+    checkoutWifiVerified: row.checkout_wifi_verified ?? null,
+    exceptionStatus,
+    exceptionDecidedAt: row.exception_decided_at ? row.exception_decided_at.toISOString() : null,
     updatedAt: row.updated_at.toISOString(),
   };
 }
@@ -508,6 +764,143 @@ async function requireLinkedActiveEmployee(ctx: Parameters<Parameters<typeof def
   return { uid, emp };
 }
 
+interface SqlGeofenceVerdictRow {
+  configured: boolean;
+  geofence_id: string | null;
+  geofence_name: string | null;
+  status: HrAttendanceGeofenceStatus;
+  distance_meters: number | null;
+  wifi_verified: boolean | null;
+  enforcement_mode: HrGeofenceEnforcementMode | null;
+  strict_blocked: boolean;
+}
+
+async function runServerGeofenceVerification(
+  trx: Parameters<Parameters<typeof defineCommand>[0]['handler']>[0]['trx'],
+  orgId: string,
+  legalEntityId: string,
+  phase: 'checkin' | 'checkout',
+  probe: {
+    latitude?: number | undefined;
+    longitude?: number | undefined;
+    wifiBssid?: string | undefined;
+    wifiSsid?: string | undefined;
+  },
+): Promise<SqlGeofenceVerdictRow> {
+  const normBssid =
+    probe.wifiBssid !== undefined
+      ? normalizeWifiBssid(probe.wifiBssid) ?? probe.wifiBssid.trim().toLowerCase()
+      : null;
+  const normSsid = probe.wifiSsid !== undefined ? probe.wifiSsid.trim() : null;
+  const lat = probe.latitude ?? null;
+  const lon = probe.longitude ?? null;
+
+  const { rows } = await sql<SqlGeofenceVerdictRow>`
+    SELECT configured, geofence_id, geofence_name, status,
+           distance_meters, wifi_verified, enforcement_mode, strict_blocked
+      FROM ludy_hr.verify_attendance_geofence(
+        ${orgId}::uuid,
+        ${legalEntityId}::uuid,
+        ${phase}::text,
+        ${lat}::double precision,
+        ${lon}::double precision,
+        ${normBssid}::text,
+        ${normSsid}::text
+      )
+  `.execute(trx);
+
+  const row = rows[0];
+  if (!row) {
+    return {
+      configured: false,
+      geofence_id: null,
+      geofence_name: null,
+      status: 'not_configured',
+      distance_meters: null,
+      wifi_verified: null,
+      enforcement_mode: null,
+      strict_blocked: false,
+    };
+  }
+  return row;
+}
+
+function throwIfStrictGeofenceBlocked(verdict: SqlGeofenceVerdictRow): void {
+  if (!verdict.strict_blocked) return;
+  if (verdict.status === 'unverified') {
+    throw new DomainError(
+      'HR_ATTENDANCE_GEOFENCE_REQUIRED',
+      422,
+      'Đơn vị yêu cầu xác thực vị trí GPS hoặc WiFi văn phòng khi chấm công. Vui lòng cấp quyền vị trí hoặc nhập thông tin WiFi văn phòng.',
+    );
+  }
+  const distText = verdict.distance_meters !== null ? ` (cách văn phòng ${verdict.distance_meters}m)` : '';
+  throw new DomainError(
+    'HR_ATTENDANCE_OUT_OF_ZONE',
+    422,
+    `Vị trí hoặc WiFi hiện tại nằm ngoài vùng văn phòng quy định${distText}.`,
+  );
+}
+
+async function loadSelfGeofencePolicy(
+  trx: Parameters<Parameters<typeof defineQuery>[0]['handler']>[0]['trx'],
+  orgId: string,
+  legalEntityId: string,
+): Promise<{ policy: HrSelfGeofencePolicy; nameById: Map<string, string> }> {
+  const { rows } = await sql<{
+    id: string;
+    name: string;
+    radius_meters: number;
+    requires_coordinates: boolean;
+    requires_wifi: boolean;
+    wifi_ssid: string | null;
+    enforcement_mode: HrGeofenceEnforcementMode;
+    require_on_checkout: boolean;
+  }>`
+    SELECT id, name, radius_meters, requires_coordinates, requires_wifi, wifi_ssid, enforcement_mode, require_on_checkout
+      FROM ludy_hr.self_workplace_geofence_prompts(${orgId}::uuid, ${legalEntityId}::uuid)
+  `.execute(trx);
+
+  const nameById = new Map<string, string>();
+  const wifiSsids: string[] = [];
+  let requiresCoordinates = false;
+  let requiresWifi = false;
+  let anyStrict = false;
+  let requireOnCheckout = false;
+
+  const workplaces = rows.map((r) => {
+    nameById.set(r.id, r.name);
+    if (r.requires_coordinates) requiresCoordinates = true;
+    if (r.requires_wifi) requiresWifi = true;
+    if (r.wifi_ssid && !wifiSsids.includes(r.wifi_ssid)) wifiSsids.push(r.wifi_ssid);
+    if (r.enforcement_mode === 'strict') anyStrict = true;
+    if (r.require_on_checkout) requireOnCheckout = true;
+    return {
+      id: r.id,
+      name: r.name,
+      radiusMeters: r.radius_meters,
+      requiresCoordinates: r.requires_coordinates,
+      requiresWifi: r.requires_wifi,
+      wifiSsid: r.wifi_ssid,
+      enforcementMode: r.enforcement_mode,
+      requireOnCheckout: r.require_on_checkout,
+    };
+  });
+
+  return {
+    nameById,
+    policy: {
+      enabledCount: workplaces.length,
+      requiresCoordinates,
+      requiresWifi,
+      wifiSsids,
+      enforcementMode: workplaces.length === 0 ? null : anyStrict ? 'strict' : 'advisory',
+      requireOnCheckout,
+      workplaces,
+    },
+  };
+}
+
 export const selfAttendanceCheckIn = defineCommand({
   name: 'hr.self.attendance.check_in',
   input: zHrSelfAttendanceCheckIn,
@@ -526,6 +919,11 @@ export const selfAttendanceCheckIn = defineCommand({
       'worked_minutes',
       'status',
       'note',
+      'geofence_id',
+      'geofence_status',
+      'geofence_distance_meters',
+      'wifi_verified',
+      'exception_status',
       'created_by',
       'updated_at',
     ]),
@@ -556,8 +954,17 @@ export const selfAttendanceCheckIn = defineCommand({
       throw new DomainError('HR_ATTENDANCE_ALREADY_CHECKED_IN', 409, 'Bạn đã check-in cho ngày hôm nay rồi');
     }
 
-    // Handle concurrent check-ins on the same (org_id, employee_id, work_date) atomically with ON CONFLICT DO NOTHING
-    // instead of selecting FOR UPDATE on payroll_employee (read-only for non-admin members under RLS).
+    const geoVerdict = await runServerGeofenceVerification(ctx.trx, ctx.orgId, emp.legal_entity_id, 'checkin', {
+      latitude: parsed.latitude,
+      longitude: parsed.longitude,
+      wifiBssid: parsed.wifiBssid,
+      wifiSsid: parsed.wifiSsid,
+    });
+    throwIfStrictGeofenceBlocked(geoVerdict);
+
+    const exceptionStatus: HrAttendanceExceptionStatus | null =
+      geoVerdict.status === 'out_of_zone' || geoVerdict.status === 'unverified' ? 'pending' : null;
+
     const inserted = await ctx.trx
       .insertInto('ludy_hr.attendance_log')
       .values({
@@ -571,6 +978,11 @@ export const selfAttendanceCheckIn = defineCommand({
         worked_minutes: null,
         status: 'missing_checkout',
         note: parsed.note ?? null,
+        geofence_id: geoVerdict.geofence_id,
+        geofence_status: geoVerdict.status,
+        geofence_distance_meters: geoVerdict.distance_meters,
+        wifi_verified: geoVerdict.wifi_verified,
+        exception_status: exceptionStatus,
         created_by: uid,
         updated_at: ctx.now,
       })
@@ -587,9 +999,15 @@ export const selfAttendanceCheckIn = defineCommand({
       workDate: today,
       method: parsed.method,
       status: 'missing_checkout',
+      geofenceStatus: geoVerdict.status,
     });
     const shiftMap = await loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], today, today);
-    return toAttendanceLogView(inserted, today, shiftMap.get(`${emp.id}:${today}`) ?? null);
+    return toAttendanceLogView(
+      inserted,
+      today,
+      shiftMap.get(`${emp.id}:${today}`) ?? null,
+      geoVerdict.geofence_name,
+    );
   },
 });
 
@@ -605,6 +1023,10 @@ export const selfAttendanceCheckOut = defineCommand({
       'worked_minutes',
       'status',
       'note',
+      'checkout_geofence_status',
+      'checkout_distance_meters',
+      'checkout_wifi_verified',
+      'exception_status',
       'updated_at',
     ]),
   ],
@@ -637,6 +1059,24 @@ export const selfAttendanceCheckOut = defineCommand({
       throw new DomainError('HR_ATTENDANCE_TIME_INVALID', 409, 'Thời điểm check-out sớm hơn thời điểm check-in');
     }
 
+    const geoVerdict = await runServerGeofenceVerification(ctx.trx, ctx.orgId, emp.legal_entity_id, 'checkout', {
+      latitude: parsed.latitude,
+      longitude: parsed.longitude,
+      wifiBssid: parsed.wifiBssid,
+      wifiSsid: parsed.wifiSsid,
+    });
+    throwIfStrictGeofenceBlocked(geoVerdict);
+
+    const outStatus: HrAttendanceGeofenceStatus | null = geoVerdict.configured ? geoVerdict.status : null;
+    const outDist: number | null = geoVerdict.configured ? geoVerdict.distance_meters : null;
+    const outWifi: boolean | null = geoVerdict.configured ? geoVerdict.wifi_verified : null;
+    const nextExceptionStatus: HrAttendanceExceptionStatus | null =
+      existing.exception_status !== null
+        ? existing.exception_status
+        : outStatus === 'out_of_zone' || outStatus === 'unverified'
+          ? 'pending'
+          : null;
+
     const mins = elapsedMinutes(existing.checked_in_at, ctx.now);
     const nextStatus: HrAttendanceStatus = mins >= HALF_DAY_THRESHOLD_MINUTES ? 'present' : 'half_day';
     const [updated] = await ctx.trx
@@ -646,6 +1086,10 @@ export const selfAttendanceCheckOut = defineCommand({
         worked_minutes: mins,
         status: nextStatus,
         note: parsed.note ?? existing.note,
+        checkout_geofence_status: outStatus,
+        checkout_distance_meters: outDist,
+        checkout_wifi_verified: outWifi,
+        exception_status: nextExceptionStatus,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -659,9 +1103,10 @@ export const selfAttendanceCheckOut = defineCommand({
       workDate,
       workedMinutes: mins,
       status: nextStatus,
+      checkoutGeofenceStatus: outStatus,
     });
     const shiftMap = await loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], workDate, workDate);
-    return toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null);
+    return toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null, geoVerdict.geofence_name);
   },
 });
 
@@ -689,10 +1134,23 @@ export const selfAttendanceList = defineQuery({
       .orderBy('work_date', 'desc')
       .execute();
 
+    const { policy: geofencePolicy, nameById: geofenceNameById } = await loadSelfGeofencePolicy(
+      ctx.trx,
+      ctx.orgId,
+      emp.legal_entity_id,
+    );
+
     const shiftStart = start < yesterday ? start : yesterday;
     const shiftEnd = end > today ? end : today;
     const shiftMap = await loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], shiftStart, shiftEnd);
-    const logs = rows.map((r) => toAttendanceLogView(r, today, shiftMap.get(`${r.employee_id}:${isoDateOnly(r.work_date)}`) ?? null));
+    const logs = rows.map((r) =>
+      toAttendanceLogView(
+        r,
+        today,
+        shiftMap.get(`${r.employee_id}:${isoDateOnly(r.work_date)}`) ?? null,
+        r.geofence_id ? geofenceNameById.get(r.geofence_id) ?? null : null,
+      ),
+    );
     const recentOpenRows = await ctx.trx
       .selectFrom('ludy_hr.attendance_log')
       .selectAll()
@@ -703,7 +1161,15 @@ export const selfAttendanceList = defineQuery({
     const recentByDate = new Map(
       recentOpenRows.map((r) => {
         const wd = isoDateOnly(r.work_date);
-        return [wd, toAttendanceLogView(r, today, shiftMap.get(`${r.employee_id}:${wd}`) ?? null)];
+        return [
+          wd,
+          toAttendanceLogView(
+            r,
+            today,
+            shiftMap.get(`${r.employee_id}:${wd}`) ?? null,
+            r.geofence_id ? geofenceNameById.get(r.geofence_id) ?? null : null,
+          ),
+        ];
       }),
     );
     const todayRow = recentByDate.get(today) ?? null;
@@ -728,6 +1194,7 @@ export const selfAttendanceList = defineQuery({
       totalLateMinutes: 0,
       totalEarlyLeaveMinutes: 0,
       totalNightMinutes: 0,
+      outOfZoneDays: 0,
     };
     for (const l of logs) {
       if (l.status === 'present') summary.presentDays += 1;
@@ -738,6 +1205,9 @@ export const selfAttendanceList = defineQuery({
       summary.totalLateMinutes = (summary.totalLateMinutes ?? 0) + (l.lateMinutes ?? 0);
       summary.totalEarlyLeaveMinutes = (summary.totalEarlyLeaveMinutes ?? 0) + (l.earlyLeaveMinutes ?? 0);
       summary.totalNightMinutes = (summary.totalNightMinutes ?? 0) + (l.nightMinutes ?? 0);
+      if (l.anomalies.includes('out_of_zone')) {
+        summary.outOfZoneDays = (summary.outOfZoneDays ?? 0) + 1;
+      }
     }
 
     return {
@@ -749,6 +1219,7 @@ export const selfAttendanceList = defineQuery({
       openLog,
       logs,
       summary,
+      geofencePolicy,
     };
   },
 });
@@ -763,6 +1234,12 @@ async function loadAdminAttendanceData(
   let q = ctx.trx
     .selectFrom('ludy_hr.attendance_log as a')
     .innerJoin('ludy_hr.payroll_employee as e', (j) => j.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'))
+    .leftJoin('ludy_hr.workplace_geofence as g', (j) =>
+      j
+        .onRef('g.org_id', '=', 'a.org_id')
+        .onRef('g.legal_entity_id', '=', 'a.legal_entity_id')
+        .onRef('g.id', '=', 'a.geofence_id'),
+    )
     .select([
       'a.id',
       'a.legal_entity_id',
@@ -774,8 +1251,18 @@ async function loadAdminAttendanceData(
       'a.worked_minutes',
       'a.status',
       'a.note',
+      'a.geofence_id',
+      'a.geofence_status',
+      'a.geofence_distance_meters',
+      'a.wifi_verified',
+      'a.checkout_geofence_status',
+      'a.checkout_distance_meters',
+      'a.checkout_wifi_verified',
+      'a.exception_status',
+      'a.exception_decided_at',
       'a.updated_at',
       'e.display_name as employee_name',
+      'g.name as geofence_name',
     ])
     .where('a.org_id', '=', ctx.orgId)
     .where('a.legal_entity_id', '=', opts.legalEntityId)
@@ -808,7 +1295,12 @@ async function loadAdminAttendanceData(
   const allLogs: HrAdminAttendanceRow[] = [];
   const anomalies: HrAttendanceAnomaly[] = [];
   for (const r of rows) {
-    const view = toAttendanceLogView(r, today, shiftMap.get(`${r.employee_id}:${isoDateOnly(r.work_date)}`) ?? null);
+    const view = toAttendanceLogView(
+      r,
+      today,
+      shiftMap.get(`${r.employee_id}:${isoDateOnly(r.work_date)}`) ?? null,
+      r.geofence_name ?? null,
+    );
     const adminRow: HrAdminAttendanceRow = {
       ...view,
       employeeName: r.employee_name,
@@ -824,6 +1316,12 @@ async function loadAdminAttendanceData(
         kind,
         workedMinutes: view.workedMinutes,
         status: view.status,
+        ...(kind === 'out_of_zone'
+          ? {
+              distanceMeters: view.geofenceDistanceMeters ?? view.checkoutDistanceMeters ?? null,
+              exceptionStatus: view.exceptionStatus ?? null,
+            }
+          : {}),
       });
     }
   }
@@ -854,6 +1352,15 @@ export const attendanceList = defineQuery({
       .where('active', '=', true)
       .executeTakeFirst();
 
+    const geofenceRows = await ctx.trx
+      .selectFrom('ludy_hr.workplace_geofence')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .orderBy('enabled', 'desc')
+      .orderBy('created_at', 'asc')
+      .execute();
+
     const filteredLogs = parsed.anomaliesOnly ? allLogs.filter((l) => l.anomalies.length > 0) : allLogs;
 
     return {
@@ -868,6 +1375,409 @@ export const attendanceList = defineQuery({
         legalEntityId,
         rotatedAt: activeQr ? activeQr.created_at.toISOString() : null,
       },
+      geofences: geofenceRows.map(toWorkplaceGeofenceView),
+    };
+  },
+});
+
+export const attendanceGeofenceList = defineQuery({
+  name: 'hr.attendance.geofence.list',
+  input: zHrWorkplaceGeofenceList,
+  access: MANAGERS,
+  sensitive: true,
+  handler: async (ctx, input: HrWorkplaceGeofenceList): Promise<HrWorkplaceGeofenceListResult> => {
+    const parsed = zHrWorkplaceGeofenceList.parse(input);
+    const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+    const rows = await ctx.trx
+      .selectFrom('ludy_hr.workplace_geofence')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .orderBy('enabled', 'desc')
+      .orderBy('created_at', 'asc')
+      .execute();
+    return {
+      legalEntityId,
+      geofences: rows.map(toWorkplaceGeofenceView),
+    };
+  },
+});
+
+function validateGeofenceWritePayload(parsed: {
+  latitude?: number | null | undefined;
+  longitude?: number | null | undefined;
+  wifiBssid?: string | null | undefined;
+  wifiSsid?: string | null | undefined;
+  enabled: boolean;
+}) {
+  const lat = parsed.latitude ?? null;
+  const lon = parsed.longitude ?? null;
+  if ((lat === null) !== (lon === null)) {
+    throw new DomainError('HR_GEOFENCE_COORDS_PAIR_REQUIRED', 422, 'Vĩ độ và kinh độ GPS phải cùng được nhập hoặc cùng để trống');
+  }
+  const rawBssid = parsed.wifiBssid ?? null;
+  let normBssid: string | null = null;
+  if (rawBssid !== null) {
+    normBssid = normalizeWifiBssid(rawBssid);
+    if (!normBssid) {
+      throw new DomainError('HR_GEOFENCE_BSSID_INVALID', 422, 'Địa chỉ BSSID WiFi không hợp lệ (định dạng ví dụ: aa:bb:cc:dd:ee:ff)');
+    }
+  }
+  const normSsid = parsed.wifiSsid?.trim() ? parsed.wifiSsid.trim() : null;
+  if (parsed.enabled && lat === null && normBssid === null && normSsid === null) {
+    throw new DomainError(
+      'HR_GEOFENCE_RULE_REQUIRED',
+      422,
+      'Vui lòng cấu hình tọa độ GPS hoặc WiFi văn phòng trước khi bật vùng chấm công',
+    );
+  }
+  return {
+    latitude: formatCoord(lat),
+    longitude: formatCoord(lon),
+    wifiBssid: normBssid,
+    wifiSsid: normSsid,
+  };
+}
+
+async function ensureUniqueEnabledGeofenceName(
+  trx: Parameters<Parameters<typeof defineCommand>[0]['handler']>[0]['trx'],
+  orgId: string,
+  legalEntityId: string,
+  name: string,
+  excludeId?: string,
+): Promise<void> {
+  await trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', legalEntityId)
+    .forUpdate()
+    .executeTakeFirst();
+
+  const normalizedName = name.trim().toLowerCase();
+  let q = trx
+    .selectFrom('ludy_hr.workplace_geofence')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('enabled', '=', true)
+    .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(name)) = ${normalizedName}`);
+  if (excludeId) {
+    q = q.where('id', '<>', excludeId);
+  }
+  const conflict = await q.executeTakeFirst();
+  if (conflict) {
+    throw new DomainError('HR_GEOFENCE_NAME_EXISTS', 409, 'Tên điểm chấm công đang bật đã tồn tại trong pháp nhân này');
+  }
+}
+
+export const attendanceGeofenceCreate = defineCommand({
+  name: 'hr.attendance.geofence.create',
+  input: zHrWorkplaceGeofenceCreate,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input) => (input.legalEntityId ? { type: 'hr.workplace_geofence', id: input.legalEntityId } : null),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
+      'org_id',
+      'legal_entity_id',
+      'name',
+      'latitude',
+      'longitude',
+      'radius_meters',
+      'wifi_bssid',
+      'wifi_ssid',
+      'enforcement_mode',
+      'require_on_checkout',
+      'enabled',
+      'created_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrWorkplaceGeofenceCreate): Promise<HrWorkplaceGeofenceView> => {
+    const parsed = zHrWorkplaceGeofenceCreate.parse(input);
+    const uid = userOf(ctx.actor);
+    const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+    const validated = validateGeofenceWritePayload(parsed);
+
+    if (parsed.enabled) {
+      await ensureUniqueEnabledGeofenceName(ctx.trx, ctx.orgId, legalEntityId, parsed.name);
+    }
+
+    const [inserted] = await ctx.trx
+      .insertInto('ludy_hr.workplace_geofence')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: legalEntityId,
+        name: parsed.name.trim(),
+        latitude: validated.latitude,
+        longitude: validated.longitude,
+        radius_meters: parsed.radiusMeters,
+        wifi_bssid: validated.wifiBssid,
+        wifi_ssid: validated.wifiSsid,
+        enforcement_mode: parsed.enforcementMode,
+        require_on_checkout: parsed.requireOnCheckout,
+        enabled: parsed.enabled,
+        created_by: uid,
+        updated_at: ctx.now,
+      })
+      .returningAll()
+      .execute();
+
+    ctx.audit({
+      geofenceId: inserted!.id,
+      legalEntityId,
+      enabled: inserted!.enabled,
+      radiusMeters: inserted!.radius_meters,
+      enforcementMode: inserted!.enforcement_mode,
+      hasCoordinates: inserted!.latitude !== null,
+      hasWifi: inserted!.wifi_bssid !== null || inserted!.wifi_ssid !== null,
+    });
+    return toWorkplaceGeofenceView(inserted!);
+  },
+});
+
+export const attendanceGeofenceUpdate = defineCommand({
+  name: 'hr.attendance.geofence.update',
+  input: zHrWorkplaceGeofenceUpdate,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input) => ({ type: 'hr.workplace_geofence', id: input.geofenceId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
+      'name',
+      'latitude',
+      'longitude',
+      'radius_meters',
+      'wifi_bssid',
+      'wifi_ssid',
+      'enforcement_mode',
+      'require_on_checkout',
+      'enabled',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrWorkplaceGeofenceUpdate): Promise<HrWorkplaceGeofenceView> => {
+    const parsed = zHrWorkplaceGeofenceUpdate.parse(input);
+    userOf(ctx.actor);
+    const validated = validateGeofenceWritePayload(parsed);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.workplace_geofence')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.geofenceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('HR_GEOFENCE_NOT_FOUND', 404, 'Không tìm thấy cấu hình vùng chấm công');
+    }
+
+    if (parsed.enabled) {
+      await ensureUniqueEnabledGeofenceName(ctx.trx, ctx.orgId, existing.legal_entity_id, parsed.name, existing.id);
+    }
+
+    const [updated] = await ctx.trx
+      .updateTable('ludy_hr.workplace_geofence')
+      .set({
+        name: parsed.name.trim(),
+        latitude: validated.latitude,
+        longitude: validated.longitude,
+        radius_meters: parsed.radiusMeters,
+        wifi_bssid: validated.wifiBssid,
+        wifi_ssid: validated.wifiSsid,
+        enforcement_mode: parsed.enforcementMode,
+        require_on_checkout: parsed.requireOnCheckout,
+        enabled: parsed.enabled,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .execute();
+
+    ctx.audit({
+      geofenceId: updated!.id,
+      legalEntityId: existing.legal_entity_id,
+      enabled: updated!.enabled,
+      radiusMeters: updated!.radius_meters,
+      enforcementMode: updated!.enforcement_mode,
+      hasCoordinates: updated!.latitude !== null,
+      hasWifi: updated!.wifi_bssid !== null || updated!.wifi_ssid !== null,
+    });
+    return toWorkplaceGeofenceView(updated!);
+  },
+});
+
+export const attendanceGeofenceToggle = defineCommand({
+  name: 'hr.attendance.geofence.toggle',
+  input: zHrWorkplaceGeofenceToggle,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input) => ({ type: 'hr.workplace_geofence', id: input.geofenceId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', ['enabled', 'updated_at']),
+  ],
+  handler: async (ctx, input: HrWorkplaceGeofenceToggle): Promise<HrWorkplaceGeofenceView> => {
+    const parsed = zHrWorkplaceGeofenceToggle.parse(input);
+    userOf(ctx.actor);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.workplace_geofence')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.geofenceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('HR_GEOFENCE_NOT_FOUND', 404, 'Không tìm thấy cấu hình vùng chấm công');
+    }
+
+    if (parsed.enabled) {
+      if (existing.latitude === null && existing.wifi_bssid === null && existing.wifi_ssid === null) {
+        throw new DomainError(
+          'HR_GEOFENCE_RULE_REQUIRED',
+          422,
+          'Vui lòng cấu hình tọa độ GPS hoặc WiFi văn phòng trước khi bật vùng chấm công',
+        );
+      }
+      await ensureUniqueEnabledGeofenceName(ctx.trx, ctx.orgId, existing.legal_entity_id, existing.name, existing.id);
+    }
+
+    const [updated] = await ctx.trx
+      .updateTable('ludy_hr.workplace_geofence')
+      .set({
+        enabled: parsed.enabled,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .execute();
+
+    ctx.audit({
+      geofenceId: updated!.id,
+      legalEntityId: existing.legal_entity_id,
+      enabled: updated!.enabled,
+    });
+    return toWorkplaceGeofenceView(updated!);
+  },
+});
+
+export const attendanceExceptionDecide = defineCommand({
+  name: 'hr.attendance.exception.decide',
+  input: zHrAttendanceExceptionDecide,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input) => ({ type: 'hr.attendance_log', id: input.logId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_log', [
+      'exception_status',
+      'exception_decided_by',
+      'exception_decided_at',
+      'note',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrAttendanceExceptionDecide): Promise<HrAdminAttendanceRow> => {
+    const parsed = zHrAttendanceExceptionDecide.parse(input);
+    const uid = userOf(ctx.actor);
+    const today = vietnamToday(ctx.now);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.attendance_log')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.logId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('HR_ATTENDANCE_NOT_FOUND', 404, 'Không tìm thấy bản ghi chấm công');
+    }
+
+    const emp = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'display_name', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.employee_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!emp) {
+      throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên');
+    }
+    if (emp.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Không thể duyệt ngoại lệ chấm công của nhân viên đã xóa dữ liệu');
+    }
+
+    const hasZoneAlert =
+      existing.geofence_status === 'out_of_zone' ||
+      existing.geofence_status === 'unverified' ||
+      existing.checkout_geofence_status === 'out_of_zone' ||
+      existing.checkout_geofence_status === 'unverified';
+    if (!hasZoneAlert) {
+      throw new DomainError(
+        'HR_ATTENDANCE_EXCEPTION_NOT_APPLICABLE',
+        409,
+        'Bản ghi chấm công này không có cảnh báo ngoài vùng cần duyệt ngoại lệ',
+      );
+    }
+
+    const nextNote = parsed.note !== undefined ? parsed.note : existing.note;
+    const [updated] = await ctx.trx
+      .updateTable('ludy_hr.attendance_log')
+      .set({
+        exception_status: parsed.decision,
+        exception_decided_by: uid,
+        exception_decided_at: ctx.now,
+        note: nextNote,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .execute();
+
+    const workDate = isoDateOnly(updated!.work_date);
+    const term = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employment')
+      .select(['pay_basis'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('effective_from', '<=', monthRange(workDate.slice(0, 7)).end)
+      .orderBy('effective_from', 'desc')
+      .executeTakeFirst();
+
+    let geofenceName: string | null = null;
+    if (updated!.geofence_id) {
+      const gRow = await ctx.trx
+        .selectFrom('ludy_hr.workplace_geofence')
+        .select(['name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', updated!.geofence_id)
+        .executeTakeFirst();
+      geofenceName = gRow?.name ?? null;
+    }
+
+    ctx.audit({
+      logId: updated!.id,
+      employeeId: emp.id,
+      workDate,
+      exceptionStatus: parsed.decision,
+    });
+
+    const shiftMap = await loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], workDate, workDate);
+    return {
+      ...toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null, geofenceName),
+      employeeName: emp.display_name,
+      payBasis: term?.pay_basis ?? 'monthly',
     };
   },
 });
@@ -1079,7 +1989,6 @@ export const attendanceQrRotate = defineCommand({
     const uid = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
 
-    // Serialize concurrent QR rotations on the legal entity row so deactivate + insert never collides on active_entity_uq (23505).
     await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
       .select(['id'])
@@ -1261,8 +2170,6 @@ export const attendanceRollupToPayroll = defineCommand({
       );
     }
 
-    // Even under allowIncomplete, open rows on Sundays or public holidays carry secondary overtime anomalies
-    // that cannot be silently discarded without human review.
     if (missingCheckoutCount > 0 && parsed.allowIncomplete && openNonNormalDates.length > 0) {
       throw new DomainError(
         'HR_ATTENDANCE_MISSING_CHECKOUT',
@@ -1305,8 +2212,6 @@ export const attendanceRollupToPayroll = defineCommand({
         skippedEmployeeCount += 1;
         continue;
       }
-      // Conservative policy under allowIncomplete: only completed/adjusted rows earn worked-day credit,
-      // so unverified open days stay uncredited (increasing unpaid shortfall unless admin adjusts or logs leave).
       const empLogs = logsByEmp.get(lineRow.employee_id);
       const completedLogs = empLogs?.filter((e) => e.status !== 'missing_checkout' && e.workedMinutes !== null) ?? [];
       if (completedLogs.length === 0) {
@@ -1386,7 +2291,11 @@ export const hrAttendanceCommands = [
   selfAttendanceCheckIn,
   selfAttendanceCheckOut,
   attendanceAdjust,
+  attendanceExceptionDecide,
   attendanceQrRotate,
+  attendanceGeofenceCreate,
+  attendanceGeofenceUpdate,
+  attendanceGeofenceToggle,
   attendanceAnomaliesAudit,
   attendanceRollupToPayroll,
 ];
@@ -1394,5 +2303,6 @@ export const hrAttendanceCommands = [
 export const hrAttendanceQueries = [
   selfAttendanceList,
   attendanceList,
+  attendanceGeofenceList,
   attendanceAnomaliesRead,
 ];
