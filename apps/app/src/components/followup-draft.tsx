@@ -116,7 +116,7 @@ export function FollowupDraftAction(props: FollowupDraftActionProps) {
             <Textarea
               rows={9}
               maxLength={4000}
-              readOnly={share.isPending}
+              readOnly={share.isPending || ask.isPending}
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
@@ -137,7 +137,7 @@ export function FollowupDraftAction(props: FollowupDraftActionProps) {
               size="sm"
               className="max-md:min-h-11"
               loading={share.isPending && share.variables?.how === 'copy'}
-              disabled={text.trim() === '' || share.isPending}
+              disabled={text.trim() === '' || share.isPending || ask.isPending}
               onClick={() => share.mutate({ how: 'copy', current: draft, typed: text })}
               data-testid="followup-copy"
             >
@@ -149,13 +149,13 @@ export function FollowupDraftAction(props: FollowupDraftActionProps) {
               variant="outline"
               className="max-md:min-h-11"
               loading={share.isPending && share.variables?.how === 'mail'}
-              disabled={text.trim() === '' || share.isPending}
+              disabled={text.trim() === '' || share.isPending || ask.isPending}
               onClick={() => share.mutate({ how: 'mail', current: draft, typed: text })}
               data-testid="followup-mail"
             >
               {t('email')}
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={share.isPending} onClick={() => setDraft(null)}>
+            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={share.isPending || ask.isPending} onClick={() => setDraft(null)}>
               {t('close')}
             </Button>
           </div>
