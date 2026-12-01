@@ -28,13 +28,21 @@ export function standingSettlementWhere(orgId: string, legalEntityId: string | u
 }
 
 // Flat voucher reversal status CTE over a `standing` CTE (`id`) so Postgres avoids deeply nested RLS SubPlans on journal_entry.
-export function settlementVoucherStateCte(orgId: string): RawBuilder<unknown> {
+export function settlementVoucherStateCte(
+  orgId: string,
+  options: { leftJoinVouchers?: boolean; carryMetadata?: boolean } = {},
+): RawBuilder<unknown> {
+  const metadataCols = options.carryMetadata ? sql`s.legal_entity_id, s.platform, s.period_start, s.period_end,` : sql``;
+  const metadataGroup = options.carryMetadata ? sql`, s.legal_entity_id, s.platform, s.period_start, s.period_end` : sql``;
+  const voucherJoin = options.leftJoinVouchers ? sql`LEFT JOIN` : sql`JOIN`;
   return sql`voucher_state AS (
-    SELECT v.settlement_id,
+    SELECT s.id AS settlement_id,
+           ${metadataCols}
+           v.id AS voucher_id,
            v.settlement_month,
            (pg_catalog.count(o.id) > 0 AND pg_catalog.count(r.id) = pg_catalog.count(o.id)) AS reversed
     FROM standing s
-    JOIN ludy_finance.journal_voucher v
+    ${voucherJoin} ludy_finance.journal_voucher v
       ON v.org_id = ${orgId}::uuid AND v.settlement_id = s.id AND v.settlement_id IS NOT NULL
     LEFT JOIN ludy_finance.journal_entry o
       ON o.org_id = v.org_id
@@ -45,20 +53,23 @@ export function settlementVoucherStateCte(orgId: string): RawBuilder<unknown> {
       ON r.org_id = o.org_id
      AND r.reverses_entry_id = o.id
      AND r.reverses_entry_id IS NOT NULL
-    GROUP BY v.id, v.settlement_id, v.settlement_month
+    GROUP BY s.id${metadataGroup}, v.id, v.settlement_month
   )`;
 }
 
 // Flat 2-stage voucher and monthly slot state CTEs over a `standing` CTE (`id`).
-export function settlementSlotStateCte(orgId: string): RawBuilder<unknown> {
-  return sql`${settlementVoucherStateCte(orgId)},
+export function settlementSlotStateCte(orgId: string, options: { carryMetadata?: boolean } = {}): RawBuilder<unknown> {
+  const metadataCols = options.carryMetadata ? sql`vs.legal_entity_id, vs.platform, vs.period_start, vs.period_end,` : sql``;
+  const metadataGroup = options.carryMetadata ? sql`, vs.legal_entity_id, vs.platform, vs.period_start, vs.period_end` : sql``;
+  return sql`${settlementVoucherStateCte(orgId, { carryMetadata: options.carryMetadata })},
   slot_state AS (
     SELECT vs.settlement_id,
+           ${metadataCols}
            vs.settlement_month,
            pg_catalog.bool_or(NOT vs.reversed) AS has_live,
            pg_catalog.bool_or(vs.reversed) AS has_reversed
     FROM voucher_state vs
-    GROUP BY vs.settlement_id, vs.settlement_month
+    GROUP BY vs.settlement_id${metadataGroup}, vs.settlement_month
   )`;
 }
 
@@ -78,17 +89,12 @@ export async function halfReversedSettlements(ctx: Pick<QueryContext, 'trx' | 'o
         FROM ludy_finance.channel_settlement s
         WHERE ${standingSettlementWhere(ctx.orgId, legalEntityId)}
       ),
-      ${settlementSlotStateCte(ctx.orgId)},
-      half_reversed AS (
-        SELECT ss.settlement_id
-        FROM slot_state ss
-        GROUP BY ss.settlement_id
-        HAVING ${halfReversedSlotHaving()}
-      )
-      SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text
-      FROM standing s
-      JOIN half_reversed hr ON hr.settlement_id = s.id
-      ORDER BY s.period_end DESC, s.id LIMIT ${MAX_HALF_REVERSED}`.execute(ctx.trx)
+      ${settlementSlotStateCte(ctx.orgId, { carryMetadata: true })}
+      SELECT ss.settlement_id AS id, ss.legal_entity_id, ss.platform, ss.period_start::text, ss.period_end::text
+      FROM slot_state ss
+      GROUP BY ss.settlement_id, ss.legal_entity_id, ss.platform, ss.period_start, ss.period_end
+      HAVING ${halfReversedSlotHaving()}
+      ORDER BY ss.period_end DESC, ss.settlement_id LIMIT ${MAX_HALF_REVERSED}`.execute(ctx.trx)
   ).rows;
   const postings = await postingsOf(ctx, candidates.map((c) => c.id));
   const out: HalfReversedSettlement[] = [];

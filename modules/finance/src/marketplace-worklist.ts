@@ -115,18 +115,12 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
             FROM ludy_finance.channel_settlement s
             WHERE ${standingSettlementWhere(ctx.orgId, input.legalEntityId)}
           ),
-          ${settlementVoucherStateCte(ctx.orgId)},
-          live_posted AS (
-            SELECT vs.settlement_id
-            FROM voucher_state vs
-            GROUP BY vs.settlement_id
-            HAVING pg_catalog.bool_or(NOT vs.reversed)
-          )
-          SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text
-          FROM standing s
-          LEFT JOIN live_posted lp ON lp.settlement_id = s.id
-          WHERE lp.settlement_id IS NULL
-          ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS}`.execute(ctx.trx)
+          ${settlementVoucherStateCte(ctx.orgId, { leftJoinVouchers: true, carryMetadata: true })}
+          SELECT vs.settlement_id AS id, vs.legal_entity_id, vs.platform, vs.period_start::text, vs.period_end::text
+          FROM voucher_state vs
+          GROUP BY vs.settlement_id, vs.legal_entity_id, vs.platform, vs.period_start, vs.period_end
+          HAVING NOT coalesce(pg_catalog.bool_or(vs.voucher_id IS NOT NULL AND NOT vs.reversed), false)
+          ORDER BY vs.period_end DESC, vs.settlement_id LIMIT ${MAX_SETTLEMENTS}`.execute(ctx.trx)
       ).rows;
       const monthsOf = await settlementMonthsFor(ctx, standingRows.map((s) => ({ id: s.id, periodEnd: s.period_end })));
       const settlements: MarketplaceWorklist['settlements'] = [];
@@ -165,27 +159,27 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
             WHERE ${standingSettlementWhere(ctx.orgId, input.legalEntityId)}
               AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
           ),
-          ${settlementSlotStateCte(ctx.orgId)},
+          ${settlementSlotStateCte(ctx.orgId, { carryMetadata: true })},
           eligible AS (
-            SELECT ss.settlement_id
+            SELECT ss.settlement_id AS id, ss.legal_entity_id, ss.platform, ss.period_start, ss.period_end
             FROM slot_state ss
-            GROUP BY ss.settlement_id
+            GROUP BY ss.settlement_id, ss.legal_entity_id, ss.platform, ss.period_start, ss.period_end
             HAVING coalesce(pg_catalog.bool_or(ss.has_live), false)
                AND (
                  coalesce(pg_catalog.bool_or(ss.settlement_month IS NULL AND ss.has_live), false)
                  OR NOT coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
                )
+            ORDER BY ss.period_end DESC, ss.settlement_id LIMIT ${MAX_SETTLEMENTS * 4}
           )
-          SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text,
+          SELECT e.id, e.legal_entity_id, e.platform, e.period_start::text, e.period_end::text,
                  coalesce(sum(l.sales - l.seller_discount - l.refund), 0)::text AS receivable,
                  coalesce(sum(l.net), 0)::text AS received,
                  coalesce(sum(l.other), 0)::text AS other,
                  coalesce(min(l.other), 0)::text AS min_other
-          FROM standing s
-          JOIN eligible e ON e.settlement_id = s.id
-          JOIN ludy_finance.channel_settlement_line l ON l.org_id = ${ctx.orgId}::uuid AND l.settlement_id = s.id
-          GROUP BY s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
-          ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
+          FROM eligible e
+          JOIN ludy_finance.channel_settlement_line l ON l.org_id = ${ctx.orgId}::uuid AND l.settlement_id = e.id
+          GROUP BY e.id, e.legal_entity_id, e.platform, e.period_start, e.period_end
+          ORDER BY e.period_end DESC, e.id`.execute(ctx.trx)
       ).rows;
       // Posted: the settlement stands posted (live vouchers with no unreplaced reversed month), matching the payout command.
       const postedPostings = await postingsOf(ctx, posted.map((p) => p.id));
