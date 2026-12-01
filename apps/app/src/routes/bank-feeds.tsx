@@ -388,7 +388,7 @@ function AccountRow({
       {!row.gone && !revoked && (
         <form className="mt-2 space-y-2" onSubmit={submit} aria-label={t('mapForm', { name: row.displayName })} noValidate>
           <div className="flex flex-wrap items-center gap-2">
-            <Label htmlFor={feedFromId} className="text-xs text-muted-foreground">
+            <Label htmlFor={feedFromId} className="text-xs font-normal text-muted-foreground">
               {t('feedFromLabel')}
             </Label>
             <Input id={feedFromId} type="date" min={feedFromMin(connection.provider, mapped)} className="min-h-11 w-auto" aria-describedby={`${feedFromId}-hint`} value={feedFrom} disabled={!active || mapped?.feedFromEarliest === null} onChange={(e) => setFeedFrom(e.target.value)} />
@@ -398,7 +398,7 @@ function AccountRow({
           </p>
           <div className="flex flex-wrap items-end gap-2">
             <div className="flex min-w-48 flex-1 flex-col gap-1">
-              <Label htmlFor={bankId} className="text-xs text-muted-foreground">
+              <Label htmlFor={bankId} className="text-xs font-normal text-muted-foreground">
                 {t('bankAccount')}
               </Label>
               <NativeSelect
@@ -421,7 +421,7 @@ function AccountRow({
             </div>
             {several && (
               <div className="flex min-w-40 flex-col gap-1">
-                <Label htmlFor={entityId} className="text-xs text-muted-foreground">
+                <Label htmlFor={entityId} className="text-xs font-normal text-muted-foreground">
                   {t('legalEntity')}
                 </Label>
                 <NativeSelect id={entityId} className="w-full min-h-11 [&_select]:min-h-11" value={legalEntityId} disabled={!active || Boolean(mapped)} title={mapped ? t('entityLocked') : undefined} onChange={(e) => setLegalEntityId(e.target.value)}>
