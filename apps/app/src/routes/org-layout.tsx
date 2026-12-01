@@ -568,6 +568,12 @@ export function OrgLayout() {
           attention={menuBadges.inbox !== null}
           onOpenMenu={() => setMenuOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
+          onOpenVy={() => {
+            setVyPrompt(null);
+            setVyDrawerOpen(true);
+          }}
+          vyOpen={vyDrawerOpen}
+          gmName={gmName}
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
         />
@@ -603,6 +609,7 @@ export function OrgLayout() {
           />
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
           <VyDrawer
+            orgId={org?.orgId}
             slug={slug}
             open={vyDrawerOpen}
             onOpenChange={(open) => {
