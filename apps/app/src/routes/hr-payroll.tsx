@@ -17,6 +17,7 @@ import {
   PAYROLL_PAYMENT_KINDS,
   vietnamToday,
   type HrLineView,
+  type HrPayrollAllowanceCode,
   type HrPayrollDiffExplained,
   type HrPayrollDiffReason,
   type HrPayrollInputs,
@@ -37,6 +38,11 @@ import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
 import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
+import {
+  HrKpiCommissionsPanel,
+  HrRaiseSimulatorPanel,
+  HrRecurringAllowancesPanel,
+} from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
@@ -69,7 +75,14 @@ interface InputsState {
   nightHours: string;
   contractTermMonths: string;
   overtime: { dayKind: (typeof HR_OVERTIME_DAY_KINDS)[number]; night: boolean; hours: string }[];
-  allowances: { label: string; amount: string; type: (typeof HR_ALLOWANCE_TYPES)[number]; namedInContract: boolean }[];
+  allowances: {
+    label: string;
+    amount: string;
+    type: (typeof HR_ALLOWANCE_TYPES)[number];
+    namedInContract: boolean;
+    code?: HrPayrollAllowanceCode | undefined;
+    exemptAmount?: string | undefined;
+  }[];
   deductions: { label: string; kind: (typeof HR_DEDUCTION_KINDS)[number]; amount: string }[];
   // What the form does not edit is kept as stored.
   rest: Record<string, unknown>;
@@ -94,7 +107,18 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
     overtime: list<InputsState['overtime'][number]>(inputs.overtime),
     allowances: list<InputsState['allowances'][number]>(inputs.allowances),
     deductions: list<InputsState['deductions'][number]>(inputs.deductions),
-    rest: { otherRegularPay: inputs.otherRegularPay, voluntaryPension: inputs.voluntaryPension, commitment: inputs.commitment, insured: inputs.insured, withholdingRequested: inputs.withholdingRequested },
+    rest: {
+      otherRegularPay: inputs.otherRegularPay,
+      voluntaryPension: inputs.voluntaryPension,
+      commitment: inputs.commitment,
+      insured: inputs.insured,
+      withholdingRequested: inputs.withholdingRequested,
+      ...(inputs.allowancesFromCatalog !== undefined ? { allowancesFromCatalog: inputs.allowancesFromCatalog } : {}),
+      ...(inputs.kpiCommission !== undefined ? { kpiCommission: inputs.kpiCommission } : {}),
+      ...(inputs.kpiCommissionFromEntries !== undefined
+        ? { kpiCommissionFromEntries: inputs.kpiCommissionFromEntries }
+        : {}),
+    },
   };
 }
 export const inputsOf = (s: InputsState): HrPayrollInputs =>
@@ -132,7 +156,7 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
   const t = useTranslations('hrPayroll');
   const b = line.breakdown as unknown as PayrollBreakdown | null;
   if (!b) return <p className="text-sm text-muted-foreground">{line.refusal ?? t('noBreakdown')}</p>;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, line.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount } = splitBonusAndRetroPay(b, line.inputs);
   const row = (label: string, value: string, key: string, testId?: string) => (
     <div key={key} className="flex justify-between gap-4 py-0.5" data-testid={testId}>
       <dt className="text-muted-foreground">{label}</dt>
@@ -150,6 +174,7 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
         {b.pay.nightWork && row(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
         {row(t('bd.bonus'), bonusAmount, 'bonus')}
         {isPositiveMoney(retroPayAmount) && row(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-breakdown-retro-pay')}
+        {isPositiveMoney(kpiCommissionAmount) && row(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-breakdown-kpi-commission')}
         {row(t('bd.unpaidReduction'), b.pay.unpaidReduction, 'unpaid')}
         {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && row(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
         {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && row(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
@@ -445,7 +470,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
   const p: HrPayslip = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount } = splitBonusAndRetroPay(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>
@@ -477,6 +502,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
           {b.pay.nightWork && line(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
           {line(t('bd.bonus'), bonusAmount, 'bonus')}
           {money(retroPayAmount).greaterThan(0) && line(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-payslip-retro-pay')}
+          {money(kpiCommissionAmount).greaterThan(0) && line(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-payslip-kpi-commission')}
           {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && line(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
           {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && line(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
           {line(t('gross'), p.figures.gross, 'gross')}
@@ -1170,6 +1196,15 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       await refresh();
     },
   });
+  const syncStage8c = useMutation({
+    mutationFn: () => client.hr.payroll.runs.syncStage8c({ runId }),
+    onMutate: () => setEditing(null),
+    onSuccess: async () => {
+      setAccept(false);
+      setEditing(null);
+      await refresh();
+    },
+  });
   if (q.isPending) return <TableSkeleton columns={7} />;
   if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
   const s = q.data;
@@ -1219,6 +1254,17 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
               >
                 {t('syncStage6b')}
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-md:min-h-11"
+                loading={syncStage8c.isPending}
+                disabled={editing !== null || approve.isPending || syncStage8c.isPending}
+                onClick={() => syncStage8c.mutate()}
+                data-testid="hr-sync-stage8c"
+              >
+                {t('syncStage8c')}
+              </Button>
               <Button variant="outline" size="sm" onClick={() => setThirteenthOpen((v) => !v)} data-testid="hr-13th-month-toggle">
                 {t('thirteenthMonth.toggle')}
               </Button>
@@ -1236,6 +1282,13 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {draft && s.lines.length > 0 && <MonthCoworker runId={runId} />}
       <PayrollDiffPanel runId={runId} headingLevel="h3" />
       <HrPayrollAdjustmentsPanel
+        legalEntityId={s.run.legalEntityId}
+        month={s.run.month}
+        draft={draft}
+        employees={s.lines.filter((l) => l.kind === 'pay').map((l) => ({ id: l.employeeId, name: l.employeeName }))}
+        onChanged={refresh}
+      />
+      <HrKpiCommissionsPanel
         legalEntityId={s.run.legalEntityId}
         month={s.run.month}
         draft={draft}
@@ -1270,6 +1323,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {syncLeave.error && <ErrorText>{errorMessage(syncLeave.error)}</ErrorText>}
       {syncOvertime.error && <ErrorText>{errorMessage(syncOvertime.error)}</ErrorText>}
       {syncStage6b.error && <ErrorText>{errorMessage(syncStage6b.error)}</ErrorText>}
+      {syncStage8c.error && <ErrorText>{errorMessage(syncStage8c.error)}</ErrorText>}
       {draft && stage6bSkippedCount > 0 && (
         <p
           role="status"
@@ -1494,6 +1548,8 @@ export function HrPayrollPage() {
       ) : (
         <>
           <HrExecutiveDashboard />
+          <HrRaiseSimulatorPanel />
+          <HrRecurringAllowancesPanel />
           <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">

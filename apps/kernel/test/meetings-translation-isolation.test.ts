@@ -176,6 +176,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_coworker_chat.sql',
       // #5423 (HR Stage 8B): org_purge restates the full table list with ludy_hr.workplace_geofence added.
       'ludy_kernel_org_purge_stage8b_geofence.sql',
+      // #5424 (HR Stage 8C): org_purge restates the full table list with ludy_hr.kpi_commission_entry and ludy_hr.recurring_allowance added.
+      'ludy_kernel_org_purge_stage8c_allowances_commissions.sql',
     ]);
   });
 });

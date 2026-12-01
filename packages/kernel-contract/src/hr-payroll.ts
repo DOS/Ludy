@@ -22,6 +22,7 @@ export const HR_OVERTIME_DAY_KINDS = ['normal_day', 'weekly_rest_day', 'holiday'
 export type HrOvertimeDayKind = (typeof HR_OVERTIME_DAY_KINDS)[number];
 export const HR_ALLOWANCE_TYPES = ['meal_cash', 'other'] as const;
 export type HrAllowanceType = (typeof HR_ALLOWANCE_TYPES)[number];
+const HR_PAYROLL_ALLOWANCE_CODES = ['lunch', 'phone', 'transport', 'uniform', 'housing', 'responsibility', 'other'] as const;
 export const HR_DEDUCTION_KINDS = ['damage', 'other'] as const;
 export type HrDeductionKind = (typeof HR_DEDUCTION_KINDS)[number];
 
@@ -56,7 +57,20 @@ const zHrPayrollInputsObject = z.strictObject({
   // What recurs (copied from last month): the allowances with whether the contract names them with an amount, other regular pay, the voluntary pension, the commitment form,
   // whether the person is insured (null: by the contract type), the term of a fixed-term contract in months, the person's request for withholding below the threshold,
   // and the employee's statutory/contractual annual leave baseline for annual_leave_exceeded checks.
-  allowances: z.array(z.strictObject({ label: zLabel, amount: zHrWage, type: z.enum(HR_ALLOWANCE_TYPES), namedInContract: z.boolean() })).max(20).default([]),
+  allowances: z
+    .array(
+      z.strictObject({
+        label: zLabel,
+        amount: zHrWage,
+        type: z.enum(HR_ALLOWANCE_TYPES),
+        namedInContract: z.boolean(),
+        code: z.enum(HR_PAYROLL_ALLOWANCE_CODES).optional(),
+        exemptAmount: zHrWage.optional(),
+      }),
+    )
+    .max(20)
+    .default([]),
+  allowancesFromCatalog: z.boolean().nullable().optional(),
   otherRegularPay: zHrWage.default('0'),
   voluntaryPension: zHrWage.default('0'),
   commitment: z.boolean().default(false),
@@ -80,6 +94,8 @@ const zHrPayrollInputsObject = z.strictObject({
   overtimeFromRequests: z.boolean().nullable().default(null),
   nightHours: zHrHours.default('0'),
   bonus: zHrWage.default('0'),
+  kpiCommission: zHrWage.optional(),
+  kpiCommissionFromEntries: z.boolean().nullable().optional(),
   retroPay: zHrWage.default('0'),
   retroPayFromAdjustments: z.boolean().nullable().default(null),
   advance: zHrWage.default('0'),

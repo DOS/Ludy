@@ -21,13 +21,26 @@ export type OvertimeDayKind = 'normal_day' | 'weekly_rest_day' | 'holiday';
 export type DeductionKind = 'advance' | 'damage' | 'other';
 export type InsuranceSuspensionReason = 'not_insured' | 'unpaid_leave' | 'sickness_leave' | 'maternity_leave';
 
+export type AllowanceExemptionCode =
+  | 'lunch'
+  | 'phone'
+  | 'transport'
+  | 'uniform'
+  | 'housing'
+  | 'responsibility'
+  | 'other';
+
 export interface PayrollAllowance {
   label: string;
   amount: Money;
-  /** `meal_cash` is taxed only above the cash meal cap; any other allowance is taxed in full. */
+  /** `meal_cash` is taxed only above the cash meal cap; any other allowance is taxed in full unless `exemptAmount` is set. */
   type: 'meal_cash' | 'other';
   /** Named in the contract with an amount: only such an allowance counts in the insurance wage (Decree 158/2025 Art. 7). */
   namedInContract: boolean;
+  /** Optional recurring allowance category (`#5424` Stage 8C) for PIT cap rule lookup (`phone`, `transport`, `uniform`). */
+  code?: AllowanceExemptionCode;
+  /** Optional PIT-exempt portion (`#5424` Stage 8C); prorated alongside `amount` on monthly pay basis and clamped to statutory/reference cap. */
+  exemptAmount?: Money;
 }
 
 /** The employment row in force on the month (the plan's 6.1): what the contract says, not what the month changed. */
@@ -185,6 +198,7 @@ export interface PayrollBreakdown {
     nightWork: { hours: string; pay: Money } | null;
     bonus: Money;
     retroPay?: Money;
+    kpiCommission?: Money;
   };
   insurance: {
     /** The base wage (or earned hourly/piece pay) and the allowances named in the contract, before the floor and the cap. */
@@ -197,6 +211,7 @@ export interface PayrollBreakdown {
   tax: {
     mode: WithholdingMode;
     exemptMealCash: Money;
+    exemptOtherAllowances?: Money;
     exemptOvertime: Money;
     exemptNightWork: Money;
     taxableIncome: Money;
@@ -327,7 +342,14 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
   const pieceCount = decimal('pieceCount', inputs.pieceCount);
 
   // Regular pay.
-  const allowances = employment.allowances.map((a) => ({ ...a, value: amount(`allowance ${a.label}`, a.amount) }));
+  const allowances = employment.allowances.map((a) => {
+    const value = amount(`allowance ${a.label}`, a.amount);
+    const exemptValue = a.exemptAmount !== undefined ? amount(`allowance exemptAmount ${a.label}`, a.exemptAmount) : null;
+    if (exemptValue !== null && exemptValue.greaterThan(value)) {
+      throw invalid(`allowance exemptAmount ${a.label} exceeds amount`);
+    }
+    return { ...a, value, exemptValue };
+  });
   const otherRegular = amount('otherRegularPay', employment.otherRegularPay);
   const namedAllowances = allowances.filter((a) => a.namedInContract).reduce((s, a) => s.plus(a.value), zero);
 
@@ -497,12 +519,38 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
   const mealPaid = allowances.reduce((s, a, i) => (a.type === 'meal_cash' ? s.plus(allowancesPaid[i] ?? zero) : s), zero);
   if (mealPaid.greaterThan(0)) {
     const cap = money(book.get('pit_meal_cash_cap', 'default').monthly);
-    exemptMeal = mealPaid.lessThan(cap) ? mealPaid : cap;
+    const requestedMealExempt = allowances.reduce((s, a, i) => {
+      if (a.type !== 'meal_cash') return s;
+      const paid = allowancesPaid[i] ?? zero;
+      if (a.exemptValue === null) return s.plus(paid);
+      const proratedExempt = payBasis === 'monthly' ? prorate(a.exemptValue) : a.exemptValue;
+      return s.plus(proratedExempt.lessThan(paid) ? proratedExempt : paid);
+    }, zero);
+    const mealCandidate = requestedMealExempt.lessThan(mealPaid) ? requestedMealExempt : mealPaid;
+    exemptMeal = mealCandidate.lessThan(cap) ? mealCandidate : cap;
+  }
+  const otherExemptByCode = new Map<'phone' | 'transport' | 'uniform', Decimal>();
+  for (let i = 0; i < allowances.length; i += 1) {
+    const a = allowances[i]!;
+    if (a.type === 'meal_cash' || a.exemptValue === null || !a.exemptValue.greaterThan(0)) continue;
+    if (a.code !== 'phone' && a.code !== 'transport' && a.code !== 'uniform') {
+      throw invalid(`allowance ${a.label} of code ${a.code ?? 'other'} does not support PIT exemption`);
+    }
+    const paid = allowancesPaid[i] ?? zero;
+    const proratedExempt = payBasis === 'monthly' ? prorate(a.exemptValue) : a.exemptValue;
+    const clampedPaid = proratedExempt.lessThan(paid) ? proratedExempt : paid;
+    otherExemptByCode.set(a.code, (otherExemptByCode.get(a.code) ?? zero).plus(clampedPaid));
+  }
+  let exemptOtherAllowances = zero;
+  for (const [code, requested] of otherExemptByCode) {
+    if (!requested.greaterThan(0)) continue;
+    const cap = money(book.get('pit_allowance_cap', code).monthly);
+    exemptOtherAllowances = exemptOtherAllowances.plus(requested.lessThan(cap) ? requested : cap);
   }
   // Night-work pay here is the premium alone, exempt under either reading; the row is still consulted so the month lists it.
   if (nightPay.greaterThan(0)) book.get('pit_overtime_exemption', 'default');
   const exemptNight = nightPay;
-  const taxableIncome = gross.minus(exemptMeal).minus(exemptOvertime).minus(exemptNight);
+  const taxableIncome = gross.minus(exemptMeal).minus(exemptOtherAllowances).minus(exemptOvertime).minus(exemptNight);
 
   const dependents = inputs.dependents ?? [];
   const pension = amount('voluntaryPension', inputs.voluntaryPension);
@@ -630,6 +678,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
     tax: {
       mode,
       exemptMealCash: toMoney(exemptMeal),
+      ...(exemptOtherAllowances.greaterThan(0) ? { exemptOtherAllowances: toMoney(exemptOtherAllowances) } : {}),
       exemptOvertime: toMoney(exemptOvertime),
       exemptNightWork: toMoney(exemptNight),
       taxableIncome: toMoney(taxableIncome),
@@ -732,4 +781,25 @@ export function evaluateForeignInsuranceEligibility(
     exemptReason,
     rulesUsed,
   };
+}
+
+/**
+ * Resolves the monthly PIT-exempt cap for a recurring allowance category (`#5424` Stage 8C) on `month` (`YYYY-MM`).
+ * Returns `cap: '0'` and `ruleId: null` for fully taxable categories (`housing`, `responsibility`, `other`).
+ */
+export function resolveRecurringAllowanceCap(
+  code: AllowanceExemptionCode,
+  month: string,
+  rules: readonly PayrollRule[] = PAYROLL_RULES,
+): { cap: Money; ruleId: string | null } {
+  const onDate = `${month}-01`;
+  if (code === 'lunch') {
+    const row = ruleInForce(rules, 'pit_meal_cash_cap', 'default', onDate);
+    return row ? { cap: row.value.monthly, ruleId: row.id } : { cap: '1200000', ruleId: null };
+  }
+  if (code === 'phone' || code === 'transport' || code === 'uniform') {
+    const row = ruleInForce(rules, 'pit_allowance_cap', code, onDate);
+    return row ? { cap: row.value.monthly, ruleId: row.id } : { cap: '0', ruleId: null };
+  }
+  return { cap: '0', ruleId: null };
 }

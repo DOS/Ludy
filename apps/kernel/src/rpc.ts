@@ -114,6 +114,11 @@ import {
   type ExecutiveDigestPorts,
 } from './hr-executive-ai.ts';
 import {
+  generateHrRaiseImpactSummary,
+  type RaiseImpactAi,
+  type RaiseImpactPorts,
+} from './hr-raise-ai.ts';
+import {
   generateAbsenceCoverageBrief,
   type AbsenceCoverageAi,
   type AbsenceCoveragePorts,
@@ -126,6 +131,7 @@ import type {
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
   HrProbationBriefSource,
+  HrRaiseImpactSource,
   HrRecruitingBriefSnapshot,
   HrSelfAiStatusContext,
   HrSelfPolicySearchContext,
@@ -749,6 +755,10 @@ export function createRpcHandler(
     reader: conversationReader?.hrExecutiveDigest ? { hrExecutiveDigest: conversationReader.hrExecutiveDigest.bind(conversationReader) } : null,
     budget: suggestionBudget(),
   };
+  const hrRaiseImpactAi: RaiseImpactAi = {
+    reader: conversationReader?.hrRaiseImpactSummary ? { hrRaiseImpactSummary: conversationReader.hrRaiseImpactSummary.bind(conversationReader) } : null,
+    budget: suggestionBudget(),
+  };
   const absenceCoverageAi: AbsenceCoverageAi = {
     reader: conversationReader?.absenceCoverageSummary ? { absenceCoverageSummary: conversationReader.absenceCoverageSummary.bind(conversationReader) } : null,
     budget: suggestionBudget(),
@@ -1078,6 +1088,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrExecutiveDigestSource>('hr.executive.digest.read', input, { actor, orgId }),
     record: (legalEntityId, asOfMonth, windowMonths, aiReason) =>
       runtime.execute('hr.executive.digest.audit', { legalEntityId, asOfMonth, windowMonths, aiReason }, { actor, orgId }),
+  });
+  const hrRaiseImpactPorts = (orgId: string, actor: UserActor): RaiseImpactPorts => ({
+    read: (input) => runtime.query<HrRaiseImpactSource>('hr.payroll.raise.impact_read', input, { actor, orgId }),
+    record: (legalEntityId, month, aiReason) =>
+      runtime.execute('hr.payroll.raise.impact_audit', { legalEntityId, month, aiReason }, { actor, orgId }),
   });
   const absenceCoveragePorts = (orgId: string, actor: UserActor): AbsenceCoveragePorts => ({
     read: (input) => runtime.query<HrAbsenceCoverageSnapshot>('hr.team.absence_coverage.read', input, { actor, orgId }),
@@ -1617,6 +1632,9 @@ export function createRpcHandler(
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
           swapCancel: os.hr.self.shifts.swapCancel.handler(hrCommand('hr.self.shift_swap.cancel')),
         },
+        compensation: {
+          list: os.hr.self.compensation.list.handler(hrQuery('hr.self.compensation.list')),
+        },
       },
       shifts: {
         templates: {
@@ -1845,7 +1863,31 @@ export function createRpcHandler(
           syncLeave: os.hr.payroll.runs.syncLeave.handler(hrCommand('hr.payroll.run.sync_leave')),
           syncOvertime: os.hr.payroll.runs.syncOvertime.handler(hrCommand('hr.payroll.run.sync_overtime')),
           syncStage6b: os.hr.payroll.runs.syncStage6b.handler(hrCommand('hr.payroll.run.sync_stage6b')),
+          syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
+        },
+        recurringAllowances: {
+          list: os.hr.payroll.recurringAllowances.list.handler(hrQuery('hr.payroll.allowance.list')),
+          create: os.hr.payroll.recurringAllowances.create.handler(hrCommand('hr.payroll.allowance.create')),
+          update: os.hr.payroll.recurringAllowances.update.handler(hrCommand('hr.payroll.allowance.update')),
+          deactivate: os.hr.payroll.recurringAllowances.deactivate.handler(hrCommand('hr.payroll.allowance.deactivate')),
+        },
+        kpiCommissions: {
+          list: os.hr.payroll.kpiCommissions.list.handler(hrQuery('hr.payroll.kpi.list')),
+          create: os.hr.payroll.kpiCommissions.create.handler(hrCommand('hr.payroll.kpi.create')),
+          update: os.hr.payroll.kpiCommissions.update.handler(hrCommand('hr.payroll.kpi.update')),
+          approve: os.hr.payroll.kpiCommissions.approve.handler(hrCommand('hr.payroll.kpi.approve')),
+          reject: os.hr.payroll.kpiCommissions.reject.handler(hrCommand('hr.payroll.kpi.reject')),
+          cancel: os.hr.payroll.kpiCommissions.cancel.handler(hrCommand('hr.payroll.kpi.cancel')),
+        },
+        raiseSimulator: {
+          simulate: os.hr.payroll.raiseSimulator.simulate.handler(hrQuery('hr.payroll.raise.simulate')),
+          impactSummary: os.hr.payroll.raiseSimulator.impactSummary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrRaiseImpactSummary(hrRaiseImpactAi, hrRaiseImpactPorts(orgId, actor), orgId, actor.userId, input),
+            ),
+          ),
+          applyRaise: os.hr.payroll.raiseSimulator.applyRaise.handler(hrCommand('hr.payroll.raise.apply')),
         },
         adjustments: {
           list: os.hr.payroll.adjustments.list.handler(hrQuery('hr.payroll.adjustment.list')),

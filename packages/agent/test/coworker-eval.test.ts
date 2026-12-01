@@ -485,6 +485,32 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    hrRaiseImpactSummary: async ({ prompt }) => {
+      const jsonLine = prompt.split('\n')[0] ?? '{}';
+      const parsed = JSON.parse(jsonLine) as {
+        month?: string;
+        totals?: {
+          employeeCount?: number;
+          raisedCount?: number;
+          deltaEmployerCost?: string;
+          deltaNet?: string;
+          recurringAllowanceExempt?: string;
+        };
+        departments?: Array<{ alias: string; deltaEmployerCost: string }>;
+      };
+      const deptAlias = parsed.departments?.[0]?.alias ?? 'D1';
+      return {
+        output: {
+          summary: `Mô phỏng kỳ ${parsed.month ?? '2026-10'} trên ${parsed.totals?.employeeCount ?? 5} nhân sự (${parsed.totals?.raisedCount ?? 5} người tăng lương), cần quản lý xem xét trước khi áp dụng.`,
+          highlights: [
+            `Chi phí doanh nghiệp tăng ${parsed.totals?.deltaEmployerCost ?? '12250000'} đồng mỗi tháng.`,
+            `Thực lĩnh nhân sự tăng ${parsed.totals?.deltaNet ?? '8900000'} đồng, phụ cấp miễn thuế ${parsed.totals?.recurringAllowanceExempt ?? '6000000'} đồng.`,
+            `Bộ phận ${deptAlias} biến động chi phí ${parsed.departments?.[0]?.deltaEmployerCost ?? '12250000'} đồng.`,
+          ],
+        },
+        usage: zeroUsage,
+      };
+    },
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

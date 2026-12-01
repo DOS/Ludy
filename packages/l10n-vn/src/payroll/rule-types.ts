@@ -75,6 +75,7 @@ export interface RuleValues {
   pit_withholding: { percent: Percent; paymentThreshold: Money; progressiveFromContractMonths: number };
   pit_non_resident: { percent: Percent };
   pit_meal_cash_cap: { monthly: Money };
+  pit_allowance_cap: { monthly: Money };
   pit_overtime_exemption: { mode: OvertimeExemptionMode };
   overtime_multiples: { normal_day: string; weekly_rest_day: string; holiday: string };
   night_premium: { nightWork: string; nightOvertimeExtra: string };
