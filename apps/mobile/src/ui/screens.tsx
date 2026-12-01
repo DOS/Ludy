@@ -8,6 +8,7 @@ import {
   Platform,
   Pressable,
   SafeAreaView,
+  ScrollView,
   StatusBar,
   Text,
   TextInput,
@@ -24,6 +25,7 @@ import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.ts
 import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
+import { MeetingsListScreen } from '../screens/meetings/MeetingsListScreen.tsx';
 import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
 import { styles, usePalette } from './theme.ts';
 import type { SessionState } from '../auth/session.ts';
@@ -129,12 +131,13 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
-type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts';
+type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings';
 
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
   initialTab?: HomeTab;
   initialConversationId?: string | null;
+  initialMeetingId?: string | null;
 }) {
   const { serverUrl, orgSlug } = props.state;
   const isReadOnly = Boolean(props.state.readOnly);
@@ -148,12 +151,19 @@ export function HomeScreen(props: {
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
   const [activeTab, setActiveTab] = useState<HomeTab>(() =>
-    props.initialConversationId ? 'conversations' : (props.initialTab ?? 'approvals'),
+    props.initialMeetingId
+      ? 'meetings'
+      : props.initialConversationId
+        ? 'conversations'
+        : (props.initialTab ?? 'approvals'),
   );
   const [capturePendingCount, setCapturePendingCount] = useState(0);
   const [accountOpen, setAccountOpen] = useState(false);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(
     props.initialConversationId ?? null,
+  );
+  const [pendingMeetingId, setPendingMeetingId] = useState<string | null>(
+    props.initialMeetingId ?? null,
   );
 
   useEffect(() => {
@@ -170,6 +180,14 @@ export function HomeScreen(props: {
       setPendingConversationId(props.initialConversationId);
     }
   }, [props.initialConversationId]);
+
+  useEffect(() => {
+    if (props.initialMeetingId) {
+      setAccountOpen(false);
+      setActiveTab('meetings');
+      setPendingMeetingId(props.initialMeetingId);
+    }
+  }, [props.initialMeetingId]);
 
   const me = useQuery({
     queryKey: ['me', serverUrl],
@@ -400,12 +418,18 @@ export function HomeScreen(props: {
             </Pressable>
           </View>
         ) : null}
-        <View
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
           accessibilityRole="tablist"
           style={{
+            flexGrow: 0,
             display: accountOpen ? 'none' : 'flex',
+          }}
+          contentContainerStyle={{
+            flexGrow: 1,
             flexDirection: 'row',
-            gap: 8,
+            gap: 6,
             paddingTop: 8,
             paddingHorizontal: 16,
             paddingBottom: 4,
@@ -417,21 +441,22 @@ export function HomeScreen(props: {
             accessibilityState={{ selected: activeTab === 'approvals' }}
             onPress={() => setActiveTab('approvals')}
             style={{
-              flex: 1,
+              flexGrow: 1,
               minHeight: 48,
+              minWidth: 64,
               borderRadius: 10,
               borderWidth: 1,
               borderColor: activeTab === 'approvals' ? palette.primary : palette.border,
               backgroundColor: activeTab === 'approvals' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 6,
+              paddingHorizontal: 10,
             }}
           >
             <Text
               numberOfLines={1}
               style={{
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: '700',
                 color: activeTab === 'approvals' ? palette.primaryText : palette.text,
               }}
@@ -446,8 +471,9 @@ export function HomeScreen(props: {
             accessibilityState={{ selected: activeTab === 'conversations' }}
             onPress={() => setActiveTab('conversations')}
             style={{
-              flex: 1,
+              flexGrow: 1,
               minHeight: 48,
+              minWidth: 64,
               borderRadius: 10,
               borderWidth: 1,
               borderColor: activeTab === 'conversations' ? palette.primary : palette.border,
@@ -456,13 +482,13 @@ export function HomeScreen(props: {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              paddingHorizontal: 6,
+              paddingHorizontal: 10,
             }}
           >
             <Text
               numberOfLines={1}
               style={{
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: '700',
                 color: activeTab === 'conversations' ? palette.primaryText : palette.text,
               }}
@@ -502,8 +528,9 @@ export function HomeScreen(props: {
             accessibilityState={{ selected: activeTab === 'capture' }}
             onPress={() => setActiveTab('capture')}
             style={{
-              flex: 1,
+              flexGrow: 1,
               minHeight: 48,
+              minWidth: 64,
               borderRadius: 10,
               borderWidth: 1,
               borderColor: activeTab === 'capture' ? palette.primary : palette.border,
@@ -512,13 +539,13 @@ export function HomeScreen(props: {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              paddingHorizontal: 6,
+              paddingHorizontal: 10,
             }}
           >
             <Text
               numberOfLines={1}
               style={{
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: '700',
                 color: activeTab === 'capture' ? palette.primaryText : palette.text,
               }}
@@ -558,21 +585,22 @@ export function HomeScreen(props: {
             accessibilityState={{ selected: activeTab === 'contacts' }}
             onPress={() => setActiveTab('contacts')}
             style={{
-              flex: 1,
+              flexGrow: 1,
               minHeight: 48,
+              minWidth: 64,
               borderRadius: 10,
               borderWidth: 1,
               borderColor: activeTab === 'contacts' ? palette.primary : palette.border,
               backgroundColor: activeTab === 'contacts' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 6,
+              paddingHorizontal: 10,
             }}
           >
             <Text
               numberOfLines={1}
               style={{
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: '700',
                 color: activeTab === 'contacts' ? palette.primaryText : palette.text,
               }}
@@ -580,7 +608,37 @@ export function HomeScreen(props: {
               {t('tabs.contacts')}
             </Text>
           </Pressable>
-        </View>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t('tabs.meetings')}
+            accessibilityState={{ selected: activeTab === 'meetings' }}
+            onPress={() => setActiveTab('meetings')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'meetings' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'meetings' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'meetings' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.meetings')}
+            </Text>
+          </Pressable>
+        </ScrollView>
 
         {accountOpen ? (
           <View style={{ flex: 1 }}>
@@ -660,6 +718,23 @@ export function HomeScreen(props: {
               setPendingConversationId(conversationId);
               setActiveTab('conversations');
             }}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'meetings' ? 'flex' : 'none' }}>
+          <MeetingsListScreen
+            key={`meetings:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            initialMeetingId={pendingMeetingId}
+            isActiveTab={!accountOpen && activeTab === 'meetings'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onInitialMeetingConsumed={() => setPendingMeetingId(null)}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}
