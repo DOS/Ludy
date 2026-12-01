@@ -2,6 +2,14 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.17 (2026-12-02)
+
+- **Platform, Ludy Cloud x DOS Claw & CI** (#5675, #5678, #5684, #5686, #5692, #5694, #5710, #5708; Refs #5672, #5673, #5681, #5682, #5683, #3249): ships open-core coworker chat ports, RFC 7523 ES256 HTTP+SSE client, org entitlement and member-sealed thread schema/RLS, verified OAuth subject binding, authenticated SSE relay, in-app coworker chat drawer, DB-side MCP context-entry refusal auditing, Beta stack runbook, and Vercel Git-branch deploy cost reduction across 13 cumulative migrations (`20270408140000` through `20270409020000`).
+- **Ludy eSign: Slices 7b-1 & 7b-2** (#5666, #5679, #5691, #5696, #5735; Refs #5662, #5676, #5677, #5695, #5731): ships one-click contract renewal, addendum, and termination chains with Vy drafting, conditional fields and server-side `decimal.js` pricing/VAT formulas during signing, Playwright E2E coverage, and synced `ludy.vn/esign` v6/v7 benchmark pages.
+- **HR: Stages 8A & 8B** (#5704, #5452; Refs #5420, #5423): delivers business trip expense reimbursement with sandboxed receipt OCR and opt-in GPS/WiFi workplace geofence check-in with full `org_purge` coverage.
+- **Accounting, Finance & eInvoice hardening** (#5667 to #5671, #5685, #5687 to #5690, #5712 to #5716, #5725 to #5729, #5738 to #5741, #5743, #5745; Refs #5189, #5658, #5680, #5693, #5094, #5117, #5364, #2491, #5160, #4048): hardens Waves 23 to 25 follow-ups, marketplace settlement/books caching, pre-locked supplier payment proposals, stock count ordering, microsecond UTC comparisons, MISA AMIS push-reason localization, negative VAT overflow tests, and screen-reader/focus accessibility.
+- **Engage, CRM, Social, Ads, Meetings & Projects** (#5557, #5697 to #5701, #5703, #5705, #5707, #5717 to #5719, #5723, #5470; Refs #2208, #2560, #2658, #2864, #3114, #3116, #3149, #3175, #3300, #3344, #3385, #3722, #5264, #5460): adds Meta comment image support, YouTube per-org quota fair share, concurrent attention/sign email indexes, Ads state-read pruning, quote-logo/booking-deal invariants, multi-part Zoom import E2E coverage, and Projects Workload Step 0 / ADR-0061.
+
 ## v0.3.16 (2026-12-01)
 
 - **Mobile Phase 2b: receipt capture & contact lookup** (#5642, #5643; Refs #4887, #5636, #5637): adds receipt and invoice capture into Chung tu with an offline idempotent upload queue and client validation, plus contact lookup showing open deals, a Vy draft summary, and typed quick notes.
