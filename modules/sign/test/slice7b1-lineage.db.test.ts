@@ -412,12 +412,13 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
       /ENVELOPE_IMMUTABLE/,
     );
 
-    const verifyAddendum = await runtime.query<{ chainValid: boolean }>(
+    const verifyAddendum = await runtime.query<{ valid: boolean; eventChain: { valid: boolean } }>(
       'sign.envelope.verify',
       { envelopeId: addendum.envelopeId },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(verifyAddendum.chainValid).toBe(true);
+    expect(verifyAddendum.valid).toBe(true);
+    expect(verifyAddendum.eventChain.valid).toBe(true);
 
     // Lineage traversal from child and from parent
     const childLineage = await runtime.query<SignEnvelopeLineageResult>(
