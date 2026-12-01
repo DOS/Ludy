@@ -19,20 +19,18 @@ import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { bankLineStates } from './bank-match.ts';
 import type { BooksRow } from './books.ts';
-import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { balanceOf, resolveInvoiceClearingState, standingInvoiceEntry } from './marketplace-fee-clearing-record.ts';
 import { payoutOfBankLine } from './marketplace-payout-line.ts';
 import { suggestCompensationCosts } from './marketplace-payout-cost.ts';
 import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 import { feeAccrualOffers } from './marketplace-fee-accrual.ts';
 import { returnsToConfirm } from './marketplace-return.ts';
-import { halfReversedSettlements } from './marketplace-half-reversed.ts';
+import { halfReversedSettlements, settlementSlotStateCte, settlementVoucherStateCte, standingSettlementWhere } from './marketplace-half-reversed.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { platformPartyName } from './marketplace-settlement-record.ts';
 import { offeredMonths, readRegimeCached, separateReturnCached } from './marketplace-settlement-vat.ts';
 import { databaseToday } from './period-lock.ts';
-import { reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 type Maps = Readonly<Record<string, MarketplacePostingMap>>;
@@ -103,8 +101,6 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
     input: zMarketplaceBalanceInput,
     access: ALL,
     handler: async (ctx, input): Promise<MarketplaceWorklist> => {
-      const entity = input.legalEntityId === undefined ? sql`TRUE` : sql`s.legal_entity_id = ${input.legalEntityId}::uuid`;
-      const standing = sql`s.reversal_of IS NULL AND NOT EXISTS (SELECT 1 FROM ludy_finance.channel_settlement r WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id)`;
       const maps = options.maps ?? MARKETPLACE_POSTING_MAPS;
       const today = typeof options.today === 'function' ? options.today() : (options.today ?? (await databaseToday(ctx.trx)));
       const booksCache = new Map<string, Promise<BooksRow[]>>();
@@ -114,13 +110,22 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       // delivery day yet is one row that waits ("chờ ngày giao"), with no month and nothing to ask for.
       const standingRows = (
         await sql<{ id: string; legal_entity_id: string; platform: string; period_start: string; period_end: string }>`
+          WITH standing AS (
+            SELECT s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
+            FROM ludy_finance.channel_settlement s
+            WHERE ${standingSettlementWhere(ctx.orgId, input.legalEntityId)}
+          ),
+          ${settlementVoucherStateCte(ctx.orgId)},
+          live_posted AS (
+            SELECT vs.settlement_id
+            FROM voucher_state vs
+            GROUP BY vs.settlement_id
+            HAVING pg_catalog.bool_or(NOT vs.reversed)
+          )
           SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text
-          FROM ludy_finance.channel_settlement s
-          WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND ${standing}
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_finance.journal_voucher v
-              WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
-            )
+          FROM standing s
+          LEFT JOIN live_posted lp ON lp.settlement_id = s.id
+          WHERE lp.settlement_id IS NULL
           ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS}`.execute(ctx.trx)
       ).rows;
       const monthsOf = await settlementMonthsFor(ctx, standingRows.map((s) => ({ id: s.id, periodEnd: s.period_end })));
@@ -154,39 +159,14 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       // Flat 2-stage CTE avoids deeply nested RLS SubPlans (14+ table refs) timing out under un-analyzed bulk sets while excluding half-reversed settlements pre-limit.
       const posted = (
         await sql<{ id: string; legal_entity_id: string; platform: string; period_start: string; period_end: string; receivable: string; received: string; other: string; min_other: string }>`
-          WITH candidate AS (
+          WITH standing AS (
             SELECT s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
             FROM ludy_finance.channel_settlement s
-            WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND ${standing}
+            WHERE ${standingSettlementWhere(ctx.orgId, input.legalEntityId)}
               AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
           ),
-          voucher_state AS (
-            SELECT v.settlement_id,
-                   v.settlement_month,
-                   (pg_catalog.count(o.id) > 0 AND pg_catalog.count(r.id) = pg_catalog.count(o.id)) AS reversed
-            FROM candidate c
-            JOIN ludy_finance.journal_voucher v
-              ON v.org_id = ${ctx.orgId}::uuid AND v.settlement_id = c.id AND v.settlement_id IS NOT NULL
-            LEFT JOIN ludy_finance.journal_entry o
-              ON o.org_id = v.org_id
-             AND o.source_type = ${JOURNAL_VOUCHER_SOURCE}
-             AND o.source_id = v.id
-             AND o.reverses_entry_id IS NULL
-            LEFT JOIN ludy_finance.journal_entry r
-              ON r.org_id = o.org_id
-             AND r.reverses_entry_id = o.id
-             AND r.reverses_entry_id IS NOT NULL
-            GROUP BY v.id, v.settlement_id, v.settlement_month
-          ),
-          slot_state AS (
-            SELECT vs.settlement_id,
-                   vs.settlement_month,
-                   pg_catalog.bool_or(NOT vs.reversed) AS has_live,
-                   pg_catalog.bool_or(vs.reversed) AS has_reversed
-            FROM voucher_state vs
-            GROUP BY vs.settlement_id, vs.settlement_month
-          ),
-          posted_ids AS (
+          ${settlementSlotStateCte(ctx.orgId)},
+          eligible AS (
             SELECT ss.settlement_id
             FROM slot_state ss
             GROUP BY ss.settlement_id
@@ -196,16 +176,16 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
                  OR NOT coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
                )
           )
-          SELECT c.id, c.legal_entity_id, c.platform, c.period_start::text AS period_start, c.period_end::text AS period_end,
+          SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text,
                  coalesce(sum(l.sales - l.seller_discount - l.refund), 0)::text AS receivable,
                  coalesce(sum(l.net), 0)::text AS received,
                  coalesce(sum(l.other), 0)::text AS other,
                  coalesce(min(l.other), 0)::text AS min_other
-          FROM posted_ids p
-          JOIN candidate c ON c.id = p.settlement_id
-          JOIN ludy_finance.channel_settlement_line l ON l.org_id = ${ctx.orgId}::uuid AND l.settlement_id = c.id
-          GROUP BY c.id, c.legal_entity_id, c.platform, c.period_start, c.period_end
-          ORDER BY c.period_end DESC, c.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
+          FROM standing s
+          JOIN eligible e ON e.settlement_id = s.id
+          JOIN ludy_finance.channel_settlement_line l ON l.org_id = ${ctx.orgId}::uuid AND l.settlement_id = s.id
+          GROUP BY s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
+          ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
       ).rows;
       // Posted: the settlement stands posted (live vouchers with no unreplaced reversed month), matching the payout command.
       const postedPostings = await postingsOf(ctx, posted.map((p) => p.id));
