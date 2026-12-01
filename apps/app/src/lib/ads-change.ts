@@ -201,6 +201,7 @@ export function adsChangePlan(change: AdsChange, t: Translate, fmt: AdsPlanForma
   const { plan } = change;
   const { targeting } = plan;
   const locations = targeting.locations.map((l) => visibleBidi(l.region ? `${l.region}, ${fmt.country(l.country)}` : fmt.country(l.country))).join('; ');
+  const pageName = change.pageName?.trim();
   return {
     amount: fmt.money(change.amount, change.currency),
     spend: t('ads.change.plan.spend', { days: change.days, daily: fmt.money(plan.dailyBudget, change.currency) }),
@@ -214,7 +215,9 @@ export function adsChangePlan(change: AdsChange, t: Translate, fmt: AdsPlanForma
     },
     // The first slice has automatic placements only (plan section 3.2): the platform chooses where the ad shows.
     placements: t('ads.change.plan.placementsAutomatic'),
-    destination: plan.linkUrl === null ? { shown: t('ads.change.plan.messenger'), full: null } : clampText(plan.linkUrl),
+    // A Messenger plan names the Page the chat opens with when the server read its name (#3344), with the characters that reorder text made visible like every other
+    // plan text; a change without one (an older server, a Page no longer connected) keeps the general words.
+    destination: plan.linkUrl === null ? { shown: pageName ? t('ads.change.plan.messengerPage', { name: visibleBidi(pageName) }) : t('ads.change.plan.messenger'), full: null } : clampText(plan.linkUrl),
     ads: plan.variants.map((v) => ({ headline: clampText(v.headline), primaryText: clampText(v.primaryText), button: buttonText(v.callToAction, t) })),
   };
 }

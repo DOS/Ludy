@@ -192,6 +192,28 @@ suite('the unanswered conversation rule on Home, end to end (#3124)', () => {
     expect(fired(await o.home(o.limited))).toEqual([readable]);
   });
 
+  it('treats a party and its merged duplicates as one contact: one flag, on the kept party, whichever of them holds the deal or the thread (#5264)', async () => {
+    const o = await org();
+    const duplicate = async (name: string, keep: string) =>
+      (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, duplicate_of) VALUES ($1, $2, 'organization', $3) RETURNING id", [o.orgId, name, keep]))[0]?.id as string;
+    const [keptA, keptB] = [await o.party('A'), await o.party('B')];
+    const [dupA, dupB] = [await duplicate('A trùng', keptA), await duplicate('B trùng', keptB)];
+    // A: the deal is on the duplicate, the waiting thread too, plus a shorter wait on the kept party: one flag on A, the longer wait's thread.
+    await o.openDeal(dupA);
+    const dupThread = await o.thread(dupA, [['in', 40]]);
+    await o.thread(keptA, [['in', 26]]);
+    // B: the deal is on the kept party and the thread was opened on its duplicate.
+    await o.openDeal(keptB);
+    const bThread = await o.thread(dupB, [['in', 30]]);
+    const items = await o.home(o.owner);
+    expect(fired(items).sort()).toEqual([keptA, keptB].sort());
+    expect(items.find((i) => i.id === `${RULE}${keptA}`)).toMatchObject({ title: { params: { hours: 40 } }, href: `/social/inbox?c=${dupThread}` });
+    expect(items.find((i) => i.id === `${RULE}${keptB}`)).toMatchObject({ title: { params: { hours: 30 } }, href: `/social/inbox?c=${bThread}` });
+    // Asked about a duplicate itself (another caller), the read still answers it under that id.
+    const answer = await rt.query<Array<{ partyId: string }>>(CONVERSATION_UNANSWERED_SIGNALS_READ, { partyIds: [dupA] }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(answer.map((r) => r.partyId)).toEqual([dupA]);
+  });
+
   it('lets no message text cross: not in the item, not in the read\'s answer', async () => {
     const o = await org();
     const p = await o.party('Công ty Bí Mật');

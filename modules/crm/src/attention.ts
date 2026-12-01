@@ -422,8 +422,8 @@ async function loadCustomerReplied(
   },
 ): Promise<RawCustomerReplyRow[]> {
   // Single contact: scan the newest 25 threads once (up to 200 messages each). Org-wide batched signals (opts.partyId === null):
-  // page through `conversation_recent_idx` in 25-thread slices x at most 2 pages (max 50 threads x 50 messages = 2,500 rows)
-  // while concurrent conversation indexes are tracked in follow-up issue #5264 (#4994).
+  // page through `conversation_party_inbound_recent_idx` in 25-thread slices x at most 2 pages (max 50 threads x 50 messages = 2,500 rows),
+  // reading each thread's newest messages via `conversation_message_recent_idx` (#4994, #5264).
   const pageLimit = opts.partyId === null ? CONVERSATION_BATCH_PAGE_SIZE : CONVERSATION_SCAN_MAX;
   const maxPages = opts.partyId === null ? CONVERSATION_BATCH_MAX_PAGES : 1;
   const msgLimit = opts.partyId === null ? MESSAGE_SCAN_BATCH_PER_CONV : MESSAGE_SCAN_PER_CONV;

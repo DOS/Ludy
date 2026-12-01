@@ -132,8 +132,16 @@ const MCP_SEALED_CLOSED_POLICIES = [
   { t: "ludy_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
 ] as const;
+type BriefingSealedClosedPolicyEntry = {
+  t: string;
+  n: string;
+  cmd: string;
+  perm: boolean;
+  roles: readonly string[];
+  expectedCount: number;
+};
 const BRIEFING_SEALED_CLOSED_ROLES = ["ludy_tenant"] as const;
-const BRIEFING_SEALED_CLOSED_POLICIES = [
+const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   { t: "ludy_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.inbound_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.mail_event", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -160,7 +168,16 @@ const BRIEFING_SEALED_CLOSED_POLICIES = [
   { t: "ludy_projects.github_project_binding", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-] as const;
+];
+// Two-step pending briefing_sealed_closed policies for tables whose Step 0 registration precedes their migration:
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into BRIEFING_SEALED_CLOSED_POLICIES in Slice 1).
+const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
+  { t: "ludy_projects.member_capacity", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+];
+const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
+  ...BRIEFING_SEALED_CLOSED_POLICIES,
+  ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES,
+];
 const MEMBER_VY_SEALED_CLOSED_POLICIES = [
   { t: "ludy_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -629,7 +646,7 @@ function readsSealedMember(
       }
       const closedAllow = MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
-      const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      const briefingClosedAllow = ALL_BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
       const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
@@ -679,7 +696,7 @@ function hasForbiddenSealedRead(
   }
   const closedAllow = MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
-  const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  const briefingClosedAllow = ALL_BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
   const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
@@ -2003,19 +2020,45 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "member_briefing_table must be a singleton in the active kernel schema",
       ).toEqual([`${activeKernelSchema}.member_briefing_table`]);
     }
+    expect(
+      PENDING_BRIEFING_SEALED_CLOSED_POLICIES.filter((p) =>
+        BRIEFING_SEALED_CLOSED_POLICIES.some((b) => b.t === p.t && b.n === p.n),
+      ),
+      "PENDING_BRIEFING_SEALED_CLOSED_POLICIES must not duplicate BRIEFING_SEALED_CLOSED_POLICIES",
+    ).toEqual([]);
+    const pendingBriefingExisting =
+      PENDING_BRIEFING_SEALED_CLOSED_POLICIES.length === 0
+        ? []
+        : (
+            await admin((c) =>
+              rawQuery<{ t: string; exists: boolean }>(
+                c,
+                `SELECT x.t, to_regclass(x.t) IS NOT NULL AS exists
+                 FROM pg_catalog.unnest($1::text[]) AS x(t)`,
+                [PENDING_BRIEFING_SEALED_CLOSED_POLICIES.map((e) => activeTable(e.t))],
+              ),
+            )
+          ).rows
+            .filter((r) => r.exists)
+            .map((r) => r.t);
+    const pendingBriefingExistingSet = new Set(pendingBriefingExisting);
+    const expectedBriefingClosedEntries = [
+      ...BRIEFING_SEALED_CLOSED_POLICIES,
+      ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES.filter((e) => pendingBriefingExistingSet.has(activeTable(e.t))),
+    ];
     // The named briefing-closed policies, when they exist (and across all pinned tables once briefing primitives exist), read only the exact 'member_briefing' kind exclusion via ctx_verified() ->> 'kind' IS DISTINCT FROM 'member_briefing'.
     const briefingClosedPolicies = found.policies.filter((x) =>
-      BRIEFING_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+      expectedBriefingClosedEntries.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
     );
     if (briefing.entry.length > 0 || briefing.helper.length > 0 || briefing.hasCatalog || briefing.catalogTables.length > 0) {
       expect(
         briefingClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
-        "every BRIEFING_SEALED_CLOSED_POLICIES table must enforce briefing_sealed_closed once member_briefing exists",
-      ).toEqual(BRIEFING_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+        "every active BRIEFING_SEALED_CLOSED_POLICIES or existing pending table must enforce briefing_sealed_closed once member_briefing exists",
+      ).toEqual(expectedBriefingClosedEntries.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
     }
     const tenantRole = dbIds ? dbIds.role("tenant") : "ludy_tenant";
     for (const p of briefingClosedPolicies) {
-      const entry = BRIEFING_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      const entry = expectedBriefingClosedEntries.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(BRIEFING_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected briefing_sealed_closed checks`).toBe(entry.expectedCount);
       expect([...p.rawText.matchAll(activeBriefingSealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
         entry.expectedCount,
@@ -2100,7 +2143,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           : prefixClosedLudy;
       expect(readsSealedMember([{ t: entry.t, n: entry.n, cmd: entry.cmd, perm: entry.perm, text: ludyText }])).toEqual([]);
     }
-    for (const entry of BRIEFING_SEALED_CLOSED_POLICIES) {
+    for (const entry of ALL_BRIEFING_SEALED_CLOSED_POLICIES) {
       for (const [label, pred] of [
         ["crove-direct", `${briefingClosedDirect} ${briefingClosedDirect}`],
         ["crove-subselect", `${briefingClosedSubsel} ${briefingClosedSubsel}`],
