@@ -9,7 +9,6 @@ import { sql } from 'kysely';
 import {
   auditValue,
   tableWrite,
-  zHrCandidateCvOrphanCheck,
   zHrCandidateRef,
   zHrJdDraftAsk,
   zHrJdDraftAudit,
@@ -42,7 +41,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
-import { MANAGERS, OWNERS, userOf } from './employees.ts';
+import { MANAGERS, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { computeOfferTotalCompensation, jobOfferPdfFilename, renderJobOfferPdf } from './offer-pdf.ts';
 import { isoDate } from './payroll-dates.ts';
@@ -324,51 +323,6 @@ export const candidateCvMetaQuery = defineQuery({
       storageKey: row.cv_storage_key,
       storageGeneration: row.cv_storage_generation,
     };
-  },
-});
-
-export const candidateCvEraseTargetQuery = defineQuery({
-  name: 'hr.recruiting.candidate.cv_erase_target',
-  runsWhenOff: 'PDPL Art. 16 CV blob lookup before applicant erasure while HR is off (#5383)',
-  input: zHrCandidateRef,
-  access: OWNERS,
-  handler: async (ctx, input): Promise<{ storageKey: string | null }> => {
-    const row = await ctx.trx
-      .selectFrom('ludy_hr.candidate')
-      .select(['cv_storage_key'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.candidateId)
-      .executeTakeFirst();
-    return { storageKey: row?.cv_storage_key ?? null };
-  },
-});
-
-export const candidateCvOrphanCheckQuery = defineQuery({
-  name: 'hr.recruiting.candidate.cv_orphan_check',
-  runsWhenOff: 'PDPL Art. 16 CV blob orphan check after applicant erasure while HR is off (#5383)',
-  input: zHrCandidateCvOrphanCheck,
-  access: OWNERS,
-  handler: async (ctx, input): Promise<{ deletable: boolean }> => {
-    if (!input.storageKey.startsWith(`org/${ctx.orgId}/`)) {
-      return { deletable: false };
-    }
-    const [otherCand, otherFile] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.candidate')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('cv_storage_key', '=', input.storageKey)
-        .limit(1)
-        .executeTakeFirst(),
-      ctx.trx
-        .selectFrom('ludy_kernel.file')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('storage_key', '=', input.storageKey)
-        .limit(1)
-        .executeTakeFirst(),
-    ]);
-    return { deletable: !otherCand && !otherFile };
   },
 });
 
@@ -1351,8 +1305,6 @@ export const hrRecruitingOffersCommands = [
 
 export const hrRecruitingOffersQueries = [
   candidateCvMetaQuery,
-  candidateCvEraseTargetQuery,
-  candidateCvOrphanCheckQuery,
   scorecardList,
   scorecardSummaryRead,
   offerList,

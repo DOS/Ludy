@@ -218,7 +218,7 @@ export function deterministicJdDraft(input: HrJdDraftInput): Omit<HrJdDraftOutco
     : [
         `Deliver core day-to-day responsibilities for the ${role} position following company workflows.`,
         `Collaborate closely with${dept ? ` the ${dept} team and` : ''} cross-functional colleagues on shared milestones.`,
-        'Maintain clear progress updates and surface practical process improvements.',
+        'Maintain clear progress updates and surface practical workflow improvements.',
       ];
 
   const requirements = vi

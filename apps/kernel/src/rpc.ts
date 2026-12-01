@@ -1696,8 +1696,15 @@ export function createRpcHandler(
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
+        decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
+        },
+        geofence: {
+          list: os.hr.attendance.geofence.list.handler(hrQuery('hr.attendance.geofence.list')),
+          create: os.hr.attendance.geofence.create.handler(hrCommand('hr.attendance.geofence.create')),
+          update: os.hr.attendance.geofence.update.handler(hrCommand('hr.attendance.geofence.update')),
+          toggle: os.hr.attendance.geofence.toggle.handler(hrCommand('hr.attendance.geofence.toggle')),
         },
         anomaliesBrief: os.hr.attendance.anomaliesBrief.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
@@ -1932,28 +1939,16 @@ export function createRpcHandler(
           cancelInterview: os.hr.recruiting.candidates.cancelInterview.handler(hrCommand('hr.recruiting.candidate.cancel_interview')),
           hire: os.hr.recruiting.candidates.hire.handler(hrCommand('hr.recruiting.candidate.hire')),
           erase: os.hr.recruiting.candidates.erase.handler(({ context, input }) =>
-            inHr(context, async (orgId, actor) => {
-              let cvStorageKey: string | null = null;
-              if (store && hasFreshMfa(actor)) {
-                const target = await runtime
-                  .query<{ storageKey: string | null }>('hr.recruiting.candidate.cv_erase_target', input, { actor, orgId })
-                  .catch(() => null);
-                cvStorageKey = target?.storageKey ?? null;
+            inHr(context, async (orgId, actor): Promise<HrCandidateEraseResult> => {
+              const erased = await runtime.execute<HrCandidateEraseResult & { deletableCvStorageKey?: string }>(
+                'hr.recruiting.candidate.erase',
+                input,
+                { actor, orgId },
+              );
+              if (erased.deletableCvStorageKey && store) {
+                await store.delete(erased.deletableCvStorageKey).catch(() => {});
               }
-              const erased = await runtime.execute<HrCandidateEraseResult>('hr.recruiting.candidate.erase', input, { actor, orgId });
-              if (cvStorageKey && store) {
-                const orphan = await runtime
-                  .query<{ deletable: boolean }>(
-                    'hr.recruiting.candidate.cv_orphan_check',
-                    { storageKey: cvStorageKey },
-                    { actor, orgId },
-                  )
-                  .catch(() => ({ deletable: false }));
-                if (orphan.deletable) {
-                  await store.delete(cvStorageKey).catch(() => {});
-                }
-              }
-              return erased;
+              return { candidateId: erased.candidateId, erasedAt: erased.erasedAt };
             }),
           ),
           cvDownload: os.hr.recruiting.candidates.cvDownload.handler(({ context, input }) =>

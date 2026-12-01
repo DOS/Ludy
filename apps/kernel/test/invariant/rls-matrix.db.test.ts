@@ -137,7 +137,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey',
   'ludy_hr.recurring_allowance',
-  'ludy_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).

@@ -127,4 +127,48 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
     expect(accentLeak.ai).toEqual({ ok: false, reason: 'refused' });
     expect(accentLeak.summary).not.toContain('Nguyen Thi Lan');
   });
+
+  it('summarizes out_of_zone anomalies deterministically when AI is off and pseudonymizes distanceMeters when AI is on (#5423)', async () => {
+    const outOfZoneAnomalies = [
+      {
+        logId: '00000000-0000-7000-8000-000000000010',
+        employeeId: '00000000-0000-7000-8000-000000000110',
+        employeeName: 'Lê Hoàng Phúc',
+        workDate: '2026-11-25',
+        kind: 'out_of_zone' as const,
+        workedMinutes: 480,
+        distanceMeters: 640,
+        exceptionStatus: 'pending' as const,
+      },
+    ];
+
+    const fallback = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: outOfZoneAnomalies },
+      { generate: null, aiDisabledReason: 'off' },
+    );
+    expect(fallback.ai).toEqual({ ok: false, reason: 'off' });
+    expect(fallback.summary).toContain('1 lượt ngoài vùng chấm công quy định chờ duyệt');
+    expect(fallback.highlights[0]).toContain('Lê Hoàng Phúc');
+    expect(fallback.highlights[0]).toContain('640m');
+
+    let capturedPrompt = '';
+    const aiRes = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: outOfZoneAnomalies },
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            output: {
+              summary: 'Tháng 2026-11 có 1 bất thường ngoài vùng chấm công cần quản lý xem xét duyệt ngoại lệ.',
+              highlights: ['E1 chấm công ngày 2026-11-25 cách văn phòng 640m, đang chờ duyệt ngoại lệ.'],
+            },
+          };
+        },
+      },
+    );
+    expect(capturedPrompt).not.toContain('Lê Hoàng Phúc');
+    expect(capturedPrompt).toContain('"distanceMeters":640');
+    expect(aiRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(aiRes.highlights[0]).toContain('Lê Hoàng Phúc');
+  });
 });

@@ -1712,6 +1712,10 @@ export const candidateHire = defineCommand({
   },
 });
 
+export interface HrCandidateEraseInternalResult extends HrCandidateEraseResult {
+  deletableCvStorageKey?: string;
+}
+
 export const candidateErase = defineCommand({
   name: 'hr.recruiting.candidate.erase',
   runsWhenOff: 'PDPL Art. 16 erasure of a job applicant while HR is off (#3447)',
@@ -1743,13 +1747,14 @@ export const candidateErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'interview_scorecard', ['notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'job_offer', ['notes', 'updated_at']),
   ],
-  handler: async (ctx, input): Promise<HrCandidateEraseResult> => {
+  handler: async (ctx, input): Promise<HrCandidateEraseInternalResult> => {
     const userId = userOf(ctx.actor);
     const existing = await lockCandidate(ctx, input.candidateId);
     if (existing.erased_at !== null) throw candidateErased();
     if (existing.stage !== 'hired' && existing.stage !== 'rejected') {
       throw new DomainError('HR_CANDIDATE_STILL_IN_PIPELINE', 409, 'Chỉ xóa dữ liệu ứng viên sau khi đã nhận việc hoặc đã từ chối');
     }
+    const previousCvKey = existing.cv_storage_key;
     const cancelledInterviewEventId = await cancelLinkedInterviewEvent(ctx, userId, existing.interview_event_id);
     await ctx.trx
       .updateTable('ludy_hr.candidate')
@@ -1774,6 +1779,28 @@ export const candidateErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+    let deletableCvStorageKey: string | undefined;
+    if (previousCvKey && previousCvKey.startsWith(`org/${ctx.orgId}/`)) {
+      const [otherCand, otherFile] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.candidate')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('cv_storage_key', '=', previousCvKey)
+          .limit(1)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_kernel.file')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('storage_key', '=', previousCvKey)
+          .limit(1)
+          .executeTakeFirst(),
+      ]);
+      if (!otherCand && !otherFile) {
+        deletableCvStorageKey = previousCvKey;
+      }
+    }
     await ctx.trx
       .updateTable('ludy_hr.interview_scorecard')
       .set({ notes: null, updated_at: ctx.now })
@@ -1796,7 +1823,11 @@ export const candidateErase = defineCommand({
       cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes'],
       cancelledInterviewEventId,
     });
-    return { candidateId: existing.id, erasedAt: ctx.now.toISOString() };
+    return {
+      candidateId: existing.id,
+      erasedAt: ctx.now.toISOString(),
+      ...(deletableCvStorageKey ? { deletableCvStorageKey } : {}),
+    };
   },
 });
 
