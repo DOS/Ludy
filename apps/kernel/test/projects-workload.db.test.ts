@@ -479,6 +479,7 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     // Legal entity scope isolation: branch-scoped member sees hiddenByEntityCount > 0 and 0 default-entity tasks/hours,
     // and rebalancing a default-entity task to a branch-scoped seat rejects with OUTSIDE_LEGAL_ENTITY.
     let leBranch = '';
+    let entityTask = '';
     const branchMember = await newPerson('wkld-branch');
     const invBranch = await rt.execute<{ acceptPath: string }>(
       'kernel.member.invite.create',
@@ -496,6 +497,9 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     await rt.execute('kernel.position.assign', { id: branchSeat, holder: { type: 'user', userId: branchMember.userId } }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
 
     await withAdmin(async (c) => {
+      const defaultLe = (
+        await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org.orgId])
+      ).rows[0]!.id;
       leBranch = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
@@ -508,22 +512,45 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [org.orgId, branchMember.userId, leBranch, owner.userId],
       );
+      entityTask = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, assignee_position_id, due, source, source_ref, created_by_type)
+           VALUES ($1, 'Việc pháp nhân mặc định', $2, $3, 'human', $4, 'user') RETURNING id`,
+          [org.orgId, seatA1, week1MidIso, JSON.stringify({ type: 'kernel.legal_entity', id: defaultLe })],
+        )
+      ).rows[0]!.id;
+    });
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: projA, taskId: entityTask });
+    await exec(memberA.userId, org.orgId, 'projects.time.log', {
+      projectId: projA,
+      taskId: entityTask,
+      startedAt: week1MidIso,
+      durationMinutes: 45,
+      billable: false,
     });
 
     await expect(
       exec(owner.userId, org.orgId, 'projects.workload.rebalance', {
         projectId: projA,
-        taskId: tA1,
+        taskId: entityTask,
         assigneePositionId: branchSeat,
       }),
     ).rejects.toMatchObject({ code: 'OUTSIDE_LEGAL_ENTITY' });
 
+    const ownerSummaryAfterEntity = await query<ProjectWorkloadSummary>(owner.userId, org.orgId, 'projects.workload.summary', {
+      horizon: '2w',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(ownerSummaryAfterEntity.members.find((m) => m.userId === memberA.userId)!.weeks[0]!.loggedMinutes).toBe(135);
+
     const branchSummary = await query<ProjectWorkloadSummary>(branchMember.userId, org.orgId, 'projects.workload.summary', {
       horizon: '2w',
+      timeZone: 'Asia/Ho_Chi_Minh',
     });
-    expect(branchSummary.totals.hiddenByEntityCount).toBeGreaterThan(0);
-    expect(branchSummary.members.find((m) => m.userId === memberA.userId)!.weeks[0]!.openTasks).toBe(0);
-    expect(branchSummary.members.find((m) => m.userId === memberA.userId)!.weeks[0]!.loggedMinutes).toBe(0);
+    expect(branchSummary.totals.hiddenByEntityCount).toBeGreaterThanOrEqual(1);
+    const branchMemberA = branchSummary.members.find((m) => m.userId === memberA.userId)!;
+    expect(branchMemberA.weeks[0]!.tasks.map((t) => t.id)).not.toContain(entityTask);
+    expect(branchMemberA.weeks[0]!.loggedMinutes).toBe(90);
 
     // Org export + org_purge cleanup includes projects.member_capacity and deletes all rows cleanly.
     expect(EXPORT_TABLE_NAMES).toContain('projects.member_capacity');
