@@ -282,7 +282,7 @@ describe('acceptMeetingActionItem action executor', () => {
       },
       { item: fakeItem(), role: 'member', confirmed: true },
     );
-    expect(authRes).toEqual({ ok: false, reason: 'auth', code: null });
+    expect(authRes).toEqual({ ok: false, reason: 'auth' });
     expect(reportedKernelError).toBe(true);
   });
 });
