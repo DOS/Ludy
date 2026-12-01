@@ -850,4 +850,48 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
       settlementsHalfReversed: 1,
     });
   });
+
+  it('excludes a half-reversed settlement from worklist and facts once a reversal settlement row exists (#5658)', async () => {
+    const o = await org();
+    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [
+      { sales: '100000', discount: '10000', delivered: '2026-09-28' },
+      { sales: '200000', delivered: '2026-10-02' },
+    ]);
+    await approve(o, (await ask(o, settlement)).proposalId);
+    const [sepEntry] = await settlementEntries(o, settlement);
+
+    // Reverse only September so the settlement is half-reversed (October still stands).
+    await reverseEntry(o, sepEntry as string);
+    const beforeWork = await rt.query<{
+      settlements: unknown[];
+      payouts: unknown[];
+      halfReversed: Array<{ settlementId: string; standingMonths: number; reversedMonths: number }>;
+    }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(beforeWork.settlements).toEqual([]);
+    expect(beforeWork.payouts).toEqual([]);
+    expect(beforeWork.halfReversed).toEqual([
+      expect.objectContaining({ settlementId: settlement, standingMonths: 1, reversedMonths: 1 }),
+    ]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({
+      settlementsToPost: 0,
+      payoutsToMatch: 0,
+      settlementsHalfReversed: 1,
+    });
+
+    // Once a reversal settlement row (r.reversal_of = s.id) exists, the original settlement no longer stands and is excluded cleanly.
+    await reverse(o, settlement);
+    const afterWork = await rt.query<{
+      settlements: unknown[];
+      payouts: unknown[];
+      halfReversed: unknown[];
+    }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterWork.settlements).toEqual([]);
+    expect(afterWork.payouts).toEqual([]);
+    expect(afterWork.halfReversed).toEqual([]);
+    expect(await rt.query('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId })).toMatchObject({
+      settlementsToPost: 0,
+      payoutsToMatch: 0,
+      settlementsHalfReversed: 0,
+    });
+  });
 });
