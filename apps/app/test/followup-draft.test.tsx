@@ -4,20 +4,27 @@
 // mail program's draft carries the contact's address, the subject and the edited text without letting a character of the text end the link.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import { CRM_FOLLOWUP_REASONS, CRM_FOLLOWUP_STATES } from '@ludy/kernel-contract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CRM_FOLLOWUP_LINK_SLOT, CRM_FOLLOWUP_REASONS, CRM_FOLLOWUP_STATES } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const draft = vi.fn();
+const createLink = vi.fn();
+const invalidateQueries = vi.fn(() => Promise.resolve());
 vi.mock('../src/lib/api.ts', () => ({
   errorMessage: (e: unknown) => String(e),
-  client: { crm: { nextSteps: { draft: (...args: unknown[]) => draft(...args) } } },
+  client: {
+    crm: {
+      nextSteps: { draft: (...args: unknown[]) => draft(...args) },
+      quotes: { createLink: (...args: unknown[]) => createLink(...args) },
+    },
+  },
   orpc: { crm: { nextSteps: { list: { queryOptions: () => ({ queryKey: ['x'], queryFn: async () => ({ items: [] }) }) } }, quotes: { key: () => ['q'] }, deals: { list: { key: () => ['d'] } } } },
-  queryClient: { invalidateQueries: () => Promise.resolve() },
+  queryClient: { invalidateQueries: (...args: unknown[]) => invalidateQueries(...args) },
 }));
 
-const { FollowupDraftAction, mailtoOf } = await import('../src/components/followup-draft.tsx');
+const { FollowupDraftAction, linkText, mailtoOf } = await import('../src/components/followup-draft.tsx');
 
 const render = (locale: 'vi' | 'en') => {
   setActiveLocale(locale);
@@ -77,4 +84,65 @@ describe('the copy', () => {
       expect(all).not.toMatch(/[\u2013\u2014]/);
     });
   }
+
+  it('tells the person, in both languages, that the place of the quote link becomes a link only when the text is used (#3114)', () => {
+    const vi = (catalog('vi') as unknown as { deals: { nextSteps: { followup: Record<string, unknown> } } }).deals.nextSteps.followup;
+    const en = (catalog('en') as unknown as { deals: { nextSteps: { followup: Record<string, unknown> } } }).deals.nextSteps.followup;
+    expect(vi.linkLater).toContain(CRM_FOLLOWUP_LINK_SLOT);
+    expect(en.linkLater).toContain(CRM_FOLLOWUP_LINK_SLOT);
+  });
+});
+
+describe('making the quote link only when the text is used (#3114)', () => {
+  const quoteId = '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f71';
+  const sample = `Chào Công ty Hoa Mai,\n\nXem báo giá: ${CRM_FOLLOWUP_LINK_SLOT}\n\nCảm ơn anh/chị.`;
+
+  beforeEach(() => {
+    createLink.mockReset();
+    invalidateQueries.mockReset();
+    vi.stubGlobal('window', { location: { origin: 'https://app.example.test' } });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('creates one live link on first use, refreshes quote queries, and does not create a second link on reuse', async () => {
+    createLink.mockResolvedValueOnce({ path: '/-/quote#tok_live_1' });
+    const first = await linkText({ hasLink: true, quoteId }, sample);
+    expect(createLink).toHaveBeenCalledTimes(1);
+    expect(createLink).toHaveBeenCalledWith({ quoteId });
+    expect(invalidateQueries).toHaveBeenCalled();
+    expect(first).toEqual({
+      text: 'Chào Công ty Hoa Mai,\n\nXem báo giá: https://app.example.test/-/quote#tok_live_1\n\nCảm ơn anh/chị.',
+      linked: true,
+    });
+
+    const again = await linkText({ hasLink: true, quoteId }, first.text);
+    expect(createLink).toHaveBeenCalledTimes(1);
+    expect(again).toEqual({ text: first.text, linked: null });
+  });
+
+  it('creates no link when the draft has no quote link or the person edited the placeholder away', async () => {
+    expect(await linkText({ hasLink: false, quoteId: null }, 'Chào chị')).toEqual({ text: 'Chào chị', linked: null });
+    expect(await linkText({ hasLink: true, quoteId }, 'Chào chị, không kèm liên kết.')).toEqual({
+      text: 'Chào chị, không kèm liên kết.',
+      linked: null,
+    });
+    expect(createLink).not.toHaveBeenCalled();
+  });
+
+  it('strips the placeholder cleanly when the quote hit its link limit or expired, and rethrows other errors', async () => {
+    for (const code of ['QUOTE_LINK_LIMIT', 'QUOTE_LINK_EXPIRED']) {
+      createLink.mockRejectedValueOnce({ code });
+      const res = await linkText({ hasLink: true, quoteId }, sample);
+      expect(res.linked).toBe(false);
+      expect(res.text).not.toContain(CRM_FOLLOWUP_LINK_SLOT);
+      expect(res.text).not.toContain('Xem báo giá:');
+      expect(res.text).toContain('Chào Công ty Hoa Mai,');
+    }
+
+    createLink.mockRejectedValueOnce(new Error('network down'));
+    await expect(linkText({ hasLink: true, quoteId }, sample)).rejects.toThrow('network down');
+  });
 });

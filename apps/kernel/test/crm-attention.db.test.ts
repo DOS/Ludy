@@ -12,6 +12,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  CRM_FOLLOWUP_LINK_SLOT,
   PARTY_ATTENTION_MAX,
   type Deal,
   type PartyAttentionItem,
@@ -30,7 +31,6 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 const SYSTEM = { type: 'system' as const, component: 'crm.deal_stale' };
-const PUBLIC_URL = 'https://app.example.test/';
 const CONFIG = { baseURL: 'http://localhost:1/v1', apiKey: null, model: 'test' };
 const GOOD_WORDS = {
   lead: 'Bên mình vừa nhận được cập nhật từ anh/chị nên nhắn trao đổi thêm ạ.',
@@ -376,7 +376,7 @@ suite('SG1 contact attention list and per-member seen marks on PostgreSQL (#4993
     const viewedFacts = await o.query<FollowupSource>(o.member, 'crm.followup.source', { reason: 'quote_viewed', quoteId: quote.id });
     expect(viewedFacts).toMatchObject({ reason: 'quote_viewed', dealId: deal.id, contactName: 'Công ty Hoa Sen', quote: { id: quote.id, label: 'BG-2026-4001', total: quote.total } });
     const viewedDraft = await draftCrmFollowup(
-      { ai: aiCoworker, publicUrl: PUBLIC_URL, makeLink: (q) => o.exec<QuoteLinkCreated>(o.member, 'crm.quote.create_link', { quoteId: q }) },
+      { ai: aiCoworker },
       o.orgId,
       o.member,
       viewedFacts,
@@ -386,12 +386,14 @@ suite('SG1 contact attention list and per-member seen marks on PostgreSQL (#4993
     expect(viewedDraft.reason).toBe('quote_viewed');
     expect(viewedDraft.hasLink).toBe(true);
     expect(viewedDraft.text).toContain(crmFollowupDong(quote.total));
+    expect(viewedDraft.text).toContain(CRM_FOLLOWUP_LINK_SLOT);
+    expect(viewedDraft.text).not.toContain('http');
 
     const replyFacts = await o.query<FollowupSource>(o.member, 'crm.followup.source', { reason: 'customer_replied', partyId: party, conversationId: convId });
     expect(replyFacts).toMatchObject({ reason: 'customer_replied', quote: null, contactName: 'Công ty Hoa Sen' });
     expect(replyFacts.days).toBeGreaterThanOrEqual(7);
     const replyDraftOff = await draftCrmFollowup(
-      { ai: offCoworker, publicUrl: PUBLIC_URL, makeLink: (q) => o.exec<QuoteLinkCreated>(o.member, 'crm.quote.create_link', { quoteId: q }) },
+      { ai: offCoworker },
       o.orgId,
       o.member,
       replyFacts,
