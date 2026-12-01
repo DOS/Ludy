@@ -625,6 +625,10 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
+  'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
+  'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
+  'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
+  'hr.pulse_response': { from: 'ludy_hr.pulse_response', omit: ['employee_id'] },
   // Lightweight recruiting openings and candidates (#3425, #4487), readable by owners and admins only.
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: [] },

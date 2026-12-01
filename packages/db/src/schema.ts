@@ -1538,6 +1538,43 @@ export type HrPolicyAcknowledgementTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_OFFBOARDING_TASK_CATEGORIES = ['asset', 'access', 'handover', 'settlement', 'other'] as const;
+export type HrOffboardingTaskCategory = (typeof HR_OFFBOARDING_TASK_CATEGORIES)[number];
+export const HR_OFFBOARDING_TASK_STATUSES = ['pending', 'completed', 'waived', 'cancelled'] as const;
+export type HrOffboardingTaskStatus = (typeof HR_OFFBOARDING_TASK_STATUSES)[number];
+export type HrOffboardingTaskTable = Refine<
+  G.HrOffboardingTaskTable,
+  {
+    category: HrOffboardingTaskCategory;
+    status: Generated<HrOffboardingTaskStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrOneOnOneNoteTable = Refine<
+  G.HrOneOnOneNoteTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_PULSE_SURVEY_STATUSES = ['draft', 'open', 'closed'] as const;
+export type HrPulseSurveyStatus = (typeof HR_PULSE_SURVEY_STATUSES)[number];
+export type HrPulseSurveyTable = Refine<
+  G.HrPulseSurveyTable,
+  {
+    status: Generated<HrPulseSurveyStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrPulseResponseTable = Refine<
+  G.HrPulseResponseTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -2091,9 +2128,11 @@ type Refined = Tables<{
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
+  'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
+  'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
@@ -2105,6 +2144,8 @@ type Refined = Tables<{
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
+  'ludy_hr.pulse_response': HrPulseResponseTable;
+  'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;

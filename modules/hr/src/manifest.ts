@@ -60,6 +60,12 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'start_on', 'end_on', 'kind', 'days', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_leave_entry_id', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii' },
       ),
+      // Employee offboarding checklist tasks linking Stage 6C assets, workspace access revocation, and final leave/severance settlement (#5425 Stage 8D).
+      // `settlement_amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): commands omit raw `settlement_amount` from `ctx.audit` so employee figures never enter WORM `audit_event`.
+      offboarding_task: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'title', 'category', 'status', 'linked_asset_id', 'settlement_amount', 'due_on', 'completed_by', 'completed_at', 'created_by', 'created_at', 'updated_at'],
+        { note: 'pii' },
+      ),
       // Lightweight quarterly OKR key results linked optionally to Ludy Cong tac project tasks (#4529 Stage 6D); last_checkin_note cleared on employee erasure.
       okr_key_result: columns(
         ['org_id', 'id', 'legal_entity_id', 'objective_id', 'title', 'metric_type', 'target_value', 'current_value', 'unit', 'linked_project_id', 'linked_task_ids', 'progress_pct', 'last_checkin_at', 'last_checkin_by', 'created_by', 'created_at', 'updated_at'],
@@ -84,6 +90,11 @@ export const hrManifest = defineModule({
           note: 'pii',
           decision_note: 'pii',
         },
+      ),
+      // Manager-employee 1:1 OKR check-in notes scoped to participant/manager/admin chain (#5425 Stage 8D); scrubbed on employee erasure.
+      one_on_one_note: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'manager_member_id', 'okr_objective_id', 'quarter', 'note_date', 'created_by', 'created_at', 'updated_at'],
+        { summary: 'pii', action_items: 'pii', employee_reflection: 'pii' },
       ),
       // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B).
       overtime_request: columns(
@@ -153,6 +164,15 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'reviewer_user_id', 'probation_end_on', 'period_start', 'period_end', 'completed_tasks_count', 'projects_available', 'decision', 'extended_until', 'decided_at', 'created_by', 'created_at', 'updated_at'],
         { completed_tasks_snapshot: 'pii', attendance_snapshot: 'pii', review_note: 'pii', ai_draft_note: 'pii' },
       ),
+      // Anonymous employee pulse eNPS survey responses (#5425 Stage 8D): never read as individual ratings/comments; aggregate unlocked only at >= 5 responses; comment scrubbed on employee erasure.
+      pulse_response: columns(
+        ['org_id', 'id', 'legal_entity_id', 'survey_id', 'employee_id', 'score', 'created_at', 'updated_at'],
+        { comment: 'pii' },
+      ),
+      // Anonymous pulse eNPS surveys per legal entity/department (#5425 Stage 8D).
+      pulse_survey: columns(
+        ['org_id', 'id', 'legal_entity_id', 'title', 'quarter', 'question_prompt', 'department_id', 'status', 'opens_on', 'closes_on', 'closed_at', 'created_by', 'created_at', 'updated_at'],
+      ),
       // Employee salary advance requests with 2-level approval feeding monthly draft payroll deduction Cr 141 (#4527 Stage 6B).
       // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): HR Stage 6B commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
       salary_advance_request: columns(
@@ -199,9 +219,11 @@ export const hrManifest = defineModule({
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_opening', table: 'job_opening', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.leave_request', table: 'leave_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.offboarding_task', table: 'offboarding_task', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.okr_key_result', table: 'okr_key_result', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.okr_objective', table: 'okr_objective', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.onboarding_submission', table: 'onboarding_submission', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.one_on_one_note', table: 'one_on_one_note', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.overtime_request', table: 'overtime_request', legalEntityScoped: true, audit: 'command' },
     // Retro pay and offset deduction payroll adjustment items (#4527 Stage 6B).
     { type: 'hr.payroll_adjustment_item', table: 'payroll_adjustment_item', legalEntityScoped: true, audit: 'command' },
@@ -215,6 +237,8 @@ export const hrManifest = defineModule({
     { type: 'hr.payslip_receipt', table: 'payslip_receipt', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.pulse_response', table: 'pulse_response', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },
     // SME shift templates, weekly roster assignments, and 1-step shift swap requests (#5216 Stage 7A).

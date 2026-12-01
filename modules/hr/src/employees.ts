@@ -820,6 +820,9 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'one_on_one_note', ['summary', 'action_items', 'employee_reflection', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_response', ['comment', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -896,6 +899,14 @@ export const employeeErase = defineCommand({
       .set({ status: 'cancelled', updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where((eb) => eb.or([eb('requester_employee_id', '=', input.employeeId), eb('target_employee_id', '=', input.employeeId)]))
+      .where('status', '=', 'pending')
+      .returning('id')
+      .execute();
+    const cancelledOffboardingTasks = await ctx.trx
+      .updateTable('ludy_hr.offboarding_task')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
       .where('status', '=', 'pending')
       .returning('id')
       .execute();
@@ -1080,6 +1091,36 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedOffboardingTasks = await ctx.trx
+      .updateTable('ludy_hr.offboarding_task')
+      .set({ note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('note', 'is not', null)
+      .returning('id')
+      .execute();
+    const erasedOneOnOneNotes = await ctx.trx
+      .updateTable('ludy_hr.one_on_one_note')
+      .set({ summary: '[erased]', action_items: null, employee_reflection: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('summary', '!=', '[erased]'),
+          eb('action_items', 'is not', null),
+          eb('employee_reflection', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
+    const erasedPulseResponses = await ctx.trx
+      .updateTable('ludy_hr.pulse_response')
+      .set({ comment: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('comment', 'is not', null)
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1093,6 +1134,7 @@ export const employeeErase = defineCommand({
       cancelledPayrollAdjustments: cancelledAdjustments.length,
       cancelledBusinessTrips: cancelledTrips.length,
       cancelledShiftSwaps: cancelledShiftSwaps.length,
+      cancelledOffboardingTasks: cancelledOffboardingTasks.length,
       erasedOnboardingSubmissions: erasedOnboarding.length,
       erasedProbationReviews: erasedProbation.length,
       erasedAddendums: erasedAddendums.length,
@@ -1102,6 +1144,9 @@ export const employeeErase = defineCommand({
       erasedShiftAssignments: erasedShiftAssignments.length,
       erasedShiftSwaps: erasedShiftSwaps.length,
       erasedPayslipReceipts: erasedPayslipReceipts.length,
+      erasedOffboardingTasks: erasedOffboardingTasks.length,
+      erasedOneOnOneNotes: erasedOneOnOneNotes.length,
+      erasedPulseResponses: erasedPulseResponses.length,
       retentionEnded: until,
     });
     return {
@@ -1129,6 +1174,9 @@ export const employeeErase = defineCommand({
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',
         'payslip dispute and resolution notes',
+        'offboarding task notes',
+        'one-on-one check-in summaries, action items and employee reflections',
+        'pulse survey response comments',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },

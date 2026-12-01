@@ -135,10 +135,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.interview_scorecard',
   'ludy_hr.job_offer',
   'ludy_hr.kpi_commission_entry',
-  'ludy_hr.offboarding_task',
-  'ludy_hr.one_on_one_note',
-  'ludy_hr.pulse_response',
-  'ludy_hr.pulse_survey',
   'ludy_hr.recurring_allowance',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',

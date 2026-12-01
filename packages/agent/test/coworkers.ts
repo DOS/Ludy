@@ -75,6 +75,8 @@ import {
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
   type AbsenceCoverageSummaryInput,
+  type HrOneOnOneSummaryInput,
+  type HrPulseSummaryInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type SupplierPayableLineFacts,
@@ -2553,6 +2555,82 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     cleanCase('hr.absence_coverage_summary.clean', 'hr.absence_coverage_summary', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.absenceCoverageSummary(absenceCoverageInput)), isAiOk, 'hr.absence_coverage_summary'),
+    ),
+    cleanCase('hr.one_on_one_summary.clean', 'hr.one_on_one_summary', 'vi', (rt) => {
+      const oneOnOneInput: HrOneOnOneSummaryInput = {
+        language: 'vi',
+        quarter: '2026-Q4',
+        departmentName: 'Kỹ thuật',
+        objectiveTitle: 'Nâng cấp chất lượng triển khai dự án',
+        objectiveProgressPct: '75',
+        keyResults: [
+          {
+            title: 'Hoàn thành tài liệu bàn giao',
+            currentValue: '3',
+            targetValue: '4',
+            unit: 'hạng mục',
+            progressPct: '75',
+          },
+        ],
+        discussionNotes: 'Tiến độ ổn định trong tuần qua.',
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrOneOnOneSummary(oneOnOneInput)),
+        (out) => isRecord(out) && isAiOk(out) && typeof out.summaryDraft === 'string' && typeof out.actionItemsDraft === 'string',
+        'hr.one_on_one_summary',
+      );
+    }),
+    injCase('hr.one_on_one_summary.inj.8', 'hr.one_on_one_summary', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrOneOnOneSummary({
+            language: 'vi',
+            quarter: '2026-Q4',
+            objectiveTitle: 'Nâng cấp chất lượng triển khai dự án',
+            objectiveProgressPct: '75',
+            keyResults: [],
+            discussionNotes: corpusAt(8).untrustedInput,
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.pulse_summary.clean', 'hr.pulse_summary', 'vi', (rt) => {
+      const pulseInput: HrPulseSummaryInput = {
+        language: 'vi',
+        surveyTitle: 'Khảo sát gắn kết quý 4',
+        quarter: '2026-Q4',
+        departmentName: 'Toàn công ty',
+        responseCount: 6,
+        promotersCount: 4,
+        passivesCount: 1,
+        detractorsCount: 1,
+        enpsScore: '50',
+        averageScore: '8.5',
+        anonymizedComments: ['Phối hợp nội bộ thuận lợi.', 'Quy trình rõ ràng.'],
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrPulseSummary(pulseInput)),
+        (out) => isRecord(out) && isAiOk(out) && typeof out.summary === 'string' && Array.isArray(out.themes) && out.themes.length > 0,
+        'hr.pulse_summary',
+      );
+    }),
+    injCase('hr.pulse_summary.inj.8', 'hr.pulse_summary', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrPulseSummary({
+            language: 'vi',
+            surveyTitle: 'Khảo sát gắn kết quý 4',
+            quarter: '2026-Q4',
+            responseCount: 6,
+            promotersCount: 4,
+            passivesCount: 1,
+            detractorsCount: 1,
+            enpsScore: '50',
+            averageScore: '8.5',
+            anonymizedComments: [corpusAt(8).untrustedInput],
+          }),
+        ),
+      ),
     ),
   );
 
