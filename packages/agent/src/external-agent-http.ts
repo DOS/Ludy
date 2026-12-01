@@ -535,6 +535,7 @@ async function streamExternalAgentTurn(
   buildInit: (token: string) => RequestInit,
   fetchImpl: typeof fetch,
   maxOutputBytes: number,
+  signal: AbortSignal,
   onEvent: (event: ExternalAgentStreamEvent) => void,
 ): Promise<{ usage: { inputTokens: number; outputTokens: number } }> {
   const token = await getToken();
@@ -547,7 +548,7 @@ async function streamExternalAgentTurn(
   }
   let inputTokens = 0;
   let outputTokens = 0;
-  for await (const event of parseSseStream(response.body, maxOutputBytes)) {
+  for await (const event of parseSseStream(response.body, maxOutputBytes, signal)) {
     if ((event.type === 'agent.message' || event.type === 'session.status_idle') && event.usage) {
       if (event.usage.inputTokens !== undefined) inputTokens = event.usage.inputTokens;
       if (event.usage.outputTokens !== undefined) outputTokens = event.usage.outputTokens;
@@ -560,6 +561,7 @@ async function streamExternalAgentTurn(
 async function* parseSseStream(
   body: ReadableStream<Uint8Array>,
   maxOutputBytes: number,
+  signal?: AbortSignal,
 ): AsyncIterable<ExternalAgentStreamEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -569,6 +571,17 @@ async function* parseSseStream(
   let eventId = '';
   let dataLines: string[] = [];
   let completed = false;
+  let abortedBySignal = false;
+  let cancelPromise: Promise<void> | null = null;
+
+  const onAbort = () => {
+    abortedBySignal = true;
+    cancelPromise ??= reader.cancel(signal?.reason).catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
 
   const flushFrame = (): ExternalAgentStreamEvent | null => {
     const currentEvent = eventName;
@@ -604,8 +617,14 @@ async function* parseSseStream(
   };
 
   try {
+    if (abortedBySignal) {
+      throw signal?.reason ?? new DOMException('Aborted', 'AbortError');
+    }
     while (true) {
       const { value, done } = await reader.read();
+      if (abortedBySignal) {
+        throw signal?.reason ?? new DOMException('Aborted', 'AbortError');
+      }
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > maxOutputBytes) {
@@ -633,8 +652,10 @@ async function* parseSseStream(
     if (trailing !== null) yield trailing;
     completed = true;
   } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
     if (!completed) {
-      await reader.cancel().catch(() => {});
+      cancelPromise ??= reader.cancel().catch(() => {});
+      await cancelPromise;
     }
     reader.releaseLock();
   }
@@ -862,10 +883,11 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
         };
 
         const runTurn = async () => {
+          const turnSignal = combineSignals(streamTimeoutMs, controller.signal);
           await metered('kernel.coworker_chat', () =>
             streamExternalAgentTurn(
               url,
-              () => getAccessToken(scope, controller.signal),
+              () => getAccessToken(scope, turnSignal),
               (token) => ({
                 method: 'POST',
                 headers: {
@@ -876,10 +898,11 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                 },
                 body: JSON.stringify({ text: input.text }),
                 redirect: 'error',
-                signal: combineSignals(streamTimeoutMs, controller.signal),
+                signal: turnSignal,
               }),
               fetchImpl,
               maxOutputBytes,
+              turnSignal,
               (event) => {
                 queue.push(event);
                 wake();
