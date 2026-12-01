@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for external agent ports, RFC 7523 ES256 client assertion JWTs, OAuth token caching, SSE stream parsing,
-// AI meter enforcement, input validation, URL safety guards, and no-op defaults (#5681, #5673).
-import { generateKeyPairSync, verify } from 'node:crypto';
+// AI meter enforcement, input validation, URL safety guards, concurrency/cleanup hardening, and no-op defaults (#5681, #5673).
+import { createPrivateKey, generateKeyPairSync, verify } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
+  EXTERNAL_AGENT_SSE_MAX_BYTES,
   ExternalAgentHttpError,
   ExternalAgentNotConfiguredError,
   ExternalAgentStreamError,
@@ -23,9 +24,9 @@ import {
   type ExternalAgentStreamEvent,
 } from '../src/index.ts';
 
-function makeEcKeyPair() {
+function makeEcKeyPair(namedCurve = 'P-256') {
   return generateKeyPairSync('ec', {
-    namedCurve: 'P-256',
+    namedCurve,
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
@@ -108,9 +109,11 @@ describe('parseExternalAgentEnv', () => {
     expect(parseExternalAgentEnv({ ...base, AGENT_GATEWAY_URL: 'http://[::1]:8080' })?.gatewayUrl).toBe('http://[::1]:8080');
   });
 
-  it('supports AGENT_GATEWAY_PRIVATE_KEY_FILE and escaped newlines in PEM, and rejects non-EC keys', () => {
-    const { privateKey } = makeEcKeyPair();
+  it('supports AGENT_GATEWAY_PRIVATE_KEY_FILE and escaped newlines, and rejects RSA or non-P-256 EC curves', () => {
+    const { privateKey } = makeEcKeyPair('P-256');
     const rsa = makeRsaKeyPair();
+    const secp256k1 = makeEcKeyPair('secp256k1');
+    const p384 = makeEcKeyPair('P-384');
 
     const fromFile = parseExternalAgentEnv(
       {
@@ -134,19 +137,21 @@ describe('parseExternalAgentEnv', () => {
     });
     expect(escaped?.privateKeyPem).toContain('\n');
 
-    expect(() =>
-      parseExternalAgentEnv({
-        AGENT_GATEWAY_URL: 'https://gateway.example.test',
-        AGENT_GATEWAY_CLIENT_ID: 'client-1',
-        AGENT_GATEWAY_KEY_ID: 'kid-1',
-        AGENT_GATEWAY_PRIVATE_KEY_PEM: rsa.privateKey,
-      }),
-    ).toThrow(ExternalAgentValidationError);
+    for (const badKey of [rsa.privateKey, secp256k1.privateKey, p384.privateKey]) {
+      expect(() =>
+        parseExternalAgentEnv({
+          AGENT_GATEWAY_URL: 'https://gateway.example.test',
+          AGENT_GATEWAY_CLIENT_ID: 'client-1',
+          AGENT_GATEWAY_KEY_ID: 'kid-1',
+          AGENT_GATEWAY_PRIVATE_KEY_PEM: badKey,
+        }),
+      ).toThrow(ExternalAgentValidationError);
+    }
   });
 });
 
 describe('buildClientAssertionJwt', () => {
-  it('creates a valid RFC 7523 ES256 JWT with 64-byte IEEE P1363 signature', () => {
+  it('creates a valid RFC 7523 ES256 JWT with 64-byte IEEE P1363 signature and redirect=error', async () => {
     const { privateKey, publicKey } = makeEcKeyPair();
     const cfg = parseExternalAgentEnv({
       AGENT_GATEWAY_URL: 'https://gateway.example.test',
@@ -156,7 +161,9 @@ describe('buildClientAssertionJwt', () => {
     })!;
 
     let capturedBody = '';
+    const seenRedirects: Array<RequestRedirect | undefined> = [];
     const fetchFake: typeof fetch = async (input, init) => {
+      seenRedirects.push(init?.redirect);
       const url = String(input);
       if (url.endsWith('/v1/apps/oauth/token')) {
         capturedBody = String(init?.body ?? '');
@@ -171,47 +178,51 @@ describe('buildClientAssertionJwt', () => {
       randomUUID: () => 'jti-fixed-1',
     });
 
-    return client
-      .createSession({ agentId: 'vy', scope: { grantId: 'grant-1', memberId: 'user-1', subOrgId: 'org-1' } })
-      .then((session) => {
-        expect(session.sessionId).toBe('sess-1');
-        const params = new URLSearchParams(capturedBody);
-        expect(params.get('grant_type')).toBe('client_credentials');
-        expect(params.get('client_assertion_type')).toBe('urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
-        expect(params.get('grant_id')).toBe('grant-1');
-        expect(params.get('member')).toBe('user-1');
-        expect(params.get('sub_org')).toBe('org-1');
-        expect(params.get('client_id')).toBe('ludy-cloud');
+    const session = await client.createSession({
+      agentId: 'vy',
+      scope: { grantId: 'grant-1', memberId: 'user-1', subOrgId: 'org-1' },
+    });
+    expect(session.sessionId).toBe('sess-1');
+    expect(seenRedirects).toEqual(['error', 'error']);
 
-        const jwt = params.get('client_assertion')!;
-        const parts = jwt.split('.');
-        expect(parts).toHaveLength(3);
-        const header = JSON.parse(Buffer.from(parts[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
-        const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
-        const sig = Buffer.from(parts[2]!, 'base64url');
-        expect(header).toEqual({ alg: 'ES256', typ: 'JWT', kid: 'key-2026-12' });
-        expect(payload).toEqual({
-          iss: 'ludy-cloud',
-          sub: 'ludy-cloud',
-          aud: 'https://gateway.example.test/v1/apps/oauth/token',
-          iat: 1_700_000_000,
-          exp: 1_700_000_300,
-          jti: 'jti-fixed-1',
-        });
-        expect(sig.length).toBe(64);
-        const ok = verify(
-          'sha256',
-          Buffer.from(`${parts[0]!}.${parts[1]!}`, 'utf8'),
-          { key: publicKey, dsaEncoding: 'ieee-p1363' },
-          sig,
-        );
-        expect(ok).toBe(true);
-      });
+    const params = new URLSearchParams(capturedBody);
+    expect(params.get('grant_type')).toBe('client_credentials');
+    expect(params.get('client_assertion_type')).toBe('urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
+    expect(params.get('grant_id')).toBe('grant-1');
+    expect(params.get('member')).toBe('user-1');
+    expect(params.get('sub_org')).toBe('org-1');
+    expect(params.get('client_id')).toBe('ludy-cloud');
+
+    const jwt = params.get('client_assertion')!;
+    const parts = jwt.split('.');
+    expect(parts).toHaveLength(3);
+    const header = JSON.parse(Buffer.from(parts[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+    const sig = Buffer.from(parts[2]!, 'base64url');
+    expect(header).toEqual({ alg: 'ES256', typ: 'JWT', kid: 'key-2026-12' });
+    expect(payload).toEqual({
+      iss: 'ludy-cloud',
+      sub: 'ludy-cloud',
+      aud: 'https://gateway.example.test/v1/apps/oauth/token',
+      iat: 1_700_000_000,
+      exp: 1_700_000_300,
+      jti: 'jti-fixed-1',
+    });
+    expect(sig.length).toBe(64);
+    const ok = verify(
+      'sha256',
+      Buffer.from(`${parts[0]!}.${parts[1]!}`, 'utf8'),
+      { key: publicKey, dsaEncoding: 'ieee-p1363' },
+      sig,
+    );
+    expect(ok).toBe(true);
   });
 
-  it('produces verifiable signatures directly via buildClientAssertionJwt', async () => {
-    const { privateKey, publicKey } = makeEcKeyPair();
-    const { createPrivateKey } = await import('node:crypto');
+  it('produces verifiable signatures directly and rejects non-P-256 keys', () => {
+    const { privateKey, publicKey } = makeEcKeyPair('P-256');
+    const secp256k1 = makeEcKeyPair('secp256k1');
+    const p384 = makeEcKeyPair('P-384');
+
     const jwt = buildClientAssertionJwt({
       clientId: 'c1',
       keyId: 'k1',
@@ -222,11 +233,37 @@ describe('buildClientAssertionJwt', () => {
     });
     const [h, p, s] = jwt.split('.') as [string, string, string];
     expect(verify('sha256', Buffer.from(`${h}.${p}`, 'utf8'), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url'))).toBe(true);
+
+    for (const badPem of [secp256k1.privateKey, p384.privateKey]) {
+      expect(() =>
+        buildClientAssertionJwt({
+          clientId: 'c1',
+          keyId: 'k1',
+          audience: 'https://gateway.example.test/v1/apps/oauth/token',
+          privateKey: createPrivateKey(badPem),
+        }),
+      ).toThrow(ExternalAgentValidationError);
+    }
   });
 });
 
 describe('createExternalAgentHttpClient', () => {
-  it('caches tokens per (grantId, memberId, subOrgId) and refreshes 30s before expiry', async () => {
+  it('validates config timeouts and maxOutputBytes', () => {
+    const { privateKey } = makeEcKeyPair();
+    const base = {
+      gatewayUrl: 'https://gateway.example.test',
+      clientId: 'c1',
+      keyId: 'k1',
+      privateKeyPem: privateKey,
+    };
+
+    expect(() => createExternalAgentHttpClient({ ...base, requestTimeoutMs: 0 })).toThrow(ExternalAgentValidationError);
+    expect(() => createExternalAgentHttpClient({ ...base, streamTimeoutMs: -1 })).toThrow(ExternalAgentValidationError);
+    expect(() => createExternalAgentHttpClient({ ...base, maxOutputBytes: 1.5 })).toThrow(ExternalAgentValidationError);
+    expect(() => createExternalAgentHttpClient({ ...base, maxOutputBytes: EXTERNAL_AGENT_SSE_MAX_BYTES + 1 })).toThrow(ExternalAgentValidationError);
+  });
+
+  it('caches tokens per (grantId, memberId, subOrgId), captures requestedAtMs before fetch, and caps TTL at 86400s', async () => {
     const { privateKey } = makeEcKeyPair();
     let nowMs = 1_700_000_000_000;
     let tokenCalls = 0;
@@ -236,7 +273,10 @@ describe('createExternalAgentHttpClient', () => {
       const url = String(input);
       if (url.endsWith('/v1/apps/oauth/token')) {
         tokenCalls += 1;
-        return new Response(JSON.stringify({ access_token: `tok-${tokenCalls}`, expires_in: 100 }), { status: 200 });
+        // Simulate 10s network latency during token exchange; expiry must count from requestedAtMs (before fetch).
+        nowMs += 10_000;
+        const expiresIn = tokenCalls === 1 ? 100 : 10_000_000;
+        return new Response(JSON.stringify({ access_token: `tok-${tokenCalls}`, expires_in: expiresIn }), { status: 200 });
       }
       const headers = new Headers(init?.headers);
       authHeaders.push(headers.get('authorization') ?? '');
@@ -260,23 +300,127 @@ describe('createExternalAgentHttpClient', () => {
     await client.createSession({ agentId: 'vy', scope: scopeA });
     expect(tokenCalls).toBe(1);
 
-    // Different member uses a distinct cached token.
+    // Different member uses a distinct cached token (with huge expires_in capped to 86,400s).
     await client.createSession({ agentId: 'vy', scope: scopeB });
     expect(tokenCalls).toBe(2);
 
-    // Within 30s of expiry (100s - 30s = 70s), scopeA refreshes.
-    nowMs += 70_000;
+    // scopeA requested at T=0 with expires_in=100 -> expires at T=100s; refresh skew 30s -> stale at T=70s.
+    // nowMs is currently T=20s (from 2 token calls); advance +50s to T=70s.
+    nowMs += 50_000;
     await client.createSession({ agentId: 'vy', scope: scopeA });
     expect(tokenCalls).toBe(3);
-    expect(authHeaders).toEqual(['Bearer tok-1', 'Bearer tok-1', 'Bearer tok-2', 'Bearer tok-3']);
+
+    // Advance scopeB past 86,400s cap (currently ~80s after scopeB's request): advance 86,400s -> scopeB must refresh.
+    nowMs += 86_400_000;
+    await client.createSession({ agentId: 'vy', scope: scopeB });
+    expect(tokenCalls).toBe(4);
+    expect(authHeaders).toEqual(['Bearer tok-1', 'Bearer tok-1', 'Bearer tok-2', 'Bearer tok-3', 'Bearer tok-4']);
   });
 
-  it('streams SSE events across chunk boundaries, handles keepalives, and enforces AI meter', async () => {
+  it('evicts expired and LRU entries when tokenCache reaches maxTokenCacheEntries', async () => {
+    const { privateKey } = makeEcKeyPair();
+    let nowMs = 1_700_000_000_000;
+    let tokenCalls = 0;
+
+    const client = createExternalAgentHttpClient(
+      {
+        gatewayUrl: 'https://gateway.example.test',
+        clientId: 'c1',
+        keyId: 'k1',
+        privateKeyPem: privateKey,
+      },
+      {
+        maxTokenCacheEntries: 2,
+        now: () => nowMs,
+        fetch: async (input) => {
+          if (String(input).endsWith('/v1/apps/oauth/token')) {
+            tokenCalls += 1;
+            return new Response(JSON.stringify({ access_token: `tok-${tokenCalls}`, expires_in: 120 }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ session_id: 's1', agent_id: 'vy', status: 'active' }), { status: 200 });
+        },
+      },
+    );
+
+    const s1 = { grantId: 'g1' };
+    const s2 = { grantId: 'g2' };
+    const s3 = { grantId: 'g3' };
+
+    await client.createSession({ agentId: 'vy', scope: s1 });
+    await client.createSession({ agentId: 'vy', scope: s2 });
+    expect(tokenCalls).toBe(2);
+
+    // Touch s1 so s2 becomes the LRU entry, then insert s3 -> s2 is evicted, s1 stays cached.
+    await client.createSession({ agentId: 'vy', scope: s1 });
+    expect(tokenCalls).toBe(2);
+
+    await client.createSession({ agentId: 'vy', scope: s3 });
+    expect(tokenCalls).toBe(3);
+
+    // s1 should still be cached; s2 must re-exchange.
+    await client.createSession({ agentId: 'vy', scope: s1 });
+    expect(tokenCalls).toBe(3);
+
+    await client.createSession({ agentId: 'vy', scope: s2 });
+    expect(tokenCalls).toBe(4);
+
+    // Expire all entries and ensure cleanup lets new inserts without stale entries lingering.
+    nowMs += 120_000;
+    await client.createSession({ agentId: 'vy', scope: s1 });
+    expect(tokenCalls).toBe(5);
+  });
+
+  it('isolates caller abort signals from shared in-flight token exchanges and blocks post-close cache writes', async () => {
+    const { privateKey } = makeEcKeyPair();
+    let releaseToken!: (res: Response) => void;
+    let tokenCalls = 0;
+
+    const client = createExternalAgentHttpClient(
+      {
+        gatewayUrl: 'https://gateway.example.test',
+        clientId: 'c1',
+        keyId: 'k1',
+        privateKeyPem: privateKey,
+      },
+      {
+        fetch: async (input) => {
+          if (String(input).endsWith('/v1/apps/oauth/token')) {
+            tokenCalls += 1;
+            return new Promise<Response>((resolve) => {
+              releaseToken = resolve;
+            });
+          }
+          return new Response(JSON.stringify({ session_id: 's1', agent_id: 'vy', status: 'active' }), { status: 200 });
+        },
+      },
+    );
+
+    const acA = new AbortController();
+    const pA = client.createSession({ agentId: 'vy', scope: { grantId: 'g-shared' }, signal: acA.signal });
+    const pB = client.createSession({ agentId: 'vy', scope: { grantId: 'g-shared' } });
+
+    acA.abort();
+    await expect(pA).rejects.toThrow();
+
+    releaseToken(new Response(JSON.stringify({ access_token: 'tok-shared', expires_in: 300 }), { status: 200 }));
+    await expect(pB).resolves.toMatchObject({ sessionId: 's1' });
+    expect(tokenCalls).toBe(1);
+
+    // Close prevents subsequent requests and cache use.
+    client.close?.();
+    await expect(client.createSession({ agentId: 'vy', scope: { grantId: 'g-shared' } })).rejects.toThrow(ExternalAgentValidationError);
+  });
+
+  it('streams SSE events across chunk boundaries, handles keepalives, enforces AI meter before token exchange, and sets redirect=error', async () => {
     const { privateKey } = makeEcKeyPair();
     const recorded: Array<{ call: AiCall; usage: AiUsage }> = [];
     const admitted: AiCall[] = [];
+    let fetchCalls = 0;
+    const seenRedirects: Array<RequestRedirect | undefined> = [];
 
     const fetchFake: typeof fetch = async (input, init) => {
+      fetchCalls += 1;
+      seenRedirects.push(init?.redirect);
       const url = String(input);
       if (url.endsWith('/v1/apps/oauth/token')) {
         return new Response(JSON.stringify({ access_token: 'tok-sse', expires_in: 300 }), { status: 200 });
@@ -305,7 +449,7 @@ describe('createExternalAgentHttpClient', () => {
       { fetch: fetchFake },
     );
 
-    // Outside withAiScope, sendMessage fails closed with AiMeterMissingError.
+    // Outside withAiScope, sendMessage fails closed BEFORE any token exchange or outbound fetch.
     await expect(async () => {
       for await (const _ev of client.sendMessage({
         agentId: 'vy',
@@ -317,6 +461,7 @@ describe('createExternalAgentHttpClient', () => {
         // unreachable
       }
     }).rejects.toThrow(AiMeterMissingError);
+    expect(fetchCalls).toBe(0);
 
     const meter: AiMeter = {
       async admit(call) {
@@ -349,13 +494,14 @@ describe('createExternalAgentHttpClient', () => {
       'agent.message',
       'session.status_idle',
     ]);
+    expect(seenRedirects).toEqual(['error', 'error']);
     expect(admitted[0]?.feature).toBe('kernel.coworker_chat');
     expect(admitted[0]?.module).toBe('kernel');
     expect(recorded).toHaveLength(1);
     expect(recorded[0]?.usage).toEqual({ inputTokens: 12, outputTokens: 7 });
   });
 
-  it('releases AI meter reservation on HTTP error and rejects when budget is exhausted', async () => {
+  it('blocks budget exhaustion with zero outbound calls and releases reservation on HTTP error', async () => {
     const { privateKey } = makeEcKeyPair();
     let released = 0;
     let fetchCalls = 0;
@@ -373,7 +519,7 @@ describe('createExternalAgentHttpClient', () => {
           if (String(input).endsWith('/v1/apps/oauth/token')) {
             return new Response(JSON.stringify({ access_token: 'tok-1', expires_in: 300 }), { status: 200 });
           }
-          return new Response(JSON.stringify({ code: 'UPSTREAM_DOWN', message: 'busy' }), {
+          return new Response(JSON.stringify({ code: 'UPSTREAM_DOWN', message: 'busy\u202E' }), {
             status: 503,
             headers: { 'retry-after': '5' },
           });
@@ -401,8 +547,8 @@ describe('createExternalAgentHttpClient', () => {
         }
       }),
     ).rejects.toThrow(AiBudgetExhaustedError);
-    // Token exchange ran before metered() or no message call ran; token was exchanged once, message blocked at admit().
-    expect(fetchCalls).toBe(1);
+    // meter.admit() runs before getAccessToken, so zero network calls occur.
+    expect(fetchCalls).toBe(0);
 
     const releasingMeter: AiMeter = {
       async admit() {
@@ -426,12 +572,71 @@ describe('createExternalAgentHttpClient', () => {
           // unreachable
         }
       }),
-    ).rejects.toMatchObject({ name: 'ExternalAgentHttpError', status: 503, retryable: true, retryAfterMs: 5000, errorCode: 'UPSTREAM_DOWN' });
+    ).rejects.toMatchObject({ name: 'ExternalAgentHttpError', status: 503, retryable: true, retryAfterMs: 5000, errorCode: 'UPSTREAM_DOWN', message: 'busy' });
     expect(released).toBe(1);
+    expect(fetchCalls).toBe(2);
   });
 
-  it('validates Idempotency-Key, 32 KiB text cap, and 1 MiB SSE output cap', async () => {
+  it('cancels underlying SSE stream reader on early consumer break and bounds error bodies to 64 KiB', async () => {
     const { privateKey } = makeEcKeyPair();
+    let streamCancelled = false;
+
+    const client = createExternalAgentHttpClient(
+      {
+        gatewayUrl: 'https://gateway.example.test',
+        clientId: 'c1',
+        keyId: 'k1',
+        privateKeyPem: privateKey,
+      },
+      {
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.endsWith('/v1/apps/oauth/token')) {
+            return new Response(JSON.stringify({ access_token: 'tok-1', expires_in: 300 }), { status: 200 });
+          }
+          if (url.endsWith('/sessions')) {
+            // 100 KiB error body exceeds 64 KiB cap; readHttpError must cancel and fall back cleanly.
+            const huge = new Uint8Array(100 * 1024).fill(65);
+            return new Response(huge, { status: 502 });
+          }
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('event: session.status_running\ndata: {"session_id":"s1"}\n\n'));
+              controller.enqueue(encoder.encode('event: agent.message_delta\ndata: {"session_id":"s1","delta":"hi"}\n\n'));
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      },
+    );
+
+    await expect(client.createSession({ agentId: 'vy', scope: { grantId: 'g1' } })).rejects.toMatchObject({
+      name: 'ExternalAgentHttpError',
+      status: 502,
+    });
+
+    await withAiScope({ orgId: 'org-1', meter: UNMETERED }, async () => {
+      for await (const ev of client.sendMessage({
+        agentId: 'vy',
+        sessionId: 's1',
+        scope: { grantId: 'g1' },
+        text: 'hello',
+        idempotencyKey: 'early-break-1',
+      })) {
+        expect(ev.type).toBe('session.status_running');
+        break;
+      }
+    });
+    expect(streamCancelled).toBe(true);
+  });
+
+  it('validates path segments, Idempotency-Key, 32 KiB text cap, 1 MiB SSE output cap, and malformed JSON', async () => {
+    const { privateKey } = makeEcKeyPair();
+    let mode: 'sse' | 'bad-token-json' | 'bad-api-json' = 'sse';
     const client = createExternalAgentHttpClient(
       {
         gatewayUrl: 'https://gateway.example.test',
@@ -443,13 +648,32 @@ describe('createExternalAgentHttpClient', () => {
       {
         fetch: async (input) => {
           if (String(input).endsWith('/v1/apps/oauth/token')) {
+            if (mode === 'bad-token-json') {
+              return new Response('not-json', { status: 200 });
+            }
             return new Response(JSON.stringify({ access_token: 'tok-1', expires_in: 300 }), { status: 200 });
+          }
+          if (mode === 'bad-api-json') {
+            return new Response('<html>not json</html>', { status: 200 });
           }
           const bigDelta = 'a'.repeat(200);
           return sseResponse([`event: agent.message_delta\ndata: {"session_id":"s1","delta":"${bigDelta}"}\n\n`]);
         },
       },
     );
+
+    for (const badSegment of ['../etc', 'a/b', 'a\\b', 'a?b', 'a#b', 'a\x00b', 'a\nb', 'a\x7fb']) {
+      await expect(client.createSession({ agentId: badSegment, scope: { grantId: 'g1' } })).rejects.toThrow(ExternalAgentValidationError);
+      expect(() =>
+        client.sendMessage({
+          agentId: 'vy',
+          sessionId: badSegment,
+          scope: { grantId: 'g1' },
+          text: 'hello',
+          idempotencyKey: 'valid-key-1',
+        }),
+      ).toThrow(ExternalAgentValidationError);
+    }
 
     expect(() =>
       client.sendMessage({
@@ -494,11 +718,18 @@ describe('createExternalAgentHttpClient', () => {
         }
       }),
     ).rejects.toMatchObject({ name: 'ExternalAgentStreamError', code: 'OUTPUT_LIMIT_EXCEEDED' });
+
+    mode = 'bad-token-json';
+    await expect(client.createSession({ agentId: 'vy', scope: { grantId: 'g-bad-tok' } })).rejects.toThrow(ExternalAgentHttpError);
+
+    mode = 'bad-api-json';
+    await expect(client.createSession({ agentId: 'vy', scope: { grantId: 'g1' } })).rejects.toThrow(ExternalAgentHttpError);
   });
 
-  it('parses session.error, listEvents, and interruptRun', async () => {
+  it('parses session.error, listEvents, and interruptRun with redirect=error', async () => {
     const { privateKey } = makeEcKeyPair();
     const seenUrls: string[] = [];
+    const seenRedirects: Array<RequestRedirect | undefined> = [];
 
     const client = createExternalAgentHttpClient(
       {
@@ -508,9 +739,10 @@ describe('createExternalAgentHttpClient', () => {
         privateKeyPem: privateKey,
       },
       {
-        fetch: async (input) => {
+        fetch: async (input, init) => {
           const url = String(input);
           seenUrls.push(url);
+          seenRedirects.push(init?.redirect);
           if (url.endsWith('/v1/apps/oauth/token')) {
             return new Response(JSON.stringify({ access_token: 'tok-1', expires_in: 300 }), { status: 200 });
           }
@@ -541,6 +773,7 @@ describe('createExternalAgentHttpClient', () => {
     expect(interrupted).toEqual({ sessionId: 's1', interrupted: true, runId: 'r1' });
     expect(seenUrls.some((u) => u.endsWith('/v1/apps/agents/vy/sessions/s1/events?cursor=cur-1&limit=25'))).toBe(true);
     expect(seenUrls.some((u) => u.endsWith('/v1/apps/agents/vy/sessions/s1/interrupt'))).toBe(true);
+    expect(seenRedirects.every((r) => r === 'error')).toBe(true);
   });
 
   it('provides fail-closed no-op default adapters', async () => {

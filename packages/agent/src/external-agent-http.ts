@@ -27,12 +27,16 @@ import { metered } from './meter.ts';
 
 const TOKEN_REFRESH_SKEW_MS = 30_000;
 const ASSERTION_LIFETIME_SECONDS = 300;
+const MAX_TOKEN_TTL_SECONDS = 86_400;
+const MAX_TOKEN_CACHE_ENTRIES = 10_000;
+const MAX_HTTP_ERROR_BODY_BYTES = 65_536;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_STREAM_TIMEOUT_MS = 120_000;
 const ES256_RAW_SIGNATURE_BYTES = 64;
 const JWT_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const VALID_ROLES = new Set(['assistant', 'user', 'system']);
+const P256_CURVES = new Set(['prime256v1', 'secp256r1', 'P-256']);
 
 export interface ExternalAgentHttpConfig {
   gatewayUrl: string;
@@ -48,6 +52,7 @@ export interface ExternalAgentHttpDeps {
   fetch?: typeof fetch | undefined;
   now?: (() => number) | undefined;
   randomUUID?: (() => string) | undefined;
+  maxTokenCacheEntries?: number | undefined;
 }
 
 interface CachedToken {
@@ -59,6 +64,25 @@ function trimTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
   return value.slice(0, end);
+}
+
+function requirePositiveInt(value: number | undefined, fallback: number, field: string, max?: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ExternalAgentValidationError(`${field} must be a positive integer`, field);
+  }
+  if (max !== undefined && value > max) {
+    throw new ExternalAgentValidationError(`${field} must be at most ${max}`, field);
+  }
+  return value;
+}
+
+function hasAsciiControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
 }
 
 function normalizeGatewayUrl(rawUrl: string): string {
@@ -94,6 +118,16 @@ function normalizePem(rawPem: string): string {
   return trimmed;
 }
 
+function assertP256EcPrivateKey(key: KeyObject): void {
+  if (key.type !== 'private' || key.asymmetricKeyType !== 'ec') {
+    throw new ExternalAgentValidationError('External agent private key must be an EC private key for ES256', 'privateKeyPem');
+  }
+  const namedCurve = key.asymmetricKeyDetails?.namedCurve;
+  if (namedCurve === undefined || !P256_CURVES.has(namedCurve)) {
+    throw new ExternalAgentValidationError('External agent EC private key must use the P-256 curve for ES256', 'privateKeyPem');
+  }
+}
+
 function parseEcPrivateKey(pem: string): KeyObject {
   const normalized = normalizePem(pem);
   if (normalized === '') {
@@ -105,9 +139,7 @@ function parseEcPrivateKey(pem: string): KeyObject {
   } catch {
     throw new ExternalAgentValidationError('External agent private key PEM is invalid', 'privateKeyPem');
   }
-  if (key.type !== 'private' || key.asymmetricKeyType !== 'ec') {
-    throw new ExternalAgentValidationError('External agent private key must be an EC private key for ES256', 'privateKeyPem');
-  }
+  assertP256EcPrivateKey(key);
   return key;
 }
 
@@ -121,7 +153,15 @@ function requireNonEmptyString(value: string, field: string): string {
 
 function encodePathSegment(value: string, field: string): string {
   const clean = requireNonEmptyString(value, field);
-  if (clean.includes('/') || clean.includes('\\') || clean === '.' || clean === '..') {
+  if (
+    clean.includes('/') ||
+    clean.includes('\\') ||
+    clean.includes('?') ||
+    clean.includes('#') ||
+    clean === '.' ||
+    clean === '..' ||
+    hasAsciiControlChars(clean)
+  ) {
     throw new ExternalAgentValidationError(`${field} contains invalid path characters`, field);
   }
   return encodeURIComponent(clean);
@@ -202,6 +242,7 @@ export function buildClientAssertionJwt(params: {
   nowMs?: number | undefined;
   jti?: string | undefined;
 }): string {
+  assertP256EcPrivateKey(params.privateKey);
   const nowSeconds = Math.floor((params.nowMs ?? Date.now()) / 1000);
   const header = Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: params.keyId }), 'utf8').toString('base64url');
   const payload = Buffer.from(
@@ -353,8 +394,8 @@ export function parseExternalAgentStreamEvent(
       };
     }
     case 'session.error': {
-      const code = readOptionalString(raw, 'code', 'error_code') ?? 'EXTERNAL_AGENT_ERROR';
-      const message = stripStealthControls(readOptionalString(raw, 'message', 'error') ?? 'External agent session failed');
+      const code = stripStealthControls(readOptionalString(raw, 'code', 'error_code') ?? 'EXTERNAL_AGENT_ERROR').slice(0, 128);
+      const message = stripStealthControls(readOptionalString(raw, 'message', 'error') ?? 'External agent session failed').slice(0, 500);
       const retryable = typeof raw.retryable === 'boolean' ? raw.retryable : undefined;
       return {
         type: 'session.error',
@@ -387,25 +428,78 @@ function parseRetryAfterMs(headers: Headers): number | null {
   return null;
 }
 
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let completed = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      const remaining = maxBytes - total;
+      if (remaining <= 0) break;
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+  if (total === 0) return '';
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 async function readHttpError(response: Response): Promise<ExternalAgentHttpError> {
   const retryAfterMs = parseRetryAfterMs(response.headers);
   let errorCode: string | null = null;
   let message = `External agent gateway returned HTTP ${response.status}`;
   try {
-    const text = await response.text();
+    const text = await readBoundedText(response, MAX_HTTP_ERROR_BODY_BYTES);
     if (text !== '') {
       const parsed: unknown = JSON.parse(text);
       if (isRecord(parsed)) {
         const nested = isRecord(parsed.error) ? parsed.error : parsed;
-        errorCode = readOptionalString(nested, 'code', 'error_code', 'error') ?? null;
-        const msg = readOptionalString(nested, 'message', 'error_description');
-        if (msg !== undefined) message = msg.slice(0, 500);
+        const rawCode = readOptionalString(nested, 'code', 'error_code', 'error');
+        if (rawCode !== undefined) {
+          const cleanCode = stripStealthControls(rawCode).trim().slice(0, 128);
+          errorCode = cleanCode === '' ? null : cleanCode;
+        }
+        const rawMsg = readOptionalString(nested, 'message', 'error_description');
+        if (rawMsg !== undefined) {
+          const cleanMsg = stripStealthControls(rawMsg).trim().slice(0, 500);
+          if (cleanMsg !== '') message = cleanMsg;
+        }
       }
     }
   } catch {
-    // Non-JSON or unreadable error body: keep status-based message without leaking raw payload.
+    // Non-JSON, truncated, or unreadable error body: keep status-based message without leaking raw payload.
   }
   return new ExternalAgentHttpError(response.status, message, { errorCode, retryAfterMs });
+}
+
+async function readJsonObject(response: Response, endpointLabel: string): Promise<Record<string, unknown>> {
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new ExternalAgentHttpError(response.status, `${endpointLabel} returned malformed JSON`, { retryable: false });
+  }
+  if (!isRecord(payload)) {
+    throw new ExternalAgentHttpError(response.status, `${endpointLabel} returned non-object JSON`, { retryable: false });
+  }
+  return payload;
 }
 
 function combineSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
@@ -413,15 +507,38 @@ function combineSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 // Standalone helper so packages/agent/test/meter-coverage.test.ts verifies every message call passes through metered().
 async function streamExternalAgentTurn(
   url: string,
-  init: RequestInit,
+  getToken: () => Promise<string>,
+  buildInit: (token: string) => RequestInit,
   fetchImpl: typeof fetch,
   maxOutputBytes: number,
   onEvent: (event: ExternalAgentStreamEvent) => void,
 ): Promise<{ usage: { inputTokens: number; outputTokens: number } }> {
-  const response = await fetchImpl(url, init);
+  const token = await getToken();
+  const response = await fetchImpl(url, buildInit(token));
   if (!response.ok) {
     throw await readHttpError(response);
   }
@@ -451,6 +568,7 @@ async function* parseSseStream(
   let eventName = '';
   let eventId = '';
   let dataLines: string[] = [];
+  let completed = false;
 
   const flushFrame = (): ExternalAgentStreamEvent | null => {
     const currentEvent = eventName;
@@ -491,7 +609,6 @@ async function* parseSseStream(
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > maxOutputBytes) {
-        await reader.cancel();
         throw new ExternalAgentStreamError('OUTPUT_LIMIT_EXCEEDED', `External agent SSE stream exceeded ${maxOutputBytes} byte cap`);
       }
       buffer += decoder.decode(value, { stream: true });
@@ -514,7 +631,11 @@ async function* parseSseStream(
     }
     const trailing = flushFrame();
     if (trailing !== null) yield trailing;
+    completed = true;
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }
@@ -524,9 +645,20 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
   const clientId = requireNonEmptyString(config.clientId, 'clientId');
   const keyId = requireNonEmptyString(config.keyId, 'keyId');
   const privateKey = parseEcPrivateKey(config.privateKeyPem);
-  const requestTimeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  const streamTimeoutMs = config.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
-  const maxOutputBytes = config.maxOutputBytes ?? EXTERNAL_AGENT_SSE_MAX_BYTES;
+  const requestTimeoutMs = requirePositiveInt(config.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, 'requestTimeoutMs');
+  const streamTimeoutMs = requirePositiveInt(config.streamTimeoutMs, DEFAULT_STREAM_TIMEOUT_MS, 'streamTimeoutMs');
+  const maxOutputBytes = requirePositiveInt(
+    config.maxOutputBytes,
+    EXTERNAL_AGENT_SSE_MAX_BYTES,
+    'maxOutputBytes',
+    EXTERNAL_AGENT_SSE_MAX_BYTES,
+  );
+  const maxTokenCacheEntries = requirePositiveInt(
+    deps.maxTokenCacheEntries,
+    MAX_TOKEN_CACHE_ENTRIES,
+    'maxTokenCacheEntries',
+    MAX_TOKEN_CACHE_ENTRIES,
+  );
   const fetchImpl = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;
   const nextUuid = deps.randomUUID ?? randomUUID;
@@ -534,14 +666,35 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 
   const tokenCache = new Map<string, CachedToken>();
   const inFlightTokens = new Map<string, Promise<string>>();
+  let closed = false;
 
-  async function exchangeToken(scope: { grantId: string; memberId?: string; subOrgId?: string }, signal?: AbortSignal): Promise<CachedToken> {
+  function pruneAndStoreToken(cacheKey: string, fresh: CachedToken): void {
+    const currentMs = now();
+    for (const [k, entry] of tokenCache) {
+      if (currentMs >= entry.expiresAtMs - TOKEN_REFRESH_SKEW_MS) {
+        tokenCache.delete(k);
+      }
+    }
+    if (tokenCache.has(cacheKey)) {
+      tokenCache.delete(cacheKey);
+    } else {
+      while (tokenCache.size >= maxTokenCacheEntries) {
+        const oldestKey = tokenCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        tokenCache.delete(oldestKey);
+      }
+    }
+    tokenCache.set(cacheKey, fresh);
+  }
+
+  async function exchangeToken(scope: { grantId: string; memberId?: string; subOrgId?: string }): Promise<CachedToken> {
+    const requestedAtMs = now();
     const assertion = buildClientAssertionJwt({
       clientId,
       keyId,
       audience: tokenEndpointUrl,
       privateKey,
-      nowMs: now(),
+      nowMs: requestedAtMs,
       jti: nextUuid(),
     });
     const form = new URLSearchParams();
@@ -560,47 +713,61 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
         accept: 'application/json',
       },
       body: form.toString(),
-      signal: combineSignals(requestTimeoutMs, signal),
+      redirect: 'error',
+      signal: AbortSignal.timeout(requestTimeoutMs),
     });
     if (!response.ok) {
       throw await readHttpError(response);
     }
-    const payload: unknown = await response.json();
-    if (!isRecord(payload)) {
-      throw new ExternalAgentHttpError(response.status, 'Token endpoint returned non-object JSON', { retryable: false });
-    }
+    const payload = await readJsonObject(response, 'Token endpoint');
     const accessToken = readOptionalString(payload, 'access_token');
     if (accessToken === undefined) {
       throw new ExternalAgentHttpError(response.status, 'Token endpoint response missing access_token', { retryable: false });
     }
     const expiresInRaw = payload.expires_in;
-    const expiresInSec = typeof expiresInRaw === 'number' && Number.isFinite(expiresInRaw) && expiresInRaw > 0 ? expiresInRaw : 300;
+    const rawExpiresInSec = typeof expiresInRaw === 'number' && Number.isFinite(expiresInRaw) && expiresInRaw > 0 ? expiresInRaw : 300;
+    const expiresInSec = Math.min(rawExpiresInSec, MAX_TOKEN_TTL_SECONDS);
     return {
       accessToken,
-      expiresAtMs: now() + expiresInSec * 1000,
+      expiresAtMs: requestedAtMs + expiresInSec * 1000,
     };
   }
 
   async function getAccessToken(scope: { grantId: string; memberId?: string; subOrgId?: string }, signal?: AbortSignal): Promise<string> {
-    const cacheKey = JSON.stringify([scope.grantId, scope.memberId ?? null, scope.subOrgId ?? null]);
-    const cached = tokenCache.get(cacheKey);
-    if (cached && now() < cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS) {
-      return cached.accessToken;
+    if (closed) {
+      throw new ExternalAgentValidationError('External agent HTTP client has been closed', 'client');
     }
-    const pending = inFlightTokens.get(cacheKey);
-    if (pending) return pending;
-
-    const promise = (async () => {
-      try {
-        const fresh = await exchangeToken(scope, signal);
-        tokenCache.set(cacheKey, fresh);
-        return fresh.accessToken;
-      } finally {
-        inFlightTokens.delete(cacheKey);
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    const cacheKey = JSON.stringify([scope.grantId, scope.memberId ?? null, scope.subOrgId ?? null]);
+    const currentMs = now();
+    const cached = tokenCache.get(cacheKey);
+    if (cached) {
+      if (currentMs < cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS) {
+        tokenCache.delete(cacheKey);
+        tokenCache.set(cacheKey, cached);
+        return cached.accessToken;
       }
-    })();
-    inFlightTokens.set(cacheKey, promise);
-    return promise;
+      tokenCache.delete(cacheKey);
+    }
+
+    let shared = inFlightTokens.get(cacheKey);
+    if (!shared) {
+      shared = (async () => {
+        try {
+          const fresh = await exchangeToken(scope);
+          if (!closed) {
+            pruneAndStoreToken(cacheKey, fresh);
+          }
+          return fresh.accessToken;
+        } finally {
+          inFlightTokens.delete(cacheKey);
+        }
+      })();
+      inFlightTokens.set(cacheKey, shared);
+    }
+    return raceAbort(shared, signal);
   }
 
   function invalidateToken(scope: { grantId: string; memberId?: string; subOrgId?: string }): void {
@@ -624,17 +791,14 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      redirect: 'error',
       signal: combineSignals(requestTimeoutMs, signal),
     });
     if (!response.ok) {
       if (response.status === 401) invalidateToken(scope);
       throw await readHttpError(response);
     }
-    const parsed: unknown = await response.json();
-    if (!isRecord(parsed)) {
-      throw new ExternalAgentHttpError(response.status, 'External agent endpoint returned non-object JSON', { retryable: false });
-    }
-    return parsed;
+    return readJsonObject(response, 'External agent endpoint');
   }
 
   return {
@@ -686,6 +850,7 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
         }
 
         const queue: ExternalAgentStreamEvent[] = [];
+        let queueHead = 0;
         let settled = false;
         let failure: unknown = null;
         let hasFailure = false;
@@ -697,23 +862,29 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
         };
 
         const runTurn = async () => {
-          const token = await getAccessToken(scope, controller.signal);
-          const init: RequestInit = {
-            method: 'POST',
-            headers: {
-              authorization: `Bearer ${token}`,
-              'content-type': 'application/json',
-              accept: 'text/event-stream',
-              'idempotency-key': input.idempotencyKey,
-            },
-            body: JSON.stringify({ text: input.text }),
-            signal: combineSignals(streamTimeoutMs, controller.signal),
-          };
           await metered('kernel.coworker_chat', () =>
-            streamExternalAgentTurn(url, init, fetchImpl, maxOutputBytes, (event) => {
-              queue.push(event);
-              wake();
-            }),
+            streamExternalAgentTurn(
+              url,
+              () => getAccessToken(scope, controller.signal),
+              (token) => ({
+                method: 'POST',
+                headers: {
+                  authorization: `Bearer ${token}`,
+                  'content-type': 'application/json',
+                  accept: 'text/event-stream',
+                  'idempotency-key': input.idempotencyKey,
+                },
+                body: JSON.stringify({ text: input.text }),
+                redirect: 'error',
+                signal: combineSignals(streamTimeoutMs, controller.signal),
+              }),
+              fetchImpl,
+              maxOutputBytes,
+              (event) => {
+                queue.push(event);
+                wake();
+              },
+            ),
           );
         };
 
@@ -732,8 +903,14 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 
         try {
           while (true) {
-            if (queue.length > 0) {
-              yield queue.shift() as ExternalAgentStreamEvent;
+            if (queueHead < queue.length) {
+              const next = queue[queueHead] as ExternalAgentStreamEvent;
+              queueHead += 1;
+              if (queueHead === queue.length) {
+                queue.length = 0;
+                queueHead = 0;
+              }
+              yield next;
               continue;
             }
             if (settled) {
@@ -790,6 +967,7 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
     },
 
     close(): void {
+      closed = true;
       tokenCache.clear();
       inFlightTokens.clear();
     },
