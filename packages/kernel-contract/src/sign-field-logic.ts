@@ -6,6 +6,8 @@ import { z } from 'zod';
 
 export const SIGN_FIELD_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 export const SIGN_NUMERIC_VALUE_PATTERN = /^-?[0-9]+(?:\.[0-9]+)?$/;
+export const SIGN_NUMERIC_MAX_LENGTH = 64;
+const SIGN_FORMULA_MAX_ABS = '1000000000000000000000';
 export const SIGN_FORMULA_EXPRESSION_MAX = 300;
 export const SIGN_FORMULA_MAX_AST_NODES = 64;
 export const SIGN_FORMULA_MAX_AST_DEPTH = 16;
@@ -59,17 +61,19 @@ export function isValidSignFieldKey(key: string): boolean {
 }
 
 export interface SignDecimalLike {
-  plus(other: string | number): SignDecimalLike;
-  minus(other: string | number): SignDecimalLike;
-  times(other: string | number): SignDecimalLike;
-  div(other: string | number): SignDecimalLike;
-  cmp(other: string | number): number;
+  plus(other: SignDecimalLike | string | number): SignDecimalLike;
+  minus(other: SignDecimalLike | string | number): SignDecimalLike;
+  times(other: SignDecimalLike | string | number): SignDecimalLike;
+  div(other: SignDecimalLike | string | number): SignDecimalLike;
+  cmp(other: SignDecimalLike | string | number): number;
+  abs(): SignDecimalLike;
   isZero(): boolean;
+  isFinite(): boolean;
   toDecimalPlaces(dp: number): SignDecimalLike;
   toFixed(dp?: number): string;
 }
 
-export type SignDecimalCtor = new (value: string | number) => SignDecimalLike;
+export type SignDecimalCtor = new (value: SignDecimalLike | string | number) => SignDecimalLike;
 
 export const zSignFieldKey = z
   .string()
@@ -829,7 +833,8 @@ export type SignFormulaEvalErrorCode =
   | 'SYNTAX_ERROR'
   | 'DIVISION_BY_ZERO'
   | 'NON_NUMERIC_DEPENDENCY'
-  | 'CYCLE_ERROR';
+  | 'CYCLE_ERROR'
+  | 'OVERFLOW';
 
 export interface EvaluateSignFieldLogicResult {
   visibleByFieldId: Record<string, boolean>;
@@ -857,10 +862,17 @@ function resolveNumericString(state: ResolvedFieldRuntimeState | undefined): { o
   if (trimmed === '') {
     return { ok: true, value: '0' };
   }
-  if (!SIGN_NUMERIC_VALUE_PATTERN.test(trimmed)) {
+  if (trimmed.length > SIGN_NUMERIC_MAX_LENGTH || !SIGN_NUMERIC_VALUE_PATTERN.test(trimmed)) {
     return { ok: false };
   }
   return { ok: true, value: trimmed };
+}
+
+function assertSignDecimalInRange(val: SignDecimalLike, maxAbs: SignDecimalLike): SignDecimalLike {
+  if (!val.isFinite() || val.abs().cmp(maxAbs) > 0) {
+    throw new Error('OVERFLOW');
+  }
+  return val;
 }
 
 function evaluateConditionRule(
@@ -893,7 +905,7 @@ function evaluateConditionRule(
       const numeric = resolveNumericString(depState);
       if (!numeric.ok) return false;
       const rhsRaw = (rule.value ?? '').trim();
-      if (!SIGN_NUMERIC_VALUE_PATTERN.test(rhsRaw)) return false;
+      if (rhsRaw.length > SIGN_NUMERIC_MAX_LENGTH || !SIGN_NUMERIC_VALUE_PATTERN.test(rhsRaw)) return false;
       const cmp = new Decimal(numeric.value).cmp(rhsRaw);
       if (rule.op === 'gt') return cmp > 0;
       if (rule.op === 'gte') return cmp >= 0;
@@ -920,43 +932,44 @@ function evaluateFormulaAstNode(
   node: SignFormulaAstNode,
   resolvedByKey: ReadonlyMap<string, ResolvedFieldRuntimeState>,
   Decimal: SignDecimalCtor,
+  maxAbs: SignDecimalLike,
 ): SignDecimalLike {
   switch (node.kind) {
     case 'number':
-      return new Decimal(node.raw);
+      return assertSignDecimalInRange(new Decimal(node.raw), maxAbs);
     case 'ident': {
       const numeric = resolveNumericString(resolvedByKey.get(node.fieldKey));
       if (!numeric.ok) {
         throw new Error('NON_NUMERIC_DEPENDENCY');
       }
-      return new Decimal(numeric.value);
+      return assertSignDecimalInRange(new Decimal(numeric.value), maxAbs);
     }
     case 'unary': {
-      const val = evaluateFormulaAstNode(node.arg, resolvedByKey, Decimal);
-      return node.op === '-' ? new Decimal(0).minus(val.toFixed()) : val;
+      const val = evaluateFormulaAstNode(node.arg, resolvedByKey, Decimal, maxAbs);
+      return node.op === '-' ? assertSignDecimalInRange(new Decimal(0).minus(val), maxAbs) : val;
     }
     case 'binary': {
-      const left = evaluateFormulaAstNode(node.left, resolvedByKey, Decimal);
-      const right = evaluateFormulaAstNode(node.right, resolvedByKey, Decimal);
+      const left = evaluateFormulaAstNode(node.left, resolvedByKey, Decimal, maxAbs);
+      const right = evaluateFormulaAstNode(node.right, resolvedByKey, Decimal, maxAbs);
       switch (node.op) {
         case '+':
-          return left.plus(right.toFixed());
+          return assertSignDecimalInRange(left.plus(right), maxAbs);
         case '-':
-          return left.minus(right.toFixed());
+          return assertSignDecimalInRange(left.minus(right), maxAbs);
         case '*':
-          return left.times(right.toFixed());
+          return assertSignDecimalInRange(left.times(right), maxAbs);
         case '/': {
           if (right.isZero()) {
             throw new Error('DIVISION_BY_ZERO');
           }
-          return left.div(right.toFixed());
+          return assertSignDecimalInRange(left.div(right), maxAbs);
         }
       }
     }
     case 'compare': {
-      const left = evaluateFormulaAstNode(node.left, resolvedByKey, Decimal);
-      const right = evaluateFormulaAstNode(node.right, resolvedByKey, Decimal);
-      const cmp = left.cmp(right.toFixed());
+      const left = evaluateFormulaAstNode(node.left, resolvedByKey, Decimal, maxAbs);
+      const right = evaluateFormulaAstNode(node.right, resolvedByKey, Decimal, maxAbs);
+      const cmp = left.cmp(right);
       let matched = false;
       if (node.op === '=') matched = cmp === 0;
       else if (node.op === '!=') matched = cmp !== 0;
@@ -969,26 +982,26 @@ function evaluateFormulaAstNode(
     case 'call': {
       switch (node.fn) {
         case 'ROUND': {
-          const val = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          const val = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal, maxAbs);
           const dpNode = node.args[1]!;
           const dp = dpNode.kind === 'number' ? Number(dpNode.raw) : 0;
-          return val.toDecimalPlaces(dp);
+          return assertSignDecimalInRange(val.toDecimalPlaces(dp), maxAbs);
         }
         case 'MIN': {
-          let minVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          let minVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal, maxAbs);
           for (let i = 1; i < node.args.length; i += 1) {
-            const nextVal = evaluateFormulaAstNode(node.args[i]!, resolvedByKey, Decimal);
-            if (nextVal.cmp(minVal.toFixed()) < 0) {
+            const nextVal = evaluateFormulaAstNode(node.args[i]!, resolvedByKey, Decimal, maxAbs);
+            if (nextVal.cmp(minVal) < 0) {
               minVal = nextVal;
             }
           }
           return minVal;
         }
         case 'MAX': {
-          let maxVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          let maxVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal, maxAbs);
           for (let i = 1; i < node.args.length; i += 1) {
-            const nextVal = evaluateFormulaAstNode(node.args[i]!, resolvedByKey, Decimal);
-            if (nextVal.cmp(maxVal.toFixed()) > 0) {
+            const nextVal = evaluateFormulaAstNode(node.args[i]!, resolvedByKey, Decimal, maxAbs);
+            if (nextVal.cmp(maxVal) > 0) {
               maxVal = nextVal;
             }
           }
@@ -997,20 +1010,20 @@ function evaluateFormulaAstNode(
         case 'SUM': {
           let acc: SignDecimalLike = new Decimal(0);
           for (const arg of node.args) {
-            const nextVal = evaluateFormulaAstNode(arg, resolvedByKey, Decimal);
-            acc = acc.plus(nextVal.toFixed());
+            const nextVal = evaluateFormulaAstNode(arg, resolvedByKey, Decimal, maxAbs);
+            acc = assertSignDecimalInRange(acc.plus(nextVal), maxAbs);
           }
           return acc;
         }
         case 'IF': {
-          const condVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          const condVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal, maxAbs);
           const branch = !condVal.isZero() ? node.args[1]! : node.args[2]!;
-          return evaluateFormulaAstNode(branch, resolvedByKey, Decimal);
+          return evaluateFormulaAstNode(branch, resolvedByKey, Decimal, maxAbs);
         }
         case 'VAT': {
-          const amount = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
-          const percent = evaluateFormulaAstNode(node.args[1]!, resolvedByKey, Decimal);
-          return amount.times(percent.toFixed()).div(100);
+          const amount = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal, maxAbs);
+          const percent = evaluateFormulaAstNode(node.args[1]!, resolvedByKey, Decimal, maxAbs);
+          return assertSignDecimalInRange(amount.times(percent).div(100), maxAbs);
         }
       }
     }
@@ -1024,6 +1037,7 @@ export function evaluateSignFieldLogic(params: {
   Decimal: SignDecimalCtor;
 }): EvaluateSignFieldLogicResult {
   const { fields, answers, dependencyValues, Decimal } = params;
+  const maxAbs = new Decimal(SIGN_FORMULA_MAX_ABS);
   const visibleByFieldId: Record<string, boolean> = {};
   const hiddenFieldIds: string[] = [];
   const computedFormulas: Record<string, string> = {};
@@ -1161,8 +1175,8 @@ export function evaluateSignFieldLogic(params: {
         continue;
       }
       try {
-        const rawValue = evaluateFormulaAstNode(parsed.ast, resolvedByKey, Decimal);
-        const rounded = rawValue.toDecimalPlaces(f.formula.decimals);
+        const rawValue = evaluateFormulaAstNode(parsed.ast, resolvedByKey, Decimal, maxAbs);
+        const rounded = assertSignDecimalInRange(rawValue.toDecimalPlaces(f.formula.decimals), maxAbs);
         const canonical = rounded.toFixed(f.formula.decimals);
         computedFormulas[f.id] = canonical;
         if (f.fieldKey) {
@@ -1180,6 +1194,8 @@ export function evaluateSignFieldLogic(params: {
           formulaErrors[f.id] = 'DIVISION_BY_ZERO';
         } else if (code === 'NON_NUMERIC_DEPENDENCY') {
           formulaErrors[f.id] = 'NON_NUMERIC_DEPENDENCY';
+        } else if (code === 'OVERFLOW') {
+          formulaErrors[f.id] = 'OVERFLOW';
         } else {
           formulaErrors[f.id] = 'SYNTAX_ERROR';
         }

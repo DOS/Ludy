@@ -31,7 +31,13 @@ ALTER TABLE ludy_sign.field
   DROP CONSTRAINT IF EXISTS field_field_key_check;
 ALTER TABLE ludy_sign.field
   ADD CONSTRAINT field_field_key_check
-  CHECK (field_key IS NULL OR field_key ~ '^[a-z][a-z0-9_]{0,63}$');
+  CHECK (
+    field_key IS NULL
+    OR (
+      field_key ~ '^[a-z][a-z0-9_]{0,63}$'
+      AND pg_catalog.lower(field_key) NOT IN ('round', 'min', 'max', 'sum', 'if', 'vat')
+    )
+  );
 
 ALTER TABLE ludy_sign.field
   DROP CONSTRAINT IF EXISTS field_condition_json_check;
@@ -73,7 +79,13 @@ ALTER TABLE ludy_sign.template_field
   DROP CONSTRAINT IF EXISTS template_field_field_key_check;
 ALTER TABLE ludy_sign.template_field
   ADD CONSTRAINT template_field_field_key_check
-  CHECK (field_key IS NULL OR field_key ~ '^[a-z][a-z0-9_]{0,63}$');
+  CHECK (
+    field_key IS NULL
+    OR (
+      field_key ~ '^[a-z][a-z0-9_]{0,63}$'
+      AND pg_catalog.lower(field_key) NOT IN ('round', 'min', 'max', 'sum', 'if', 'vat')
+    )
+  );
 
 ALTER TABLE ludy_sign.template_field
   DROP CONSTRAINT IF EXISTS template_field_condition_json_check;
@@ -1563,7 +1575,7 @@ BEGIN
   WHERE e.org_id = v_lookup.org_id
     AND e.id = v_lookup.envelope_id;
 
-  SELECT s.id, s.signer_role, s.status
+  SELECT s.id, s.signer_role, s.status, s.require_email_otp
   INTO v_signer
   FROM ludy_sign.signer s
   WHERE s.org_id = v_lookup.org_id
@@ -1584,13 +1596,21 @@ BEGIN
   IF v_tenant.status IS DISTINCT FROM 'active'
      OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
      OR v_tok.revoked_at IS NOT NULL
-     OR v_tok.used_at IS NOT NULL
      OR v_tok.expires_at <= v_now
      OR v_signer.signer_role = 'cc'
-     OR v_signer.status NOT IN ('pending', 'viewed')
-     OR v_env.status NOT IN ('sent', 'in_progress')
-     OR (v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
+     OR v_signer.status IN ('waiting', 'voided', 'expired')
+     OR v_env.status IN ('draft', 'voided', 'expired')
+     OR (v_tok.used_at IS NULL AND v_signer.status IN ('pending', 'viewed') AND v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
     RETURN NULL;
+  END IF;
+
+  IF v_tok.used_at IS NOT NULL OR v_signer.status IN ('signed', 'declined') OR v_env.status NOT IN ('sent', 'in_progress') THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'already_used');
+  END IF;
+
+  IF v_signer.require_email_otp
+     AND ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'otp_required');
   END IF;
 
   SELECT
@@ -1627,6 +1647,7 @@ BEGIN
   FROM ludy_sign.public_dependency_context(v_lookup.org_id, v_env.id, v_signer.id) AS dc;
 
   RETURN pg_catalog.jsonb_build_object(
+    'status', 'ready',
     'orgId', v_lookup.org_id,
     'hasLogic', v_has_logic,
     'hasNumber', v_has_number,

@@ -575,5 +575,98 @@ suite('eSign Slice 7b-2 server-truth formula & condition security invariants (#5
     expect(sealData).not.toBeNull();
     expect(buildPdfSealFields(1, sealData!.fields).some((f) => f.type === 'text' && f.text === 'INJECTED-MST')).toBe(false);
     expect(buildPdfSealSigners(sealData!.signers, sealData!.fields)[0]?.attachments).toBeUndefined();
+
+    // 3. Re-querying public_submit_context on a used token returns { status: 'already_used' } (409 parity, not 404).
+    const usedCtx = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: Record<string, unknown> }>`
+        SELECT ludy_sign.public_submit_context(${logicTokenHash}) AS v
+      `.execute(db);
+      return rows[0]!.v;
+    });
+    expect(usedCtx).toEqual({ status: 'already_used' });
+
+    // 4. Direct SQL CHECK constraint blocks reserved formula keywords as field_key (23514).
+    await expect(
+      adminPool!.query("UPDATE ludy_sign.field SET field_key = 'vat' WHERE id = $1::uuid", [fAmount]),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 5. Pre-OTP oracle check: public_submit_context on an OTP-gated signer returns strictly { status: 'otp_required' }
+    //    with NO fields, NO dependencyValues, and NO dependencyHash.
+    const otpFile = await ingestPdf(userA, orgA, `otp-${randomUUID()}`);
+    const otpEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'OTP Gate Context Check', sourceFileId: otpFile.fileId, routingMode: 'parallel' },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: otpEnv.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    const otpSigner = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: otpEnv.envelopeId,
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'OTP Signer',
+        email: 'otp@sign-inv7b2.test',
+        deliveryMode: 'link',
+        requireEmailOtp: true,
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: otpEnv.envelopeId,
+        fields: [
+          {
+            signerId: otpSigner.signerId,
+            fieldType: 'number',
+            fieldKey: 'so_tien',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.2,
+            wNorm: 0.2,
+            hNorm: 0.04,
+            required: true,
+          },
+          {
+            signerId: otpSigner.signerId,
+            fieldType: 'signature',
+            fieldKey: 'chu_ky',
+            pageNumber: 1,
+            xNorm: 0.2,
+            yNorm: 0.7,
+            wNorm: 0.25,
+            hNorm: 0.08,
+            required: true,
+          },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    const otpSent = await runtime.execute<{ links: Array<{ signerId: string; token: string }> }>(
+      'sign.envelope.send',
+      { envelopeId: otpEnv.envelopeId },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    const otpTokenHash = hashSigningToken(otpSent.links[0]!.token);
+    const preOtpCtx = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: Record<string, unknown> }>`
+        SELECT ludy_sign.public_submit_context(${otpTokenHash}) AS v
+      `.execute(db);
+      return rows[0]!.v;
+    });
+    expect(preOtpCtx).toEqual({ status: 'otp_required' });
+    expect(preOtpCtx).not.toHaveProperty('fields');
+    expect(preOtpCtx).not.toHaveProperty('dependencyValues');
+    expect(preOtpCtx).not.toHaveProperty('dependencyHash');
   });
 });

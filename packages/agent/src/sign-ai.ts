@@ -5128,7 +5128,11 @@ function checkSignLogicSuggest(
         target.fieldType === 'signature' ||
         target.fieldType === 'stamp' ||
         target.fieldType === 'initials' ||
-        item.condition.rules.some((r) => !validKeys.has(r.fieldKey))
+        item.condition.rules.some(
+          (r) =>
+            !validKeys.has(r.fieldKey) ||
+            (typeof r.value === 'string' && hasPromptMarkupLeak(r.value)),
+        )
       ) {
         droppedCount += 1;
         continue;

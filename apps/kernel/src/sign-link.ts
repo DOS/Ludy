@@ -13,6 +13,7 @@ import {
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_NUMERIC_MAX_LENGTH,
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
@@ -500,6 +501,20 @@ export async function runSignSubmit(
   ) {
     return { status: 'validation_error', message: 'NUL is not allowed' };
   }
+  if (!parsed.data.consentAccepted) {
+    throw new DomainError(
+      'SIGN_CONSENT_REQUIRED',
+      422,
+      'Electronic signature consent must be accepted before submitting',
+    );
+  }
+  if (resolved.requireEmailOtp && !resolved.otpVerifiedAt) {
+    throw new DomainError(
+      'SIGN_OTP_REQUIRED',
+      403,
+      'Email OTP verification is required before signing',
+    );
+  }
 
   const cleanFields = parsed.data.fields.map((field) => {
     if (field.signaturePngBase64 === undefined) return field;
@@ -519,14 +534,20 @@ export async function runSignSubmit(
     hasAttachment: boolean;
   }
 
-  interface SubmitContextRow {
-    orgId: string;
-    hasLogic: boolean;
-    hasNumber: boolean;
-    dependencyHash: string;
-    dependencyValues: Record<string, SignDependencyFieldValue>;
-    fields: SubmitContextField[];
-  }
+  type SubmitContextRow =
+    | { status: 'already_used' }
+    | { status: 'otp_required' }
+    | {
+        status: 'ready';
+        orgId: string;
+        hasLogic: boolean;
+        hasNumber: boolean;
+        dependencyHash: string;
+        dependencyValues: Record<string, SignDependencyFieldValue>;
+        fields: SubmitContextField[];
+      };
+
+  type SubmitContextReady = Extract<SubmitContextRow, { status: 'ready' }>;
 
   type SqlSubmitRow =
     | { status: 'not_found' }
@@ -543,7 +564,7 @@ export async function runSignSubmit(
     });
 
   const buildEvaluatedSubmission = (
-    submitCtx: SubmitContextRow,
+    submitCtx: SubmitContextReady,
   ):
     | {
         ok: true;
@@ -557,6 +578,20 @@ export async function runSignSubmit(
     | { ok: false; message: string } => {
     const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id, f]));
     const submittedById = new Map(cleanFields.map((f) => [f.fieldId, f]));
+
+    // Validate all submitted number fields upfront before evaluating any formulas or conditions.
+    for (const entry of cleanFields) {
+      const meta = ctxFieldById.get(entry.fieldId);
+      if (meta?.fieldType === 'number' && entry.valueText !== undefined) {
+        const trimmed = entry.valueText.trim();
+        if (
+          trimmed.length > 0 &&
+          (trimmed.length > SIGN_NUMERIC_MAX_LENGTH || !SIGN_NUMERIC_VALUE_PATTERN.test(trimmed))
+        ) {
+          return { ok: false, message: 'Number field must contain a valid decimal number' };
+        }
+      }
+    }
 
     let serverEval: {
       dependencyHash: string;
@@ -597,6 +632,9 @@ export async function runSignSubmit(
         if (errCode === 'NON_NUMERIC_DEPENDENCY') {
           return { ok: false, message: 'Formula evaluation failed: referenced field is not a valid number' };
         }
+        if (errCode === 'OVERFLOW') {
+          return { ok: false, message: 'Formula evaluation failed: numeric result exceeds supported range' };
+        }
         return { ok: false, message: 'Formula evaluation failed' };
       }
       hiddenSet = new Set(evalRes.hiddenFieldIds);
@@ -625,23 +663,32 @@ export async function runSignSubmit(
         return entry;
       });
 
-    for (const entry of fieldsToSend) {
-      const meta = ctxFieldById.get(entry.fieldId);
-      if (meta?.fieldType === 'number' && entry.valueText !== undefined) {
-        const trimmed = entry.valueText.trim();
-        if (trimmed.length > 0 && (!SIGN_NUMERIC_VALUE_PATTERN.test(trimmed) || trimmed.length > 64)) {
-          return { ok: false, message: 'Number field must contain a valid decimal number' };
-        }
-      }
-    }
-
     return { ok: true, fieldsToSend, serverEval };
   };
 
-  let submitCtx = await loadSubmitContext();
-  if (!submitCtx) return { status: 'not_found' };
+  const resolveReadySubmitContext = async (): Promise<
+    | { status: 'not_found' }
+    | { status: 'already_used' }
+    | { status: 'ready'; ctx: SubmitContextReady }
+  > => {
+    const ctx = await loadSubmitContext();
+    if (!ctx) return { status: 'not_found' };
+    if (ctx.status === 'already_used') return { status: 'already_used' };
+    if (ctx.status === 'otp_required') {
+      throw new DomainError(
+        'SIGN_OTP_REQUIRED',
+        403,
+        'Email OTP verification is required before signing',
+      );
+    }
+    return { status: 'ready', ctx };
+  };
 
-  let prepared = buildEvaluatedSubmission(submitCtx);
+  const initialCtxRes = await resolveReadySubmitContext();
+  if (initialCtxRes.status === 'not_found') return { status: 'not_found' };
+  if (initialCtxRes.status === 'already_used') return { status: 'already_used' };
+
+  let prepared = buildEvaluatedSubmission(initialCtxRes.ctx);
   if (!prepared.ok) {
     return { status: 'validation_error', message: prepared.message };
   }
@@ -688,9 +735,10 @@ export async function runSignSubmit(
 
   let res = await executeSqlSubmit(prepared.fieldsToSend, prepared.serverEval);
   if (res.status === 'error' && res.code === 'STALE_DEPENDENCY') {
-    submitCtx = await loadSubmitContext();
-    if (!submitCtx) return { status: 'not_found' };
-    prepared = buildEvaluatedSubmission(submitCtx);
+    const retryCtxRes = await resolveReadySubmitContext();
+    if (retryCtxRes.status === 'not_found') return { status: 'not_found' };
+    if (retryCtxRes.status === 'already_used') return { status: 'already_used' };
+    prepared = buildEvaluatedSubmission(retryCtxRes.ctx);
     if (!prepared.ok) {
       return { status: 'validation_error', message: prepared.message };
     }

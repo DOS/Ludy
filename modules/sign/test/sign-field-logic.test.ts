@@ -140,6 +140,57 @@ describe('eSign Slice 7b-2 pure AST & decimal.js field logic', () => {
     expect(result.computedFormulas.f3).toBeUndefined();
   });
 
+  it('rejects formula numeric overflow (>1e21) and oversized (>64 chars) numeric inputs deterministically', () => {
+    const overflowMul = evaluateSignFieldLogic({
+      Decimal,
+      fields: [
+        { id: 'f1', fieldKey: 'a', fieldType: 'number', required: true },
+        { id: 'f2', fieldKey: 'b', fieldType: 'number', required: true },
+        {
+          id: 'f3',
+          fieldKey: 'prod',
+          fieldType: 'formula',
+          required: false,
+          formula: { expression: 'a * b', decimals: 0, currency: 'none' },
+        },
+        {
+          id: 'f4',
+          fieldKey: 'div_tiny',
+          fieldType: 'formula',
+          required: false,
+          formula: { expression: 'a / 0.0001', decimals: 0, currency: 'none' },
+        },
+      ],
+      answers: {
+        f1: { valueText: '1000000000000000000' }, // 1e18
+        f2: { valueText: '1000000' }, // 1e6 -> product 1e24 > 1e21
+      },
+    });
+    expect(overflowMul.formulaErrors.f3).toBe('OVERFLOW');
+    expect(overflowMul.formulaErrors.f4).toBe('OVERFLOW');
+    expect(overflowMul.computedFormulas.f3).toBeUndefined();
+    expect(overflowMul.computedFormulas.f4).toBeUndefined();
+
+    const oversizedInput = evaluateSignFieldLogic({
+      Decimal,
+      fields: [
+        { id: 'f1', fieldKey: 'a', fieldType: 'number', required: true },
+        {
+          id: 'f2',
+          fieldKey: 'res',
+          fieldType: 'formula',
+          required: false,
+          formula: { expression: 'a + 1', decimals: 0, currency: 'none' },
+        },
+      ],
+      answers: {
+        f1: { valueText: '9'.repeat(65) },
+      },
+    });
+    expect(oversizedInput.formulaErrors.f2).toBe('NON_NUMERIC_DEPENDENCY');
+    expect(oversizedInput.computedFormulas.f2).toBeUndefined();
+  });
+
   it('validates unified condition + formula DAG, cycles, unconditional signature types, and sequential signingOrder', () => {
     const cycleRes = validateSignFieldLogicGraph(
       [
