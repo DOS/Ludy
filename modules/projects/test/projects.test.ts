@@ -259,6 +259,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||
         command.name === 'projects.github.apply_inbound_event' ||
+        command.name === 'projects.workload.rebalance' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.weekly_status.')

@@ -59,6 +59,30 @@ export { MCP_WAKE_PROVIDER, type McpWakeCredential, type McpWakeDeliveryRow, typ
 export { conversationProposalCommands, requireApprover } from './engage-proposals.ts';
 export { memberProfiles, type MemberProfile } from './profiles.ts';
 export {
+  COWORKER_ENTITLEMENT_STATUSES,
+  COWORKER_EXTERNAL_ID_MAX_LEN,
+  COWORKER_THREAD_TITLE_MAX_LEN,
+  coworkerChatCommands,
+  coworkerChatPreflight,
+  coworkerChatQueries,
+  coworkerEntitlementList,
+  coworkerEntitlementSet,
+  coworkerKillSwitchCheck,
+  coworkerThreadArchive,
+  coworkerThreadCreate,
+  coworkerThreadGet,
+  coworkerThreadList,
+  coworkerThreadUpdate,
+  sanitizeCoworkerThreadTitle,
+  zBoundedExternalId,
+  zCoworkerEntitlementStatus,
+  zCoworkerKey,
+  type CoworkerChatPreflightResult,
+  type CoworkerEntitlementStatus,
+  type CoworkerEntitlementView,
+  type CoworkerThreadView,
+} from './coworker-chat.ts';
+export {
   CASSO_API_HOST,
   CASSO_BUSINESS_URL_PREFIX,
   CASSO_TOKEN_URL,

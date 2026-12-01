@@ -27,6 +27,7 @@ import type {
   ProjectWorkloadSummary,
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor, type BlobStore, sha256Hex } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { ExportSealer, exportAad } from '../src/export-seal.ts';
 import { runOrgExport } from '../src/org-export.ts';
@@ -123,11 +124,11 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
 
     const rtOpts = { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const };
     rt = new Runtime(db, rtOpts).register({
-      commands: [...kernelCommands, ...projectsCommands],
+      commands: [...kernelCommands, ...financeCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...projectsCommands, orgPurgeCommand({ store })],
+      commands: [...kernelCommands, ...financeCommands, ...projectsCommands, orgPurgeCommand({ store })],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
   }, 120_000);
