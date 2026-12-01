@@ -23,10 +23,14 @@ import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-run
 import { evaluateSignFieldLogic } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import {
+  buildPdfSealFields,
+  buildPdfSealSigners,
   hashSigningToken,
   signCommands,
   signManifest,
   signQueries,
+  type SignFieldForSeal,
+  type SignSignerForSeal,
 } from '../../src/index.ts';
 import { resolveDbIdentifiers, roleUrl, setActiveRolePasswords, wrapPool } from './fixtures/db-identifiers.ts';
 
@@ -314,6 +318,19 @@ suite('eSign Slice 7b-2 server-truth formula & condition security invariants (#5
           },
           {
             signerId: logicSigner.signerId,
+            fieldType: 'attachment',
+            fieldKey: 'tep_hoa_don',
+            condition: { mode: 'all', rules: [{ fieldKey: 'co_mst', op: 'is_checked' }] },
+            pageNumber: 1,
+            xNorm: 0.45,
+            yNorm: 0.3,
+            wNorm: 0.2,
+            hNorm: 0.04,
+            label: 'Giay DKKD',
+            required: true,
+          },
+          {
+            signerId: logicSigner.signerId,
             fieldType: 'formula',
             fieldKey: 'tong_vat',
             formula: { expression: 'so_tien + VAT(so_tien, 10)', decimals: 0, currency: 'VND' },
@@ -349,6 +366,7 @@ suite('eSign Slice 7b-2 server-truth formula & condition security invariants (#5
     const fAmount = logicFields.fields.find((f) => f.fieldKey === 'so_tien')!.id;
     const fChk = logicFields.fields.find((f) => f.fieldKey === 'co_mst')!.id;
     const fMst = logicFields.fields.find((f) => f.fieldKey === 'mst')!.id;
+    const fAtt = logicFields.fields.find((f) => f.fieldKey === 'tep_hoa_don')!.id;
     const fTotal = logicFields.fields.find((f) => f.fieldKey === 'tong_vat')!.id;
     const fSig = logicFields.fields.find((f) => f.fieldKey === 'chu_ky')!.id;
 
@@ -358,6 +376,29 @@ suite('eSign Slice 7b-2 server-truth formula & condition security invariants (#5
       { actor: asUser(userA), orgId: orgA },
     );
     const logicTokenHash = hashSigningToken(logicSent.links[0]!.token);
+
+    // Upload an attachment into fAtt before unchecking co_mst; on submit with co_mst=false,
+    // public_submit_evaluated must wipe all attachment_* columns and omit it from sealing.
+    const attBytes = Uint8Array.from(Buffer.from('%PDF-1.4\n% hidden-att\n%%EOF\n', 'utf8'));
+    const attSha = sha256Hex(attBytes);
+    const attRecorded = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string } }>`
+        SELECT ludy_sign.public_record_attachment(
+          ${logicTokenHash},
+          ${fAtt}::uuid,
+          'dkkd.pdf',
+          'application/pdf',
+          ${attBytes.byteLength}::integer,
+          ${attSha},
+          ${fileKey(orgA, attSha)},
+          ${contentGeneration(attSha)},
+          NULL,
+          'InvTest/1.0'
+        ) AS v
+      `.execute(db);
+      return rows[0]!.v;
+    });
+    expect(attRecorded).toMatchObject({ status: 'ok' });
 
     // 2a. Legacy 8-arg call MUST fail closed on a logic envelope
     const legacyOnLogic = await runtime.orgless(async (db) => {
@@ -496,15 +537,43 @@ suite('eSign Slice 7b-2 server-truth formula & condition security invariants (#5
     });
     expect(submitOk).toMatchObject({ status: 'ok', completed: true });
 
-    const stored = await adminPool!.query<{ id: string; value_text: string | null; filled_at: Date | null }>(
-      'SELECT id, value_text, filled_at FROM ludy_sign.field WHERE envelope_id = $1::uuid',
+    const stored = await adminPool!.query<{
+      id: string;
+      value_text: string | null;
+      filled_at: Date | null;
+      attachment_file_id: string | null;
+      attachment_filename: string | null;
+      attachment_content_type: string | null;
+      attachment_size_bytes: number | null;
+      attachment_sha256: string | null;
+    }>(
+      'SELECT id, value_text, filled_at, attachment_file_id, attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256 FROM ludy_sign.field WHERE envelope_id = $1::uuid',
       [logicEnv.envelopeId],
     );
     const totalRow = stored.rows.find((r) => r.id === fTotal);
     const mstRow = stored.rows.find((r) => r.id === fMst);
+    const attRow = stored.rows.find((r) => r.id === fAtt);
     expect(totalRow?.value_text).toBe('1100000');
     expect(totalRow?.filled_at).not.toBeNull();
     expect(mstRow?.value_text).toBeNull();
     expect(mstRow?.filled_at).toBeNull();
+    expect(attRow?.attachment_file_id).toBeNull();
+    expect(attRow?.attachment_filename).toBeNull();
+    expect(attRow?.attachment_content_type).toBeNull();
+    expect(attRow?.attachment_size_bytes).toBeNull();
+    expect(attRow?.attachment_sha256).toBeNull();
+    expect(attRow?.filled_at).toBeNull();
+
+    const sealData = await workerRuntime.query<{
+      signers: SignSignerForSeal[];
+      fields: SignFieldForSeal[];
+    } | null>(
+      'sign.envelope.seal_job_data',
+      { envelopeId: logicEnv.envelopeId },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    expect(sealData).not.toBeNull();
+    expect(buildPdfSealFields(1, sealData!.fields).some((f) => f.type === 'text' && f.text === 'INJECTED-MST')).toBe(false);
+    expect(buildPdfSealSigners(sealData!.signers, sealData!.fields)[0]?.attachments).toBeUndefined();
   });
 });

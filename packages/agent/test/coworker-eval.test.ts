@@ -647,6 +647,20 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      logicSuggest: async () => ({
+        output: {
+          suggestions: [
+            {
+              fieldId: '11111111-1111-4111-8111-111111111102',
+              fieldKey: 'tien_vat',
+              reason: 'Tinh VAT 8% tu o tam tinh.',
+              condition: null,
+              formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

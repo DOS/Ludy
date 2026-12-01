@@ -13766,6 +13766,7 @@ export const vi = {
       sign_packet_consistency: 'Đối chiếu tính nhất quán thông tin giữa các tài liệu trong bộ hồ sơ ký',
       sign_template_prefill: 'Điền sẵn biến trộn mẫu hợp đồng Word từ dữ liệu CRM và ghi chú bằng Vy',
       sign_addendum_draft: 'Soạn điều khoản gia hạn, phụ lục và thanh lý hợp đồng từ hợp đồng gốc bằng Vy',
+      sign_logic_suggest: 'Gợi ý điều kiện hiển thị và công thức tính tiền/VAT trên các ô ký bằng Vy',
       kernel_unattributed: 'Chưa gán tính năng (trước khi có đồng hồ)',
     },
   },
@@ -22582,6 +22583,9 @@ export const vi = {
       acceptance: {
         ai_status: 'Kiểm tra trạng thái hỗ trợ tóm tắt biên bản nghiệm thu dự án của Vy',
         source: 'Đọc thông tin dự án và các công việc hoàn tất để lập biên bản nghiệm thu',
+      },
+      ai: {
+        logic_source: 'Đọc cấu trúc các ô ký trên bản nháp để Vy gợi ý điều kiện hiển thị và công thức',
       },
       ai_analysis: {
         get: 'Đọc bản phân tích ô ký và điều khoản AI mới nhất của hồ sơ ký',

@@ -41,6 +41,23 @@ export const SIGN_UNCONDITIONAL_FIELD_TYPES: ReadonlySet<string> = new Set([
   'initials',
 ]);
 
+const SIGN_RESERVED_FIELD_KEYS: ReadonlySet<string> = new Set([
+  'round',
+  'min',
+  'max',
+  'sum',
+  'if',
+  'vat',
+]);
+
+export function isReservedSignFieldKey(key: string): boolean {
+  return SIGN_RESERVED_FIELD_KEYS.has(key.toLowerCase());
+}
+
+export function isValidSignFieldKey(key: string): boolean {
+  return SIGN_FIELD_KEY_PATTERN.test(key) && !isReservedSignFieldKey(key);
+}
+
 export interface SignDecimalLike {
   plus(other: string | number): SignDecimalLike;
   minus(other: string | number): SignDecimalLike;
@@ -56,7 +73,8 @@ export type SignDecimalCtor = new (value: string | number) => SignDecimalLike;
 
 export const zSignFieldKey = z
   .string()
-  .regex(SIGN_FIELD_KEY_PATTERN, 'fieldKey must start with a-z and contain only a-z, 0-9, _ (max 64 chars)');
+  .regex(SIGN_FIELD_KEY_PATTERN, 'fieldKey must start with a-z and contain only a-z, 0-9, _ (max 64 chars)')
+  .refine((val) => !isReservedSignFieldKey(val), 'fieldKey cannot be a reserved formula function name');
 
 export const zSignConditionMode = z.enum(SIGN_CONDITION_MODES);
 export const zSignConditionOp = z.enum(SIGN_CONDITION_OPS);
@@ -229,14 +247,158 @@ function tokenizeSignFormula(input: string): { ok: true; tokens: FormulaToken[] 
 const ALLOWED_FN_SET: ReadonlySet<string> = new Set(['ROUND', 'MIN', 'MAX', 'SUM', 'IF', 'VAT']);
 const COMPARE_OPS: ReadonlySet<string> = new Set(['=', '!=', '<', '<=', '>', '>=']);
 
+interface ConstExactDecimal {
+  num: bigint;
+  scale: number;
+}
+
+function alignExactDecimals(a: ConstExactDecimal, b: ConstExactDecimal): { aNum: bigint; bNum: bigint; scale: number } {
+  if (a.scale === b.scale) {
+    return { aNum: a.num, bNum: b.num, scale: a.scale };
+  }
+  if (a.scale < b.scale) {
+    return { aNum: a.num * (10n ** BigInt(b.scale - a.scale)), bNum: b.num, scale: b.scale };
+  }
+  return { aNum: a.num, bNum: b.num * (10n ** BigInt(a.scale - b.scale)), scale: a.scale };
+}
+
+function parseExactNumberLiteral(raw: string): ConstExactDecimal {
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx === -1) {
+    return { num: BigInt(raw), scale: 0 };
+  }
+  const intPart = raw.slice(0, dotIdx);
+  const fracPart = raw.slice(dotIdx + 1);
+  return { num: BigInt(`${intPart}${fracPart}`), scale: fracPart.length };
+}
+
+function roundExactHalfUp(val: ConstExactDecimal, dp: number): ConstExactDecimal {
+  if (val.scale <= dp) return val;
+  const diff = val.scale - dp;
+  const divisor = 10n ** BigInt(diff);
+  const half = divisor / 2n;
+  const neg = val.num < 0n;
+  const absNum = neg ? -val.num : val.num;
+  const q = absNum / divisor;
+  const rem = absNum % divisor;
+  const rounded = rem >= half ? q + 1n : q;
+  return { num: neg ? -rounded : rounded, scale: dp };
+}
+
+function evaluateConstantAstNode(node: SignFormulaAstNode): ConstExactDecimal | null {
+  switch (node.kind) {
+    case 'number':
+      return parseExactNumberLiteral(node.raw);
+    case 'ident':
+      return null;
+    case 'unary': {
+      const inner = evaluateConstantAstNode(node.arg);
+      if (!inner) return null;
+      return node.op === '-' ? { num: -inner.num, scale: inner.scale } : inner;
+    }
+    case 'binary': {
+      const left = evaluateConstantAstNode(node.left);
+      const right = evaluateConstantAstNode(node.right);
+      if (!left || !right) return null;
+      if (node.op === '+' || node.op === '-') {
+        const aligned = alignExactDecimals(left, right);
+        return {
+          num: node.op === '+' ? aligned.aNum + aligned.bNum : aligned.aNum - aligned.bNum,
+          scale: aligned.scale,
+        };
+      }
+      if (node.op === '*') {
+        return { num: left.num * right.num, scale: left.scale + right.scale };
+      }
+      // Division: constant 0 divisor already rejected; if numerator is 0, result is exact 0.
+      if (right.num === 0n) return null;
+      if (left.num === 0n) return { num: 0n, scale: 0 };
+      const aligned = alignExactDecimals(left, right);
+      if (aligned.aNum % aligned.bNum === 0n) {
+        return { num: aligned.aNum / aligned.bNum, scale: 0 };
+      }
+      return null;
+    }
+    case 'compare': {
+      const left = evaluateConstantAstNode(node.left);
+      const right = evaluateConstantAstNode(node.right);
+      if (!left || !right) return null;
+      const aligned = alignExactDecimals(left, right);
+      let matched = false;
+      switch (node.op) {
+        case '=':
+          matched = aligned.aNum === aligned.bNum;
+          break;
+        case '!=':
+          matched = aligned.aNum !== aligned.bNum;
+          break;
+        case '<':
+          matched = aligned.aNum < aligned.bNum;
+          break;
+        case '<=':
+          matched = aligned.aNum <= aligned.bNum;
+          break;
+        case '>':
+          matched = aligned.aNum > aligned.bNum;
+          break;
+        case '>=':
+          matched = aligned.aNum >= aligned.bNum;
+          break;
+      }
+      return { num: matched ? 1n : 0n, scale: 0 };
+    }
+    case 'call': {
+      if (node.fn === 'IF') {
+        const cond = evaluateConstantAstNode(node.args[0]!);
+        if (!cond) return null;
+        return evaluateConstantAstNode(cond.num !== 0n ? node.args[1]! : node.args[2]!);
+      }
+      const args: ConstExactDecimal[] = [];
+      for (const arg of node.args) {
+        const val = evaluateConstantAstNode(arg);
+        if (!val) return null;
+        args.push(val);
+      }
+      switch (node.fn) {
+        case 'ROUND':
+          return roundExactHalfUp(args[0]!, Number(args[1]!.num));
+        case 'VAT':
+          return {
+            num: args[0]!.num * args[1]!.num,
+            scale: args[0]!.scale + args[1]!.scale + 2,
+          };
+        case 'SUM': {
+          let acc: ConstExactDecimal = { num: 0n, scale: 0 };
+          for (const val of args) {
+            const aligned = alignExactDecimals(acc, val);
+            acc = { num: aligned.aNum + aligned.bNum, scale: aligned.scale };
+          }
+          return acc;
+        }
+        case 'MIN': {
+          let best = args[0]!;
+          for (let i = 1; i < args.length; i += 1) {
+            const aligned = alignExactDecimals(args[i]!, best);
+            if (aligned.aNum < aligned.bNum) best = args[i]!;
+          }
+          return best;
+        }
+        case 'MAX': {
+          let best = args[0]!;
+          for (let i = 1; i < args.length; i += 1) {
+            const aligned = alignExactDecimals(args[i]!, best);
+            if (aligned.aNum > aligned.bNum) best = args[i]!;
+          }
+          return best;
+        }
+      }
+    }
+  }
+}
+
 function isLiteralZeroNode(node: SignFormulaAstNode): boolean {
-  if (node.kind === 'number') {
-    return /^0+(?:\.0+)?$/.test(node.raw);
-  }
-  if (node.kind === 'unary') {
-    return isLiteralZeroNode(node.arg);
-  }
-  return false;
+  const evaluated = evaluateConstantAstNode(node);
+  return evaluated !== null && evaluated.num === 0n;
 }
 
 export function parseSignFormulaAst(expression: string): ParseSignFormulaResult {
@@ -535,6 +697,8 @@ export function validateSignFieldLogicGraph(
     if (rawKey !== null && rawKey !== undefined) {
       if (!SIGN_FIELD_KEY_PATTERN.test(rawKey)) {
         errors.push(`Field #${i + 1} has invalid fieldKey "${rawKey}"`);
+      } else if (isReservedSignFieldKey(rawKey)) {
+        errors.push(`Field #${i + 1} fieldKey "${rawKey}" cannot use a reserved formula function name`);
       } else if (indexByKey.has(rawKey)) {
         errors.push(`Duplicate fieldKey "${rawKey}"`);
       } else {

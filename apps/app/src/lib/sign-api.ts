@@ -14,7 +14,6 @@ import {
   type contract,
   type SignApiKeyRecord,
   type SignApiKeyScope,
-  type SignAiLogicSuggestion,
   type SignAiSuggestLogicResult,
   type SignContractDraftVariables,
   type SignDependencyFieldValue,
@@ -108,7 +107,6 @@ export {
 };
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
-  SignAiLogicSuggestion,
   SignAiSuggestLogicResult,
   SignContractDraftVariables,
   SignDependencyFieldValue,

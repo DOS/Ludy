@@ -2153,21 +2153,32 @@ export function SignEnvelopeDetailPage() {
                                 variant="secondary"
                                 className="min-h-11 text-xs"
                                 onClick={() => {
+                                  const patchesById = new Map(
+                                    (vyLogicResult.fieldKeyPatches ?? []).map((p) => [p.fieldId, p.fieldKey]),
+                                  );
                                   updateDraftFields((prev) =>
-                                    prev.map((item) =>
-                                      item.localId === suggestion.fieldId || item.fieldKey === suggestion.fieldKey
-                                        ? {
-                                            ...item,
-                                            fieldKey: suggestion.fieldKey,
-                                            condition: suggestion.condition ?? item.condition ?? null,
-                                            formula:
-                                              item.fieldType === 'formula'
-                                                ? (suggestion.formula ?? item.formula ?? null)
-                                                : item.formula ?? null,
-                                            proposedByAi: true,
-                                          }
-                                        : item,
-                                    ),
+                                    prev.map((item) => {
+                                      const patchedUpstreamKey = patchesById.get(item.localId);
+                                      if (item.localId === suggestion.fieldId || item.fieldKey === suggestion.fieldKey) {
+                                        return {
+                                          ...item,
+                                          fieldKey: suggestion.fieldKey,
+                                          condition: suggestion.condition ?? item.condition ?? null,
+                                          formula:
+                                            item.fieldType === 'formula'
+                                              ? (suggestion.formula ?? item.formula ?? null)
+                                              : item.formula ?? null,
+                                          proposedByAi: true,
+                                        };
+                                      }
+                                      if (patchedUpstreamKey && !item.fieldKey?.trim()) {
+                                        return {
+                                          ...item,
+                                          fieldKey: patchedUpstreamKey,
+                                        };
+                                      }
+                                      return item;
+                                    }),
                                   );
                                   toast(t('vy.appliedLogicToast', { fieldKey: suggestion.fieldKey }));
                                 }}

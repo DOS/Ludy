@@ -2,6 +2,7 @@
 // Normalized [0..1] PDF field geometry, signer color tokens, and keyboard/drag bounds (#3325).
 import {
   SIGN_FIELD_KEY_PATTERN,
+  isReservedSignFieldKey,
   type SignFieldCondition,
   type SignFieldFormula,
 } from '@ludy/kernel-contract';
@@ -61,7 +62,7 @@ export function autoFieldKeyFromLabel(
   }
   let candidate = base;
   let counter = 2;
-  while (existingKeys.has(candidate)) {
+  while (existingKeys.has(candidate) || isReservedSignFieldKey(candidate)) {
     candidate = `${base.slice(0, 56)}_${counter}`;
     counter += 1;
   }

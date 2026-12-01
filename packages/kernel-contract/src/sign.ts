@@ -1457,9 +1457,16 @@ export const zSignAiLogicSuggestion = z.strictObject({
 });
 export type SignAiLogicSuggestion = z.infer<typeof zSignAiLogicSuggestion>;
 
+const zSignAiFieldKeyPatch = z.strictObject({
+  fieldId: zId,
+  fieldKey: zSignFieldKey,
+});
+export type SignAiFieldKeyPatch = z.infer<typeof zSignAiFieldKeyPatch>;
+
 export const zSignAiSuggestLogicResult = z.strictObject({
   ai: zSignAiOutcomeState,
   suggestions: z.array(zSignAiLogicSuggestion),
+  fieldKeyPatches: z.array(zSignAiFieldKeyPatch).optional(),
 });
 export type SignAiSuggestLogicResult = z.infer<typeof zSignAiSuggestLogicResult>;
 

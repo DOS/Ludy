@@ -27,6 +27,9 @@ import {
 import {
   SIGN_PLAYBOOK_MAX_TOTAL_CHARS,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  extractSignConditionReferences,
+  extractSignFormulaReferences,
+  isReservedSignFieldKey,
   parseSignFormulaAst,
   validateSignFieldLogicGraph,
   zSignFieldCondition,
@@ -34,6 +37,7 @@ import {
   zSignFieldKey,
   type Contact,
   type SalesOrder,
+  type SignAiFieldKeyPatch,
   type SignAiLogicSuggestion,
   type SignAiSuggestLogicResult,
   type SignDiffCompareInput,
@@ -1947,7 +1951,7 @@ function candidateFieldKeyForLogic(
   if (!/^[a-z]/.test(base)) base = `f_${base}`.slice(0, 48);
   let candidate = base;
   let suffix = 2;
-  while (usedKeys.has(candidate)) {
+  while (usedKeys.has(candidate) || isReservedSignFieldKey(candidate)) {
     candidate = `${base.slice(0, 56)}_${suffix}`;
     suffix += 1;
   }
@@ -2010,12 +2014,16 @@ export async function suggestEnvelopeFieldLogic(
 
   try {
     const usedKeys = new Set<string>();
+    const originallyUnkeyedIds = new Set<string>();
     for (const f of source.fields) {
       if (f.fieldKey && zSignFieldKey.safeParse(f.fieldKey).success) {
         usedKeys.add(f.fieldKey);
+      } else {
+        originallyUnkeyedIds.add(f.id);
       }
     }
     const assignedKeyByFieldId = new Map<string, string>();
+    const fieldIdByAssignedKey = new Map<string, string>();
     const fieldById = new Map(source.fields.map((f) => [f.id, f]));
     const requestFields = source.fields.map((f, idx) => {
       const resolvedKey =
@@ -2023,6 +2031,7 @@ export async function suggestEnvelopeFieldLogic(
           ? f.fieldKey
           : candidateFieldKeyForLogic(f.label, f.fieldType, idx, usedKeys);
       assignedKeyByFieldId.set(f.id, resolvedKey);
+      fieldIdByAssignedKey.set(resolvedKey, f.id);
       return {
         fieldId: f.id,
         fieldKey: resolvedKey,
@@ -2062,6 +2071,7 @@ export async function suggestEnvelopeFieldLogic(
 
     const suggestions: SignAiLogicSuggestion[] = [];
     const seenFieldIds = new Set<string>();
+    const touchedUnkeyedIds = new Set<string>();
 
     for (const rawItem of aiRes.suggestions) {
       const targetField = fieldById.get(rawItem.fieldId);
@@ -2125,6 +2135,24 @@ export async function suggestEnvelopeFieldLogic(
       }
 
       seenFieldIds.add(targetField.id);
+      if (originallyUnkeyedIds.has(targetField.id)) {
+        touchedUnkeyedIds.add(targetField.id);
+      }
+      for (const refKey of extractSignConditionReferences(validatedCondition)) {
+        const depId = fieldIdByAssignedKey.get(refKey);
+        if (depId && originallyUnkeyedIds.has(depId)) {
+          touchedUnkeyedIds.add(depId);
+        }
+      }
+      if (validatedFormula) {
+        for (const refKey of extractSignFormulaReferences(validatedFormula.expression)) {
+          const depId = fieldIdByAssignedKey.get(refKey);
+          if (depId && originallyUnkeyedIds.has(depId)) {
+            touchedUnkeyedIds.add(depId);
+          }
+        }
+      }
+
       suggestions.push({
         fieldId: targetField.id,
         fieldKey: expectedKey,
@@ -2135,7 +2163,19 @@ export async function suggestEnvelopeFieldLogic(
       });
     }
 
-    return { ai: 'used', suggestions };
+    const fieldKeyPatches: SignAiFieldKeyPatch[] = [];
+    for (const fid of touchedUnkeyedIds) {
+      const assigned = assignedKeyByFieldId.get(fid);
+      if (assigned) {
+        fieldKeyPatches.push({ fieldId: fid, fieldKey: assigned });
+      }
+    }
+
+    return {
+      ai: 'used',
+      suggestions,
+      ...(fieldKeyPatches.length > 0 ? { fieldKeyPatches } : {}),
+    };
   } catch (error: unknown) {
     if (error instanceof SignAiStoppedError) {
       return { ai: 'off', suggestions: [] };

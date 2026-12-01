@@ -165,7 +165,7 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
     const createdOrg = await createOrg(runtime, asUser(ownerA), 'Cong ty TNHH Slice 7b2');
     orgA = createdOrg.orgId;
     const slugRow = await adminPool.query<{ slug: string }>(
-      'SELECT slug FROM ludy_kernel.org WHERE id = $1::uuid',
+      'SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1::uuid',
       [orgA],
     );
     orgASlug = slugRow.rows[0]!.slug;
@@ -567,10 +567,10 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
 
     // Check sign.ai.logic_source read contract
     const logicSource = await runtime.query<{
-      envelope: { id: string; routingMode: string };
+      routingMode: string;
       fields: Array<{ fieldKey: string | null }>;
     }>('sign.ai.logic_source', { envelopeId: created.envelopeId }, { actor: asUser(ownerA), orgId: orgA });
-    expect(logicSource.envelope.routingMode).toBe('sequential');
+    expect(logicSource.routingMode).toBe('sequential');
     expect(logicSource.fields.some((f) => f.fieldKey === 'tam_tinh')).toBe(true);
 
     // Rejects invalid cycle on save
@@ -759,7 +759,7 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
     expect(sealData).not.toBeNull();
-    const pdfFields = buildPdfSealFields(sealData!.fields);
+    const pdfFields = buildPdfSealFields(1, sealData!.fields);
     const texts = pdfFields.filter((f) => f.type === 'text').map((f) => f.text);
     expect(texts).toContain('10,800,000 VND');
     expect(texts).toContain('10,000,000');

@@ -13,6 +13,7 @@ import {
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   evaluateSignFieldLogic,
   formatSignNumericValue,
+  isValidSignFieldKey,
   parseSignFormulaAst,
   validateSignFieldLogicGraph,
   type SignConditionMode,
@@ -102,7 +103,7 @@ export function FieldLogicEditor({
   const currentOrder = currentOwner?.routingOrder ?? 1;
 
   const trimmedKey = (field.fieldKey ?? '').trim();
-  const keyFormatInvalid = trimmedKey.length > 0 && !SIGN_FIELD_KEY_PATTERN.test(trimmedKey);
+  const keyFormatInvalid = trimmedKey.length > 0 && !isValidSignFieldKey(trimmedKey);
   const keyDuplicate = useMemo(() => {
     if (!trimmedKey) return false;
     return allFields.some(

@@ -121,18 +121,14 @@ function ipHashPrefixOf(ipHash: string | null): string | null {
   return lower.slice(0, 16);
 }
 
+function isConditionallyHiddenUnfilled(f: SignFieldForSeal): boolean {
+  return f.condition_json !== undefined && f.condition_json !== null && f.filled_at === null;
+}
+
 export function buildPdfSealFields(pageCount: number, rows: readonly SignFieldForSeal[]): PdfSealField[] {
   const out: PdfSealField[] = [];
   for (const f of rows) {
-    const isIntentionallyHidden =
-      f.condition_json !== undefined &&
-      f.condition_json !== null &&
-      f.filled_at === null &&
-      f.value_text === null &&
-      f.value_checked === null &&
-      f.signature_png_base64 === null &&
-      (f.attachment_file_id ?? null) === null;
-    if (isIntentionallyHidden) continue;
+    if (isConditionallyHiddenUnfilled(f)) continue;
     if (f.filled_at === null && !f.required) continue;
     if (f.page_number < 1 || f.page_number > pageCount) {
       throw new Error(`Field ${f.id} references page ${f.page_number}, outside PDF page count ${pageCount}`);
@@ -349,6 +345,9 @@ export function buildPdfSealSigners(
 
   const attachmentsBySigner = new Map<string, Array<{ label: string; filename: string; sha256: string }>>();
   for (const f of fields) {
+    if (isConditionallyHiddenUnfilled(f) || f.filled_at === null) {
+      continue;
+    }
     if (
       f.field_type === 'attachment' &&
       f.signer_id &&

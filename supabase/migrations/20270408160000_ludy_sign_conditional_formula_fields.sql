@@ -2150,6 +2150,11 @@ BEGIN
       SET value_text = NULL,
           value_checked = NULL,
           signature_png_base64 = NULL,
+          attachment_file_id = NULL,
+          attachment_filename = NULL,
+          attachment_content_type = NULL,
+          attachment_size_bytes = NULL,
+          attachment_sha256 = NULL,
           filled_at = NULL,
           updated_at = v_now
       WHERE org_id = v_lookup.org_id AND id = v_field.id;

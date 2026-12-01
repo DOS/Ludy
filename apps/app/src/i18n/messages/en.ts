@@ -13766,6 +13766,7 @@ export const en = {
       sign_packet_consistency: 'Checking consistency across documents in a multi-document signing packet',
       sign_template_prefill: 'Pre-filling Word contract template merge variables from CRM records and notes with Vy',
       sign_addendum_draft: 'Drafting renewal, addendum, and termination clauses from a completed contract with Vy',
+      sign_logic_suggest: 'Suggesting conditional visibility rules and pricing/VAT formulas for placed signing fields with Vy',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
     },
   },
@@ -22582,6 +22583,9 @@ export const en = {
       acceptance: {
         ai_status: 'Check whether Vy acceptance minutes drafting is available',
         source: 'Read project details and completed tasks for acceptance minutes',
+      },
+      ai: {
+        logic_source: 'Read draft signing field definitions for Vy conditional logic and formula suggestions',
       },
       ai_analysis: {
         get: 'Read the latest AI field and clause analysis of an envelope',

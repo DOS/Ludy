@@ -9,7 +9,12 @@ import {
   validateSignFieldLogicGraph,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
-import { buildPdfSealFields, type SignFieldForSeal } from '../src/index.ts';
+import {
+  buildPdfSealFields,
+  buildPdfSealSigners,
+  type SignFieldForSeal,
+  type SignSignerForSeal,
+} from '../src/index.ts';
 
 describe('eSign Slice 7b-2 pure AST & decimal.js field logic', () => {
   it('parses arithmetic precedence, parentheses, unary ops, and extracts unique field references', () => {
@@ -24,6 +29,8 @@ describe('eSign Slice 7b-2 pure AST & decimal.js field logic', () => {
     expect(parseSignFormulaAst('alert(1)').ok).toBe(false);
     expect(parseSignFormulaAst('don_gia / 0').ok).toBe(false);
     expect(parseSignFormulaAst('don_gia / (2 - 2)').ok).toBe(false);
+    expect(parseSignFormulaAst('don_gia / VAT(100, 0)').ok).toBe(false);
+    expect(parseSignFormulaAst('don_gia / SUM(1, -1)').ok).toBe(false);
 
     // > 64 AST nodes
     const longExpr = Array.from({ length: 40 }, () => 'a').join(' + ');
@@ -205,6 +212,14 @@ describe('eSign Slice 7b-2 pure AST & decimal.js field logic', () => {
       { routingMode: 'sequential' },
     );
     expect(seqOrderGood.ok).toBe(true);
+
+    for (const reserved of ['round', 'min', 'max', 'sum', 'if', 'vat']) {
+      const reservedRes = validateSignFieldLogicGraph(
+        [{ id: '1', fieldKey: reserved, fieldType: 'number', ownerId: 's1', routingOrder: 1 }],
+        { routingMode: 'parallel' },
+      );
+      expect(reservedRes.ok).toBe(false);
+    }
   });
 
   it('formats numeric and formula values and omits conditionally hidden fields from PDF sealing', () => {
@@ -253,8 +268,51 @@ describe('eSign Slice 7b-2 pure AST & decimal.js field logic', () => {
       },
     ];
 
-    const sealed = buildPdfSealFields(sealFields);
+    const sealed = buildPdfSealFields(1, sealFields);
     expect(sealed).toHaveLength(1);
     expect(sealed[0]).toMatchObject({ type: 'text', text: '12,500,000 VND' });
+
+    const hiddenAttachment: SignFieldForSeal = {
+      id: '00000000-0000-7000-8000-000000000103',
+      signer_id: '00000000-0000-7000-8000-000000000201',
+      field_key: 'tep_dinh_kem',
+      field_type: 'attachment',
+      page_number: 1,
+      x_norm: '0.1',
+      y_norm: '0.3',
+      w_norm: '0.2',
+      h_norm: '0.05',
+      label: 'Ho so an',
+      required: true,
+      font_size_pt: null,
+      value_text: null,
+      value_checked: null,
+      signature_png_base64: null,
+      attachment_file_id: '00000000-0000-7000-8000-000000000301',
+      attachment_filename: 'stale.pdf',
+      attachment_sha256: 'a'.repeat(64),
+      filled_at: null,
+      condition_json: { mode: 'all', rules: [{ fieldKey: 'xuat_hd', op: 'is_checked' }] },
+      formula_json: null,
+    };
+    const signerRow: SignSignerForSeal = {
+      id: '00000000-0000-7000-8000-000000000201',
+      routing_order: 1,
+      signer_role: 'signer',
+      role_label: 'Ben A',
+      name: 'Nguyen Van A',
+      email: 'a@example.com',
+      delivery_mode: 'link',
+      require_email_otp: false,
+      status: 'signed',
+      signed_at: '2026-12-01T10:00:00Z',
+      otp_verified_at: null,
+      signature_kind: 'draw',
+      signer_ip_hash: null,
+      created_at: '2026-12-01T09:50:00Z',
+    };
+    expect(buildPdfSealFields(1, [hiddenAttachment])).toEqual([]);
+    const certSigners = buildPdfSealSigners([signerRow], [hiddenAttachment]);
+    expect(certSigners[0]?.attachments).toBeUndefined();
   });
 });
