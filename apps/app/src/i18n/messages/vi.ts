@@ -4285,6 +4285,7 @@ export const vi = {
     waitingVatRate: 'Chờ thuế suất GTGT của {months}.',
     setVatRate: 'Nhập thuế suất GTGT',
     askVatRate: 'Hãy nhờ chủ sở hữu hoặc quản trị viên nhập.',
+    spansBooksSwitch: 'Tháng giao hàng qua ngày chuyển chế độ kế toán hoặc phiên bản hệ thống tài khoản: hãy tách kỳ đối soát qua ngày chuyển trước khi hạch toán.',
     net: 'Doanh thu ròng',
     received: 'Tiền về',
     invoice: 'Hóa đơn phí',
