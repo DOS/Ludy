@@ -275,6 +275,33 @@ suite("the clearing of a platform's waiting fees on PostgreSQL (#2516)", () => {
     expect(await fees1388(o)).toBe('8000');
   });
 
+  it('serializes concurrent approvals of two pending clearing proposals for the same invoice so only one posts and there is no double clearing (#3214 note 12)', async () => {
+    const { o, party } = await paid();
+    const doc = await invoice(o, party, { total: 20000, vat: 0 });
+    const a = await askFee(o, doc);
+    const b = await askFee(o, doc, o.member);
+    type ApproveOutcome = { ok: true; id: string; value: { voucherId: string; journalEntryId: string; code: string } } | { ok: false; id: string; err: unknown };
+    const results: ApproveOutcome[] = await Promise.all(
+      [a.proposalId, b.proposalId].map((id) =>
+        rt.execute<{ voucherId: string; journalEntryId: string; code: string }>('kernel.proposal.approve', { id, revision: 1 }, { actor: asMfa(o.owner), orgId: o.orgId }).then(
+          (value): ApproveOutcome => ({ ok: true, id, value }),
+          (err: unknown): ApproveOutcome => ({ ok: false, id, err }),
+        ),
+      ),
+    );
+    const succeeded = results.filter((r): r is Extract<ApproveOutcome, { ok: true }> => r.ok);
+    const failed = results.filter((r): r is Extract<ApproveOutcome, { ok: false }> => !r.ok);
+    expect(succeeded).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.err).toMatchObject({ code: 'MARKETPLACE_FEE_NOTHING_TO_CLEAR', status: 409 });
+    expect(await clearingsOf(o, doc)).toHaveLength(1);
+    expect(await fees1388(o)).toBe('8000');
+    const statuses = await rows<{ id: string; status: string }>('SELECT id, status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id', [o.orgId, [a.proposalId, b.proposalId]]);
+    const byId = new Map(statuses.map((s) => [s.id, s.status]));
+    expect(byId.get(succeeded[0]!.id)).toBe('executed');
+    expect(byId.get(failed[0]!.id)).toBe('pending');
+  });
+
   it('works in either order of arrival: an invoice posted before the payout clears nothing until the payout stands', async () => {
     const { o, settlement, line } = await posted();
     const party = (await partyOf(o, 'shopee')) as string;
@@ -450,5 +477,109 @@ suite("the clearing of a platform's waiting fees on PostgreSQL (#2516)", () => {
     const afterRev = await askFee(o3, doc3);
     expect(await payloadOf(o3, afterRev.proposalId)).toMatchObject({ waiting: '10000', amount: '10000' });
     expect(payout2.journalEntryId).toEqual(expect.any(String));
+  });
+
+  it('checks fee-clearing accounts against the books chart in force on the entry date at prepare and approval (#5443, #5337)', async () => {
+    const confirmMap = (base: MarketplacePostingMap): MarketplacePostingMap => {
+      const c = <T extends { status: string }>(r: T): T => ({ ...r, status: 'confirmed' });
+      return {
+        ...base,
+        status: 'confirmed',
+        receivable: c(base.receivable),
+        revenue: c(base.revenue),
+        salesReturn: c(base.salesReturn),
+        cash: c(base.cash),
+        feePayable: c(base.feePayable),
+        feeAwaitingInvoice: c(base.feeAwaitingInvoice),
+        taxWithheld: c(base.taxWithheld),
+        vatPayable: c(base.vatPayable),
+        pitPayable: c(base.pitPayable),
+        pitOwnerEquity: c(base.pitOwnerEquity),
+        feeExpense: c(base.feeExpense),
+        accruedExpense: c(base.accruedExpense),
+        outputVat: c(base.outputVat),
+        feeInputVat: c(base.feeInputVat),
+        otherReceivable: c(base.otherReceivable),
+        assetAwaitingHandling: c(base.assetAwaitingHandling),
+        costOfGoods: c(base.costOfGoods),
+        otherIncome: c(base.otherIncome),
+        otherExpense: c(base.otherExpense),
+      };
+    };
+    const baseTt133 = confirmMap(MARKETPLACE_POSTING_MAPS.tt133 as MarketplacePostingMap);
+    const baseTt99 = confirmMap(MARKETPLACE_POSTING_MAPS.tt99 as MarketplacePostingMap);
+    const makeRt = (payoutMaps: Record<string, MarketplacePostingMap>, clearingMaps: Record<string, MarketplacePostingMap>) =>
+      new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+        commands: [
+          ...kernelCommands,
+          ...financeCommands.filter((c) => notMarketplace(c.name)),
+          ...createMarketplaceSettlementCommands({ maps: { tt133: baseTt133, tt99: baseTt99 } }).commands,
+          ...createMarketplacePayoutCommands({ maps: payoutMaps }).commands,
+          ...createMarketplaceFeeClearingCommands({ maps: clearingMaps, retired: false }).commands,
+        ],
+        queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      });
+
+    // 1) TT133 regression: inactive org sub-account on feeAwaitingInvoice is refused at prepare and succeeds once reactivated.
+    const o133 = await org('tt133', false);
+    const rtSub133 = makeRt(
+      { tt133: { ...baseTt133, feePayable: { ...baseTt133.feePayable, code: '13881' } } },
+      { tt133: { ...baseTt133, feeAwaitingInvoice: { ...baseTt133.feeAwaitingInvoice, code: '13881' } } },
+    );
+    await rtSub133.execute('finance.account.create', { parentCode: '1388', code: '13881', name: 'Phí sàn chờ hóa đơn' }, { actor: asUser(o133.owner), orgId: o133.orgId, idempotencyKey: randomUUID() });
+    const s133 = await seed(o133, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '100000', commission: '10000' }]);
+    await approve(o133, (await askSettlement(o133, s133, o133.admin, rtSub133)).proposalId, o133.owner, rtSub133);
+    const b133 = await bankLine(o133, '2026-10-20', '90000', '1121');
+    await approve(o133, (await ask(o133, s133, b133, o133.admin, rtSub133)).proposalId, o133.owner, rtSub133);
+    const party133 = (await partyOf(o133, 'shopee')) as string;
+    const doc133 = await invoice(o133, party133, { total: 11000, vat: 1000, date: '2026-10-25' });
+    await rtSub133.execute('finance.account.update', { code: '13881', active: false }, { actor: asUser(o133.owner), orgId: o133.orgId, idempotencyKey: randomUUID() });
+    await expect(askFee(o133, doc133, o133.admin, rtSub133)).rejects.toMatchObject({ code: 'ACCOUNT_INACTIVE', status: 422, details: { codes: ['13881'] } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_fee_clearing.record' AND status = 'pending'`, [o133.orgId])).toHaveLength(0);
+    await rtSub133.execute('finance.account.update', { code: '13881', active: true }, { actor: asUser(o133.owner), orgId: o133.orgId, idempotencyKey: randomUUID() });
+    const done133 = await approve(o133, (await askFee(o133, doc133, o133.admin, rtSub133)).proposalId, o133.owner, rtSub133);
+    expect((await entryOf(o133, done133.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit])).toEqual([
+      ['331', '10000', '0'],
+      ['13881', '0', '10000'],
+    ]);
+
+    // 2) Cross-switch TT133 -> TT99 (effective 2027-01-01): TT133 org sub-account is refused under TT99 at prepare.
+    const oSwitch = await org('tt133', false);
+    await withAdmin((c) =>
+      c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`, [oSwitch.orgId, oSwitch.entity]),
+    );
+    const rtSwitchBad = makeRt(
+      { tt133: { ...baseTt133, feePayable: { ...baseTt133.feePayable, code: '13881' } }, tt99: baseTt99 },
+      { tt133: { ...baseTt133, feeAwaitingInvoice: { ...baseTt133.feeAwaitingInvoice, code: '13881' } }, tt99: { ...baseTt99, feeAwaitingInvoice: { ...baseTt99.feeAwaitingInvoice, code: '13881' } } },
+    );
+    await rtSwitchBad.execute('finance.account.create', { parentCode: '1388', code: '13881', name: 'Phí sàn chờ hóa đơn' }, { actor: asUser(oSwitch.owner), orgId: oSwitch.orgId, idempotencyKey: randomUUID() });
+    const sSwitch = await seed(oSwitch, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '100000', commission: '10000' }]);
+    await approve(oSwitch, (await askSettlement(oSwitch, sSwitch, oSwitch.admin, rtSwitchBad)).proposalId, oSwitch.owner, rtSwitchBad);
+    const bSwitch = await bankLine(oSwitch, '2026-10-20', '90000', '1121');
+    await approve(oSwitch, (await ask(oSwitch, sSwitch, bSwitch, oSwitch.admin, rtSwitchBad)).proposalId, oSwitch.owner, rtSwitchBad);
+    const partySwitch = (await partyOf(oSwitch, 'shopee')) as string;
+    const docSwitch = await invoice(oSwitch, partySwitch, { total: 11000, vat: 1000, date: '2027-01-05' });
+    await expect(askFee(oSwitch, docSwitch, oSwitch.admin, rtSwitchBad)).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT', status: 422, details: { codes: ['13881'], regime: 'tt99' } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_fee_clearing.record' AND status = 'pending'`, [oSwitch.orgId])).toHaveLength(0);
+
+    // 3) TT99-only account (1383, absent from TT133) passes prepare and approval under TT99 when BooksScope is provided.
+    const o99 = await org('tt99', false);
+    const rtTt99 = makeRt(
+      { tt133: baseTt133, tt99: { ...baseTt99, feePayable: { ...baseTt99.feePayable, code: '1383' } } },
+      { tt133: baseTt133, tt99: { ...baseTt99, feeAwaitingInvoice: { ...baseTt99.feeAwaitingInvoice, code: '1383' } } },
+    );
+    const s99 = await seed(o99, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '100000', commission: '10000' }]);
+    await approve(o99, (await askSettlement(o99, s99, o99.admin, rtTt99)).proposalId, o99.owner, rtTt99);
+    const b99 = await bankLine(o99, '2026-10-20', '90000', '112');
+    await approve(o99, (await ask(o99, s99, b99, o99.admin, rtTt99)).proposalId, o99.owner, rtTt99);
+    const party99 = (await partyOf(o99, 'shopee')) as string;
+    const doc99 = await invoice(o99, party99, { total: 11000, vat: 1000, date: '2026-10-25' });
+    const asked99 = await askFee(o99, doc99, o99.admin, rtTt99);
+    expect(await payloadOf(o99, asked99.proposalId)).toMatchObject({ regime: 'tt99', chartVersion: '2026.1' });
+    const done99 = await approve(o99, asked99.proposalId, o99.owner, rtTt99);
+    expect((await entryOf(o99, done99.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([
+      ['331', '10000', '0', party99],
+      ['1383', '0', '10000', party99],
+    ]);
   });
 });

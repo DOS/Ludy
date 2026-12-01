@@ -33,6 +33,8 @@ import {
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignEnvelopeObligationRecordContract,
+  type SignFollowupDraftAiInput,
+  type SignFollowupDraftAiResult,
   type SignEnvelopePlaybookCheckRecord,
   type SignKycAiOutcomeContract,
   type SignKycAnalyzeResult,
@@ -68,6 +70,7 @@ import {
   type SignAiRiskClause,
   type SignAiSource,
   type SignDiffSourceResult,
+  type SignFollowupAiSourceResult,
   type SignKycSource,
   type SignObligationSource,
   type SignPacketConsistencySource,
@@ -88,6 +91,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkKycAttachment'
       | 'checkPacketConsistency'
       | 'prefillTemplateVariables'
+      | 'proposeAddendumDraft'
     >
   >;
 
@@ -1768,6 +1772,145 @@ export async function prefillSignTemplateVariables(
       summary: null,
       warning: null,
       costDisplay: null,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface ProposeSignFollowupDraftParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  input: SignFollowupDraftAiInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}
+
+export async function proposeSignFollowupDraft(
+  params: ProposeSignFollowupDraftParams,
+): Promise<SignFollowupDraftAiResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  const source = await runtime.query<SignFollowupAiSourceResult>(
+    'sign.drafter.followup_source',
+    { parentEnvelopeId: input.parentEnvelopeId },
+    { actor, orgId },
+  );
+
+  if (!ai.reader?.proposeAddendumDraft || source.aiStopped) {
+    return {
+      ai: 'off',
+      suggestedTitle: null,
+      suggestedEffectiveDate: null,
+      suggestedExpiryDate: null,
+      clauses: [],
+    };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return {
+      ai: 'busy',
+      suggestedTitle: null,
+      suggestedEffectiveDate: null,
+      suggestedExpiryDate: null,
+      clauses: [],
+    };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const propose = ai.reader.proposeAddendumDraft.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      propose({
+        relationshipKind: input.relationshipKind,
+        parentTitle: source.parentTitle,
+        parentCertificateCode: source.parentCertificateCode,
+        parentCompletedAt: source.parentCompletedAt,
+        counterpartyName: source.counterpartyName,
+        effectiveDate: input.effectiveDate ?? source.effectiveDate,
+        expiryDate: source.expiryDate,
+        newExpiryDate: input.newExpiryDate ?? null,
+        contractValue: source.contractValue,
+        currency: source.currency,
+        parties: source.parties.map((p) => ({ name: p.name, roleLabel: p.roleLabel })),
+        instructions: input.instructions ?? null,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return {
+        ai: 'off',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+
+    if (aiRes.kind === 'none') {
+      return {
+        ai: aiRes.code === 'REFUSED' ? 'failed' : 'used',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+
+    return {
+      ai: 'used',
+      suggestedTitle: aiRes.suggestedTitle,
+      suggestedEffectiveDate: aiRes.suggestedEffectiveDate,
+      suggestedExpiryDate: aiRes.suggestedExpiryDate,
+      clauses: aiRes.clauses,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return {
+        ai: 'off',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return {
+        ai: 'budget',
+        suggestedTitle: null,
+        suggestedEffectiveDate: null,
+        suggestedExpiryDate: null,
+        clauses: [],
+      };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] followup addendum draft failed', error instanceof Error ? error.name : typeof error);
+    return {
+      ai: 'failed',
+      suggestedTitle: null,
+      suggestedEffectiveDate: null,
+      suggestedExpiryDate: null,
+      clauses: [],
     };
   } finally {
     ticket.release();

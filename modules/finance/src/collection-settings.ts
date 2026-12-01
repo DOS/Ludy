@@ -48,31 +48,47 @@ export async function readCollectionSetting(ctx: Pick<QueryContext, 'trx' | 'org
 
 // The kept party of a duplicate group: any party of the org (not only a customer, so custom terms can be set before invoicing) sits its settings here, whichever party of the group a caller names. Callers reading reminder candidates must still join from open 131 receivables rather than treating a row here as a customer. A party of another org, or none, is not found.
 async function keptParty(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<string> {
+  const askedId = partyId.toLowerCase();
   const row = await ctx.trx
     .selectFrom('ludy_kernel.party')
     .select(sql<string>`coalesce(duplicate_of, id)`.as('kept'))
     .where('org_id', '=', ctx.orgId)
-    .where('id', '=', partyId)
+    .where('id', '=', askedId)
     .executeTakeFirst();
   if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
-  return row.kept;
+  return row.kept.toLowerCase();
 }
 
-// The kept party, resolved with the party and its kept party locked FOR SHARE (in id order, as kernel.party.mark_duplicate locks the pair FOR UPDATE), so a merge or a split
-// that would move the party waits for this transaction and the write below lands on the party that is kept when it commits. A merge that got in between the first read and
-// the locks shows as a different kept party the second time, and the lock is taken again.
+// The kept party, resolved with the party and its kept party locked FOR SHARE (in ascending id order, matching
+// kernel.party.mark_duplicate and kernel.party.unmark_duplicate), rolling back to a savepoint if duplicate_of
+// moved between peek and lock so any held row locks drop before retrying in strict id order.
 async function lockedKeptParty(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<string> {
+  const askedId = partyId.toLowerCase();
+  let guess = await keptParty(ctx, askedId);
   for (let attempt = 0; attempt < 4; attempt++) {
-    const guess = await keptParty(ctx, partyId);
-    await ctx.trx
+    await sql`SAVEPOINT collection_party_lock`.execute(ctx.trx);
+    const ids = guess === askedId ? [askedId] : [askedId, guess].sort();
+    const rows = await ctx.trx
       .selectFrom('ludy_kernel.party')
-      .select('id')
+      .select(['id', sql<string>`coalesce(duplicate_of, id)`.as('kept')])
       .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', [partyId, guess])
+      .where('id', 'in', ids)
       .orderBy('id')
       .forShare()
       .execute();
-    if ((await keptParty(ctx, partyId)) === guess) return guess;
+    const askedRow = rows.find((r) => r.id.toLowerCase() === askedId);
+    if (!askedRow) {
+      await sql`RELEASE SAVEPOINT collection_party_lock`.execute(ctx.trx);
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
+    }
+    const resolved = askedRow.kept.toLowerCase();
+    if (resolved === guess) {
+      await sql`RELEASE SAVEPOINT collection_party_lock`.execute(ctx.trx);
+      return resolved;
+    }
+    await sql`ROLLBACK TO SAVEPOINT collection_party_lock`.execute(ctx.trx);
+    await sql`RELEASE SAVEPOINT collection_party_lock`.execute(ctx.trx);
+    guess = resolved;
   }
   throw new DomainError('PARTY_CHANGING', 409, 'Khách hàng này đang được gộp hoặc tách; hãy thử lại');
 }
@@ -106,7 +122,7 @@ export function mergeGroupRows(
 }
 
 async function readCustomer(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<CustomerCollection> {
-  const kept = await keptParty(ctx, partyId);
+  const kept = await keptParty(ctx, partyId.toLowerCase());
   const [row, setting] = await Promise.all([groupRow(ctx, kept), readCollectionSetting(ctx)]);
   const termsDays = row?.terms_days ?? null;
   return { partyId: kept, termsDays, effectiveTermsDays: termsDays ?? setting.termsDays, pausedUntil: row?.paused_until ?? null };
@@ -201,7 +217,7 @@ export const customerCollectionGet = defineQuery({
   name: 'finance.customer_collection.get',
   input: z.object({ partyId: zId }),
   access: ALL,
-  handler: async (ctx, input): Promise<CustomerCollection> => readCustomer(ctx, input.partyId),
+  handler: async (ctx, input): Promise<CustomerCollection> => readCustomer(ctx, input.partyId.toLowerCase()),
 });
 
 export const customerCollectionSet = defineCommand({
@@ -212,8 +228,9 @@ export const customerCollectionSet = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
-  target: (input) => ({ type: 'finance.customer_collection', id: input.partyId }),
+  target: (input) => ({ type: 'finance.customer_collection', id: input.partyId.toLowerCase() }),
   handler: async (ctx, input): Promise<CustomerCollection> => {
+    const askedId = input.partyId.toLowerCase();
     if (ctx.actor.type !== 'system') {
       const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
       if (scope[0]?.whole !== true) {
@@ -226,7 +243,7 @@ export const customerCollectionSet = defineCommand({
       if (!Number.isFinite(when) || new Date(when).toISOString().slice(0, 10) !== input.pausedUntil || input.pausedUntil < '2000-01-01') throw new DomainError('PAUSE_DATE_INVALID', 422, 'Ngày tạm dừng không hợp lệ');
       if (when - ctx.now.getTime() > PAUSE_MAX_DAYS * DAY_MS) throw new DomainError('PAUSE_TOO_LONG', 422, `Chỉ tạm dừng nhắc tối đa ${PAUSE_MAX_DAYS} ngày kể từ hôm nay`);
     }
-    const kept = await lockedKeptParty(ctx, input.partyId);
+    const kept = await lockedKeptParty(ctx, askedId);
     // One writer per customer at a time, the first set of a customer included (no row to lock yet): the audit row names the values the previous writer left.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.customer_collection:${ctx.orgId}:${kept}`}, 0))`.execute(ctx.trx);
     const before = await readCustomer(ctx, kept);

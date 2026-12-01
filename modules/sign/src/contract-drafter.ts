@@ -8,8 +8,11 @@ import type {
   SignContractClauseItem,
   SignContractCurrency,
   SignContractDraftVariables,
+  SignFollowupTemplateKind,
+  SignRelationshipKind,
   SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { signContractFonts, type SignPdfFontSet, type SignPdfFontWeight } from './pdf/fonts.ts';
 import {
   SIGN_PDF_A4_HEIGHT,
@@ -489,6 +492,371 @@ export function renderStarterContractPdf(
 
   const totalPages = cursor.doc.pages.length;
   const footerLeft = `${partyAName} - ${meta.labelVi} (${contractRef})`;
+  cursor.doc.pages.forEach((p, idx) => {
+    p.line(MARGIN, MARGIN + 14, MARGIN + CONTENT_WIDTH, MARGIN + 14, { color: RULE, width: 0.4 });
+    const clippedLeft = wrapText(fonts, footerLeft, 'regular', 7.8, CONTENT_WIDTH - 80)[0] ?? '';
+    p.text(MARGIN, MARGIN + 2, clippedLeft, { weight: 'regular', size: 7.8, color: MUTED });
+    const pageLabel = `Trang ${idx + 1}/${totalPages}`;
+    p.text(MARGIN + CONTENT_WIDTH - fonts.measure(pageLabel, 'regular', 7.8), MARGIN + 2, pageLabel, {
+      weight: 'regular',
+      size: 7.8,
+      color: MUTED,
+    });
+  });
+
+  const bytes = cursor.doc.toBytes();
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+  return {
+    title,
+    filename,
+    bytes,
+    sha256,
+    pageCount: totalPages,
+  };
+}
+
+export interface FollowupTemplateMeta {
+  readonly kind: SignFollowupTemplateKind;
+  readonly relationshipKind: SignRelationshipKind;
+  readonly labelVi: string;
+  readonly labelEn: string;
+  readonly headingVi: string;
+  readonly headingEn: string;
+}
+
+export const FOLLOWUP_CONTRACT_TEMPLATES: Readonly<Record<SignFollowupTemplateKind, FollowupTemplateMeta>> = {
+  contract_renewal: {
+    kind: 'contract_renewal',
+    relationshipKind: 'renewal',
+    labelVi: 'Gia hạn hợp đồng',
+    labelEn: 'Contract Renewal',
+    headingVi: 'THỎA THUẬN GIA HẠN HỢP ĐỒNG',
+    headingEn: 'CONTRACT RENEWAL AGREEMENT',
+  },
+  contract_addendum: {
+    kind: 'contract_addendum',
+    relationshipKind: 'addendum',
+    labelVi: 'Phụ lục sửa đổi',
+    labelEn: 'Contract Addendum',
+    headingVi: 'PHỤ LỤC SỬA ĐỔI HỢP ĐỒNG',
+    headingEn: 'CONTRACT ADDENDUM',
+  },
+  contract_liquidation: {
+    kind: 'contract_liquidation',
+    relationshipKind: 'termination',
+    labelVi: 'Thanh lý hợp đồng',
+    labelEn: 'Contract Termination & Liquidation',
+    headingVi: 'BIÊN BẢN THANH LÝ VÀ CHẤM DỨT HỢP ĐỒNG',
+    headingEn: 'CONTRACT TERMINATION AND LIQUIDATION MINUTES',
+  },
+};
+
+export function relationshipToFollowupTemplateKind(kind: SignRelationshipKind): SignFollowupTemplateKind {
+  switch (kind) {
+    case 'renewal':
+      return 'contract_renewal';
+    case 'addendum':
+      return 'contract_addendum';
+    case 'termination':
+      return 'contract_liquidation';
+  }
+}
+
+export interface FollowupContractParty {
+  readonly name: string;
+  readonly email?: string | null | undefined;
+  readonly roleLabel?: string | null | undefined;
+}
+
+export interface FollowupContractClauseInput {
+  readonly heading?: string | null | undefined;
+  readonly body: string;
+}
+
+export interface FollowupContractPdfInput {
+  readonly templateKind: SignFollowupTemplateKind;
+  readonly title?: string | null | undefined;
+  readonly parentTitle: string;
+  readonly parentCertificateCode?: string | null | undefined;
+  readonly parentCompletedAt?: string | null | undefined;
+  readonly orgName: string;
+  readonly parties: readonly FollowupContractParty[];
+  readonly effectiveDate: string;
+  readonly newExpiryDate?: string | null | undefined;
+  readonly contractValue?: string | null | undefined;
+  readonly currency: SignContractCurrency;
+  readonly clauses: readonly FollowupContractClauseInput[];
+}
+
+function formatFollowupDecimalValue(rawDecimal: string, currency: SignContractCurrency): string {
+  const cleaned = neutralizeContractInputText(rawDecimal);
+  const dec = money(cleaned);
+  if (!dec.isFinite() || dec.isNegative()) {
+    throw new Error('Invalid contract decimal value');
+  }
+  const normalized = dec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+  return formatContractDecimalAmount(normalized, currency);
+}
+
+export function buildFollowupContractTitle(input: {
+  templateKind: SignFollowupTemplateKind;
+  parentTitle: string;
+  title?: string | null | undefined;
+}): string {
+  const custom = input.title ? neutralizeContractInputText(input.title) : '';
+  if (custom) return custom.slice(0, 280);
+  const meta = FOLLOWUP_CONTRACT_TEMPLATES[input.templateKind];
+  const parentClean = neutralizeContractInputText(input.parentTitle);
+  return `${meta.labelVi} - ${parentClean}`.slice(0, 280);
+}
+
+export function buildFollowupContractFilename(input: {
+  templateKind: SignFollowupTemplateKind;
+  effectiveDate: string;
+}): string {
+  const slugKind = input.templateKind.replace(/_/g, '-');
+  const datePart = neutralizeContractInputText(input.effectiveDate).replace(/[^0-9-]/g, '') || 'draft';
+  return `${slugKind}-${datePart}.pdf`;
+}
+
+export function buildDefaultFollowupClauses(
+  input: Pick<
+    FollowupContractPdfInput,
+    'templateKind' | 'parentTitle' | 'effectiveDate' | 'newExpiryDate' | 'contractValue' | 'currency'
+  >,
+): Array<{ heading: string; body: string }> {
+  const parentTitle = neutralizeContractInputText(input.parentTitle);
+  const effectiveDate = neutralizeContractInputText(input.effectiveDate);
+  const newExpiryDate = input.newExpiryDate ? neutralizeContractInputText(input.newExpiryDate) : null;
+  const formattedValue = input.contractValue
+    ? formatFollowupDecimalValue(input.contractValue, input.currency)
+    : null;
+
+  switch (input.templateKind) {
+    case 'contract_renewal':
+      return [
+        {
+          heading: 'Điều 1. Gia hạn thời hạn hợp đồng (Term Extension)',
+          body: newExpiryDate
+            ? `Hai bên thống nhất gia hạn Hợp đồng "${parentTitle}" có hiệu lực từ ngày ${effectiveDate} đến hết ngày ${newExpiryDate}.`
+            : `Hai bên thống nhất gia hạn Hợp đồng "${parentTitle}" kể từ ngày ${effectiveDate} theo điều kiện đã thỏa thuận.`,
+        },
+        {
+          heading: 'Điều 2. Giá trị và Điều khoản kế thừa (Contract Value & Continuity)',
+          body: formattedValue
+            ? `Giá trị áp dụng cho kỳ gia hạn là ${formattedValue}. Các quyền, nghĩa vụ và điều khoản khác của hợp đồng gốc vẫn giữ nguyên hiệu lực.`
+            : 'Các điều khoản về phạm vi công việc, đơn giá và nghĩa vụ trong hợp đồng gốc tiếp tục giữ nguyên hiệu lực trong thời gian gia hạn.',
+        },
+      ];
+    case 'contract_addendum':
+      return [
+        {
+          heading: 'Điều 1. Nội dung sửa đổi, bổ sung (Amendments)',
+          body: `Hai bên thống nhất lập phụ lục sửa đổi, bổ sung một số điều khoản của Hợp đồng "${parentTitle}" kể từ ngày ${effectiveDate}${newExpiryDate ? ` (thời hạn hiệu lực cập nhật đến ${newExpiryDate})` : ''}.`,
+        },
+        {
+          heading: 'Điều 2. Giá trị điều chỉnh và Hiệu lực (Adjusted Value & Effect)',
+          body: formattedValue
+            ? `Giá trị hợp đồng điều chỉnh được xác nhận là ${formattedValue}. Phụ lục này là bộ phận không tách rời của hợp đồng gốc.`
+            : 'Phụ lục này là bộ phận không tách rời của hợp đồng gốc; mọi nội dung không sửa đổi vẫn giữ nguyên hiệu lực.',
+        },
+      ];
+    case 'contract_liquidation':
+      return [
+        {
+          heading: 'Điều 1. Xác nhận hoàn thành và Quyết toán (Performance & Settlement)',
+          body: formattedValue
+            ? `Hai bên xác nhận đã hoàn thành nghĩa vụ theo Hợp đồng "${parentTitle}" với tổng giá trị quyết toán ${formattedValue}.`
+            : `Hai bên xác nhận đã hoàn thành đầy đủ nghĩa vụ bàn giao và đối chiếu công nợ theo Hợp đồng "${parentTitle}".`,
+        },
+        {
+          heading: 'Điều 2. Chấm dứt và Thanh lý hợp đồng (Termination & Release)',
+          body: `Hợp đồng "${parentTitle}" chính thức chấm dứt và được thanh lý kể từ ngày ${effectiveDate}. Các cam kết bảo mật thông tin vẫn tiếp tục có hiệu lực theo quy định của hợp đồng gốc.`,
+        },
+      ];
+  }
+}
+
+export function renderFollowupContractPdf(
+  input: FollowupContractPdfInput,
+  fonts: SignPdfFontSet = signContractFonts(),
+): RenderedStarterContractPdf {
+  const meta = FOLLOWUP_CONTRACT_TEMPLATES[input.templateKind];
+  const orgName = neutralizeContractInputText(input.orgName) || 'Ludy Organization';
+  const parentTitle = neutralizeContractInputText(input.parentTitle);
+  const parentCode = input.parentCertificateCode ? neutralizeContractInputText(input.parentCertificateCode) : null;
+  const parentCompleted = input.parentCompletedAt
+    ? neutralizeContractInputText(input.parentCompletedAt.slice(0, 10))
+    : null;
+  const effectiveDate = neutralizeContractInputText(input.effectiveDate);
+  const newExpiryDate = input.newExpiryDate ? neutralizeContractInputText(input.newExpiryDate) : null;
+  const formattedValue = input.contractValue
+    ? formatFollowupDecimalValue(input.contractValue, input.currency)
+    : null;
+
+  const title = buildFollowupContractTitle({
+    templateKind: input.templateKind,
+    parentTitle,
+    title: input.title,
+  });
+  const filename = buildFollowupContractFilename({
+    templateKind: input.templateKind,
+    effectiveDate,
+  });
+  const docRef = `${effectiveDate.replace(/-/g, '')}/${meta.relationshipKind.toUpperCase().slice(0, 4)}`;
+
+  const cursor = new StarterPdfCursor(fonts, title, orgName);
+
+  cursor.writeParagraph('CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', { weight: 'bold', size: 10.5, align: 'center' });
+  cursor.writeParagraph('Độc lập - Tự do - Hạnh phúc', { weight: 'bold', size: 9.5, align: 'center', gapAfter: 4 });
+  cursor.page.line(MARGIN + 170, cursor.y + 2, MARGIN + CONTENT_WIDTH - 170, cursor.y + 2, { color: RULE, width: 0.6 });
+  cursor.y -= 10;
+
+  cursor.writeParagraph(meta.headingVi, { weight: 'bold', size: 13.5, align: 'center' });
+  cursor.writeParagraph(meta.headingEn, { weight: 'regular', size: 9, color: MUTED, align: 'center', gapAfter: 2 });
+  cursor.writeParagraph(`Số / Ref: ${docRef} | Ngày hiệu lực / Effective: ${effectiveDate}`, {
+    weight: 'regular',
+    size: 8.8,
+    color: MUTED,
+    align: 'center',
+    gapAfter: 10,
+  });
+
+  cursor.writeParagraph('I. THAM CHIẾU HỢP ĐỒNG GỐC (PARENT CONTRACT REFERENCE)', { weight: 'bold', size: 10, gapAfter: 2 });
+  cursor.writeParagraph(`Hợp đồng gốc (Parent contract): ${parentTitle}`, { weight: 'bold' });
+  if (parentCode) {
+    cursor.writeParagraph(`Mã chứng thư hoàn tất (Certificate code): ${parentCode}`);
+  }
+  if (parentCompleted) {
+    cursor.writeParagraph(`Ngày hoàn tất bản gốc (Completed date): ${parentCompleted}`);
+  }
+  if (newExpiryDate) {
+    cursor.writeParagraph(`Ngày hết hạn mới (New expiry date): ${newExpiryDate}`);
+  }
+  if (formattedValue) {
+    cursor.writeParagraph(`Giá trị ghi nhận (Contract value): ${formattedValue}`);
+  }
+  cursor.y -= 6;
+
+  cursor.writeParagraph('II. CÁC BÊN THAM GIA (PARTIES)', { weight: 'bold', size: 10, gapAfter: 2 });
+  cursor.writeParagraph(`Đơn vị lập văn bản (Organization): ${orgName}`, { weight: 'bold' });
+  const normalizedParties = input.parties
+    .map((p) => ({
+      name: neutralizeContractInputText(p.name),
+      email: p.email ? neutralizeContractInputText(p.email) : '',
+      roleLabel: p.roleLabel ? neutralizeContractInputText(p.roleLabel) : '',
+    }))
+    .filter((p) => p.name.length > 0);
+  if (normalizedParties.length === 0) {
+    cursor.writeParagraph('Đại diện các bên ký kết theo hợp đồng gốc (Signatories per parent contract).');
+  } else {
+    normalizedParties.forEach((party, idx) => {
+      const rolePart = party.roleLabel ? ` (${party.roleLabel})` : '';
+      const emailPart = party.email ? ` - ${party.email}` : '';
+      cursor.writeParagraph(`${idx + 1}. ${party.name}${rolePart}${emailPart}`);
+    });
+  }
+  cursor.y -= 6;
+
+  const userClauses = input.clauses
+    .slice(0, 8)
+    .map((c, idx) => ({
+      heading: c.heading ? neutralizeContractInputText(c.heading) : `Điều ${idx + 1}`,
+      body: neutralizeContractInputText(c.body),
+    }))
+    .filter((c) => c.body.length > 0);
+  const clauses =
+    userClauses.length > 0
+      ? userClauses
+      : buildDefaultFollowupClauses({
+          templateKind: input.templateKind,
+          parentTitle,
+          effectiveDate,
+          newExpiryDate,
+          contractValue: input.contractValue ?? null,
+          currency: input.currency,
+        });
+
+  for (const clause of clauses) {
+    cursor.ensureSpace(34);
+    cursor.writeParagraph(clause.heading, { weight: 'bold', size: 10, gapAfter: 2 });
+    cursor.writeParagraph(clause.body, { weight: 'regular', size: BODY_SIZE, gapAfter: 7 });
+  }
+
+  cursor.ensureSpace(34);
+  cursor.writeParagraph(
+    `Điều ${clauses.length + 1}. Hiệu lực và Chữ ký điện tử (Effectiveness & e-Signature)`,
+    { weight: 'bold', size: 10, gapAfter: 2 },
+  );
+  cursor.writeParagraph(
+    'Văn bản này được giao kết điện tử theo pháp luật Việt Nam (Bộ luật Dân sự 2015 và Luật Giao dịch điện tử 2023). Hai bên thống nhất nội dung và ký xác nhận dưới đây.',
+    { weight: 'regular', size: BODY_SIZE, gapAfter: 7 },
+  );
+
+  const colGap = 24;
+  const colWidth = (CONTENT_WIDTH - colGap) / 2;
+  const leftX = MARGIN;
+  const rightX = MARGIN + colWidth + colGap;
+
+  const partyALabel = normalizedParties[0]?.name || orgName;
+  const partyBLabel = normalizedParties[1]?.name || 'ĐẠI DIỆN BÊN B';
+  const leftNameLines = wrapText(fonts, partyALabel, 'bold', 9, colWidth - 16);
+  const rightNameLines = wrapText(fonts, partyBLabel, 'bold', 9, colWidth - 16);
+  const maxNameRows = Math.max(leftNameLines.length, rightNameLines.length);
+
+  const boxHeight = 76;
+  const totalSigBlockHeight = 14 + 13 + 12 + 8 + boxHeight + 16 + maxNameRows * 12 + 10;
+  cursor.ensureSpace(totalSigBlockHeight);
+  cursor.y -= 10;
+
+  const drawCenteredColLine = (
+    colX: number,
+    baselineY: number,
+    text: string,
+    weight: SignPdfFontWeight,
+    size: number,
+    color: SignPdfRgb = INK,
+  ) => {
+    const x = colX + Math.max(0, (colWidth - fonts.measure(text, weight, size)) / 2);
+    cursor.page.text(x, baselineY, text, { weight, size, color });
+  };
+
+  const headY = cursor.y - 10;
+  drawCenteredColLine(leftX, headY, 'ĐẠI DIỆN BÊN A / PARTY A', 'bold', 9.5);
+  drawCenteredColLine(rightX, headY, 'ĐẠI DIỆN BÊN B / PARTY B', 'bold', 9.5);
+
+  const subY = headY - 12;
+  drawCenteredColLine(leftX, subY, '(Ký và ghi rõ họ tên / Sign & date)', 'regular', 8, MUTED);
+  drawCenteredColLine(rightX, subY, '(Ký và ghi rõ họ tên / Sign & date)', 'regular', 8, MUTED);
+
+  const boxTop = subY - 8;
+  const boxBottom = boxTop - boxHeight;
+  cursor.page.rect(leftX + 8, boxBottom, colWidth - 16, boxHeight, {
+    fill: BOX_BG,
+    stroke: RULE,
+    lineWidth: 0.6,
+    dash: [3, 2],
+  });
+  cursor.page.rect(rightX + 8, boxBottom, colWidth - 16, boxHeight, {
+    fill: BOX_BG,
+    stroke: RULE,
+    lineWidth: 0.6,
+    dash: [3, 2],
+  });
+
+  // Genuine field tags placed strictly here after all user/AI inputs were neutralized.
+  cursor.page.text(leftX + 16, boxBottom + 40, '{{signature, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(leftX + 16, boxBottom + 14, '{{date, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(rightX + 16, boxBottom + 40, '{{signature, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(rightX + 16, boxBottom + 14, '{{date, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+
+  const nameStartY = boxBottom - 14;
+  leftNameLines.forEach((line, idx) => drawCenteredColLine(leftX, nameStartY - idx * 12, line, 'bold', 9));
+  rightNameLines.forEach((line, idx) => drawCenteredColLine(rightX, nameStartY - idx * 12, line, 'bold', 9));
+
+  const totalPages = cursor.doc.pages.length;
+  const footerLeft = `${orgName} - ${meta.labelVi} (${docRef})`;
   cursor.doc.pages.forEach((p, idx) => {
     p.line(MARGIN, MARGIN + 14, MARGIN + CONTENT_WIDTH, MARGIN + 14, { color: RULE, width: 0.4 });
     const clippedLeft = wrapText(fonts, footerLeft, 'regular', 7.8, CONTENT_WIDTH - 80)[0] ?? '';

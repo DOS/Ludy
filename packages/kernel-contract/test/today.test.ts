@@ -2,7 +2,27 @@
 // The "Hôm nay cần bạn" item shape (#2383) every line's read returns.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { TODAY_APPS, TODAY_KINDS, isTodayAnnotation, sortTodayItems, todayCount, todayCoworkerKey, todayCurrency, weeklyShownByDefault, zTodayItem, zTodayItemBase, zTodayCoworkers, zTodayItems, zTodayList, zTodayWeekly, zWeeklyFigures, type TodayItem } from '../src/today.ts';
+import {
+  TODAY_APPS,
+  TODAY_KINDS,
+  isTodayAnnotation,
+  sortTodayItems,
+  todayCount,
+  todayCoworkerKey,
+  todayCurrency,
+  weeklyShownByDefault,
+  zFinanceCashFlows,
+  zSocialPublishedCount,
+  zTaskDoneCount,
+  zTodayItem,
+  zTodayItemBase,
+  zTodayCoworkers,
+  zTodayItems,
+  zTodayList,
+  zTodayWeekly,
+  zWeeklyFigures,
+  type TodayItem,
+} from '../src/today.ts';
 
 const item = (over: Record<string, unknown> = {}) => ({
   kind: 'proposal',
@@ -186,11 +206,27 @@ describe('"Tuần này" (#3257)', () => {
   });
 
   it('holds the figures to its shape: decimal strings for money, null for a group that cannot be opened, nothing else', () => {
-    const figures = { from: '2026-11-10', to: '2026-11-16', before: '2026-11-09', deals: null, money: { cash: { amount: '1.5', previous: '0' }, receivables: { amount: '0', previous: '0' }, payables: { amount: '0', previous: '0' } }, tasks: { late: 0 } };
+    const figures = {
+      from: '2026-11-10',
+      to: '2026-11-16',
+      before: '2026-11-09',
+      deals: null,
+      money: { cash: { amount: '1.5', previous: '0' }, receivables: { amount: '0', previous: '0' }, payables: { amount: '0', previous: '0' }, flows: { in: '2500000', out: '500000' } },
+      tasks: { late: 0, done: 3 },
+      posts: { published: 2 },
+    };
     expect(zWeeklyFigures.safeParse(figures).success).toBe(true);
     expect(zWeeklyFigures.safeParse({ ...figures, money: { ...figures.money, cash: { amount: 1.5, previous: '0' } } }).success).toBe(false);
+    expect(zWeeklyFigures.safeParse({ ...figures, money: { ...figures.money, flows: { in: '-1', out: '0' } } }).success).toBe(false);
+    expect(zWeeklyFigures.safeParse({ ...figures, posts: { published: -1 } }).success).toBe(false);
     expect(zWeeklyFigures.safeParse({ ...figures, title: 'x' }).success).toBe(false);
     expect(zTodayWeekly.safeParse({ figures, writtenBy: 'template', sentences: ['a'], budgetSpent: false, final: true }).success).toBe(true);
+    expect(zTaskDoneCount.safeParse({ count: 3 }).success).toBe(true);
+    expect(zTaskDoneCount.safeParse({ count: -1 }).success).toBe(false);
+    expect(zFinanceCashFlows.safeParse({ legalEntityId: '0192f0aa-1111-7222-8333-944445555666', from: '2026-11-10', to: '2026-11-16', empty: false, cashIn: '100', cashOut: '50' }).success).toBe(true);
+    expect(zFinanceCashFlows.safeParse({ legalEntityId: '0192f0aa-1111-7222-8333-944445555666', from: '2026-11-10', to: '2026-11-16', empty: false, cashIn: '-1', cashOut: '50' }).success).toBe(false);
+    expect(zSocialPublishedCount.safeParse({ count: 2 }).success).toBe(true);
+    expect(zSocialPublishedCount.safeParse({ count: 1.5 }).success).toBe(false);
   });
 });
 

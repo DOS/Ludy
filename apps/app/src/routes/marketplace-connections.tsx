@@ -15,13 +15,14 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { MarketplacePartnerPush } from '../components/marketplace-partner-push.tsx';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
 import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
-import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, fieldLabelKey, incomePollStateKey, marketplaceCardShown, PLATFORM_KEYS, pollStateKey, reauthorizeNotice, reauthorizeNoticeKey, testStateKey } from '../lib/marketplace-connections.ts';
+import { adapterIdOf, authorizeStateKey, canAuthorize, canPollNow, connectablePlatforms, disconnectInput, fieldIsSecret, fieldLabelKey, incomePollStateKey, marketplaceCardShown, PLATFORM_KEYS, pollStateKey, reauthorizeNotice, reauthorizeNoticeKey, renewalFailingKey, signsShopeeInBrowser, testStateKey, wordsMode } from '../lib/marketplace-connections.ts';
 import type { Role } from '../lib/members.ts';
 
 const refresh = async () => {
@@ -91,6 +92,10 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
   const entity = entities.length > 1 ? entities.find((e) => e.id === connection.legalEntityId) : undefined;
   const live = connection.status === 'active';
   const notice = reauthorizeNotice(connection, new Date());
+  // Whose words the lines below read (a partner seller has no key to check, #5577) and whether the connection can be authorized again (the words say "authorize again" or "connect again" by it).
+  const mode = wordsMode(connection);
+  const authorizable = canAuthorize(connection, adapters);
+  const renewalKey = renewalFailingKey(connection, authorizable);
   return (
     <li className="py-3" data-testid="marketplace-connection">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -100,14 +105,14 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
         <span className="text-xs text-muted-foreground">{connection.displayName}</span>
       </div>
       <p className="mt-1 text-sm text-muted-foreground">
-        {connection.lastTestState ? `${t(testStateKey(adapterIdOf(connection), connection.lastTestState) as never)}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
+        {connection.lastTestState ? `${t(testStateKey(adapterIdOf(connection), connection.lastTestState, mode, authorizable) as never)}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
       </p>
       <p className="mt-1 text-sm text-muted-foreground">
-        {connection.lastPolledAt ? `${t('polledAt', { when: f.dateTime(connection.lastPolledAt) })}${connection.lastPollState ? ` · ${t(pollStateKey(connection, connection.lastPollState) as never)}` : ''}` : t('neverPolled')}
+        {connection.lastPolledAt ? `${t('polledAt', { when: f.dateTime(connection.lastPolledAt) })}${connection.lastPollState ? ` · ${t(pollStateKey(connection, connection.lastPollState, authorizable) as never)}` : ''}` : t('neverPolled')}
       </p>
       {connection.lastIncomePolledAt && (
         <p className="mt-1 text-sm text-muted-foreground">
-          {`${t('incomePolledAt', { when: f.dateTime(connection.lastIncomePolledAt) })}${connection.lastIncomePollState ? ` · ${t(incomePollStateKey(connection.lastIncomePollState) as never)}` : ''}`}
+          {`${t('incomePolledAt', { when: f.dateTime(connection.lastIncomePolledAt) })}${connection.lastIncomePollState ? ` · ${t(incomePollStateKey(connection.lastIncomePollState, mode, authorizable) as never)}` : ''}`}
         </p>
       )}
       {connection.ordersWaiting > 0 && <p className="mt-1 text-sm text-muted-foreground">{t('ordersWaiting', { count: connection.ordersWaiting })}</p>}
@@ -118,9 +123,10 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
               {t('test')}
             </Button>
           )}
-          {canAuthorize(connection, adapters) &&
-            (adapterIdOf(connection) === 'shopee' ? (
-              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API.
+          {authorizable &&
+            (signsShopeeInBrowser(connection) ? (
+              // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. A connection on Ludy's own partner app (#5491, slice 3)
+              // needs no signature and has no key to type, so the plain Authorize button below is used for it; this is decided by CONNECTION, so one the seller made with their own app keeps the retype step.
               <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
             ) : (
               <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
@@ -162,10 +168,13 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
           )}
         </div>
       )}
-      {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). */}
-      {canManage && live && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
-      {/* Ludy's own partner app (#5491) has no push address for a connection yet (one app has one callback address): the orders are read on the schedule, said in plain words. */}
-      {live && adapters.find((a) => a.id === adapterIdOf(connection))?.partnerApp === true && <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>}
+      {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
+          connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
+      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {/* Ludy's own partner app (#5491): Ludy receives the marketplace's notifications at the app's one address when this deployment can (the providers list says it pushes), else the orders are read on the schedule, said in plain words. */}
+      {live &&
+        connection.partnerApp === true &&
+        (adapters.find((a) => a.id === adapterIdOf(connection))?.push === true ? <MarketplacePartnerPush connection={connection} canManage={canManage} /> : <p className="mt-2 text-xs text-muted-foreground">{t('partnerPollNote')}</p>)}
       {watching && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {t('testQueued')}
@@ -184,7 +193,12 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       {connection.authorizeState && <p role="status" className="mt-1 text-sm text-muted-foreground">{t(authorizeStateKey(adapterIdOf(connection), connection.authorizeState) as never)}{connection.authorizeState === 'authorized' && connection.reauthorizeBy ? ` · ${t('reauthorizeBy', { when: f.dateTime(connection.reauthorizeBy) })}` : ''}</p>}
       {notice && connection.reauthorizeBy && (
         <p role="status" className="mt-1 text-sm font-medium" data-testid="reauthorize-notice">
-          {t(reauthorizeNoticeKey(notice, canAuthorize(connection, adapters)), { when: f.dateTime(connection.reauthorizeBy) })}
+          {t(reauthorizeNoticeKey(notice, authorizable, mode), { when: f.dateTime(connection.reauthorizeBy) })}
+        </p>
+      )}
+      {renewalKey && (
+        <p role="status" className="mt-1 text-sm font-medium" data-testid="renewal-failing">
+          {t(renewalKey)}
         </p>
       )}
       {test.error && <ErrorText>{errorMessage(test.error)}</ErrorText>}

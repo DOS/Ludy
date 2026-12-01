@@ -99,6 +99,9 @@ die() {
 valid_release() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
 # An image pinned by digest: registry/name@sha256:<64 hex>, with an optional tag before the digest.
 valid_image() { [[ "$1" =~ ^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$ ]]; }
+# Allowed db image when compose.wal.yml is active (#2156): local build (ludy-db:local, or legacy crove-db:local)
+# or pinned by digest; any other tag would be pulled by `up --no-build` when missing.
+valid_wal_db_image() { [ "$1" = ludy-db:local ] || [ "$1" = crove-db:local ] || valid_image "$1"; }
 # A build id (#892): the git SHA the image was built from, or another id of letters, digits, dot, dash and underscore.
 valid_build() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 # An absolute path with no spaces or shell characters (it is written into generated files and the history log).
@@ -3613,14 +3616,20 @@ roll_services() {
       log 'rolling the API'
       up api || return 1
     fi
-  elif has_service ludy; then
-    remove_orphan_service crove || return 1
-    log 'rolling ludy (api and worker in one container)'
-    up ludy || return 1
   else
-    remove_orphan_service ludy || return 1
-    log 'rolling crove (api and worker in one container)'
-    up crove || return 1
+    # Going back from the pilot split layout to one container (#2162): `api` and `worker` leave COMPOSE_FILE with
+    # compose.pilot.yml, so remove any leftover split containers by their Compose project/service labels before
+    # rolling the all-in-one service (otherwise `api` keeps the API port and `worker` keeps running jobs).
+    local target=crove other=ludy
+    if has_service ludy; then
+      target=ludy
+      other=crove
+    fi
+    remove_orphan_service "$other" || return 1
+    if ! has_service api; then remove_orphan_service api || return 1; fi
+    if ! has_service worker; then remove_orphan_service worker || return 1; fi
+    log "rolling $target (api and worker in one container)"
+    up "$target" || return 1
   fi
   url="$(local_url)" || {
     err 'cannot find the API port'
@@ -3695,6 +3704,17 @@ preflight() {
   resolve_wal_compose_file >/dev/null || wal_rc=$?
   if ((wal_rc == 2)); then
     die "$EXIT_USAGE" "COMPOSE_FILE in $ENV_FILE lists compose.wal.yml but the referenced file does not exist under $DEPLOY_DIR: copy tools/backup/compose.wal.yml there (docs/runbooks/backup-and-restore.md, \"Point in time recovery\")"
+  fi
+  if ((wal_rc == 0)); then
+    local wal_db_image=''
+    if [ -n "${WAL_DB_IMAGE+x}" ]; then
+      wal_db_image="$WAL_DB_IMAGE"
+    else
+      wal_db_image="$(env_var_last_value WAL_DB_IMAGE "$ENV_FILE" 2>/dev/null || true)"
+    fi
+    if [ -n "$wal_db_image" ] && ! valid_wal_db_image "$wal_db_image"; then
+      die "$EXIT_USAGE" "WAL_DB_IMAGE must be ludy-db:local, crove-db:local, or pinned by digest (name@sha256:...): '$wal_db_image'"
+    fi
   fi
   for extra_item in "${DEPLOY_COMPOSE_FILE_ITEMS[@]+"${DEPLOY_COMPOSE_FILE_ITEMS[@]}"}"; do
     extra_resolved="$(deploy_norm_compose_path "$extra_item")"

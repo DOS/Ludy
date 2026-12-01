@@ -4,7 +4,7 @@
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { STAGED_STATEMENTS_LIMIT, type FileStatus, type StagedStatementCursor, type StagedStatementsPage } from '@ludy/kernel-contract';
+import { STAGED_STATEMENTS_LIMIT, type BankImportResult, type FileStatus, type StagedStatementCursor, type StagedStatementsPage } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const testState = vi.hoisted(() => ({
@@ -14,7 +14,9 @@ const testState = vi.hoisted(() => ({
   pagedCalls: [] as Array<{ cursor?: StagedStatementCursor; limit?: number }>,
   pagedHandler: null as null | ((input?: { cursor?: StagedStatementCursor; limit?: number }) => Promise<StagedStatementsPage>),
   confirmCalls: [] as Array<{ fileId: string }>,
+  confirmHandler: null as null | ((input: { fileId: string }) => Promise<BankImportResult>),
   rejectCalls: [] as Array<{ fileId: string }>,
+  toasts: [] as Array<{ message: string; tone: string }>,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -48,6 +50,7 @@ vi.mock('../src/lib/api.ts', async () => {
               mutationFn: async (input: { fileId: string }) => {
                 if (route === 'bank.statementConfirm') {
                   testState.confirmCalls.push(input);
+                  if (testState.confirmHandler) return testState.confirmHandler(input);
                   return { importId: 'imp-1', counts: { new: 1, duplicate: 0, ambiguous: 0, conflict: 0, invalid: 0 }, breaks: [] };
                 }
                 if (route === 'bank.statementReject') {
@@ -81,7 +84,12 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-vi.mock('../src/lib/toast.ts', () => ({ toast: () => undefined }));
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: (message: string, tone = 'success') => {
+    testState.toasts.push({ message, tone });
+    return testState.toasts.length;
+  },
+}));
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
@@ -96,7 +104,10 @@ const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const makeId = (n: number) => `0190a000-0000-7000-8000-${String(n).padStart(12, '0')}`;
 
-const makeStagedFile = (index: number): FileStatus => ({
+const makeStagedFile = (
+  index: number,
+  statementOver: Partial<NonNullable<FileStatus['statement']>> = {},
+): FileStatus => ({
   id: makeId(index),
   filename: `statement-${String(index).padStart(3, '0')}.xlsx`,
   contentType: 'application/zip',
@@ -127,6 +138,7 @@ const makeStagedFile = (index: number): FileStatus => ({
     decidedBy: null,
     origin: { channel: 'upload', by: 'An', from: null },
     entity: { id: makeId(9000), name: 'Công ty Mẫu' },
+    ...statementOver,
   },
 });
 
@@ -149,42 +161,51 @@ function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
+function findButton(card: FakeDomNode, label: string): FakeDomNode {
+  const button = card.querySelectorAll('button').find((btn) => btn.textContent === label);
+  if (!button) throw new Error(`Button not found: ${label}`);
+  return button;
+}
+
+const domHarness = createScopedDomHarness();
+
+beforeEach(() => {
+  testState.queryClient.clear();
+  testState.firstPageFetchCount = 0;
+  testState.pagedCalls = [];
+  testState.pagedHandler = null;
+  testState.confirmCalls = [];
+  testState.confirmHandler = null;
+  testState.rejectCalls = [];
+  testState.toasts = [];
+});
+
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
+});
+
+async function mountStaged(locale: 'en' | 'vi' = 'en'): Promise<FakeDomNode> {
+  setActiveLocale(locale);
+  const body = domHarness.installScopedDom();
+  const container = new FakeDomNode(1, 'div');
+  body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  domHarness.setMountedRoot(root);
+  const node: ReactNode = (
+    <QueryClientProvider client={testState.queryClient}>
+      <I18nProvider>
+        <StagedStatements canDecide={true} refetchMs={false} />
+      </I18nProvider>
+    </QueryClientProvider>
+  );
+  await act(async () => {
+    root.render(node);
+    await flushAsync();
+  });
+  return container;
+}
+
 describe('StagedStatements DOM pagination (#2187)', () => {
-  const domHarness = createScopedDomHarness();
-
-  beforeEach(() => {
-    testState.queryClient.clear();
-    testState.firstPageFetchCount = 0;
-    testState.pagedCalls = [];
-    testState.pagedHandler = null;
-    testState.confirmCalls = [];
-    testState.rejectCalls = [];
-  });
-
-  afterEach(async () => {
-    await domHarness.teardownScopedDom();
-  });
-
-  async function mountStaged(locale: 'en' | 'vi' = 'en'): Promise<FakeDomNode> {
-    setActiveLocale(locale);
-    const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
-    const node: ReactNode = (
-      <QueryClientProvider client={testState.queryClient}>
-        <I18nProvider>
-          <StagedStatements canDecide={true} refetchMs={false} />
-        </I18nProvider>
-      </QueryClientProvider>
-    );
-    await act(async () => {
-      root.render(node);
-      await flushAsync();
-    });
-    return container;
-  }
 
   it('loads older statements past page 1 with keyset cursor, updates status, and drops load-more when finished', async () => {
     const page1Items = Array.from({ length: 100 }, (_, i) => makeStagedFile(i + 1));
@@ -443,5 +464,250 @@ describe('StagedStatements DOM pagination (#2187)', () => {
     });
     await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 5, 'page 3 loaded from cursorTail1');
     expect(testState.pagedCalls.map((call) => call.cursor)).toEqual([cursor1, cursorTail1]);
+  });
+
+  it('keeps activeExtra totalCount when extra.fetchedAt equals listed.dataUpdatedAt in the same millisecond (#2187)', async () => {
+    const cursor1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.100000Z',
+      id: makeId(2),
+    };
+    const cursorTail1: StagedStatementCursor = {
+      createdAt: '2026-10-20T00:00:00.050000Z',
+      id: makeId(4),
+    };
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      testState.firstPage = {
+        items: [makeStagedFile(1), makeStagedFile(2)],
+        nextCursor: cursor1,
+        totalCount: 5,
+      };
+      testState.pagedHandler = async () => ({
+        items: [makeStagedFile(3), makeStagedFile(4)],
+        nextCursor: cursorTail1,
+        totalCount: 6,
+      });
+
+      const container = await mountStaged('en');
+      await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 2, 'page 1 loaded');
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="staged-statements-load-more"]')!);
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 4, 'page 2 merged');
+
+      expect(container.querySelector('[data-testid="staged-statements-status"]')?.textContent).toBe(
+        'Showing 4 of 6 waiting statements (2 older remaining).',
+      );
+      expect(container.querySelector('[data-testid="staged-statements-load-more"]')?.textContent).toContain(
+        'Load older statements (2 left)',
+      );
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+});
+
+describe('StagedStatements confirm toast (#2188, #5364)', () => {
+  it('passes snapshotted skippedOnConfirm count into skippedToastSuffix even when a concurrent refetch clears skippedRowCount mid-flight', async () => {
+    testState.firstPage = {
+      items: [makeStagedFile(1, { skippedRowCount: 3, skippedRows: [{ rowNo: 5, amount: '100000' }] })],
+      nextCursor: null,
+      totalCount: 1,
+    };
+    let resolveConfirm!: (value: BankImportResult) => void;
+    testState.confirmHandler = () =>
+      new Promise<BankImportResult>((resolve) => {
+        resolveConfirm = resolve;
+      });
+
+    const container = await mountStaged('en');
+    await waitUntil(() => container.querySelector('[data-testid="staged-skipped-rows"]') !== null, 'skipped alert rendered');
+
+    const card = container.querySelector('[data-testid="staged-statement"]')!;
+    await act(async () => {
+      clickNode(findButton(card, 'Import statement'));
+      await flushAsync();
+    });
+    await waitUntil(() => testState.confirmCalls.length === 1, 'confirm started');
+
+    // Concurrent SSE refetch clears skippedRowCount while confirm is still in flight.
+    testState.firstPage = {
+      items: [makeStagedFile(1, { skippedRowCount: 0, skippedRows: [] })],
+      nextCursor: null,
+      totalCount: 1,
+    };
+    await act(async () => {
+      await testState.queryClient.invalidateQueries();
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="staged-skipped-rows"]') === null, 'skipped alert cleared by refetch');
+
+    testState.firstPage = { items: [], nextCursor: null, totalCount: 0 };
+    await act(async () => {
+      resolveConfirm({
+        importId: 'imp-skipped',
+        counts: { new: 2, duplicate: 0, ambiguous: 1, conflict: 1, invalid: 0 },
+        breaks: [],
+      });
+      await flushAsync();
+    });
+
+    await waitUntil(() => testState.toasts.length === 1, 'confirm toast fired');
+    expect(testState.toasts).toEqual([
+      { message: '4 new lines imported (3 rows without date left out)', tone: 'success' },
+    ]);
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 0, 'confirmed statement settled');
+  });
+
+  it('clears skippedOnConfirm on confirm error without leaking the count to a later confirm', async () => {
+    testState.firstPage = {
+      items: [
+        makeStagedFile(1, { skippedRowCount: 2, skippedRows: [{ rowNo: 4, amount: '50000' }] }),
+        makeStagedFile(2, { skippedRowCount: 0 }),
+      ],
+      nextCursor: null,
+      totalCount: 2,
+    };
+    testState.confirmHandler = async () => {
+      throw new Error('Confirm failed');
+    };
+
+    const container = await mountStaged('en');
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 2, 'two statements rendered');
+    expect(container.querySelectorAll('[data-testid="staged-skipped-rows"]')).toHaveLength(1);
+
+    await act(async () => {
+      clickNode(findButton(container.querySelectorAll('[data-testid="staged-statement"]')[0]!, 'Import statement'));
+      await flushAsync();
+    });
+
+    await waitUntil(() => testState.toasts.length === 1, 'error toast fired');
+    expect(testState.toasts[0]).toEqual({ message: 'Confirm failed', tone: 'error' });
+
+    // Refetch refreshes statement 1 without skipped rows; a subsequent confirm must not carry the failed count.
+    testState.firstPage = {
+      items: [makeStagedFile(1, { skippedRowCount: 0 }), makeStagedFile(2, { skippedRowCount: 0 })],
+      nextCursor: null,
+      totalCount: 2,
+    };
+    await act(async () => {
+      await testState.queryClient.invalidateQueries();
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="staged-skipped-rows"]') === null, 'refetch cleared skipped alert');
+
+    testState.firstPage = {
+      items: [makeStagedFile(2, { skippedRowCount: 0 })],
+      nextCursor: null,
+      totalCount: 1,
+    };
+    testState.confirmHandler = async () => ({
+      importId: 'imp-clean-1',
+      counts: { new: 2, duplicate: 1, ambiguous: 0, conflict: 0, invalid: 0 },
+      breaks: [],
+    });
+    await act(async () => {
+      clickNode(findButton(container.querySelectorAll('[data-testid="staged-statement"]')[0]!, 'Import statement'));
+      await flushAsync();
+    });
+
+    await waitUntil(() => testState.toasts.length === 2, 'retry success toast fired');
+    expect(testState.toasts[1]).toEqual({ message: '2 new lines imported', tone: 'success' });
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 1, 'first statement removed after confirm');
+
+    // Confirming the second statement also emits only the plain imported toast.
+    testState.firstPage = { items: [], nextCursor: null, totalCount: 0 };
+    testState.confirmHandler = async () => ({
+      importId: 'imp-clean-2',
+      counts: { new: 3, duplicate: 0, ambiguous: 0, conflict: 0, invalid: 0 },
+      breaks: [],
+    });
+    await act(async () => {
+      clickNode(findButton(container.querySelectorAll('[data-testid="staged-statement"]')[0]!, 'Import statement'));
+      await flushAsync();
+    });
+
+    await waitUntil(() => testState.toasts.length === 3, 'second confirm toast fired');
+    expect(testState.toasts[2]).toEqual({ message: '3 new lines imported', tone: 'success' });
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 0, 'second statement removed after confirm');
+  });
+
+  it('combines importedWithFeed and skippedToastSuffix accurately in English when both feed.leftOut and skipped rows exist', async () => {
+    testState.firstPage = {
+      items: [
+        makeStagedFile(10, {
+          skippedRowCount: 3,
+          skippedRows: [{ rowNo: 5, amount: '100000' }],
+          feed: { from: '2026-10-15', leftOut: 2 },
+        }),
+      ],
+      nextCursor: null,
+      totalCount: 1,
+    };
+    testState.confirmHandler = async () => ({
+      importId: 'imp-feed-en',
+      counts: { new: 3, duplicate: 4, ambiguous: 1, conflict: 0, invalid: 0 },
+      breaks: [],
+      feed: { from: '2026-10-15', leftOut: 2 },
+    });
+
+    const container = await mountStaged('en');
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 1, 'statement mounted');
+
+    testState.firstPage = { items: [], nextCursor: null, totalCount: 0 };
+    await act(async () => {
+      clickNode(findButton(container.querySelector('[data-testid="staged-statement"]')!, 'Import statement'));
+      await flushAsync();
+    });
+
+    await waitUntil(() => testState.toasts.length === 1, 'combined feed+skipped toast fired');
+    expect(testState.toasts).toEqual([
+      {
+        message: '4 new lines imported (2 skipped because your bank feed supplies lines from 15/10/2026) (3 rows without date left out)',
+        tone: 'success',
+      },
+    ]);
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 0, 'statement settled');
+  });
+
+  it('combines importedWithFeed and skippedToastSuffix accurately in Vietnamese when both feed.leftOut and skipped rows exist', async () => {
+    testState.firstPage = {
+      items: [
+        makeStagedFile(11, {
+          skippedRowCount: 1,
+          skippedRows: [{ rowNo: 7, amount: '-25000' }],
+          feed: { from: '2026-10-15', leftOut: 2 },
+        }),
+      ],
+      nextCursor: null,
+      totalCount: 1,
+    };
+    testState.confirmHandler = async () => ({
+      importId: 'imp-feed-vi',
+      counts: { new: 3, duplicate: 2, ambiguous: 0, conflict: 0, invalid: 0 },
+      breaks: [],
+      feed: { from: '2026-10-15', leftOut: 2 },
+    });
+
+    const container = await mountStaged('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 1, 'statement mounted');
+
+    testState.firstPage = { items: [], nextCursor: null, totalCount: 0 };
+    await act(async () => {
+      clickNode(findButton(container.querySelector('[data-testid="staged-statement"]')!, 'Nhập sao kê'));
+      await flushAsync();
+    });
+
+    await waitUntil(() => testState.toasts.length === 1, 'combined Vietnamese feed+skipped toast fired');
+    expect(testState.toasts).toEqual([
+      {
+        message: 'Đã nhập 3 dòng mới (2 dòng bỏ qua vì nguồn tự động lấy từ ngày 15/10/2026) (1 dòng thiếu ngày bị bỏ qua)',
+        tone: 'success',
+      },
+    ]);
+    await waitUntil(() => container.querySelectorAll('[data-testid="staged-statement"]').length === 0, 'Vietnamese statement settled');
   });
 });

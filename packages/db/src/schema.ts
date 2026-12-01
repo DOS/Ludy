@@ -308,6 +308,27 @@ export type AgentTable = Refine<
   }
 >;
 
+// External coworker entitlements and per-member coworker chat threads (#5681, #5673).
+export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
+export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
+export const ORG_COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
+export type OrgCoworkerEntitlementStatus = (typeof ORG_COWORKER_ENTITLEMENT_STATUSES)[number];
+
+export type OrgCoworkerEntitlementTable = Refine<
+  G.KernelOrgCoworkerEntitlementTable,
+  {
+    coworker_key: OrgCoworkerKey;
+    status: OrgCoworkerEntitlementStatus;
+  }
+>;
+
+export type MemberCoworkerThreadTable = Refine<
+  G.KernelMemberCoworkerThreadTable,
+  {
+    coworker_key: OrgCoworkerKey;
+  }
+>;
+
 export const POSITION_STATUSES = ['active', 'paused', 'archived'] as const;
 export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
@@ -761,6 +782,7 @@ export type MarketplaceConnectionTable = Refine<
   'legal_entity_id'
 >;
 export type BankPartyRuleTable = Refine<G.FinanceBankPartyRuleTable, { kind: ColumnType<BankPartyRuleKind, BankPartyRuleKind, never>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type BankAccountRuleTable = Refine<G.FinanceBankAccountRuleTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
 // Learned account rules (#1399, #1452): the line's whole item description, normalized, or a keyword in it, for
 // purchases or sales. What a rule matches and its direction never change in place.
@@ -1799,6 +1821,8 @@ export const SIGN_SOURCE_KINDS = [
   'meeting_minutes',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
@@ -1916,6 +1940,7 @@ export type SignEnvelopeTable = Refine<
     source_kind: Generated<SignSourceKind>;
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
+    relationship_kind: SignRelationshipKind | null;
   }
 >;
 
@@ -2169,6 +2194,8 @@ type Refined = Tables<{
   'ludy_kernel.mail_suppression': MailSuppressionTable;
   'ludy_kernel.mail_event': MailEventTable;
   'ludy_kernel.native_push_device': NativePushDeviceTable;
+  'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
+  'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
@@ -2177,6 +2204,7 @@ type Refined = Tables<{
   'ludy_finance.org_account': OrgAccountTable;
   'ludy_finance.cash_voucher': CashVoucherTable;
   'ludy_finance.fixed_asset': FixedAssetTable;
+  'ludy_finance.bank_account_rule': BankAccountRuleTable;
   'ludy_finance.bank_party_rule': BankPartyRuleTable;
   'ludy_finance.bank_feed_account': BankFeedAccountTable;
   'ludy_finance.einvoice_draft': EInvoiceDraftTable;

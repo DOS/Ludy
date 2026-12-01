@@ -27,13 +27,8 @@ const store = new AsyncLocalStorage<LogContext>();
 
 /** Runs `fn` with these ids on every log line it (and what it awaits) prints; an enclosing context's ids are kept. */
 export function runWithLogContext<T>(context: LogContext, fn: () => T): T {
-  // AsyncLocalStorage's `run`, named as a string on purpose (a deliberate deviation, see
-  // https://github.com/DOS/Ludy/issues/2181): the job-egress invariant (#1653, test/invariant/job-egress.ts) reads every
-  // `<x>.run(` call as a possible nested command run, and this one is no command. A plain `store.run(` would turn the
-  // invariant suite red; the analyzer already ignores computed members, so this does not weaken it. The two-step fix is
-  // in #2181: list this call under NOT_RUNS (a change in test/invariant/ that takes effect after merge), then call
-  // `store.run` plainly.
-  return store['run']({ ...store.getStore(), ...context }, fn);
+  // AsyncLocalStorage's `run`, allowlisted under NOT_RUNS in apps/kernel/test/invariant/job-egress.ts (#2181).
+  return store.run({ ...store.getStore(), ...context }, fn);
 }
 
 /** Adds ids to the context of the code running now (the org of a request, once known); nothing outside a context. */

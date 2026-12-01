@@ -189,4 +189,161 @@ suite('the Sàn line facts on PostgreSQL (#2516 slice E)', () => {
     await facts();
     expect(await admin(async (c) => (await c.query<{ n: string }>('SELECT (SELECT count(*) FROM ludy_finance.journal_voucher) + (SELECT count(*) FROM ludy_finance.journal_entry) AS n')).rows[0]?.n)).toBe(before);
   });
+
+  it('resolves separate-return regimes across multiple unposted settlements via cached entity books rows (#5658)', async () => {
+    const entityB = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgB]))).rows[0]?.id as string;
+    await admin(async (a) => {
+      await a.query('BEGIN');
+      await a.query("INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')", [orgB, entityB]);
+      await a.query("INSERT INTO ludy_finance.marketplace_vat_rate (org_id, legal_entity_id, effective_from, method) VALUES ($1, $2, '2000-01-01', 'none')", [orgB, entityB]);
+      for (const [platform, start, end, delivered] of [
+        ['shopee', '2026-12-01', '2026-12-15', '2026-12-05'],
+        ['shopee', '2027-01-01', '2027-01-15', '2027-01-05'],
+        ['lazada', '2027-02-01', '2027-02-15', '2027-02-05'],
+      ] as const) {
+        const sid = randomUUID();
+        const oid = randomUUID();
+        await a.query('INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no) VALUES ($1, $2, $3, $4, $5)', [orgB, oid, entityB, platform, `BK${randomUUID().slice(0, 12)}`]);
+        await a.query("INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at) VALUES ($1, $2, 'L1', 1, 'completed', $3)", [orgB, oid, delivered]);
+        await a.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net) VALUES ($1, $2, $3, $4, $5, $6, 0)', [orgB, sid, entityB, platform, start, end]);
+        await a.query('INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, refund, net) VALUES ($1, $2, $3, $4, $5, $6, 10000, 10000, 0)', [orgB, randomUUID(), entityB, sid, oid, 'L1']);
+      }
+      await a.query('COMMIT');
+    });
+    // Pre-switch 2026-12 zero-net refund settles to 5111 under TT133 (nothing to post); the two 2027 TT99 settlements split 521 from 511 and both wait to post.
+    expect((await facts(stranger, orgB)).settlementsToPost).toBe(2);
+  });
+
+  it('counts half-reversed settlements with entity filtering, whole-settlement replacement symmetry, settlement reversal guard, and uncapped count past 200 (#5658)', async () => {
+    const postMonth = (settlementId: string, month: string | null, reverseAfter: boolean): Promise<string> =>
+      admin(async (a) => {
+        await a.query('BEGIN');
+        const v = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id) VALUES ($1, '2026-11-10', 'Settlement posting', $2, $3, $4, $5) RETURNING id",
+            [orgA, randomUUID(), settlementId, month, entity],
+          )
+        ).rows[0]?.id as string;
+        const e = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-11-10', 'Settlement posting', 'finance.journal_voucher', $2, $3) RETURNING id",
+            [orgA, v, entity],
+          )
+        ).rows[0]?.id as string;
+        await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 10000, 0), ($1, $2, 2, '511', 0, 10000)", [orgA, e]);
+        if (reverseAfter) {
+          const rev = (
+            await a.query<{ id: string }>(
+              "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id) VALUES ($1, '2026-11-11', 'Reversal', 'kernel.proposal', $2, $3, $4) RETURNING id",
+              [orgA, randomUUID(), e, entity],
+            )
+          ).rows[0]?.id as string;
+          await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 0, 10000), ($1, $2, 2, '511', 10000, 0)", [orgA, rev]);
+        }
+        await a.query('COMMIT');
+        return e;
+      });
+
+    const replaceWithWhole = (settlementId: string, standingEntryId: string) =>
+      admin(async (a) => {
+        await a.query('BEGIN');
+        const rev = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id) VALUES ($1, '2026-11-11', 'Reversal', 'kernel.proposal', $2, $3, $4) RETURNING id",
+            [orgA, randomUUID(), standingEntryId, entity],
+          )
+        ).rows[0]?.id as string;
+        await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 0, 10000), ($1, $2, 2, '511', 10000, 0)", [orgA, rev]);
+        const v = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id) VALUES ($1, '2026-11-12', 'Whole settlement repost', $2, $3, NULL, $4) RETURNING id",
+            [orgA, randomUUID(), settlementId, entity],
+          )
+        ).rows[0]?.id as string;
+        const e = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-11-12', 'Whole settlement repost', 'finance.journal_voucher', $2, $3) RETURNING id",
+            [orgA, v, entity],
+          )
+        ).rows[0]?.id as string;
+        await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '131', 10000, 0), ($1, $2, 2, '511', 0, 10000)", [orgA, e]);
+        await a.query('COMMIT');
+      });
+
+    expect((await facts()).settlementsHalfReversed).toBe(0);
+
+    // 1. Half-reversed settlement (2026-09 reversed, 2026-10 standing) counts 1 and respects legalEntityId filtering.
+    const s1 = await settlement(orgA, entity, 'shopee', '2026-09-01', '2026-09-15');
+    await postMonth(s1, '2026-09-01', true);
+    const octEntry = await postMonth(s1, '2026-10-01', false);
+    expect((await facts()).settlementsHalfReversed).toBe(1);
+    expect((await facts(owner, orgA, { legalEntityId: entity })).settlementsHalfReversed).toBe(1);
+    expect((await facts(owner, orgA, { legalEntityId: branch })).settlementsHalfReversed).toBe(0);
+
+    // 2. Drops to 0 when the settlement's reversed monthly postings are replaced by a live whole-settlement voucher (settlement_month IS NULL).
+    await replaceWithWhole(s1, octEntry);
+    expect((await facts()).settlementsHalfReversed).toBe(0);
+
+    // 3. Drops to 0 when a separate half-reversed settlement itself is reversed via reversal_of.
+    const s2 = await settlement(orgA, entity, 'lazada', '2026-08-01', '2026-08-15');
+    await postMonth(s2, '2026-08-01', true);
+    await postMonth(s2, '2026-09-01', false);
+    expect((await facts()).settlementsHalfReversed).toBe(1);
+    await settlement(orgA, entity, 'lazada', '2026-08-01', '2026-08-15', s2);
+    expect((await facts()).settlementsHalfReversed).toBe(0);
+
+    // 4. Bulk insert 205 half-reversed settlements with disjoint 1-day periods to prove uncapped count past MAX_HALF_REVERSED = 200.
+    await admin(async (a) => {
+      await a.query('BEGIN');
+      await a.query(
+        `CREATE TEMP TABLE tmp_bulk_hr ON COMMIT DROP AS
+         SELECT gen_random_uuid() AS s_id,
+                gen_random_uuid() AS v_rev_id,
+                gen_random_uuid() AS v_live_id,
+                gen_random_uuid() AS e_rev_orig_id,
+                gen_random_uuid() AS e_live_orig_id,
+                gen_random_uuid() AS e_rev_id,
+                i
+         FROM pg_catalog.generate_series(1, 205) AS i`,
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net)
+         SELECT $1::uuid, s_id, $2::uuid, 'shopee', (DATE '2020-01-01' + i), (DATE '2020-01-01' + i), 9000 FROM tmp_bulk_hr`,
+        [orgA, entity],
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+         SELECT $1::uuid, v_rev_id, DATE '2026-11-10', 'Reversed month', gen_random_uuid(), s_id, DATE '2026-09-01', $2::uuid FROM tmp_bulk_hr
+         UNION ALL
+         SELECT $1::uuid, v_live_id, DATE '2026-11-10', 'Standing month', gen_random_uuid(), s_id, DATE '2026-10-01', $2::uuid FROM tmp_bulk_hr`,
+        [orgA, entity],
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         SELECT $1::uuid, e_rev_orig_id, DATE '2026-11-10', 'Settlement posting', 'finance.journal_voucher', v_rev_id, $2::uuid FROM tmp_bulk_hr
+         UNION ALL
+         SELECT $1::uuid, e_live_orig_id, DATE '2026-11-10', 'Settlement posting', 'finance.journal_voucher', v_live_id, $2::uuid FROM tmp_bulk_hr`,
+        [orgA, entity],
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         SELECT $1::uuid, e_rev_id, DATE '2026-11-11', 'Reversal', 'kernel.proposal', gen_random_uuid(), e_rev_orig_id, $2::uuid FROM tmp_bulk_hr`,
+        [orgA, entity],
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+         SELECT $1::uuid, e_rev_orig_id, 1, '131', 10000, 0 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_rev_orig_id, 2, '511', 0, 10000 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_live_orig_id, 1, '131', 10000, 0 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_live_orig_id, 2, '511', 0, 10000 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_rev_id, 1, '131', 0, 10000 FROM tmp_bulk_hr
+         UNION ALL SELECT $1::uuid, e_rev_id, 2, '511', 10000, 0 FROM tmp_bulk_hr`,
+        [orgA],
+      );
+      await a.query('COMMIT');
+    });
+    expect((await facts()).settlementsHalfReversed).toBe(205);
+    expect((await facts(owner, orgA, { legalEntityId: entity })).settlementsHalfReversed).toBe(205);
+    expect((await facts(owner, orgA, { legalEntityId: branch })).settlementsHalfReversed).toBe(0);
+  });
 });

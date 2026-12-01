@@ -63,7 +63,8 @@ suite('payment reminder settings (#2488)', () => {
   }
   const execute = <T>(o: Org, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
   const query = <T>(o: Org, name: string, input: unknown, user = o.owner) => rt.query<T>(name, input, { actor: asUser(user), orgId: o.orgId });
-  const customer = async (o: Org, name: string) => (await execute<{ partyId: string }>(o, 'kernel.party.create', { kind: 'organization', name })).partyId;
+  const customer = async (o: Org, name: string, kind: 'organization' | 'person' = 'organization') =>
+    (await execute<{ partyId: string }>(o, 'kernel.party.create', { kind, name })).partyId;
   const auditOf = (o: Org, command: string) =>
     admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' ORDER BY occurred_at`, [o.orgId, command])).rows.map((r) => r.detail));
   const auditTargetsOf = (o: Org, command: string) =>
@@ -199,15 +200,16 @@ suite('payment reminder settings (#2488)', () => {
   // column grants of the migration are what answers.
   it('holds the row policies and the grants in SQL: a member and a viewer write nothing of the org\'s, a viewer nothing of a customer\'s, nobody deletes, no key changes', async () => {
     const o = await org();
+    const fresh = await org();
     const p = await customer(o, 'Công ty Chính Sách');
     const other = await customer(o, 'Công ty Chính Sách Hai');
-    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false });
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false }, o.owner);
     await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 20, pausedUntil: null });
-    async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>, orgId = o.orgId): Promise<T> {
       const c = await pool.connect();
       try {
         await c.query('BEGIN');
-        await enterUser(c, who, o.orgId);
+        await enterUser(c, who, orgId);
         return await fn(c);
       } finally {
         await c.query('ROLLBACK').catch(() => undefined);
@@ -215,14 +217,33 @@ suite('payment reminder settings (#2488)', () => {
       }
     }
     // A refused statement aborts its transaction: each one has a context of its own.
-    const refused = (who: string, sqlText: string, params: unknown[], message: string) => inContext(who, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining(message) }));
-    const changed = (who: string, sqlText: string, params: unknown[]) => inContext(who, async (c) => (await c.query(sqlText, params)).rowCount);
+    const refused = (who: string, sqlText: string, params: unknown[], message: string, orgId = o.orgId) =>
+      inContext(who, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining(message) }), orgId);
+    const changed = (who: string, sqlText: string, params: unknown[], orgId = o.orgId) =>
+      inContext(who, async (c) => (await c.query(sqlText, params)).rowCount, orgId);
 
-    // The org's settings: an owner and an admin update the one row, a member and a viewer change none and insert none.
-    for (const who of [o.owner, o.admin]) expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 31 WHERE org_id = $1', [o.orgId]), who).toBe(1);
+    // The org's settings: an owner and an admin insert and update (with set_by bound to themselves or NULL), cannot spoof another user's set_by, and a member and a viewer change none and insert none.
+    for (const who of [o.owner, o.admin]) {
+      expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, who]), who).toBe(1);
+      expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 32, set_by = NULL WHERE org_id = $1', [o.orgId]), who).toBe(1);
+    }
+    // set_by remains o.owner from setup above (every changed() call rolls back), so o.admin's UPDATE without set_by fails RLS WITH CHECK.
+    await refused(o.admin, 'UPDATE ludy_finance.collection_setting SET terms_days = 31 WHERE org_id = $1', [o.orgId], 'row-level security');
+    await refused(o.owner, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.admin], 'row-level security');
+    await refused(o.admin, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.owner], 'row-level security');
+    await refused(o.owner, 'UPDATE ludy_finance.collection_setting SET terms_days = 31, set_by = $2 WHERE org_id = $1', [o.orgId, o.member], 'row-level security');
+    for (const who of [fresh.owner, fresh.admin]) {
+      expect(await changed(who, 'INSERT INTO ludy_finance.collection_setting (org_id) VALUES ($1)', [fresh.orgId], fresh.orgId), who).toBe(1);
+      expect(await changed(who, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, who], fresh.orgId), who).toBe(1);
+    }
+    await refused(fresh.owner, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, fresh.admin], 'row-level security', fresh.orgId);
+    await refused(fresh.admin, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, fresh.owner], 'row-level security', fresh.orgId);
+    await refused(fresh.owner, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [fresh.orgId, fresh.member], 'row-level security', fresh.orgId);
     for (const who of [o.member, o.viewer]) {
       expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 9 WHERE org_id = $1', [o.orgId]), who).toBe(0);
+      expect(await changed(who, 'UPDATE ludy_finance.collection_setting SET terms_days = 9, set_by = $2 WHERE org_id = $1', [o.orgId, who]), who).toBe(0);
       await refused(who, 'INSERT INTO ludy_finance.collection_setting (org_id) VALUES ($1)', [o.orgId], 'row-level security');
+      await refused(who, 'INSERT INTO ludy_finance.collection_setting (org_id, set_by) VALUES ($1, $2)', [o.orgId, who], 'row-level security');
     }
     // A customer's: a member and an owner insert and update (with set_by bound to themselves or NULL), cannot spoof another user's set_by, and a viewer does neither.
     expect(await changed(o.member, 'UPDATE ludy_finance.customer_collection SET terms_days = 21, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, o.member])).toBe(1);
@@ -250,7 +271,7 @@ suite('payment reminder settings (#2488)', () => {
     await expect(inContext(b.owner, async (c) => c.query('SELECT 1 FROM ludy_finance.collection_setting'))).rejects.toMatchObject({ message: 'NOT_A_MEMBER' });
   });
 
-  it('refuses a legal-entity-scoped member from changing customer collection settings in commands and SQL, while keeping reads open (#2496)', async () => {
+  it('refuses a legal-entity-scoped member from changing collection or customer collection settings in commands and SQL, while keeping reads open (#2496)', async () => {
     const o = await org();
     const scoped = await identity('scoped');
     await admin(async (c) => {
@@ -260,18 +281,28 @@ suite('payment reminder settings (#2488)', () => {
     });
     const p = await customer(o, 'Công ty Phạm Vi Pháp Nhân');
     const other = await customer(o, 'Công ty Phạm Vi Hai');
+    await execute(o, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: false });
     await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 42, pausedUntil: null });
 
+    expect(await query<Setting>(o, 'finance.collection_setting.get', {}, scoped)).toEqual({ termsDays: 45, weeklyItem: false });
     expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: p }, scoped)).toMatchObject({ partyId: p, termsDays: 42 });
     const listed = await query<CustomerCollectionList>(o, 'finance.customer_collection.list', {}, scoped);
     expect(listed.customers.some((c) => c.partyId === p)).toBe(true);
 
+    await expect(execute(o, 'finance.collection_setting.set', { termsDays: 15, weeklyItem: false }, scoped)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await expect(execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 15, pausedUntil: null }, scoped)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       await enterUser(client, scoped, o.orgId);
+      const updatedSetting = await client.query('UPDATE ludy_finance.collection_setting SET terms_days = 15, set_by = $2 WHERE org_id = $1', [o.orgId, scoped]);
+      expect(updatedSetting.rowCount).toBe(0);
+      await client.query('SAVEPOINT before_scoped_setting_insert');
+      await expect(
+        client.query('INSERT INTO ludy_finance.collection_setting (org_id, terms_days, set_by) VALUES ($1, 15, $2)', [o.orgId, scoped]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('row-level security') });
+      await client.query('ROLLBACK TO SAVEPOINT before_scoped_setting_insert');
       const updated = await client.query('UPDATE ludy_finance.customer_collection SET terms_days = 15, set_by = $3 WHERE org_id = $1 AND party_id = $2', [o.orgId, p, scoped]);
       expect(updated.rowCount).toBe(0);
       await expect(
@@ -454,5 +485,281 @@ suite('payment reminder settings (#2488)', () => {
     expect(capped.more).toBe(true);
     expect(capped.customers[0]?.name).toBe('Khách 001');
     expect(capped.customers[CUSTOMER_COLLECTION_MAX - 1]?.name).toBe(`Khách ${String(CUSTOMER_COLLECTION_MAX).padStart(3, '0')}`);
+  });
+
+  it('normalizes uppercase and mixed-case partyId inputs across customer_collection.get and set for standalone and merged duplicates', async () => {
+    const o = await org();
+    const solo = await customer(o, 'Công ty UUID Hoa Đơn');
+    const kept = await customer(o, 'Công ty UUID Hoa Giữ');
+    const dup = await customer(o, 'Công ty UUID Hoa Trùng');
+    const mixedCase = (id: string) => id.slice(0, 13).toUpperCase() + id.slice(13).toLowerCase();
+    const pause = daysFromNow(12);
+
+    expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: solo.toUpperCase() }, o.viewer)).toEqual({
+      partyId: solo,
+      termsDays: null,
+      effectiveTermsDays: 30,
+      pausedUntil: null,
+    });
+
+    expect(await execute<Customer>(o, 'finance.customer_collection.set', { partyId: mixedCase(solo), termsDays: 25, pausedUntil: null }, o.member)).toEqual({
+      partyId: solo,
+      termsDays: 25,
+      effectiveTermsDays: 25,
+      pausedUntil: null,
+    });
+    // Repeating identical values with uppercase partyId hits the unchanged branch and keeps canonical lowercase audit target and detail.
+    expect(await execute<Customer>(o, 'finance.customer_collection.set', { partyId: solo.toUpperCase(), termsDays: 25, pausedUntil: null })).toEqual({
+      partyId: solo,
+      termsDays: 25,
+      effectiveTermsDays: 25,
+      pausedUntil: null,
+    });
+    expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: mixedCase(solo) })).toEqual({
+      partyId: solo,
+      termsDays: 25,
+      effectiveTermsDays: 25,
+      pausedUntil: null,
+    });
+
+    await execute(o, 'kernel.party.mark_duplicate', { partyId: dup, keepId: kept });
+    expect(await execute<Customer>(o, 'finance.customer_collection.set', { partyId: dup.toUpperCase(), termsDays: 18, pausedUntil: pause }, o.admin)).toEqual({
+      partyId: kept,
+      termsDays: 18,
+      effectiveTermsDays: 18,
+      pausedUntil: pause,
+    });
+    expect(await execute<Customer>(o, 'finance.customer_collection.set', { partyId: mixedCase(dup), termsDays: 18, pausedUntil: pause })).toEqual({
+      partyId: kept,
+      termsDays: 18,
+      effectiveTermsDays: 18,
+      pausedUntil: pause,
+    });
+    expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dup.toUpperCase() }, o.viewer)).toEqual({
+      partyId: kept,
+      termsDays: 18,
+      effectiveTermsDays: 18,
+      pausedUntil: pause,
+    });
+    expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: kept.toUpperCase() })).toEqual({
+      partyId: kept,
+      termsDays: 18,
+      effectiveTermsDays: 18,
+      pausedUntil: pause,
+    });
+
+    const missing = randomUUID();
+    await expect(query(o, 'finance.customer_collection.get', { partyId: missing.toUpperCase() })).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await expect(execute(o, 'finance.customer_collection.set', { partyId: missing.toUpperCase(), termsDays: 10 })).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+
+    const stored = await admin(async (c) =>
+      (
+        await c.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+          'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 ORDER BY party_id',
+          [o.orgId],
+        )
+      ).rows,
+    );
+    expect(stored).toEqual(
+      [
+        { party_id: solo, terms_days: 25, paused_until: null },
+        { party_id: kept, terms_days: 18, paused_until: pause },
+      ].sort((a, b) => a.party_id.localeCompare(b.party_id)),
+    );
+
+    const audits = await auditTargetsOf(o, 'finance.customer_collection.set');
+    expect(audits.filter((a) => a.target_id === solo)).toMatchObject([
+      { target_type: 'finance.customer_collection', target_id: solo, detail: { partyId: solo, termsDays: 25, pausedUntil: null, changed: true } },
+      { target_type: 'finance.customer_collection', target_id: solo, detail: { partyId: solo, termsDays: 25, pausedUntil: null, changed: false } },
+    ]);
+    expect(audits.filter((a) => a.target_id === kept)).toMatchObject([
+      { target_type: 'finance.customer_collection', target_id: kept, detail: { partyId: kept, termsDays: 18, pausedUntil: pause, changed: true } },
+      { target_type: 'finance.customer_collection', target_id: kept, detail: { partyId: kept, termsDays: 18, pausedUntil: pause, changed: false } },
+    ]);
+    const refusalTarget = await admin(async (c) =>
+      (
+        await c.query<{ target_id: string | null }>(
+          "SELECT target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.customer_collection.set' AND outcome = 'failed' ORDER BY occurred_at DESC LIMIT 1",
+          [o.orgId],
+        )
+      ).rows[0]?.target_id,
+    );
+    expect(refusalTarget).toBe(missing);
+  });
+
+  type LockOutcome<T = unknown> = { status: 'fulfilled'; value: T } | { status: 'rejected'; reason: unknown };
+  const trackCall = <T>(promise: Promise<T>): { promise: Promise<T>; outcome: () => LockOutcome<T> | null } => {
+    let current: LockOutcome<T> | null = null;
+    const tracked = promise.then(
+      (value) => {
+        current = { status: 'fulfilled', value };
+        return value;
+      },
+      (reason) => {
+        current = { status: 'rejected', reason };
+        throw reason;
+      },
+    );
+    tracked.catch(() => undefined);
+    return { promise: tracked, outcome: () => current };
+  };
+
+  const waitForBlockedQuery = async (
+    observer: pg.Client,
+    blockerPid: number,
+    queryPattern: string,
+    label: string,
+    getOutcome: () => LockOutcome | null,
+  ): Promise<number> => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const early = getOutcome();
+      if (early?.status === 'rejected') throw early.reason;
+      if (early?.status === 'fulfilled') throw new Error(`${label} resolved without waiting for blocker lock`);
+      const { rows } = await observer.query<{ pid: number }>(
+        `SELECT a.pid
+           FROM pg_catalog.pg_stat_activity a
+          WHERE a.datname = pg_catalog.current_database()
+            AND a.state = 'active'
+            AND a.wait_event_type = 'Lock'
+            AND a.query ILIKE $2
+            AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))
+          LIMIT 1`,
+        [blockerPid, queryPattern],
+      );
+      if (rows[0]?.pid !== undefined) return rows[0].pid;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    throw new Error(`Timed out waiting for blocker pid ${blockerPid} to block ${label}`);
+  };
+
+  it('waits on concurrent mark_duplicate, drops stale FOR SHARE locks via SAVEPOINT collection_party_lock without deadlocking, and writes the canonical kept row', async () => {
+    const o = await org();
+    // Person parties avoid party_company_merge_guard's FOR SHARE on keptA during txA's UPDATE, so txB can hold keptA
+    // FOR NO KEY UPDATE and queue behind setCall's initial FOR SHARE on dupA (where keptA < dupA). When txA commits,
+    // ROLLBACK TO SAVEPOINT drops the stale dupA lock before retrying [keptA, dupA] in ascending order (no 40P01).
+    const p1 = await customer(o, 'Khách Hàng Cá Nhân A', 'person');
+    const p2 = await customer(o, 'Khách Hàng Cá Nhân B', 'person');
+    const [keptA, dupA] = p1 < p2 ? [p1, p2] : [p2, p1];
+    const pauseA = daysFromNow(14);
+    await execute(o, 'finance.customer_collection.set', { partyId: dupA, pausedUntil: pauseA });
+
+    const txA = new pg.Client({ connectionString: adminUrl });
+    const txB = new pg.Client({ connectionString: adminUrl });
+    const observer = new pg.Client({ connectionString: adminUrl });
+    let setPromise: Promise<Customer> | null = null;
+    let txBDupPromise: Promise<unknown> | null = null;
+    try {
+      await txA.connect();
+      await txB.connect();
+      await observer.connect();
+      await txA.query('BEGIN');
+      const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+      await txA.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupA, keptA]);
+
+      const setCall = trackCall(execute<Customer>(o, 'finance.customer_collection.set', { partyId: dupA.toUpperCase(), termsDays: 25 }));
+      setPromise = setCall.promise;
+
+      const setPid = await waitForBlockedQuery(observer, txAPid, '%party%for share%', 'finance.customer_collection.set (mark_duplicate)', setCall.outcome);
+      expect(setCall.outcome()).toBeNull();
+
+      await txB.query('BEGIN');
+      await txB.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, keptA]);
+      const txBCall = trackCall(txB.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, dupA]));
+      txBDupPromise = txBCall.promise;
+      await waitForBlockedQuery(observer, setPid, '%party%for no key update%', 'txB ascending lock on dupA', txBCall.outcome);
+
+      const preCommitRows = await observer.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+        'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 AND party_id = ANY($2::uuid[]) ORDER BY party_id',
+        [o.orgId, [keptA, dupA]],
+      );
+      expect(preCommitRows.rows).toEqual([{ party_id: dupA, terms_days: null, paused_until: pauseA }]);
+
+      await txA.query('COMMIT');
+      await txBDupPromise;
+      await txB.query('COMMIT');
+      const updated = await setPromise;
+      expect(updated).toEqual({ partyId: keptA, termsDays: 25, effectiveTermsDays: 25, pausedUntil: pauseA });
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dupA.toUpperCase() })).toEqual(updated);
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: keptA })).toEqual(updated);
+
+      const postCommitRows = await observer.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+        'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 AND party_id = ANY($2::uuid[]) ORDER BY party_id',
+        [o.orgId, [keptA, dupA]],
+      );
+      expect(postCommitRows.rows).toEqual([
+        { party_id: keptA, terms_days: 25, paused_until: pauseA },
+        { party_id: dupA, terms_days: null, paused_until: null },
+      ]);
+      const audits = await auditTargetsOf(o, 'finance.customer_collection.set');
+      expect(audits.filter((a) => a.target_id === keptA)).toMatchObject([
+        { target_type: 'finance.customer_collection', target_id: keptA, detail: { partyId: keptA, termsDays: 25, pausedUntil: pauseA, changed: true } },
+      ]);
+    } finally {
+      await txA.query('ROLLBACK').catch(() => undefined);
+      await txA.end().catch(() => undefined);
+      await txB.end().catch(() => undefined);
+      await observer.end().catch(() => undefined);
+      if (txBDupPromise) await txBDupPromise.catch(() => undefined);
+      if (setPromise) await setPromise.catch(() => undefined);
+    }
+  });
+
+  it('waits on concurrent unmark_duplicate, drops stale FOR SHARE locks via SAVEPOINT collection_party_lock, and writes to the unmarked party', async () => {
+    const o = await org();
+    const q1 = await customer(o, 'Công ty Tách Đồng Thời A');
+    const q2 = await customer(o, 'Công ty Tách Đồng Thời B');
+    const [keptB, dupB] = q1 < q2 ? [q1, q2] : [q2, q1];
+    await execute(o, 'kernel.party.mark_duplicate', { partyId: dupB, keepId: keptB });
+    await execute(o, 'finance.customer_collection.set', { partyId: keptB, termsDays: 40, pausedUntil: null });
+
+    const txA = new pg.Client({ connectionString: adminUrl });
+    const observer = new pg.Client({ connectionString: adminUrl });
+    let setPromise: Promise<Customer> | null = null;
+    try {
+      await txA.connect();
+      await observer.connect();
+      await txA.query('BEGIN');
+      const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+      await txA.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE', [o.orgId, [dupB, keptB]]);
+      await txA.query('UPDATE ludy_kernel.party SET duplicate_of = NULL WHERE org_id = $1 AND id = $2', [o.orgId, dupB]);
+
+      const setCall = trackCall(execute<Customer>(o, 'finance.customer_collection.set', { partyId: dupB.toUpperCase(), termsDays: 15, pausedUntil: null }));
+      setPromise = setCall.promise;
+
+      await waitForBlockedQuery(observer, txAPid, '%party%for share%', 'finance.customer_collection.set (unmark_duplicate)', setCall.outcome);
+      expect(setCall.outcome()).toBeNull();
+
+      await txA.query('COMMIT');
+      const updated = await setPromise;
+      expect(updated).toEqual({ partyId: dupB, termsDays: 15, effectiveTermsDays: 15, pausedUntil: null });
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: dupB.toUpperCase() })).toEqual(updated);
+      expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: keptB })).toEqual({
+        partyId: keptB,
+        termsDays: 40,
+        effectiveTermsDays: 40,
+        pausedUntil: null,
+      });
+
+      const postUnmarkRows = await observer.query<{ party_id: string; terms_days: number | null; paused_until: string | null }>(
+        'SELECT party_id, terms_days, paused_until::text AS paused_until FROM ludy_finance.customer_collection WHERE org_id = $1 AND party_id = ANY($2::uuid[]) ORDER BY party_id',
+        [o.orgId, [keptB, dupB]],
+      );
+      expect(postUnmarkRows.rows).toEqual([
+        { party_id: keptB, terms_days: 40, paused_until: null },
+        { party_id: dupB, terms_days: 15, paused_until: null },
+      ]);
+      const audits = await auditTargetsOf(o, 'finance.customer_collection.set');
+      expect(audits.filter((a) => a.target_id === dupB)).toMatchObject([
+        { target_type: 'finance.customer_collection', target_id: dupB, detail: { partyId: dupB, termsDays: 15, pausedUntil: null, changed: true } },
+      ]);
+    } finally {
+      await txA.query('ROLLBACK').catch(() => undefined);
+      await txA.end().catch(() => undefined);
+      await observer.end().catch(() => undefined);
+      if (setPromise) await setPromise.catch(() => undefined);
+    }
   });
 });

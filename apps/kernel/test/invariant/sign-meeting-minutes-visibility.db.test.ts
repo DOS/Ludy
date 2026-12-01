@@ -92,7 +92,7 @@ function makePngBase64(width = 160, height = 60): string {
 const VALID_PNG_BASE64 = makePngBase64();
 
 suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3811, ADR-0047)', () => {
-  const dbName = `crove_test_sign_mtg_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_mtg_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -135,17 +135,17 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     try {
       await client.query('BEGIN');
       if (who.type === 'system') {
-        await client.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
       } else {
-        await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
           orgId,
           contextToken(who.userId, orgId),
         ]);
       }
       const sqlText =
         kind === 'in_person'
-          ? `SELECT crove_sign.mint_in_person_signing_token($1::uuid, $2::uuid, $3::text, now() + interval '30 minutes') AS id`
-          : `SELECT crove_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval '1 day') AS id`;
+          ? `SELECT ludy_sign.mint_in_person_signing_token($1::uuid, $2::uuid, $3::text, now() + interval '30 minutes') AS id`
+          : `SELECT ludy_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval '1 day') AS id`;
       const res = await client.query<{ id: string }>(sqlText, [
         envelopeId,
         signerId,
@@ -200,7 +200,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
     const ids = dbIds;
-    await setActiveRolePasswords(adminUrl, { crove_app: 'mtg-inv-app-pw', crove_worker: 'mtg-inv-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'mtg-inv-app-pw', ludy_worker: 'mtg-inv-worker-pw' }, ids);
 
     const loginUrl = (user: string, pw: string) => {
       const u = new URL(adminUrl);
@@ -210,8 +210,8 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     };
 
     adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids);
-    appPool = createDbPool({ connectionString: loginUrl('crove_app', 'mtg-inv-app-pw'), max: 6 }, ids);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'mtg-inv-worker-pw'), max: 3 }, ids);
+    appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'mtg-inv-app-pw'), max: 6 }, ids);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'mtg-inv-worker-pw'), max: 3 }, ids);
 
     const appDb = createDb(appPool);
     const workerDb = createDb(workerPool);
@@ -246,7 +246,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     }
 
     await adminPool.query(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
        ($1::uuid, $2::uuid, 'admin'),
        ($1::uuid, $3::uuid, 'member'),
        ($1::uuid, $4::uuid, 'member'),
@@ -257,7 +257,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     );
 
     const branchRes = await adminPool.query<{ id: string }>(
-      `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by)
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
        VALUES ($1::uuid, 'Chi nhanh Da Nang', 'branch', $2::uuid)
        RETURNING id`,
       [orgId, ownerId],
@@ -503,20 +503,20 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     const recLockoutClient = await appPool!.connect();
     try {
       await recLockoutClient.query('BEGIN');
-      await recLockoutClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      await recLockoutClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         orgId,
         contextToken(recorderId, orgId),
       ]);
       await expect(
         recLockoutClient.query(
-          `INSERT INTO crove_sign.envelope (
+          `INSERT INTO ludy_sign.envelope (
              org_id, title, status, routing_mode, source_kind, source_id,
              source_file_id, source_storage_key, source_generation, source_sha256,
              inspect_status, created_by
            )
            SELECT $1::uuid, 'SQL Lockout Probe', 'draft', 'parallel', 'meeting_minutes', $2::uuid,
                   f.id, f.storage_key, f.generation, f.sha256, 'pending', $3::uuid
-           FROM crove_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $4::uuid`,
+           FROM ludy_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $4::uuid`,
           [orgId, attendeesMeetingId, recorderId, ownerPdf],
         ),
       ).rejects.toThrow(/row-level security policy/);
@@ -559,14 +559,14 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     ).rejects.toMatchObject({ code: 'SIGN_FORBIDDEN', status: 403 });
     const attTplEnvId = randomUUID();
     const inserted = await adminPool!.query(
-      `INSERT INTO crove_sign.envelope (
+      `INSERT INTO ludy_sign.envelope (
          org_id, id, title, status, routing_mode, source_kind, source_id,
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by
        )
        SELECT $1::uuid, $2::uuid, 'Bien ban xac nhan cua Attendee', 'draft', 'parallel', 'meeting_minutes', $3::uuid,
               f.id, f.storage_key, f.generation, f.sha256, 'pending', $4::uuid
-       FROM crove_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $5::uuid`,
+       FROM ludy_kernel.file f WHERE f.org_id = $1::uuid AND f.id = $5::uuid`,
       [orgId, attTplEnvId, attendeesMeetingId, attendeeId, tplPdf],
     );
     expect(inserted.rowCount).toBe(1);
@@ -779,7 +779,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
     // Repeat with sign AI kill switch ON -> identical 404 parity and aiStopped = true for permitted readers!
     await adminPool!.query(
-      `INSERT INTO crove_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
        VALUES ($1::uuid, 'module', 'sign', 'AI stopped for invariant test', $2::uuid)`,
       [orgId, ownerId],
     );
@@ -790,7 +790,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     );
     expect(stoppedAiSource.aiStopped).toBe(true);
     await assertNonReaderBlocked(ownerId, true);
-    await adminPool!.query('DELETE FROM crove_kernel.kill_switch WHERE org_id = $1::uuid', [orgId]);
+    await adminPool!.query('DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1::uuid', [orgId]);
 
     // Even permitted readers cannot clone a confidential meeting_minutes envelope or its dedicated PDF into an org-wide template (403)!
     for (const readerId of [recorderId, attendeeId]) {
@@ -901,7 +901,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     const activeProbeClient = await appPool!.connect();
     try {
       await activeProbeClient.query('BEGIN');
-      await activeProbeClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      await activeProbeClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         orgId,
         contextToken(ownerId, orgId),
       ]);
@@ -909,7 +909,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await activeProbeClient.query('SAVEPOINT sp_active_in_person');
       await expect(
         activeProbeClient.query(
-          'SELECT crove_sign.mint_in_person_signing_token($1::uuid, $2::uuid, $3::text, now() + interval \'30 minutes\')',
+          'SELECT ludy_sign.mint_in_person_signing_token($1::uuid, $2::uuid, $3::text, now() + interval \'30 minutes\')',
           [recEnv.envelopeId, addedSigner.signerId, hashSigningToken(generateRawSigningToken())],
         ),
       ).rejects.toThrow(/ENVELOPE_NOT_ACTIVE/);
@@ -918,7 +918,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await activeProbeClient.query('SAVEPOINT sp_active_mint');
       await expect(
         activeProbeClient.query(
-          'SELECT crove_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval \'1 day\')',
+          'SELECT ludy_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval \'1 day\')',
           [recEnv.envelopeId, addedSigner.signerId, hashSigningToken(generateRawSigningToken())],
         ),
       ).rejects.toThrow(/ENVELOPE_NOT_ACTIVE/);
@@ -927,7 +927,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await activeProbeClient.query('SAVEPOINT sp_tpl_confidential_source');
       await expect(
         activeProbeClient.query(
-          `INSERT INTO crove_sign.template (
+          `INSERT INTO ludy_sign.template (
              org_id, title, source_file_id, source_storage_key, source_generation, source_sha256,
              created_by, created_at
            ) VALUES ($1::uuid, 'Exfil Minutes Hub Probe', $2::uuid, $3::text, $4::text, $5::text, $6::uuid, '2020-01-01T00:00:00Z')`,
@@ -937,7 +937,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await activeProbeClient.query('ROLLBACK TO SAVEPOINT sp_tpl_confidential_source');
 
       const activeCorrectRes = await activeProbeClient.query<{ res: { status: string; target?: string } }>(
-        `SELECT crove_sign.correct_signer_recipient($1::uuid, $2::uuid, 'Hijack', 'hijack@example.com', NULL, 'email', false) AS res`,
+        `SELECT ludy_sign.correct_signer_recipient($1::uuid, $2::uuid, 'Hijack', 'hijack@example.com', NULL, 'email', false) AS res`,
         [recEnv.envelopeId, addedSigner.signerId],
       );
       expect(activeCorrectRes.rows[0]?.res).toEqual({ status: 'not_found', target: 'envelope' });
@@ -1007,23 +1007,23 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     );
     const activeToken = rotated.token || rawSigningToken;
 
-    // Public single-use token ceremony succeeds cleanly via crove_app orgless definers.
+    // Public single-use token ceremony succeeds cleanly via ludy_app orgless definers.
     const tokenSha = hashSigningToken(activeToken);
     const viewed = await appPool!.query<{ v: Record<string, unknown> }>(
-      'SELECT crove_sign.public_record_view($1, $2, $3) AS v',
+      'SELECT ludy_sign.public_record_view($1, $2, $3) AS v',
       [tokenSha, ipHash, 'AttendeeBrowser/1.0'],
     );
     expect(viewed.rows[0]?.v).toMatchObject({ state: 'ready', signerName: 'Attendee' });
 
     const pdfSource = await appPool!.query<{ v: Record<string, unknown> }>(
-      'SELECT crove_sign.public_pdf_source($1) AS v',
+      'SELECT ludy_sign.public_pdf_source($1) AS v',
       [tokenSha],
     );
     expect(pdfSource.rows[0]?.v).toMatchObject({ orgId, otpRequired: false });
 
     const supersededAttSha = sha256Hex(Buffer.from(`%PDF-1.4\n% mtg-att-superseded-${randomUUID()}\n%%EOF\n`, 'utf8'));
     const supersededAttRes = await appPool!.query<{ v: { status: string; fileId?: string } }>(
-      `SELECT crove_sign.public_record_attachment(
+      `SELECT ludy_sign.public_record_attachment(
          $1, $2::uuid, 'phu-luc-nhap.pdf', 'application/pdf', 128, $3, $4, $5, $6, 'AttendeeBrowser/1.0'
        ) AS v`,
       [tokenSha, attFieldId, supersededAttSha, fileKey(orgId, supersededAttSha), contentGeneration(supersededAttSha), ipHash],
@@ -1033,7 +1033,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
     const finalAttSha = sha256Hex(Buffer.from(`%PDF-1.4\n% mtg-att-final-${randomUUID()}\n%%EOF\n`, 'utf8'));
     const finalAttRes = await appPool!.query<{ v: { status: string; fileId?: string } }>(
-      `SELECT crove_sign.public_record_attachment(
+      `SELECT ludy_sign.public_record_attachment(
          $1, $2::uuid, 'phu-luc-chinh-thuc.pdf', 'application/pdf', 256, $3, $4, $5, $6, 'AttendeeBrowser/1.0'
        ) AS v`,
       [tokenSha, attFieldId, finalAttSha, fileKey(orgId, finalAttSha), contentGeneration(finalAttSha), ipHash],
@@ -1042,7 +1042,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     const finalMtgAttFileId = finalAttRes.rows[0]!.v.fileId!;
 
     const submitted = await appPool!.query<{ v: { status: string; completed?: boolean; envelopeStatus?: string } }>(
-      `SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'AttendeeBrowser/1.0', $4) AS v`,
+      `SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'AttendeeBrowser/1.0', $4) AS v`,
       [
         tokenSha,
         JSON.stringify([{ fieldId: sigFieldId, signaturePngBase64: VALID_PNG_BASE64 }, { fieldId: attFieldId }]),
@@ -1329,7 +1329,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
     // Public verification by certificateCode + sha256 works without leaking text.
     const pubVerify = await appPool!.query<{ res: { matched: boolean; envelopeStatus?: string } }>(
-      'SELECT crove_sign.public_verify_certificate($1::text, $2::text) AS res',
+      'SELECT ludy_sign.public_verify_certificate($1::text, $2::text) AS res',
       [certCode, sealedSha],
     );
     expect(pubVerify.rows[0]?.res).toMatchObject({ matched: true, envelopeStatus: 'completed' });
@@ -1392,7 +1392,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     expect(exportedEnvIds).not.toContain(attTplEnv.envelopeId);
 
     await adminPool!.query(
-      `INSERT INTO crove_sign.envelope_obligation (org_id, envelope_id, status, created_by)
+      `INSERT INTO ludy_sign.envelope_obligation (org_id, envelope_id, status, created_by)
        VALUES ($1::uuid, $2::uuid, 'confirmed', $3::uuid)`,
       [orgId, standaloneEnv.envelopeId, ownerId],
     );
@@ -1411,7 +1411,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     expect(exportedObligationEnvIds).not.toContain(recEnv.envelopeId);
 
     await adminPool!.query(
-      `INSERT INTO crove_sign.playbook_check (org_id, envelope_id, source_sha256, mode, created_by)
+      `INSERT INTO ludy_sign.playbook_check (org_id, envelope_id, source_sha256, mode, created_by)
        VALUES ($1::uuid, $2::uuid, repeat('b', 64), 'deterministic', $3::uuid)`,
       [orgId, standaloneEnv.envelopeId, ownerId],
     );
@@ -1430,25 +1430,25 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     expect(exportedPlaybookCheckEnvIds).not.toContain(recEnv.envelopeId);
 
     const standaloneKycSignerRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO crove_sign.signer (org_id, envelope_id, routing_order, signer_role, role_label, name, delivery_mode)
+      `INSERT INTO ludy_sign.signer (org_id, envelope_id, routing_order, signer_role, role_label, name, delivery_mode)
        VALUES ($1::uuid, $2::uuid, 99, 'signer', 'KYC Probe', 'Standalone Signer', 'link')
        RETURNING id`,
       [orgId, standaloneEnv.envelopeId],
     );
     const standaloneKycFieldRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO crove_sign.field (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm)
+      `INSERT INTO ludy_sign.field (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm)
        VALUES ($1::uuid, $2::uuid, $3::uuid, 'attachment', 1, 0.1, 0.1, 0.3, 0.08)
        RETURNING id`,
       [orgId, standaloneEnv.envelopeId, standaloneKycSignerRes.rows[0]!.id],
     );
     const recKycFieldRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO crove_sign.field (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm)
+      `INSERT INTO ludy_sign.field (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm)
        VALUES ($1::uuid, $2::uuid, $3::uuid, 'attachment', 1, 0.1, 0.25, 0.3, 0.08)
        RETURNING id`,
       [orgId, recEnv.envelopeId, addedSigner.signerId],
     );
     await adminPool!.query(
-      `INSERT INTO crove_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode, findings_json)
+      `INSERT INTO ludy_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode, findings_json)
        VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::text, 'matched', 'manual', '{}'::jsonb)`,
       [orgId, standaloneEnv.envelopeId, standaloneKycFieldRes.rows[0]!.id, ownerPdf, 'a'.repeat(64)],
     );
@@ -1466,11 +1466,11 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     expect(exportedKycEnvIds).toContain(standaloneEnv.envelopeId);
     expect(exportedKycEnvIds).not.toContain(recEnv.envelopeId);
 
-    // 6. Direct SQL RLS + SECURITY DEFINER checks under crove_app (non-reader owner & agent context)!
+    // 6. Direct SQL RLS + SECURITY DEFINER checks under ludy_app (non-reader owner & agent context)!
     const appClient = await appPool!.connect();
     try {
       await appClient.query('BEGIN');
-      await appClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         orgId,
         contextToken(ownerId, orgId),
       ]);
@@ -1478,16 +1478,16 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       for (const table of ['envelope', 'envelope_obligation', 'playbook_check', 'kyc_check', 'signer', 'field', 'ai_analysis', 'signing_event'] as const) {
         const idCol = table === 'envelope' ? 'id' : 'envelope_id';
         const { rowCount } = await appClient.query(
-          `SELECT 1 FROM crove_sign.${table} WHERE org_id = $1::uuid AND ${idCol} = $2::uuid`,
+          `SELECT 1 FROM ludy_sign.${table} WHERE org_id = $1::uuid AND ${idCol} = $2::uuid`,
           [orgId, recEnv.envelopeId],
         );
-        expect(rowCount, `non-reader owner SELECT on crove_sign.${table}`).toBe(0);
+        expect(rowCount, `non-reader owner SELECT on ludy_sign.${table}`).toBe(0);
       }
 
       await appClient.query('SAVEPOINT sp_obl_ins');
       await expect(
         appClient.query(
-          `INSERT INTO crove_sign.envelope_obligation (org_id, envelope_id, status, created_by)
+          `INSERT INTO ludy_sign.envelope_obligation (org_id, envelope_id, status, created_by)
            VALUES ($1::uuid, $2::uuid, 'confirmed', $3::uuid)`,
           [orgId, attTplEnv.envelopeId, ownerId],
         ),
@@ -1497,7 +1497,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await appClient.query('SAVEPOINT sp_pbk_ins');
       await expect(
         appClient.query(
-          `INSERT INTO crove_sign.playbook_check (org_id, envelope_id, source_sha256, mode, created_by)
+          `INSERT INTO ludy_sign.playbook_check (org_id, envelope_id, source_sha256, mode, created_by)
            VALUES ($1::uuid, $2::uuid, repeat('c', 64), 'deterministic', $3::uuid)`,
           [orgId, attTplEnv.envelopeId, ownerId],
         ),
@@ -1507,7 +1507,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await appClient.query('SAVEPOINT sp_kyc_direct_ins');
       await expect(
         appClient.query(
-          `INSERT INTO crove_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode, findings_json)
+          `INSERT INTO ludy_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode, findings_json)
            VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::text, 'pending', 'manual', '{}'::jsonb)`,
           [orgId, recEnv.envelopeId, recKycFieldRes.rows[0]!.id, ownerPdf, 'c'.repeat(64)],
         ),
@@ -1517,7 +1517,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await appClient.query('SAVEPOINT sp_kyc_cross_env_ins');
       await expect(
         appClient.query(
-          `INSERT INTO crove_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode, findings_json)
+          `INSERT INTO ludy_sign.kyc_check (org_id, envelope_id, field_id, file_id, file_sha256, status, mode, findings_json)
            VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::text, 'pending', 'manual', '{}'::jsonb)`,
           [orgId, standaloneEnv.envelopeId, recKycFieldRes.rows[0]!.id, ownerPdf, 'c'.repeat(64)],
         ),
@@ -1527,26 +1527,26 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await appClient.query('SAVEPOINT sp_mint');
       await expect(
         appClient.query(
-          'SELECT crove_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval \'1 day\')',
+          'SELECT ludy_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval \'1 day\')',
           [recEnv.envelopeId, addedSigner.signerId, hashSigningToken(generateRawSigningToken())],
         ),
       ).rejects.toThrow(/ENVELOPE_NOT_ACTIVE/);
       await appClient.query('ROLLBACK TO SAVEPOINT sp_mint');
 
       const revokeRes = await appClient.query<{ n: number }>(
-        'SELECT crove_sign.revoke_envelope_tokens($1::uuid) AS n',
+        'SELECT ludy_sign.revoke_envelope_tokens($1::uuid) AS n',
         [recEnv.envelopeId],
       );
       expect(revokeRes.rows[0]?.n).toBe(0);
 
       const inheritRes = await appClient.query<{ ok: boolean }>(
-        'SELECT crove_sign.template_inherit_inspect($1::uuid, $2::uuid) AS ok',
+        'SELECT ludy_sign.template_inherit_inspect($1::uuid, $2::uuid) AS ok',
         [tpl.templateId, attTplEnv.envelopeId],
       );
       expect(inheritRes.rows[0]?.ok).toBe(false);
 
       const correctRes = await appClient.query<{ res: { status: string; target?: string } }>(
-        `SELECT crove_sign.correct_signer_recipient($1::uuid, $2::uuid, 'Hijack', 'hijack@example.com', NULL, 'email', false) AS res`,
+        `SELECT ludy_sign.correct_signer_recipient($1::uuid, $2::uuid, 'Hijack', 'hijack@example.com', NULL, 'email', false) AS res`,
         [recEnv.envelopeId, addedSigner.signerId],
       );
       expect(correctRes.rows[0]?.res).toEqual({ status: 'not_found', target: 'envelope' });
@@ -1557,23 +1557,23 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
     // Agent context sees zero meeting_minutes rows and gets false from can_read_sign_file!
     const agentRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO crove_kernel.agent (org_id, template_key, display_name, created_by)
+      `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, created_by)
        VALUES ($1::uuid, 'finance.chief_accountant', 'Sign Mtg Probe Agent', $2::uuid)
        RETURNING id`,
       [orgId, ownerId],
     );
     const agentId = agentRes.rows[0]!.id;
     const defaultLe = await adminPool!.query<{ id: string }>(
-      'SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1::uuid AND is_default LIMIT 1',
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default LIMIT 1',
       [orgId],
     );
     await adminPool!.query(
-      `INSERT INTO crove_kernel.position (org_id, title, module, role_key, holder_agent_id, le_scope)
+      `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_agent_id, le_scope)
        VALUES ($1::uuid, 'Probe Seat', 'finance', 'finance.chief_accountant', $2::uuid, ARRAY[$3::text])`,
       [orgId, agentId, defaultLe.rows[0]!.id],
     );
     const runRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO crove_kernel.ai_run (org_id, agent_id, module, status, expires_at)
+      `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, expires_at)
        VALUES ($1::uuid, $2::uuid, 'finance', 'running', now() + interval '10 minutes')
        RETURNING id`,
       [orgId, agentId],
@@ -1582,33 +1582,33 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     const workerClient = await workerPool!.connect();
     try {
       await workerClient.query('BEGIN');
-      await workerClient.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+      await workerClient.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
         orgId,
         agentId,
         runId,
       ]);
       const envRows = await workerClient.query(
-        'SELECT id FROM crove_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
+        'SELECT id FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
         [orgId, recEnv.envelopeId],
       );
       expect(envRows.rowCount).toBe(0);
       const oblRows = await workerClient.query(
-        'SELECT id FROM crove_sign.envelope_obligation WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
+        'SELECT id FROM ludy_sign.envelope_obligation WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
         [orgId, recEnv.envelopeId],
       );
       expect(oblRows.rowCount).toBe(0);
       const pbkRows = await workerClient.query(
-        'SELECT id FROM crove_sign.playbook_check WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
+        'SELECT id FROM ludy_sign.playbook_check WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
         [orgId, recEnv.envelopeId],
       );
       expect(pbkRows.rowCount).toBe(0);
       const kycRows = await workerClient.query(
-        'SELECT id FROM crove_sign.kyc_check WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
+        'SELECT id FROM ludy_sign.kyc_check WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
         [orgId, recEnv.envelopeId],
       );
       expect(kycRows.rowCount).toBe(0);
       const canRead = await workerClient.query<{ ok: boolean }>(
-        'SELECT crove_sign.can_read_sign_file($1::uuid) AS ok',
+        'SELECT ludy_sign.can_read_sign_file($1::uuid) AS ok',
         [sealedFileId],
       );
       expect(canRead.rows[0]?.ok).toBe(false);
@@ -1647,7 +1647,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       { actor: asUser(recorderId), orgId },
     );
     await adminPool!.query(
-      `UPDATE crove_kernel.tenant_member
+      `UPDATE ludy_kernel.tenant_member
           SET role = 'viewer'
         WHERE org_id = $1::uuid AND user_id = $2::uuid`,
       [orgId, attendeeId],
@@ -1668,7 +1668,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       ).envelope.id,
     ).toBe(recEnv.envelopeId);
     await adminPool!.query(
-      `UPDATE crove_kernel.tenant_member
+      `UPDATE ludy_kernel.tenant_member
           SET role = 'member'
         WHERE org_id = $1::uuid AND user_id = $2::uuid`,
       [orgId, attendeeId],
@@ -1678,7 +1678,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     // Unsigned attTplEnv returns 404 for ALL users including created_by attendeeId and recorderId,
     // while completed legal record recEnv stays readable by BOTH creator recorderId AND active reader attendeeId!
     await adminPool!.query(
-      `UPDATE crove_meetings.meeting
+      `UPDATE ludy_meetings.meeting
           SET text_retention_date = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1)
         WHERE org_id = $1::uuid AND id = $2::uuid`,
       [orgId, attendeesMeetingId],
@@ -1745,7 +1745,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
     // Removing reader/creator from tenant_member revokes SQL RLS & file access immediately (even for completed records).
     await adminPool!.query(
-      'DELETE FROM crove_kernel.tenant_member WHERE org_id = $1::uuid AND user_id = $2::uuid',
+      'DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1::uuid AND user_id = $2::uuid',
       [orgId, attendeeId],
     );
     await expect(
@@ -1935,7 +1935,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       );
       const compTokenSha = hashSigningToken(sentComp.links[0]!.token);
       await appPool!.query(
-        `SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'LifecycleTest/1.0', $4)`,
+        `SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'LifecycleTest/1.0', $4)`,
         [
           compTokenSha,
           JSON.stringify([{ fieldId: compFieldRes.fieldIds[0]!, signaturePngBase64: VALID_PNG_BASE64 }]),
@@ -2044,7 +2044,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
         message: string | null;
         shared_summary_json: unknown;
       }>(
-        'SELECT status, void_reason, title, subject, message, shared_summary_json FROM crove_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
+        'SELECT status, void_reason, title, subject, message, shared_summary_json FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
         [orgId, fx.unsignedEnvId],
       );
       expect(envRow.rows[0]).toEqual({
@@ -2056,22 +2056,22 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
         shared_summary_json: null,
       });
 
-      const signerCnt = await adminPool!.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_sign.signer WHERE org_id = $1::uuid AND envelope_id = $2::uuid', [orgId, fx.unsignedEnvId]);
-      const fieldCnt = await adminPool!.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_sign.field WHERE org_id = $1::uuid AND envelope_id = $2::uuid', [orgId, fx.unsignedEnvId]);
-      const tokenCnt = await adminPool!.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_sign.signing_token WHERE org_id = $1::uuid AND envelope_id = $2::uuid', [orgId, fx.unsignedEnvId]);
+      const signerCnt = await adminPool!.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_sign.signer WHERE org_id = $1::uuid AND envelope_id = $2::uuid', [orgId, fx.unsignedEnvId]);
+      const fieldCnt = await adminPool!.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_sign.field WHERE org_id = $1::uuid AND envelope_id = $2::uuid', [orgId, fx.unsignedEnvId]);
+      const tokenCnt = await adminPool!.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_sign.signing_token WHERE org_id = $1::uuid AND envelope_id = $2::uuid', [orgId, fx.unsignedEnvId]);
       expect(signerCnt.rows[0]?.n).toBe(0);
       expect(fieldCnt.rows[0]?.n).toBe(0);
       expect(tokenCnt.rows[0]?.n).toBe(0);
 
       const unsignedEvents = await adminPool!.query<SigningEventChainRow>(
-        'SELECT * FROM crove_sign.signing_event WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY seq ASC',
+        'SELECT * FROM ludy_sign.signing_event WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY seq ASC',
         [orgId, fx.unsignedEnvId],
       );
       expect(verifyEventChain(unsignedEvents.rows)).toMatchObject({ valid: true });
       expect(unsignedEvents.rows.at(-1)?.event_type).toBe('envelope_voided');
 
       const pubRes = await appPool!.query<{ v: { state: string } | null }>(
-        'SELECT crove_sign.public_record_view($1, $2, $3) AS v',
+        'SELECT ludy_sign.public_record_view($1, $2, $3) AS v',
         [fx.unsignedTokenSha, ipHash, 'LifecycleTest/1.0'],
       );
       expect(pubRes.rows[0]?.v).toBeNull();
@@ -2088,7 +2088,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
       // Completed legal-record envelope stays intact ('completed', 'sealed') and readable by allowed readers only!
       const compRow = await adminPool!.query<{ status: string; seal_status: string }>(
-        'SELECT status, seal_status FROM crove_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
+        'SELECT status, seal_status FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid',
         [orgId, fx.compEnvId],
       );
       expect(compRow.rows[0]).toEqual({ status: 'completed', seal_status: 'sealed' });
@@ -2131,7 +2131,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     // Path 3: meeting_text_purge (via meetings.retention.shred kind = 'text' on due org-visible meeting).
     const fxPurge = await setupMeetingWithPair({ visibility: 'org', titleTag: 'text-purge-path' });
     await adminPool!.query(
-      `UPDATE crove_meetings.meeting
+      `UPDATE ludy_meetings.meeting
           SET text_retention_date = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1)
         WHERE org_id = $1::uuid AND id = $2::uuid`,
       [orgId, fxPurge.meetingId],
@@ -2157,21 +2157,21 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
   it('pins execute grants, search_path hardening, and envelope_guard cleanup/erased refusals across crove_* and ludy_* identifiers (#4688)', async () => {
     const fnSpecs = [
-      { sig: 'crove_meetings.cleanup_sign_minutes_on_meeting_delete()', definer: true, allowed: [] as readonly string[] },
-      { sig: 'crove_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])', definer: true, allowed: [] as readonly string[] },
-      { sig: 'crove_sign.envelope_guard()', definer: false, allowed: [] as readonly string[] },
+      { sig: 'ludy_meetings.cleanup_sign_minutes_on_meeting_delete()', definer: true, allowed: [] as readonly string[] },
+      { sig: 'ludy_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])', definer: true, allowed: [] as readonly string[] },
+      { sig: 'ludy_sign.envelope_guard()', definer: false, allowed: [] as readonly string[] },
       {
-        sig: 'crove_sign.is_exportable_envelope(uuid,text,uuid)',
+        sig: 'ludy_sign.is_exportable_envelope(uuid,text,uuid)',
         definer: true,
         allowed: ['crove_tenant', 'crove_app', 'crove_worker', 'crove_definer_tenant', 'crove_definer_einvoice'] as const,
       },
       {
-        sig: 'crove_sign.is_exportable_envelope_id(uuid,uuid)',
+        sig: 'ludy_sign.is_exportable_envelope_id(uuid,uuid)',
         definer: true,
         allowed: ['crove_tenant', 'crove_app', 'crove_worker', 'crove_definer_tenant', 'crove_definer_einvoice'] as const,
       },
       {
-        sig: 'crove_sign.is_exportable_sign_file(uuid,uuid,text)',
+        sig: 'ludy_sign.is_exportable_sign_file(uuid,uuid,text)',
         definer: true,
         allowed: ['crove_tenant', 'crove_app', 'crove_worker', 'crove_definer_tenant', 'crove_definer_einvoice'] as const,
       },
@@ -2295,7 +2295,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       { actor: asUser(recorderId), orgId },
     );
     await appPool!.query(
-      `SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'GuardInvTest/1.0', $4)`,
+      `SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'GuardInvTest/1.0', $4)`,
       [
         hashSigningToken(sentComp.links[0]!.token),
         JSON.stringify([{ fieldId: compFields.fieldIds[0]!, signaturePngBase64: VALID_PNG_BASE64 }]),
@@ -2343,7 +2343,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     const appClient = await appPool!.connect();
     try {
       await appClient.query('BEGIN');
-      await appClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         orgId,
         contextToken(ownerId, orgId),
       ]);
@@ -2351,7 +2351,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await appClient.query('SAVEPOINT sp_retained_tamper');
       await expect(
         appClient.query(
-          `UPDATE crove_sign.envelope SET retained_org_visible = false WHERE org_id = $1::uuid AND id = $2::uuid`,
+          `UPDATE ludy_sign.envelope SET retained_org_visible = false WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgId, compEnv.envelopeId],
         ),
       ).rejects.toMatchObject({ code: '42501' });
@@ -2360,7 +2360,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       // RLS hides erased unsigned rows from tenant UPDATE completely (rowCount = 0); guardClient below also tests envelope_guard bypassing RLS.
       await appClient.query('SAVEPOINT sp_erased_reopen');
       const erasedUpdateRes = await appClient.query(
-        `UPDATE crove_sign.envelope
+        `UPDATE ludy_sign.envelope
             SET status = 'draft',
                 voided_at = NULL,
                 void_reason = NULL,
@@ -2461,11 +2461,11 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     //   b) leaving a pre-existing void_reason un-scrubbed on an already-voided envelope during cleanup,
     //   c) forcing an expired envelope's status to 'voided' during cleanup,
     //   d) reopening or re-stamping void_reason on an already-erased voided envelope.
-    const cleanupGuc = dbIds.schema('sign') === 'ludy_sign' ? 'ludy.sign_meeting_cleanup' : 'crove.sign_meeting_cleanup';
+    const cleanupGuc = 'ludy.sign_meeting_cleanup';
     const guardClient = await adminPool!.connect();
     try {
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      await guardClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         orgId,
         contextToken(ownerId, orgId),
       ]);
@@ -2474,7 +2474,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_snapshot_overwrite');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope
+          `UPDATE ludy_sign.envelope
               SET retained_reader_ids = ARRAY[]::uuid[]
             WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgId, compEnv.envelopeId],
@@ -2485,7 +2485,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_void_reason_preserve');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope
+          `UPDATE ludy_sign.envelope
               SET title = '[Erased meeting minutes]',
                   subject = NULL,
                   message = NULL,
@@ -2502,7 +2502,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
       await guardClient.query('SET LOCAL session_replication_role = replica');
       await guardClient.query(
-        `UPDATE crove_sign.envelope SET status = 'expired', expired_at = now() WHERE org_id = $1::uuid AND id = $2::uuid`,
+        `UPDATE ludy_sign.envelope SET status = 'expired', expired_at = now() WHERE org_id = $1::uuid AND id = $2::uuid`,
         [orgId, envExpId],
       );
       await guardClient.query('SET LOCAL session_replication_role = origin');
@@ -2510,7 +2510,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_expired_status_flip');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope
+          `UPDATE ludy_sign.envelope
               SET status = 'voided',
                   voided_at = now(),
                   void_reason = 'meeting_deleted',
@@ -2531,7 +2531,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_erased_cleanup_bypass');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope
+          `UPDATE ludy_sign.envelope
               SET status = 'draft',
                   voided_at = NULL,
                   void_reason = NULL,
@@ -2555,7 +2555,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_guard_retained_no_guc');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope SET retained_org_visible = false WHERE org_id = $1::uuid AND id = $2::uuid`,
+          `UPDATE ludy_sign.envelope SET retained_org_visible = false WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgId, compEnv.envelopeId],
         ),
       ).rejects.toMatchObject({ code: '42501' });
@@ -2564,7 +2564,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_guard_erased_reopen_no_guc');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope
+          `UPDATE ludy_sign.envelope
               SET status = 'draft',
                   voided_at = NULL,
                   void_reason = NULL,
@@ -2578,7 +2578,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       await guardClient.query('SAVEPOINT sp_guard_erased_reason_no_guc');
       await expect(
         guardClient.query(
-          `UPDATE crove_sign.envelope
+          `UPDATE ludy_sign.envelope
               SET void_reason = 'tampered_reason'
             WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgId, envErasedDraft.envelopeId],
@@ -2594,8 +2594,8 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
 
   it('enforces meeting_minutes actor guard for plain readers vs shared owner/admin, creator, and system in SQL token minting (#4558)', async () => {
     const fnSpecs = [
-      'crove_sign.mint_signing_token(uuid,uuid,text,timestamptz)',
-      'crove_sign.mint_in_person_signing_token(uuid,uuid,text,timestamptz)',
+      'ludy_sign.mint_signing_token(uuid,uuid,text,timestamptz)',
+      'ludy_sign.mint_in_person_signing_token(uuid,uuid,text,timestamptz)',
     ] as const;
     const allowedLegacyRoles = [
       'crove_tenant',

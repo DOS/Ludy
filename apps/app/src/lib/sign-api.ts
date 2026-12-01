@@ -29,7 +29,13 @@ import {
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
+  type SignEnvelopeLineageNode,
+  type SignEnvelopeLineageResult,
   type SignEnvelopeObligationRecordContract,
+  type SignFollowupDraftAiInput,
+  type SignFollowupDraftAiResult,
+  type SignFollowupRenderPdfInput,
+  type SignRelationshipKind,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
   type SignObligationProposalContract,
@@ -168,6 +174,8 @@ export interface SignEnvelopeSummary {
   routingMode: SignRoutingMode;
   sourceKind: string;
   sourceId: string | null;
+  parentEnvelopeId?: string | null | undefined;
+  relationshipKind?: SignRelationshipKind | null | undefined;
   sourceFileId: string;
   inspectStatus: SignInspectStatus;
   sealStatus: SignSealStatus | null;
@@ -937,6 +945,26 @@ export const signApi = {
     client.sign.drafter.proposeClauses(input),
   renderStarterContractPdf: (input: SignContractDraftVariables): Promise<SignDrafterRenderPdfResult> =>
     client.sign.drafter.renderPdf(input),
+  renderFollowupPdf: (input: SignFollowupRenderPdfInput): Promise<SignDrafterRenderPdfResult> =>
+    client.sign.drafter.renderFollowupPdf(input),
+  proposeFollowupDraft: (input: SignFollowupDraftAiInput): Promise<SignFollowupDraftAiResult> =>
+    client.sign.drafter.proposeFollowup(input),
+  createFollowupEnvelope: (input: {
+    parentEnvelopeId: string;
+    relationshipKind: SignRelationshipKind;
+    title: string;
+    subject?: string | null | undefined;
+    message?: string | null | undefined;
+    sourceFileId: string;
+    sourceDocxSha256?: string | undefined;
+    copySigners?: boolean | undefined;
+    routingMode?: SignRoutingMode | undefined;
+    allowDelegation?: boolean | undefined;
+    autoRemindBeforeExpiry?: boolean | undefined;
+    expiresAt?: string | null | undefined;
+  }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
+  getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
+    client.sign.envelope.lineage({ envelopeId }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
   getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
@@ -1247,7 +1275,11 @@ export const signApi = {
 export type {
   SignApiKeyRecord,
   SignApiKeyScope,
+  SignEnvelopeLineageNode,
+  SignEnvelopeLineageResult,
   SignEnvelopeObligationRecordContract,
+  SignFollowupDraftAiResult,
+  SignRelationshipKind,
   SignKycAttachmentSlotContract,
   SignKycListResultContract,
   SignObligationProposalContract,

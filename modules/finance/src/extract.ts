@@ -16,9 +16,10 @@ import { BOOK_CURRENCY, convertInvoice, type ForeignAmounts } from './domain/for
 const zAmount = z.string().regex(/^-?\d{1,20}(\.\d{1,6})?$/);
 import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity, readSeller } from './own-tax-code.ts';
 import { findPartyByName } from './parties.ts';
+import { fallbackPartyName } from './record.ts';
 import { chartAccounts } from './accounts.ts';
 import { rulesForSuggestion } from './categorization.ts';
-import { HISTORY_WINDOW, anomalyChecks, type VendorHistory } from './domain/anomaly.ts';
+import { HISTORY_WINDOW, anomalyChecks, isPositiveAmount, type VendorHistory } from './domain/anomaly.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { booksOn, isTt133Books } from './books.ts';
 import { rulesForBooks } from './purchase-regime.ts';
@@ -134,13 +135,13 @@ const HISTORY_DOCUMENTS = HISTORY_WINDOW;
 // The check a duplicate invoice carries: from the lookup before the record, or from the record's own (#2137).
 const DUPLICATE_CHECK: Readonly<InvoiceCheck> = Object.freeze({ id: 'duplicate', status: 'fail', code: 'duplicate.found', message: 'Hóa đơn này đã có trong Inbox hoặc đã ghi sổ' });
 
-// What the books of ONE legal entity remember of a vendor (#2380): the totals of its last HISTORY_DOCUMENTS non-correction
-// invoices in force (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS invoices in force,
-// newest first, without the invoice being read (a re-reading of it is not its own history). The bank accounts are those
-// its earlier proposals carried, from an XML or a PDF read but not a photo (#2426). Only the documents of the entity the
-// invoice is read in count (#2423): the lookup runs as the system, so nothing else narrows it, and a flag's sentence shows
-// the median, the prices and the tail of an account, which must not come from another entity's books (a member limited to
-// one entity sees the flags of its proposals).
+// What the books of ONE legal entity remember of a vendor (#2380): the positive totals of its last HISTORY_DOCUMENTS
+// non-correction invoices in force (#2425), and the line unit prices and bank accounts of its last HISTORY_DOCUMENTS
+// invoices in force, newest first, without the invoice being read (a re-reading of it is not its own history). The bank
+// accounts are those its earlier proposals carried, from an XML or a PDF read but not a photo (#2426). Only the
+// documents of the entity the invoice is read in count (#2423): the lookup runs as the system, so nothing else narrows
+// it, and a flag's sentence shows the median, the prices and the tail of an account, which must not come from another
+// entity's books (a member limited to one entity sees the flags of its proposals).
 async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: string, current: { series: string; number: string }): Promise<VendorHistory> {
   const historyDocs = (normalOnly: boolean) => {
     const query = ctx.trx
@@ -156,16 +157,18 @@ async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: 
       .orderBy('d.invoice_date', 'desc')
       .orderBy('d.id', 'desc')
       .limit(HISTORY_DOCUMENTS);
-    return normalOnly ? query.where('d.correction_kind', 'is', null) : query;
+    return normalOnly ? query.where('d.correction_kind', 'is', null).where(sql<boolean>`d.total::numeric > 0`) : query;
   };
   const documents = await historyDocs(false).select(['d.id', 'd.total', 'd.proposal_id', 'd.correction_kind']).execute();
   if (documents.length === 0) return { totals: [], prices: [], bankAccounts: [] };
-  // Adjustments and replacements carry deltas or reissued totals, so exclude correction_kind IS NOT NULL from totals
-  // (#2425). Only re-query when corrections filled part of the window and may have pushed older normal invoices past it.
+  // Adjustments, replacements, and non-positive invoices (such as standalone credit notes or zero-total documents) are
+  // excluded from baseline totals (#2425). Only re-query when excluded rows filled part of the window and may have
+  // pushed older positive non-correction invoices past it.
+  const isBaselineTotalDoc = (d: { correction_kind: string | null; total: string }) => d.correction_kind === null && isPositiveAmount(d.total);
   const totals =
-    documents.length === HISTORY_DOCUMENTS && documents.some((d) => d.correction_kind !== null)
+    documents.length === HISTORY_DOCUMENTS && documents.some((d) => !isBaselineTotalDoc(d))
       ? (await historyDocs(true).select('d.total').execute()).map((d) => d.total)
-      : documents.flatMap((d) => (d.correction_kind === null ? [d.total] : []));
+      : documents.flatMap((d) => (isBaselineTotalDoc(d) ? [d.total] : []));
   const order = new Map(documents.map((d, i) => [d.id, i]));
   const lines = await ctx.trx
     .selectFrom('ludy_finance.purchase_line as l')
@@ -326,10 +329,11 @@ export const purchaseLookup = defineQuery({
             .where('tax_code', '=', buyerTaxCode)
             .executeTakeFirst()
         : undefined;
-    const buyerName = input.buyerName?.trim() ?? '';
+    const buyerName = input.buyerName?.trim() || fallbackPartyName('sale');
+    const sellerName = input.sellerName.trim() || fallbackPartyName('purchase');
     const ruleParty = sale
-      ? (customer ?? (!buyerTaxCode && buyerName ? await findPartyByName(ctx, buyerName) : undefined))
-      : (party ?? (!input.sellerTaxCode && input.sellerName.trim() ? await findPartyByName(ctx, input.sellerName.trim()) : undefined));
+      ? (customer ?? (!buyerTaxCode ? await findPartyByName(ctx, buyerName) : undefined))
+      : (party ?? (!input.sellerTaxCode ? await findPartyByName(ctx, sellerName) : undefined));
     // A sale names its regime whichever it is; a purchase only when it is not TT133, so every TT133 proposal stays as it was (#1403).
     const books = input.issueDate ? await booksOn(ctx, entityId, input.issueDate) : undefined;
     const stamped = books && (sale || !isTt133Books(books)) ? books : undefined;

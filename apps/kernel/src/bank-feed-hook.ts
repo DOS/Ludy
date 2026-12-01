@@ -42,7 +42,7 @@ const DEFAULT_HOOK_ACK: BankFeedHookAck = { status: 200, body: { code: '00', mes
 // The answer the route gives for a notice it stored or deliberately did not: the provider's own, else the default.
 export const bankFeedHookAckOf = (provider: BankFeedProvider): BankFeedHookAck => provider.hookAck ?? DEFAULT_HOOK_ACK;
 
-// What the provider answers to: 200 with its own success body for a notice that is stored or deliberately not (a duplicate, a stopped hook, a validation challenge); the codes below otherwise. An unknown key is a 404 and
+// What the provider answers to: its adapter's own success answer (hookAck, 200 or 201 with its own body; the route sends it for a status 200 here) for a notice that is stored or deliberately not (a duplicate, a stopped hook, a validation challenge); the codes below otherwise. An unknown key is a 404 and
 // nothing is stored for it.
 export type BankFeedHookOutcome =
   | { status: 200 }
@@ -81,7 +81,7 @@ export async function acceptBankFeedHook(runtime: Runtime, provider: BankFeedPro
   if (!fine(requestId, 100) || !fine(timestamp, 40) || !fine(signature, 256)) return { status: 400, code: 'WEBHOOK_MALFORMED' };
   let bodyText: string;
   if (typeof request.body === 'string') {
-    if (request.body.length === 0 || request.body.includes('\u0000') || Buffer.byteLength(request.body, 'utf8') > MAX_BANK_FEED_HOOK_BYTES) {
+    if (request.body.length === 0 || request.body.includes('\u0000') || !request.body.isWellFormed() || Buffer.byteLength(request.body, 'utf8') > MAX_BANK_FEED_HOOK_BYTES) {
       return { status: 400, code: 'WEBHOOK_MALFORMED' };
     }
     bodyText = request.body;

@@ -10,7 +10,7 @@
     "start": "node src/main.ts all",
     "migrate": "node --env-file-if-exists=../../.env src/main.ts migrate",
     "auth-grants": "node --env-file-if-exists=../../.env src/main.ts auth-grants",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.src.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.load.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test-invariant.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test-db.json",
     "vendor:pgboss": "node src/vendor-pgboss.ts"
   },
   "dependencies": {

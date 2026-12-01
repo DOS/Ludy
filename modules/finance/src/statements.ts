@@ -15,9 +15,9 @@
 // reversal (and, for B02, only the period's entries without a line on 911, the year-end closing account), and each row
 // is handed over as one entry: the builders only ever add lines up, so the sums are the same and no line limit is
 // needed however long the history is.
-import { sql } from 'kysely';
+import { sql, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import { zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
@@ -112,15 +112,15 @@ export function asEntries(rows: BalanceRow[], date: string, legalEntityId: strin
 
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
 // party and reversal. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
-export function balances(ctx: QueryContext, legalEntityId: string, from: string | null, to: string, withoutClosing: boolean) {
+export function balances(ctx: QueryContext, legalEntityId: string, from: string | null, to: string, withoutClosing: boolean): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry'] }, 'l' | 'j', BalanceRow> {
   let query = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
     .select(['l.account_code', 'l.party_id'])
     .select((eb) => [
-      eb('j.reverses_entry_id', 'is not', null).as('reversal'),
-      eb.fn.sum<string>('l.debit').as('debit'),
-      eb.fn.sum<string>('l.credit').as('credit'),
+      sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
+      eb.fn.sum<string | null>('l.debit').as('debit'),
+      eb.fn.sum<string | null>('l.credit').as('credit'),
     ])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)

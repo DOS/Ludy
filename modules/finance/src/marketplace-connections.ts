@@ -87,6 +87,8 @@ export const marketplaceConnectionConnect = defineCommand({
     credential: zChannelConnect.shape.credential,
     // The App Key of an adapter that has one (a public identifier, never the secret): kept in the clear so the authorize address can be built without opening the sealed secret.
     appKey: z.string().regex(/^[!-~]{1,100}$/).nullable().optional(),
+    // Set by the API only when it sealed a connection on the deployment's own partner app (#5500): the card then tells a partner seller to reconnect when Ludy's app changes. Not an input of the public contract.
+    partnerApp: z.boolean().optional(),
   }),
   // It names which seller account the org's orders will be read from and stores that account's login (sealed); nothing is read, written or changed at the platform.
   risk: 'R2',
@@ -113,7 +115,7 @@ export const marketplaceConnectionConnect = defineCommand({
     try {
       const row = await ctx.trx
         .insertInto('ludy_finance.marketplace_connection')
-        .values({ org_id: ctx.orgId, legal_entity_id: entityId, channel_connection_id: channel.connectionId, provider: channelProvider, platform: input.platform, created_by: userId, app_key: input.appKey ?? null })
+        .values({ org_id: ctx.orgId, legal_entity_id: entityId, channel_connection_id: channel.connectionId, provider: channelProvider, platform: input.platform, created_by: userId, app_key: input.appKey ?? null, partner_app: input.partnerApp === true })
         // Two connects of one account at once: the channel connection's own lock serialises them, and the second finds the first's row and answers with it.
         .onConflict((conflict) => conflict.columns(['org_id', 'channel_connection_id']).doNothing())
         .returning('id')
@@ -135,6 +137,8 @@ export const marketplaceConnectionConnect = defineCommand({
             last_tested_at: null,
             // A new secret may belong to another app: its key replaces the old one, and any authorization of the old one (pending or done) is gone with it.
             app_key: input.appKey ?? null,
+            // ... and its mode with it: the same account may move between its own app and Ludy's.
+            partner_app: input.partnerApp === true,
             authorize_state: null,
             authorize_state_hash: null,
             authorize_expires_at: null,
@@ -728,6 +732,8 @@ export const marketplaceConnectionList = defineQuery({
         'c.authorize_state',
         'c.authorize_pending_at',
         'c.reauthorize_by',
+        'c.app_key',
+        'c.partner_app',
         'ch.display_name',
         'ch.status',
         'ch.refresh_last_error',
@@ -775,6 +781,9 @@ export const marketplaceConnectionList = defineQuery({
       refreshError: r.refresh_last_error,
       refreshFailures: r.refresh_failures,
       refreshNextAt: iso(r.refresh_next_at),
+      appKey: r.app_key,
+      // Only when it is so: an own-app connection carries no flag.
+      ...(r.partner_app ? { partnerApp: true } : {}),
     }));
   },
 });
@@ -818,12 +827,16 @@ export async function marketplacePollDue(workerDb: Db, after: { orgId: string; i
 const marketplaceHookKey = () => randomBytes(16).toString('base64url');
 const marketplaceHookKeyHash = (key: string) => createHash('sha256').update(key, 'utf8').digest('hex');
 
-// What the definer's refusal of a connection that is no longer there or no longer active is to the caller: CHANNEL_NOT_ACTIVE, as when the command's own check sees it. Anything else is not this refusal.
+// What the definer's refusal of a connection that is no longer there or no longer active is to the caller: CHANNEL_NOT_ACTIVE, as when the command's own check sees it; and its refusal of a connection made on Ludy's own
+// partner app (#5550, L5) is the one rpc.ts gives such a connection: MARKETPLACE_PUSH_UNSUPPORTED, so the command is the same whoever runs it. Anything else is not these refusals.
 export function hookSetFailure(e: unknown): DomainError | null {
   const err = e as { code?: unknown; message?: unknown } | null;
-  return err !== null && typeof err === 'object' && err.code === '22023' && typeof err.message === 'string' && err.message.includes('MARKETPLACE_HOOK_NOT_FOUND')
-    ? new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối với sàn không còn hoạt động; hãy kết nối lại')
-    : null;
+  if (err === null || typeof err !== 'object' || err.code !== '22023' || typeof err.message !== 'string') return null;
+  if (err.message.includes('MARKETPLACE_HOOK_NOT_FOUND')) return new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối với sàn không còn hoạt động; hãy kết nối lại');
+  if (err.message.includes('MARKETPLACE_HOOK_PARTNER')) {
+    return new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
+  }
+  return null;
 }
 
 export const marketplaceConnectionPushHookSet = defineCommand({

@@ -132,9 +132,11 @@ export function minifyJson(text: string): string {
   return out;
 }
 
+const TINGEE_SIGNATURE_HEX = /^[0-9a-fA-F]{128}$/;
+
 // A hex signature compared in constant time; anything that is not 128 hex digits (the length of a SHA-512 digest) is not one.
 function sameSignature(expected: string, given: string): boolean {
-  if (!/^[0-9a-fA-F]{128}$/.test(given)) return false;
+  if (!TINGEE_SIGNATURE_HEX.test(given)) return false;
   return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(given, 'hex'));
 }
 
@@ -320,6 +322,7 @@ export function tingeeBankFeed(options: TingeeOptions): BankFeedProvider {
     verifyHook(secret: string, notice: BankFeedHookNotice): BankFeedHookVerdict {
       const credential = parseTingeeSecret(secret);
       const raw = sameSignature(signTingeeRequest(credential.secretToken, notice.timestamp, notice.body), notice.signature);
+      if (!raw && !TINGEE_SIGNATURE_HEX.test(notice.signature)) return 'signature';
       let strictText: string | undefined;
       let strictParsed: unknown;
       try {

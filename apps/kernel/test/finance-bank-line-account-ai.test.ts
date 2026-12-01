@@ -19,6 +19,7 @@ const read = (over: Partial<BankAccountSuggestRead> = {}): BankAccountSuggestRea
   direction: 'out',
   description: 'Thanh toan dich vu TK 190012345678',
   options: OPTIONS,
+  learned: null,
   keyword: null,
   ...over,
 });
@@ -43,6 +44,21 @@ describe('suggestBankLineAccount', () => {
     expect(await suggestBankLineAccount(ai, ORG, USER, read({ eligible: false, options: [] }))).toEqual({ ai: 'none', suggestion: null });
     expect(await suggestBankLineAccount(ai, ORG, USER, read({ options: [] }))).toEqual({ ai: 'none', suggestion: null });
     expect(asked).toEqual([]);
+  });
+
+  it('returns the learned rule pick first, ahead of keyword and model, even with AI off', async () => {
+    const learned = { code: '635', name: 'Chi phí tài chính' };
+    const keyword = { code: '6422', name: 'Chi phí quản lý doanh nghiệp' };
+    const { ai, asked } = setup(async () => ({ kind: 'choice', code: '6422' }));
+    expect(await suggestBankLineAccount(ai, ORG, USER, read({ learned, keyword }))).toEqual({
+      ai: 'none',
+      suggestion: { account: '635', name: learned.name, source: 'learned' },
+    });
+    expect(asked).toEqual([]);
+    expect(await suggestBankLineAccount(setup(null).ai, ORG, USER, read({ learned, keyword }))).toEqual({
+      ai: 'none',
+      suggestion: { account: '635', name: learned.name, source: 'learned' },
+    });
   });
 
   it('returns the built-in keyword pick with no model call, whatever the state of AI', async () => {

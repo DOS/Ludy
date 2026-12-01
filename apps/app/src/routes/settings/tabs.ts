@@ -47,6 +47,7 @@ export const SETTINGS_CARD = {
   misaGoodsCodes: 'misa-goods-codes',
   accountRules: 'account-rules',
   bankPartyRules: 'bank-party-rules',
+  bankAccountRules: 'bank-account-rules',
   integrations: 'integrations',
   meetingPlatforms: 'meeting-platforms',
   twoFactor: 'two-factor',
@@ -57,6 +58,7 @@ export const SETTINGS_CARD = {
   salesProcess: 'sales-process',
   notifications: 'notification-settings',
   todayMail: 'daily-brief-mail',
+  signSettings: 'sign-settings',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -69,6 +71,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.misaGoodsCodes]: 'accounting',
   [SETTINGS_CARD.accountRules]: 'accounting',
   [SETTINGS_CARD.bankPartyRules]: 'accounting',
+  [SETTINGS_CARD.bankAccountRules]: 'accounting',
   [SETTINGS_CARD.integrations]: 'connections',
   [SETTINGS_CARD.meetingPlatforms]: 'security',
   [SETTINGS_CARD.twoFactor]: 'security',
@@ -79,6 +82,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.salesProcess]: 'sales',
   [SETTINGS_CARD.notifications]: 'notifications',
   [SETTINGS_CARD.todayMail]: 'notifications',
+  [SETTINGS_CARD.signSettings]: 'connections',
 };
 
 // Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with

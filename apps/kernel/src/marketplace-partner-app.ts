@@ -13,7 +13,7 @@
 //     back, so the deployment's secret can never reach tenant data.
 // Only the worker opens a connection's secret (ADR-0025), and only the worker reaches these wrappers' calls; the API only seals `partnerConnectSecret(...)` (a mark and a public id) at connect.
 import type { Refresher } from '@ludy/channel';
-import { MarketplaceProviderError, type MarketplaceAuthorizeResult, type MarketplaceProvider } from '@ludy/mod-finance';
+import { MarketplaceProviderError, type MarketplaceAuthorizeResult, type MarketplaceAuthorizeReturned, type MarketplaceProvider } from '@ludy/mod-finance';
 
 // The deployment's app for one platform. `publicField`: the field of the connection's secret that names the app on the consent page (Lazada `appKey`, TikTok Shop `serviceId`, Shopee `partnerId`); `publicId`:
 // its value, also kept in the clear beside the connection (`app_key`); `fill`: every field of the secret the deployment supplies (the public id included, as the adapters read it from the secret).
@@ -104,10 +104,11 @@ export function withPartnerApp(provider: MarketplaceProvider, app: PartnerApp): 
   }
   const authorize = provider.authorize;
   if (authorize) {
-    wrapped.authorize = async (secret, code): Promise<MarketplaceAuthorizeResult> => {
+    wrapped.authorize = async (secret, code, returned?: MarketplaceAuthorizeReturned): Promise<MarketplaceAuthorizeResult> => {
       const resolved = resolvePartnerSecret(secret, app);
       if ('problem' in resolved) return { failed: resolved.problem };
-      const result = await authorize.call(provider, resolved.secret, code);
+      // What the return carried besides the code (Shopee's shop id, #5491 slice 3) goes through untouched; an adapter that needs only the code ignores it.
+      const result = returned ? await authorize.call(provider, resolved.secret, code, returned) : await authorize.call(provider, resolved.secret, code);
       if (!resolved.partner || !('granted' in result)) return result;
       // The trade's new secret carries the deployment's key and secret (the token module composes it from what it was given): they are stripped before anything is sealed.
       const sealable = sealablePartnerSecret(result.granted.secret, app);

@@ -174,7 +174,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'dep-sec-app-pw', crove_worker: 'dep-sec-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'dep-sec-app-pw', ludy_worker: 'dep-sec-worker-pw' }, dbIds);
 
     const login = (role: string, pw: string) => {
       const url = new URL(adminUrl);
@@ -183,9 +183,9 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       return url.toString();
     };
 
-    appUrl = login('crove_app', 'dep-sec-app-pw');
+    appUrl = login('ludy_app', 'dep-sec-app-pw');
     pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds);
     db = createDb(pool);
     workerDb = createDb(workerPool);
 
@@ -365,7 +365,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
 
     const tenantUrl = (() => {
       const url = new URL(adminUrl);
-      url.username = dbIds ? dbIds.roleName('crove_app') : 'ludy_app';
+      url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'dep-sec-app-pw';
       return url.toString();
     })();

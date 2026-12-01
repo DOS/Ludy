@@ -11,10 +11,11 @@ export const financeManifest = defineModule({
     ludy_finance: {
       account: columns(['code', 'name', 'parent_code', 'standard']),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
-      bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment' }),
+      bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
+      bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
       // The webhook hook key of a bank feed connection (#4203, Tingee S3): only the SHA-256 of the key in the address, the dates, generation/reject token (#4225), and the count of refused notices; definer-only.
       bank_feed_hook: columns(['org_id', 'id', 'channel_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
-      bank_feed_listed_account: columns(['org_id', 'id', 'channel_connection_id', 'listed_at'], { external_account_id: 'payment', display_name: 'pii' }),
+      bank_feed_listed_account: columns(['org_id', 'id', 'channel_connection_id', 'listed_at'], { external_account_id: 'payment', display_name: 'pii', account_number: 'payment' }),
       bank_feed_notice_pending: columns(['seq', 'provider', 'received_at'], { external_account_id: 'payment' }),
       // Fixed 17-row backlog counter for bank_feed_webhook_notice (#4225): slot 0 tracks cumulative inserts,
       // slots 1..16 track sharded deletes via SKIP LOCKED under statement triggers; definer-only.
@@ -60,11 +61,11 @@ export const financeManifest = defineModule({
       marketplace_column_check: columns(['org_id', 'id', 'file_id', 'platform', 'assignments', 'state', 'failure', 'refusal', 'requested_by', 'requested_at', 'finished_at', 'sheet'], { preview: 'pii' }),
       // The mapping of a marketplace report's columns a person confirmed (#4037): header texts of the mapped columns and their standard fields; no cell value, no sample, no buyer column.
       marketplace_column_profile: columns(['org_id', 'id', 'platform', 'header_row', 'columns', 'header_digest', 'confirmed_by', 'confirmed_at']),
-      marketplace_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'platform', 'last_test_state', 'last_tested_at', 'poll_cursor', 'last_polled_at', 'last_poll_state', 'last_income_polled_at', 'last_income_poll_state', 'orders_waiting', 'created_by', 'created_at', 'app_key', 'authorize_state', 'authorize_state_hash', 'authorize_expires_at', 'authorize_by', 'authorize_code_key_id', 'reauthorize_by', 'authorize_pending_at', 'seller_ref'], { authorize_code_envelope: 'sensitive' }),
+      marketplace_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'platform', 'last_test_state', 'last_tested_at', 'poll_cursor', 'last_polled_at', 'last_poll_state', 'last_income_polled_at', 'last_income_poll_state', 'orders_waiting', 'created_by', 'created_at', 'app_key', 'authorize_state', 'authorize_state_hash', 'authorize_expires_at', 'authorize_by', 'authorize_code_key_id', 'reauthorize_by', 'authorize_pending_at', 'seller_ref', 'partner_app'], { authorize_code_envelope: 'sensitive' }),
       // The link between a marketplace connection and the staged file its poll ingested (#4250): ids and times only. It outlives the connection with no connection id and the time the connection went (#4284), so a purge can find the files.
       marketplace_connection_file: columns(['org_id', 'id', 'marketplace_connection_id', 'file_id', 'created_at', 'disconnected_at']),
       // A marketplace connection's push hook key (#4316, S1 of #4315): only the SHA-256 of the key in the address, the generation/token, the dates and the count of refused pushes; definer-only.
-      marketplace_hook: columns(['org_id', 'id', 'marketplace_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
+      marketplace_hook: columns(['org_id', 'id', 'marketplace_connection_id', 'kind', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
       // A raw push waiting for the worker (#4316): the dedupe key, the header as sent and the body as bytes (treated as personal data), deleted when the worker claims it or after ten minutes; definer-only.
       marketplace_hook_notice: columns(['org_id', 'id', 'hook_id', 'dedupe_key', 'authorization_header', 'received_at'], { body: 'pii', request_url: 'pii' }),
       marketplace_party: columns(['org_id', 'id', 'legal_entity_id', 'platform', 'party_id', 'created_by', 'created_at']),
@@ -114,6 +115,7 @@ export const financeManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'finance.bank_account_rule', table: 'bank_account_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.bank_party_rule', table: 'bank_party_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.cash_voucher', table: 'cash_voucher', legalEntityScoped: true, numbering: { docType: 'finance.cash_voucher.<voucher_type>' }, audit: 'append_only' },
     { type: 'finance.categorization_rule', table: 'categorization_rule', legalEntityScoped: true, audit: 'command' },

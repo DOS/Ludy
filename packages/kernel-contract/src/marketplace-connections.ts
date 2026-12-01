@@ -57,6 +57,14 @@ export const zMarketplaceConnection = z.object({
   refreshError: z.string().nullable().optional(),
   refreshFailures: z.number().int().nonnegative().optional(),
   refreshNextAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  // The public id of the app the connection runs on, kept in the clear beside the sealed secret (Lazada's App Key, TikTok Shop's Service ID, Shopee's Partner ID); never a secret.
+  appKey: z.string().nullable().optional(),
+  // True when the connection's public id is the deployment's own partner app (#5491): the API compares the id kept in the clear, the same comparison that picks the consent address, so the card draws the same flow the server
+  // starts (for Shopee, no key retyped in the browser). A connection the seller made with their own app keeps its own flow.
+  partnerApp: z.boolean().optional(),
+  // WORDING only (#5500): the connection was made on Ludy's own partner app (the `partner_app` column the connect command wrote) and its public id is no longer the deployment's current one, or the deployment dropped its
+  // partner app. A partner seller has no key to fix, so the card tells them to disconnect and connect again. Never from a secret.
+  partnerAppChanged: z.boolean().optional(),
 });
 export type MarketplaceConnection = z.infer<typeof zMarketplaceConnection>;
 
@@ -136,7 +144,9 @@ export const zMarketplaceAuthorizeComplete = z.strictObject({
 // The seller's browser, on its way out and back (#4238): the address of the platform's consent page, and what the platform returns the seller to the app with (the state it was given and the one-time code).
 export const zMarketplaceAuthorizeStarted = z.object({ authorizeUrl: z.url(), expiresAt: z.iso.datetime({ offset: true }) });
 export type MarketplaceAuthorizeStarted = z.infer<typeof zMarketplaceAuthorizeStarted>;
-export const zMarketplaceAuthorizeReturn = z.strictObject({ state: z.string().min(16).max(200), code: z.string().min(1).max(400) });
+// `shopId` (#5491, slice 3): the shop id Shopee's return address carries, handed on with the code (sealed with it at the API edge, read by the worker alone). Optional: Lazada and TikTok Shop never send it and the
+// adapters that do not need it ignore it. A shop id is a number, so anything else is refused here. The return shape itself is not confirmed by a live check (#2522).
+export const zMarketplaceAuthorizeReturn = z.strictObject({ state: z.string().min(16).max(200), code: z.string().min(1).max(400), shopId: z.string().regex(/^[1-9]\d{0,14}$/).optional() });
 export type MarketplaceAuthorizeReturn = z.infer<typeof zMarketplaceAuthorizeReturn>;
 
 // The marketplaces whose platform pushes (webhooks) a seller's own app to Ludy (#4348, S3b of #4315): the adapters the push route (POST /api/marketplace/<adapter>/webhook/<hookKey>) and the worker's verifiers know.
@@ -167,6 +177,13 @@ export const marketplaceHookAddress = (publicUrl: string, adapter: string, key: 
   let end = publicUrl.length;
   while (end > 0 && publicUrl.charCodeAt(end - 1) === 0x2f) end -= 1;
   return `${publicUrl.slice(0, end)}/api/marketplace/${adapter}/webhook/${key}`;
+};
+
+// The ONE callback address of Ludy's own partner app for an adapter (#5491, slice 4): the same base without a key. Registered once on the platform's app; Shopee signs this exact string.
+export const marketplaceAppHookAddress = (publicUrl: string, adapter: string): string => {
+  let end = publicUrl.length;
+  while (end > 0 && publicUrl.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return `${publicUrl.slice(0, end)}/api/marketplace/${adapter}/webhook`;
 };
 
 // Whether the API's configured public URL can carry a push address (#4348): an https URL with a host a platform can reach (not the localhost default, not a loopback address) and no query or fragment, which the address

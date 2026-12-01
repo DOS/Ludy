@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The timing and the codes of the e-invoice issue job (#2502): how long a pending invoice waits before the next question, when the day is over, and the rejection codes.
 import { describe, expect, it } from 'vitest';
-import { AMBIGUOUS_RETRY_SECONDS, EINVOICE_ERROR_CODES, STATUS_DEADLINE_HOURS, nextCheckDelaySeconds, rejectionCode, statusDeadlinePassed } from '../src/domain/einvoice-job.ts';
+import { AMBIGUOUS_RETRY_SECONDS, EINVOICE_ERROR_CODES, STATUS_DEADLINE_HOURS, filesRetryDelaySeconds, nextCheckDelaySeconds, rejectionCode, statusDeadlinePassed } from '../src/domain/einvoice-job.ts';
 
 describe('the wait between questions', () => {
   it('starts in seconds, grows to minutes and never passes half an hour', () => {
@@ -22,6 +22,32 @@ describe('the wait between questions', () => {
     expect(questions).toBeGreaterThan(40);
     expect(questions).toBeLessThan(70);
     expect(AMBIGUOUS_RETRY_SECONDS).toBe(60);
+  });
+});
+
+describe('the wait before the files of an issued invoice are fetched again', () => {
+  const issued = new Date('2026-11-04T01:00:00Z');
+  const after = (hours: number) => new Date(issued.getTime() + hours * 3_600_000);
+  it('is a quarter of an hour at first, an hour after 6 hours and 6 hours after the first day', () => {
+    expect(filesRetryDelaySeconds(issued, issued)).toBe(900);
+    expect(filesRetryDelaySeconds(issued, after(5.99))).toBe(900);
+    expect(filesRetryDelaySeconds(issued, after(6))).toBe(3600);
+    expect(filesRetryDelaySeconds(issued, after(23.99))).toBe(3600);
+    expect(filesRetryDelaySeconds(issued, after(24))).toBe(21_600);
+    expect(filesRetryDelaySeconds(issued, after(24 * 400))).toBe(21_600);
+  });
+  it('is never none: a clock before the issue time, or no issue time, gets the shortest wait', () => {
+    expect(filesRetryDelaySeconds(issued, after(-5))).toBe(900);
+    expect(filesRetryDelaySeconds(null, issued)).toBe(900);
+  });
+  it('keeps the 1000 calls the ledger allows a key for months, not days', () => {
+    let hours = 0;
+    let fetches = 0;
+    while (fetches < 1000) {
+      hours += filesRetryDelaySeconds(issued, after(hours)) / 3600;
+      fetches += 1;
+    }
+    expect(hours / 24).toBeGreaterThan(200);
   });
 });
 

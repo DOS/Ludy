@@ -68,6 +68,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
       'meetings.chat.reseal',
+      'meetings.live.stop',
       'meetings.media.discard',
       'meetings.media_key.reseal',
       'meetings.meeting.delete',
@@ -75,6 +76,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.meeting.owner_list',
       'meetings.retention.shred',
       'meetings.shred.replay',
+      'meetings.translation.transcript_stop',
       'notes.member_items.purge',
       'notes.trash.empty',
       'social.calendar_feed.revoke',
@@ -87,7 +89,20 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   });
 
   it('are exactly these queries', () => {
-    expect(named(queries)).toEqual(['ads.pause.pending', 'finance.marketplace_retention.key', 'meetings.chat.target', 'meetings.media.orphan_keys', 'social.chat_alert.target']);
+    expect(named(queries)).toEqual(
+      [
+        'ads.account.live',
+        'ads.launch.live',
+        'ads.pause.pending',
+        'crm.quote.live_links',
+        'finance.marketplace_retention.key',
+        'meetings.chat.target',
+        'meetings.media.orphan_keys',
+        'social.chat_alert.target',
+        'social.report_link.live',
+        'social.review_link.live',
+      ].sort(),
+    );
   });
 
   it('each give a one-line reason, and none is a kernel definition', () => {

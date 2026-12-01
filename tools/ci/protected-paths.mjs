@@ -82,11 +82,15 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/meeting-platform-credential\.ts$/, 'meeting platform OAuth credential lifecycle'],
   [/^apps\/kernel\/src\/export-seal\.ts$/, 'export sealing'],
   [/^apps\/kernel\/src\/media-seal\.ts$/, 'media sealing'],
-  // Sandboxes, media wrapper and browser extension permission policy.
+  // Sandboxes, media wrapper, browser extension permission policy, and desktop trust boundary.
   [/^apps\/extract\/src\/sandbox\.ts$/, 'extraction parser sandbox'],
   [/^apps\/extract\/src\/seal\.ts$/, 'PDF inspection and sealing'],
   [/^apps\/media\/src\/ffmpeg\.ts$/, 'media processing wrapper'],
   [/^apps\/extension\/src\/manifest-policy\.ts$/, 'extension manifest permission policy'],
+  [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce|prefs)\.ts$/, 'desktop credential, config, and update trust boundary'],
+  [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts)$/, 'desktop capture preload, session permission, and local UI trust boundary'],
+  [/^apps\/desktop\/entitlements\/darwin[^/]*\.plist$/, 'desktop macOS Hardened Runtime entitlements'],
+  [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses)\.mjs$/, 'desktop build and installer packaging'],
   // Schema: every migration change (G6 lists GRANT/POLICY/DEFINER/ROLE; any SQL can drop a trigger or
   // replace a function, so all of them count).
   [/^supabase\/migrations\//, 'migration'],

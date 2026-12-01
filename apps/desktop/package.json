@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
+    "@electron/fuses": "catalog:",
     "@electron/packager": "catalog:",
     "electron": "catalog:",
     "electron-winstaller": "catalog:"

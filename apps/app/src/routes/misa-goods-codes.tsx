@@ -121,7 +121,7 @@ export function MisaGoodsCodesCard({ canManage }: { canManage: boolean }) {
   const parents = accountParents(accounts.data ?? []);
   const error = accounts.error ?? saved.error;
   return (
-    <Card className="block p-4" aria-label={t('title')}>
+    <Card className="block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {accounts.isLoading || saved.isLoading ? (

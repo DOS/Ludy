@@ -15,11 +15,12 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
-import { MARKETPLACE_POSTING_MAPS, createMarketplacePayoutCommands, createMarketplaceSettlementCommands, createMarketplaceWorklist, financeCommands, financeQueries, type MarketplacePostingMap } from '@ludy/mod-finance';
+import { Runtime, defineQuery, type QueryDef } from '@ludy/kernel-runtime';
+import { MARKETPLACE_POSTING_MAPS, bankLineStates, createMarketplacePayoutCommands, createMarketplaceSettlementCommands, createMarketplaceWorklist, financeCommands, financeQueries, type MarketplacePostingMap } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -185,9 +186,15 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     const base = { queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] };
     // The runtime that posts registers both marketplace command sets over a confirmed map; the other, the shipped sets.
     // The work list of this runtime reads "today" from the test (the month-end accrual depends on the day).
+    const testBankLineStates = defineQuery({
+      name: 'test.bank_line_states',
+      input: z.object({ ids: z.array(z.string()) }),
+      access: ['owner'],
+      handler: async (ctx, input) => [...(await bankLineStates(ctx, input.ids)).entries()],
+    }) as QueryDef<unknown, unknown>;
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands.filter((c) => notMarketplace(c.name)), ...createMarketplaceSettlementCommands({ maps: confirmedMaps() }).commands, ...createMarketplacePayoutCommands({ maps: confirmedMaps() }).commands],
-      queries: [...base.queries.filter((q) => q.name !== 'finance.marketplace.worklist'), createMarketplaceWorklist({ maps: confirmedMaps(), today: () => today.value })],
+      queries: [...base.queries.filter((q) => q.name !== 'finance.marketplace.worklist'), createMarketplaceWorklist({ maps: confirmedMaps(), today: () => today.value }), testBankLineStates],
     });
     rtShipped = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], ...base });
   }, 120_000);
@@ -1084,6 +1091,192 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     ]);
     expect((await balance(o)).rows).toEqual([
       expect.objectContaining({ platform: 'shopee', salesPosted: '335000', paidOut: '335000', awaitingPayout: '0', feesAwaitingInvoice: '28000' }),
+    ]);
+  });
+
+  it('matches pending proposals case-insensitively in bankLineStates and maps back to every original-case caller id (#3214)', async () => {
+    const { o, settlement, line } = await posted();
+    const voucherLine = await bankLine(o, '2026-10-21', RECEIVED);
+    const openLine = await bankLine(o, '2026-10-22', RECEIVED);
+
+    // 1) A pending payout proposal whose stored payload.bankLineId has uppercase UUID letters.
+    const payoutAsk = await ask(o, settlement, line);
+    await rows(`UPDATE ludy_kernel.proposal SET payload = jsonb_set(payload, '{bankLineId}', to_jsonb($3::text)) WHERE org_id = $1 AND id = $2`, [o.orgId, payoutAsk.proposalId, line.toUpperCase()]);
+
+    // 2) A pending bank voucher proposal requested directly with an uppercase bankLineId.
+    const voucherAsk = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: { type: 'bank_credit', date: '2026-10-21', cashAccount: '1121', description: 'thu', lines: [{ account: '711', amount: RECEIVED }], bankLineId: voucherLine.toUpperCase() },
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const listed = await rt.query<{ lines: { id: string; state: { status: string; proposalId?: string } }[] }>('finance.bank.lines', { bankAccount: '1121', period: '2026-10' }, { actor: asUser(o.owner), orgId: o.orgId });
+    const byId = new Map(listed.lines.map((l) => [l.id, l.state]));
+    expect(byId.get(line)).toEqual({ status: 'proposed', proposalId: payoutAsk.proposalId });
+    expect(byId.get(voucherLine)).toEqual({ status: 'proposed', proposalId: voucherAsk.proposalId });
+    expect(byId.get(openLine)).toEqual({ status: 'open' });
+
+    // Direct call with mixed/uppercase ids returns the state under every original-case caller key.
+    const direct = new Map(
+      await rt.query<[string, { status: string; proposalId?: string; voucherId?: string; code?: string }][]>(
+        'test.bank_line_states',
+        { ids: [line.toUpperCase(), line, voucherLine.toUpperCase(), openLine.toUpperCase()] },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    );
+    expect(direct.get(line.toUpperCase())).toEqual({ status: 'proposed', proposalId: payoutAsk.proposalId });
+    expect(direct.get(line)).toEqual({ status: 'proposed', proposalId: payoutAsk.proposalId });
+    expect(direct.get(voucherLine.toUpperCase())).toEqual({ status: 'proposed', proposalId: voucherAsk.proposalId });
+    expect(direct.get(openLine.toUpperCase())).toEqual({ status: 'open' });
+
+    // Approving the uppercase-id payout proposal transitions both original-case caller keys to matched.
+    const done = await approve(o, payoutAsk.proposalId);
+    const afterApprove = new Map(
+      await rt.query<[string, { status: string; voucherId?: string; code?: string }][]>(
+        'test.bank_line_states',
+        { ids: [line.toUpperCase(), line] },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    );
+    expect(afterApprove.get(line.toUpperCase())).toMatchObject({ status: 'matched', voucherId: done.voucherId, code: expect.stringMatching(/^NVK\d{5,}$/) });
+    expect(afterApprove.get(line)).toEqual(afterApprove.get(line.toUpperCase()));
+  });
+
+  it('refuses a second pending payout proposal for the same settlement even with a different bank line of the same amount, sequentially and under concurrency (#3214 note 5)', async () => {
+    const { o, settlement, line } = await posted();
+    const secondLine = await bankLine(o, '2026-10-21', RECEIVED);
+    const first = await ask(o, settlement, line);
+    await expect(ask(o, settlement, secondLine, o.member)).rejects.toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: first.proposalId } });
+    await expect(ask(o, settlement.toUpperCase(), secondLine, o.member)).rejects.toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: first.proposalId } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [o.orgId])).toHaveLength(1);
+
+    // Rejecting the pending proposal frees the settlement for a new payout request with the other bank line.
+    await rt.execute('kernel.proposal.reject', { id: first.proposalId, reason: 'Nhầm dòng' }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    const replacement = await ask(o, settlement, secondLine);
+    const done = await approve(o, replacement.proposalId);
+    expect(await payoutsOf(o, settlement)).toEqual([{ id: done.voucherId, proposal_id: replacement.proposalId, payout_bank_line_id: secondLine }]);
+
+    // Concurrent prepare requests for one settlement across two different bank lines serialize so only one proposal is created.
+    const second = await posted('tiktok_shop');
+    const otherLine = await bankLine(second.o, '2026-10-21', RECEIVED);
+    type AskOutcome = { ok: true; value: { proposalId: string } } | { ok: false; err: unknown };
+    const results: AskOutcome[] = await Promise.all(
+      [second.line, otherLine].map((candidate, idx) =>
+        ask(second.o, second.settlement, candidate, idx === 0 ? second.o.admin : second.o.member).then(
+          (value): AskOutcome => ({ ok: true, value }),
+          (err: unknown): AskOutcome => ({ ok: false, err }),
+        ),
+      ),
+    );
+    const succeeded = results.filter((r): r is { ok: true; value: { proposalId: string } } => r.ok);
+    const failed = results.filter((r): r is { ok: false; err: unknown } => !r.ok);
+    expect(succeeded).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.err).toMatchObject({ code: 'MARKETPLACE_PAYOUT_PENDING', status: 409, details: { proposalId: succeeded[0]?.value.proposalId } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [second.o.orgId])).toHaveLength(1);
+  });
+
+  it('checks payout accounts against the books chart in force on the transfer date at prepare and approval (#5443, #5337)', async () => {
+    const confirmMap = (base: MarketplacePostingMap): MarketplacePostingMap => {
+      const c = <T extends { status: string }>(r: T): T => ({ ...r, status: 'confirmed' });
+      return {
+        ...base,
+        status: 'confirmed',
+        receivable: c(base.receivable),
+        revenue: c(base.revenue),
+        salesReturn: c(base.salesReturn),
+        cash: c(base.cash),
+        feePayable: c(base.feePayable),
+        feeAwaitingInvoice: c(base.feeAwaitingInvoice),
+        taxWithheld: c(base.taxWithheld),
+        vatPayable: c(base.vatPayable),
+        pitPayable: c(base.pitPayable),
+        pitOwnerEquity: c(base.pitOwnerEquity),
+        feeExpense: c(base.feeExpense),
+        accruedExpense: c(base.accruedExpense),
+        outputVat: c(base.outputVat),
+        feeInputVat: c(base.feeInputVat),
+        otherReceivable: c(base.otherReceivable),
+        assetAwaitingHandling: c(base.assetAwaitingHandling),
+        costOfGoods: c(base.costOfGoods),
+        otherIncome: c(base.otherIncome),
+        otherExpense: c(base.otherExpense),
+      };
+    };
+    const baseTt133 = confirmMap(MARKETPLACE_POSTING_MAPS.tt133 as MarketplacePostingMap);
+    const baseTt99 = confirmMap(MARKETPLACE_POSTING_MAPS.tt99 as MarketplacePostingMap);
+    const maps: Record<string, MarketplacePostingMap> = { tt133: baseTt133, tt99: baseTt99 };
+    const rtBooks = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+      commands: [
+        ...kernelCommands,
+        ...financeCommands.filter((c) => notMarketplace(c.name)),
+        ...createMarketplaceSettlementCommands({ maps }).commands,
+        ...createMarketplacePayoutCommands({ maps }).commands,
+      ],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+
+    const o = await org('tt133', false);
+    // Schedule TT99 effective 2027-01-01 so 2026-10 stays under TT133 while 2027-01 uses TT99.
+    await withAdmin((c) =>
+      c.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`, [o.orgId, o.entity]),
+    );
+
+    // 1) Pre-switch (2026-10, TT133): inactive org sub-account is refused at prepare; active 1121 posts without regime stamp.
+    await rtBooks.execute('finance.account.create', { parentCode: '1121', code: '1121.OLD', name: 'Ngân hàng cũ' }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    await rtBooks.execute('finance.account.update', { code: '1121.OLD', active: false }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    const s2026 = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '200000', commission: '10000', delivered: '2026-10-05' }]);
+    await approve(o, (await askSettlement(o, s2026, o.admin, rtBooks)).proposalId, o.owner, rtBooks);
+    const inactiveBank = await bankLine(o, '2026-10-20', '190000', '1121.OLD');
+    await expect(ask(o, s2026, inactiveBank, o.admin, rtBooks)).rejects.toMatchObject({ code: 'ACCOUNT_INACTIVE', status: 422, details: { codes: ['1121.OLD'] } });
+    const okBank2026 = await bankLine(o, '2026-10-20', '190000', '1121');
+    const p2026 = await ask(o, s2026, okBank2026, o.admin, rtBooks);
+    expect((await payloadOf(o, p2026.proposalId))?.regime).toBeUndefined();
+    await approve(o, p2026.proposalId, o.owner, rtBooks);
+
+    // 2) Post-switch (2027-01, TT99): TT133-only account 1121 is refused immediately at prepare (no pending proposal), while TT99 account 112 prepares and posts.
+    const s2027 = await seed(o, 'shopee', '2027-01-01', '2027-01-15', [{ sales: '200000', commission: '10000', delivered: '2027-01-05' }]);
+    await approve(o, (await askSettlement(o, s2027, o.admin, rtBooks)).proposalId, o.owner, rtBooks);
+    const badBank2027 = await bankLine(o, '2027-01-20', '190000', '1121');
+    await expect(ask(o, s2027, badBank2027, o.admin, rtBooks)).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT', status: 422, details: { codes: ['1121'], regime: 'tt99' } });
+    expect(await rows(`SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.marketplace_payout.record' AND status = 'pending'`, [o.orgId])).toHaveLength(0);
+    const okBank2027 = await bankLine(o, '2027-01-20', '190000', '112');
+    const p2027 = await ask(o, s2027, okBank2027, o.admin, rtBooks);
+    expect(await payloadOf(o, p2027.proposalId)).toMatchObject({ regime: 'tt99', chartVersion: '2026.1' });
+    const done2027 = await approve(o, p2027.proposalId, o.owner, rtBooks);
+    const party = await partyOf(o, 'shopee');
+    expect((await entryOf(o, done2027.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([
+      ['112', '190000', '0', null],
+      ['331', '10000', '0', party],
+      ['131', '0', '200000', party],
+    ]);
+
+    // 3) TT99-only account (6417, absent from TT133) passes prepare and approval under TT99 when BooksScope is provided.
+    const rtTt99Only = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+      commands: [
+        ...kernelCommands,
+        ...financeCommands.filter((c) => notMarketplace(c.name)),
+        ...createMarketplaceSettlementCommands({ maps }).commands,
+        ...createMarketplacePayoutCommands({
+          maps: { tt133: baseTt133, tt99: { ...baseTt99, otherIncome: { ...baseTt99.otherIncome, code: '6417' } } },
+        }).commands,
+      ],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    const sInc = await seed(o, 'tiktok_shop', '2027-02-01', '2027-02-10', [{ sales: '100000', other: '6000', delivered: '2027-02-05' }]);
+    await approve(o, (await askSettlement(o, sInc, o.admin, rtTt99Only)).proposalId, o.owner, rtTt99Only);
+    const incIds = await lineIdsOf(o, sInc);
+    const incBank = await bankLine(o, '2027-02-15', '106000', '112');
+    const pInc = await askWith(o, sInc, incBank, [{ kind: 'incentive', lineId: incIds[0], amount: '6000' }], o.admin, rtTt99Only);
+    const doneInc = await approve(o, pInc.proposalId, o.owner, rtTt99Only);
+    const ttParty = await partyOf(o, 'tiktok_shop');
+    expect((await entryOf(o, doneInc.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([
+      ['112', '106000', '0', null],
+      ['131', '0', '100000', ttParty],
+      ['6417', '0', '6000', null],
     ]);
   });
 });

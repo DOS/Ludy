@@ -24,7 +24,7 @@ Install guide: [docs/desktop/install.md](../../docs/desktop/install.md) (Vietnam
 | Optional macOS 10-character Apple Team ID pin | `LUDY_DESKTOP_UPDATE_TEAM_ID` | `updateTeamId` |
 | A throwaway profile (CI, tests) | `LUDY_DESKTOP_USER_DATA` | none |
 
-There is no default address and no secret in the repository.
+Packaged installers default to Ludy Cloud (`https://app.ludy.vn`, stamped into `dist/config.js` by `scripts/build.mjs`), with precedence `LUDY_URL` env -> user `config.json` -> build-time packaged default. Self-hosters can override at runtime or pass `--default-ludy-url <https://...|none>` to `build.mjs` / `package.mjs` / `package-mac.mjs`. Unbuilt dev source runs keep `null` until configured, and no secret is stored in the repository.
 
 ## Packaging & CI
 

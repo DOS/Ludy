@@ -293,6 +293,19 @@ describe('portal notification entity targeting & unvalued portal UI (#2157)', ()
     expect(portalHtml).not.toContain('Khách hàng Trụ sở A');
   });
 
+  it('falls back to the active visible entity when an unauthorized or unknown legalEntityId is in the URL (#2157)', async () => {
+    seedBase();
+    const unauthorizedEntity = '00000000-0000-4000-8000-0000000000e9';
+    state.qc.setQueryData(
+      ['portalList', 'reconcile', { period: '2026-09', legalEntityId: ENTITY_A, direction: 'sale' }],
+      makeReconciliation({ direction: 'sale', period: '2026-09', sellerName: 'Trụ sở A', buyerName: 'Khách hàng Trụ sở A', matched: 1, unvaluedCount: 0, vatAmount: '100000', total: '1100000' }),
+    );
+    const portalHtml = await renderRoute(`/o/hoa-mai/portal-invoices?period=2026-09&direction=sale&legalEntityId=${unauthorizedEntity}`, 'vi');
+    expect(state.reconcileQueries).toContainEqual({ period: '2026-09', legalEntityId: ENTITY_A, direction: 'sale' });
+    expect(state.reconcileQueries.some((q) => q.legalEntityId === unauthorizedEntity)).toBe(false);
+    expect(portalHtml).toContain('Khách hàng Trụ sở A');
+  });
+
   it('shows unvalued rows in their own EN and VI section and never shows Nothing to do when unvaluedCount > 0', async () => {
     for (const locale of ['en', 'vi'] as const) {
       for (const direction of ['purchase', 'sale'] as const) {

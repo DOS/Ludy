@@ -63,6 +63,8 @@ export const zProposalDraft = z.object({
 // In flight: created within the stale window, measured at the start of the transaction (now()). A decision that
 // passes this check started after the run went stale.
 const pendingSince = sql<boolean>`created_at > pg_catalog.now() - pg_catalog.make_interval(mins => ${REEXTRACT_STALE_MINUTES}::int)`;
+// Lossless microsecond UTC timestamp so runs created within the same millisecond still compare in DB order.
+export const extractionCreatedAtIso = sql<string>`pg_catalog.to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 export interface LatestExtraction {
   id: string;
@@ -73,13 +75,14 @@ export interface LatestExtraction {
   inFlight: boolean;
   // The legal entity whose document the file is (#1280); a re-extraction stays in it.
   legalEntityId: string;
+  createdAtIso: string;
 }
 
 // The file's newest extraction run, or undefined if it has not been read yet.
 export async function latestExtraction(ctx: QueryContext, fileId: string): Promise<LatestExtraction | undefined> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.extraction')
-    .select(['id', 'version', 'status', 'error', 'legal_entity_id', pendingSince.as('fresh')])
+    .select(['id', 'version', 'status', 'error', 'legal_entity_id', extractionCreatedAtIso.as('created_at_iso'), pendingSince.as('fresh')])
     .where('org_id', '=', ctx.orgId)
     .where('file_id', '=', fileId)
     .orderBy('version', 'desc')
@@ -88,7 +91,15 @@ export async function latestExtraction(ctx: QueryContext, fileId: string): Promi
   if (!row) return undefined;
   const inFlight = row.status === 'pending' && row.fresh;
   const error = row.status === 'pending' && !inFlight ? STALE_RUN_ERROR : row.error;
-  return { id: row.id, version: row.version, status: row.status, error, inFlight, legalEntityId: row.legal_entity_id };
+  return {
+    id: row.id,
+    version: row.version,
+    status: row.status,
+    error,
+    inFlight,
+    legalEntityId: row.legal_entity_id,
+    createdAtIso: row.created_at_iso,
+  };
 }
 
 // Of the given proposals, those whose recorded purchase document was voided by reversing its journal entry (#165).

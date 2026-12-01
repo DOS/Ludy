@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.dts.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2024",
+      "DOM"
+    ],
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "tsBuildInfoFile": ".tsbuild/tsconfig.dts.tsbuildinfo"
+  },
+  "include": [
+    "src"
+  ]
+}
