@@ -859,8 +859,17 @@ suite('bank statement import (#326)', () => {
       (
         await admin((c) =>
           c.query<{ detail: Record<string, unknown> }>(
-            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.record_pull' AND detail ->> 'feedAccountId' = $2 ORDER BY occurred_at DESC LIMIT 1`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.record_pull' AND outcome = 'ok' AND detail ->> 'feedAccountId' = $2 ORDER BY occurred_at DESC, id DESC LIMIT 1`,
             [orgId, feedAccountId],
+          ),
+        )
+      ).rows[0]?.detail;
+    const latestPullAudit = async () =>
+      (
+        await admin((c) =>
+          c.query<{ detail: Record<string, unknown> }>(
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.record_pull' AND outcome = 'ok' ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+            [orgId],
           ),
         )
       ).rows[0]?.detail;
@@ -890,10 +899,14 @@ suite('bank statement import (#326)', () => {
       const { connA, connB, mapLink, cleanup } = await setupAccount('1121.MLT1');
       const earlyCut = dayOf(-5);
       const lateCut = dayOf(-2);
-      const linkAId = await mapLink(connA, 'SBX-001', earlyCut);
-      const linkBId = await mapLink(connB, 'SBX-002', lateCut);
+      const linkIds: string[] = [];
 
       try {
+        const linkAId = await mapLink(connA, 'SBX-001', earlyCut);
+        linkIds.push(linkAId);
+        const linkBId = await mapLink(connB, 'SBX-002', lateCut);
+        linkIds.push(linkBId);
+
         // Each feed link filters incoming lines strictly against its own feed_from, never borrowing the other link's day.
         const pullA = await pull(linkAId, null, dayOf(-1), [
           feedLine(dayOf(-6), '100000', 'MLT1-A-D6'),
@@ -939,7 +952,7 @@ suite('bank statement import (#326)', () => {
           'MLT1-B-D0',
         ]);
       } finally {
-        await cleanup([connA, connB], [linkAId, linkBId]);
+        await cleanup([connA, connB], linkIds);
       }
     });
 
@@ -947,11 +960,18 @@ suite('bank statement import (#326)', () => {
       const { connA, connB, mapLink, cleanup } = await setupAccount('1121.MLT2');
       const earlyCut = dayOf(-5);
       const lateCut = dayOf(-2);
-      const linkAId = await mapLink(connA, 'SBX-001', earlyCut);
-      const linkBId = await mapLink(connB, 'SBX-002', lateCut);
+      const linkIds: string[] = [];
 
       try {
-        await pull(linkAId, null, dayOf(-1), [feedLine(earlyCut, '200000', 'MLT2-A-D5')]);
+        const linkAId = await mapLink(connA, 'SBX-001', earlyCut);
+        linkIds.push(linkAId);
+        const linkBId = await mapLink(connB, 'SBX-002', lateCut);
+        linkIds.push(linkBId);
+
+        const pullA = await pull(linkAId, null, dayOf(-1), [feedLine(earlyCut, '200000', 'MLT2-A-D5')]);
+        expect(pullA.counts).toEqual({ new: 1, duplicate: 0, ambiguous: 0, conflict: 0, invalid: 0 });
+        expect(await latestPullAudit()).toMatchObject({ feedAccountId: linkAId, bankAccount: '1121.MLT2', importId: pullA.importId, source: 'bank_sandbox', new: 1 });
+        expect(await pullAudit(linkAId)).toMatchObject({ feedAccountId: linkAId, importId: pullA.importId });
         // Link B is active with cursor IS NULL, so statement import must not skip days yet.
         const unsyncedRows = [row(dayOf(-4), '150000', '', '', 'MLT2-U-D4'), row(dayOf(-1), '250000', '', '', 'MLT2-U-D1')];
         const unsyncedPreview = await preview(unsyncedRows, '1121.MLT2');
@@ -961,7 +981,8 @@ suite('bank statement import (#326)', () => {
         expect((await stored('1121.MLT2')).map((l) => l.bank_ref)).toEqual(['MLT2-A-D5', 'MLT2-U-D4', 'MLT2-U-D1']);
 
         // Once Link B also pulls, MAX(feed_from) becomes active.
-        await pull(linkBId, null, dayOf(-1), [feedLine(lateCut, '700000', 'MLT2-B-D2')]);
+        const pullB = await pull(linkBId, null, dayOf(-1), [feedLine(lateCut, '700000', 'MLT2-B-D2')]);
+        expect(await latestPullAudit()).toMatchObject({ feedAccountId: linkBId, importId: pullB.importId });
         expect((await preview([row(dayOf(0), '900000', '', '', 'MLT2-CHK')], '1121.MLT2')).body.feed).toEqual({ from: lateCut, leftOut: 1 });
 
         // Clearing feed_from on one active link disables cut-over skipping across the whole account while leaving its own pulls unfiltered.
@@ -974,6 +995,7 @@ suite('bank statement import (#326)', () => {
 
         const nullPull = await pull(linkBId, dayOf(-1), dayOf(0), [feedLine(dayOf(-6), '120000', 'MLT2-B-D6')]);
         expect(nullPull.counts).toMatchObject({ new: 1, duplicate: 0 });
+        expect(await latestPullAudit()).toMatchObject({ feedAccountId: linkBId, importId: nullPull.importId });
         expect((await stored('1121.MLT2')).map((l) => l.bank_ref)).toEqual([
           'MLT2-B-D6',
           'MLT2-A-D5',
@@ -984,19 +1006,24 @@ suite('bank statement import (#326)', () => {
           'MLT2-N-D0',
         ]);
       } finally {
-        await cleanup([connA, connB], [linkAId, linkBId]);
+        await cleanup([connA, connB], linkIds);
       }
     });
 
-    it('ignores revoked and expired links when computing cut-over', async () => {
+    it('ignores revoked, expired, and error links when computing cut-over', async () => {
       const { connA, connB, mapLink, cleanup } = await setupAccount('1121.MLT3');
       const earlyCut = dayOf(-5);
       const lateCut = dayOf(-2);
-      const linkAId = await mapLink(connA, 'SBX-001', earlyCut);
-      const linkBId = await mapLink(connB, 'SBX-002', null);
+      const linkIds: string[] = [];
 
       try {
+        const linkAId = await mapLink(connA, 'SBX-001', earlyCut);
+        linkIds.push(linkAId);
+        const linkBId = await mapLink(connB, 'SBX-002', null);
+        linkIds.push(linkBId);
+
         await pull(linkAId, null, dayOf(-1), []);
+        expect(await latestPullAudit()).toMatchObject({ feedAccountId: linkAId, lines: 0 });
         const rows = [row(dayOf(-6), '100000', '', '', 'MLT3-D6'), row(dayOf(-4), '200000', '', '', 'MLT3-D4'), row(dayOf(-1), '300000', '', '', 'MLT3-D1')];
         expect((await preview(rows, '1121.MLT3')).body.feed).toBeUndefined();
 
@@ -1011,13 +1038,20 @@ suite('bank statement import (#326)', () => {
         await admin((c) => c.query(`UPDATE ludy_finance.bank_feed_account SET feed_from = $3, cursor = NULL WHERE org_id = $1 AND id = $2`, [orgId, linkBId, lateCut]));
         expect((await preview(rows, '1121.MLT3')).body.feed).toEqual({ from: earlyCut, leftOut: 2 });
 
+        // A link in error state with feed_from = null and cursor = null is also ignored.
+        await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'error' WHERE org_id = $1 AND id = $2`, [orgId, connB]));
+        await admin((c) => c.query(`UPDATE ludy_finance.bank_feed_account SET feed_from = NULL, cursor = NULL WHERE org_id = $1 AND id = $2`, [orgId, linkBId]));
+        const afterError = await preview(rows, '1121.MLT3');
+        expect(afterError.body.feed).toEqual({ from: earlyCut, leftOut: 2 });
+        expect(afterError.body.counts).toMatchObject({ new: 1, duplicate: 2 });
+
         // With no active link left, statement import does not skip days.
         await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [orgId, connA]));
         const noneActive = await preview(rows, '1121.MLT3');
         expect(noneActive.body.feed).toBeUndefined();
         expect(noneActive.body.counts).toMatchObject({ new: 3, duplicate: 0 });
       } finally {
-        await cleanup([connA, connB], [linkAId, linkBId]);
+        await cleanup([connA, connB], linkIds);
       }
     });
 
