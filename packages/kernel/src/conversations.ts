@@ -1405,7 +1405,7 @@ export const conversationGet = defineQuery({
           .innerJoin('ludy_kernel.channel_connection as oc', (j) => j.onRef('oc.org_id', '=', 'o.org_id').onRef('oc.id', '=', 'o.channel_connection_id'))
           .select(['o.id', 'o.kind', 'o.status', 'o.channel_connection_id', 'oc.provider', 'oc.display_name', 'o.last_message_at', 'o.subject', 'o.last_seq'])
           .select([
-            sql<string | null>`(SELECT left(m.body, ${OTHER_PREVIEW_READ_CHARS}) FROM ludy_kernel.conversation_message m
+            sql<string | null>`(SELECT pg_catalog.left(m.body, ${OTHER_PREVIEW_READ_CHARS}) FROM ludy_kernel.conversation_message m
               WHERE m.org_id = o.org_id AND m.conversation_id = o.id ORDER BY m.seq DESC LIMIT 1)`.as('preview'),
             sql<number | null>`(SELECT r.last_read_seq FROM ludy_kernel.conversation_read r
               WHERE r.org_id = o.org_id AND r.conversation_id = o.id AND r.user_id = ${me}::uuid)`.as('read_seq'),

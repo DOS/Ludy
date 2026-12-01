@@ -11,7 +11,8 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 
 /** The words that tell the thread apart: an email thread's subject, else the first words of its last message, else null when the server sent neither. */
 export function otherThreadText(other: ConversationOther): string | null {
-  if (other.kind === 'email' && other.subject) return other.subject;
+  const subject = other.kind === 'email' ? other.subject?.trim() : '';
+  if (subject) return subject;
   return other.preview ?? null;
 }
 
