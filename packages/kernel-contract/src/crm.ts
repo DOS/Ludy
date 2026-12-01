@@ -145,6 +145,9 @@ export type BookingListQuery = z.infer<typeof zBookingListQuery>;
 // without case); the guest's phone is the deal contact's phone (compared by phoneKey, so +84 and 0 are one number).
 export const BOOKING_DEAL_MATCHES = ['contact', 'email', 'phone'] as const;
 export type BookingDealMatch = (typeof BOOKING_DEAL_MATCHES)[number];
+// How a booking got its deal link (#3116): 'page' when the guest came through a deal's "Đặt lịch" link (?deal=), 'manual' when a member linked it, or null for links made before this column existed.
+export const BOOKING_DEAL_SOURCES = ['page', 'manual'] as const;
+export type BookingDealSource = (typeof BOOKING_DEAL_SOURCES)[number];
 export const BOOKING_DEAL_SUGGESTIONS_MAX = 3;
 export const zBookingDealSuggestion = z.strictObject({ id: z.string(), title: z.string(), stage: z.string(), match: z.enum(BOOKING_DEAL_MATCHES) });
 export type BookingDealSuggestion = z.infer<typeof zBookingDealSuggestion>;
@@ -168,7 +171,8 @@ export const zBookingItem = z.strictObject({
   // The Google Meet of the booking (C7, #1375): its state, and the join link once it is ready.
   meeting: z.strictObject({ state: z.enum(BOOKING_MEETING_STATES), url: z.string().nullable() }),
   // The deal the booking is linked to (#3103), or null. Deals are readable by every role that reads bookings.
-  deal: z.strictObject({ id: z.string(), title: z.string(), stage: z.string(), status: z.enum(DEAL_STAGE_KINDS) }).nullable(),
+  // `source` (#3116): 'page' when the link came from the public booking page (?deal=), 'manual' when a member linked it, or null for earlier links.
+  deal: z.strictObject({ id: z.string(), title: z.string(), stage: z.string(), status: z.enum(DEAL_STAGE_KINDS), source: z.enum(BOOKING_DEAL_SOURCES).nullable() }).nullable(),
   // Dy's suggestions (#3103): the guest's open deals, found by a fixed rule (never a model), for a booking that has no deal yet; a person links one with a click. At most
   // BOOKING_DEAL_SUGGESTIONS_MAX, best match first; empty for a linked booking, and on a read that does not look (the Home read).
   dealSuggestions: z.array(zBookingDealSuggestion),

@@ -26,7 +26,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
+import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingDealSource, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { busyOf, createMailMessage, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -289,7 +289,7 @@ export const bookingConfirm = defineCommand({
   handler: async (ctx, input): Promise<Outcome> => {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision'])
+      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
       .forUpdate()
@@ -309,7 +309,13 @@ export const bookingConfirm = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', booking.id)
         .execute();
-      ctx.audit({ bookingId: booking.id, eventTypeId: type.id, status: 'refused', refusal });
+      ctx.audit({
+        bookingId: booking.id,
+        eventTypeId: type.id,
+        status: 'refused',
+        refusal,
+        ...(booking.deal_id !== null ? { dealId: booking.deal_id } : {}),
+      });
       return { bookingId: booking.id, status: 'refused', refusal };
     };
 
@@ -373,6 +379,7 @@ export const bookingConfirm = defineCommand({
       ...(more.length > 0 ? { holdEventIds: more.map((h) => h.eventId) } : {}),
       hostUserIds: held.map((h) => h.userId),
       partyId,
+      ...(booking.deal_id !== null ? { dealId: booking.deal_id } : {}),
       ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
     });
     // A booking waiting for its Meet has its mails queued when the outcome is known (crm.booking.meeting_settle); the delayed job of crm.booking.meeting_pending
@@ -695,7 +702,7 @@ export const bookingLinkDeal = defineCommand({
     if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
     const booking = await bookingOfCaller(ctx, input.bookingId);
     if (booking.deal_id !== deal.id) {
-      await ctx.trx.updateTable('ludy_crm.booking').set({ deal_id: deal.id }).where('org_id', '=', ctx.orgId).where('id', '=', booking.id).execute();
+      await ctx.trx.updateTable('ludy_crm.booking').set({ deal_id: deal.id, deal_link_source: 'manual' }).where('org_id', '=', ctx.orgId).where('id', '=', booking.id).execute();
     }
     // Ids only: the deal's title and the guest's details stay out of the audit row.
     ctx.audit({ bookingId: booking.id, dealId: deal.id, previousDealId: booking.deal_id, linked: booking.deal_id !== deal.id });
@@ -713,7 +720,7 @@ export const bookingUnlinkDeal = defineCommand({
   handler: async (ctx, input): Promise<BookingDealChanged> => {
     const booking = await bookingOfCaller(ctx, input.bookingId);
     if (booking.deal_id !== null) {
-      await ctx.trx.updateTable('ludy_crm.booking').set({ deal_id: null }).where('org_id', '=', ctx.orgId).where('id', '=', booking.id).execute();
+      await ctx.trx.updateTable('ludy_crm.booking').set({ deal_id: null, deal_link_source: null }).where('org_id', '=', ctx.orgId).where('id', '=', booking.id).execute();
     }
     ctx.audit({ bookingId: booking.id, previousDealId: booking.deal_id, unlinked: booking.deal_id !== null });
     return { bookingId: booking.id, dealId: null };
@@ -784,6 +791,8 @@ export const bookingRemind = defineCommand({
   },
 });
 
+const dealLinkSourceOf = (value: string | null): BookingDealSource | null => (value === 'page' || value === 'manual' ? value : null);
+
 // The bookings a member sees (#1320): confirmed and cancelled ones (requests the worker refused are not bookings), of
 // the types the member leads or held on their calendar (#1373), or of the whole org for owners and admins (scope
 // 'org'). The screen pages them by period; a record that names one (a note's link, #1672) reads it by id; a deal's panel
@@ -820,6 +829,7 @@ async function loadBookings(
       'b.meeting_state',
       'b.meeting_url',
       'b.deal_id',
+      'b.deal_link_source',
       'dl.title as deal_title',
       'ds.name as deal_stage',
       'ds.kind as deal_status',
@@ -869,7 +879,16 @@ async function loadBookings(
     partyId: r.party_id,
     calendarEventId: r.calendar_event_id as string,
     meeting: { state: r.meeting_state, url: r.meeting_url },
-    deal: r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null ? { id: r.deal_id, title: r.deal_title, stage: r.deal_stage, status: r.deal_status } : null,
+    deal:
+      r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null
+        ? {
+            id: r.deal_id,
+            title: r.deal_title,
+            stage: r.deal_stage,
+            status: r.deal_status,
+            source: dealLinkSourceOf(r.deal_link_source),
+          }
+        : null,
     dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_id, email: r.email, phone: r.phone }, candidates) : [],
   }));
 }
