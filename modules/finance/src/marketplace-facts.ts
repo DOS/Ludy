@@ -15,7 +15,6 @@ import { MARKETPLACE_POSTING_MAPS } from './marketplace-posting-map.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
 import { offeredMonths } from './marketplace-settlement-vat.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
-import { reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -37,30 +36,52 @@ async function separateReturnFor(
 
 async function settlementsHalfReversedCount(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<number> {
   const entity = legalEntityId === undefined ? sql`TRUE` : sql`s.legal_entity_id = ${legalEntityId}::uuid`;
+  // Flat 2-stage aggregation avoids deeply nested RLS SubPlans (14+ table refs) timing out under un-analyzed bulk sets while preserving exact whole-settlement and monthly slot semantics.
   const { rows } = await sql<{ n: string }>`
+    WITH standing AS (
+      SELECT s.id
+      FROM ludy_finance.channel_settlement s
+      WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND s.reversal_of IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.channel_settlement r
+          WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id
+        )
+    ),
+    voucher_state AS (
+      SELECT v.settlement_id,
+             v.settlement_month,
+             (pg_catalog.count(o.id) > 0 AND pg_catalog.count(r.id) = pg_catalog.count(o.id)) AS reversed
+      FROM standing s
+      JOIN ludy_finance.journal_voucher v
+        ON v.org_id = ${ctx.orgId}::uuid AND v.settlement_id = s.id AND v.settlement_id IS NOT NULL
+      LEFT JOIN ludy_finance.journal_entry o
+        ON o.org_id = v.org_id
+       AND o.source_type = ${JOURNAL_VOUCHER_SOURCE}
+       AND o.source_id = v.id
+       AND o.reverses_entry_id IS NULL
+      LEFT JOIN ludy_finance.journal_entry r
+        ON r.org_id = o.org_id
+       AND r.reverses_entry_id = o.id
+       AND r.reverses_entry_id IS NOT NULL
+      GROUP BY v.id, v.settlement_id, v.settlement_month
+    ),
+    slot_state AS (
+      SELECT vs.settlement_id,
+             vs.settlement_month,
+             pg_catalog.bool_or(NOT vs.reversed) AS has_live,
+             pg_catalog.bool_or(vs.reversed) AS has_reversed
+      FROM voucher_state vs
+      GROUP BY vs.settlement_id, vs.settlement_month
+    )
     SELECT pg_catalog.count(*)::text AS n
-    FROM ludy_finance.channel_settlement s
-    WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND s.reversal_of IS NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM ludy_finance.channel_settlement r
-        WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id
-      )
-      AND EXISTS (
-        SELECT 1 FROM ludy_finance.journal_voucher v
-        WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND v.settlement_month IS NOT NULL
-          AND ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_finance.journal_voucher v_live
-            WHERE v_live.org_id = v.org_id AND v_live.settlement_id = v.settlement_id
-              AND (v_live.settlement_month = v.settlement_month OR v_live.settlement_month IS NULL)
-              AND NOT ${reversedSource('v_live', JOURNAL_VOUCHER_SOURCE)}
-          )
-      )
-      AND EXISTS (
-        SELECT 1 FROM ludy_finance.journal_voucher v2
-        WHERE v2.org_id = s.org_id AND v2.settlement_id = s.id
-          AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}
-      )`.execute(ctx.trx);
+    FROM (
+      SELECT ss.settlement_id
+      FROM slot_state ss
+      GROUP BY ss.settlement_id
+      HAVING NOT pg_catalog.coalesce(pg_catalog.bool_or(ss.settlement_month IS NULL AND ss.has_live), false)
+         AND pg_catalog.coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
+         AND pg_catalog.coalesce(pg_catalog.bool_or(ss.has_live), false)
+    ) half_reversed`.execute(ctx.trx);
   return Number(rows[0]?.n ?? 0);
 }
 
