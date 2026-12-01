@@ -189,7 +189,7 @@ function MemberCapacityDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && !upsert.isPending && onClose()}>
-      <DialogContent data-testid="workload-capacity-dialog">
+      <DialogContent closeLabel={tc('close')} data-testid="workload-capacity-dialog">
         <DialogHeader>
           <DialogTitle>{t('workload.capacityDialogTitle', { name })}</DialogTitle>
           <DialogDescription>{t('workload.capacityDialogDescription')}</DialogDescription>
@@ -347,7 +347,7 @@ function RebalanceTaskDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && !rebalance.isPending && onClose()}>
-      <DialogContent data-testid="workload-rebalance-dialog">
+      <DialogContent closeLabel={tc('close')} data-testid="workload-rebalance-dialog">
         <DialogHeader>
           <DialogTitle>{canWrite ? t('workload.rebalanceDialogTitle') : t('workload.rebalanceViewTitle')}</DialogTitle>
           <DialogDescription>
