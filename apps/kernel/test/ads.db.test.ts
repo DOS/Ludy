@@ -2628,7 +2628,7 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(leaks[0]?.n).toBe('0');
             });
 
-            it('does not release spend that ran or is in flight when stopped through ads/stopLaunch: today stays committed against caps while future days are freed (#2560)', async () => {
+            it('does not release spend that ran or is in flight when stopped through ads/stopLaunch: today stays committed against caps even after wind-down while future days are freed (#2560)', async () => {
               const w = new SandboxAdWriter();
               const { account, launch } = await startedNow('Dừng chiến dịch đang chạy', w, { dailyBudget: '150000' });
               // Move the launch's flight so it began two days ago and still has four days ahead (7 days total, matching amount; spend ran and is in flight today).
@@ -2636,10 +2636,14 @@ suite('ads on PostgreSQL (#2217)', () => {
               const stopped = await stopAs(owner, launch.id);
               expect(stopped).toMatchObject({ status: 200, body: { launchId: launch.id, state: 'stopped', commitUntil: inDays(0) } });
               expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'stopped', commit_until: inDays(0) });
-              // Today's 150 000 stays committed against the 200 000 daily cap: a 60 000 plan covering today is refused.
+              // While wind-down has not yet paused the objects at the platform, the full remaining flight stays held against caps.
+              const heldBeforeWindDown = await saved(owner, account, plan({ name: 'Chưa tạm dừng xong', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
+              expect(await submit(owner, heldBeforeWindDown.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
+              // Once wind-down pauses the objects at the platform, today's 150 000 STILL stays committed against the 200 000 daily cap (ran / in-flight spend is never released).
+              expect(await pauseRun(w, launch.id)).toEqual({ ran: true, ended: 'done' });
               const blockedToday = await saved(owner, account, plan({ name: 'Trùng hôm nay', dailyBudget: '60000', startOn: inDays(0), endOn: inDays(0) }));
               expect(await submit(owner, blockedToday.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
-              // Days after today were freed: a 150 000 plan starting tomorrow fits within the 200 000 daily cap.
+              // Days after today were freed once wound down: a 150 000 plan starting tomorrow fits within the 200 000 daily cap.
               const freeTomorrow = await saved(owner, account, plan({ name: 'Từ ngày mai', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
               expect((await submit(owner, freeTomorrow.id)).status).toBe(200);
             });
