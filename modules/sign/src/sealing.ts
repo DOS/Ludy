@@ -12,12 +12,15 @@ import {
   type PdfSealField,
   type PdfSealOtpStatus,
 } from '@ludy/extract-contract';
+import { formatSignNumericValue } from '@ludy/kernel-contract';
 import { canonicalJson, sha256Hex } from './events.ts';
+import { parseFieldFormula } from './shared.ts';
 
 export interface SignFieldForSeal {
   id: string;
   document_id?: string | null;
   signer_id?: string;
+  field_key?: string | null;
   field_type: SignFieldType;
   page_number: number;
   x_norm: string;
@@ -27,6 +30,8 @@ export interface SignFieldForSeal {
   label?: string | null;
   required: boolean;
   font_size_pt: number | null;
+  condition_json?: unknown;
+  formula_json?: unknown;
   value_text: string | null;
   value_checked: boolean | null;
   signature_png_base64: string | null;
@@ -119,6 +124,15 @@ function ipHashPrefixOf(ipHash: string | null): string | null {
 export function buildPdfSealFields(pageCount: number, rows: readonly SignFieldForSeal[]): PdfSealField[] {
   const out: PdfSealField[] = [];
   for (const f of rows) {
+    const isIntentionallyHidden =
+      f.condition_json !== undefined &&
+      f.condition_json !== null &&
+      f.filled_at === null &&
+      f.value_text === null &&
+      f.value_checked === null &&
+      f.signature_png_base64 === null &&
+      (f.attachment_file_id ?? null) === null;
+    if (isIntentionallyHidden) continue;
     if (f.filled_at === null && !f.required) continue;
     if (f.page_number < 1 || f.page_number > pageCount) {
       throw new Error(`Field ${f.id} references page ${f.page_number}, outside PDF page count ${pageCount}`);
@@ -209,6 +223,42 @@ export function buildPdfSealFields(pageCount: number, rows: readonly SignFieldFo
           wNorm,
           hNorm,
           text: f.value_text,
+          ...fontOpt,
+        });
+        break;
+      }
+      case 'number': {
+        if (f.value_text === null) {
+          throw new Error(`Number field ${f.id} requires value_text before sealing`);
+        }
+        out.push({
+          type: 'text',
+          page: f.page_number,
+          xNorm,
+          yNorm,
+          wNorm,
+          hNorm,
+          text: formatSignNumericValue(f.value_text),
+          ...fontOpt,
+        });
+        break;
+      }
+      case 'formula': {
+        if (f.value_text === null) {
+          throw new Error(`Formula field ${f.id} requires value_text before sealing`);
+        }
+        const parsedFormula = parseFieldFormula(f.formula_json);
+        out.push({
+          type: 'text',
+          page: f.page_number,
+          xNorm,
+          yNorm,
+          wNorm,
+          hNorm,
+          text: formatSignNumericValue(
+            f.value_text,
+            parsedFormula ? { decimals: parsedFormula.decimals, currency: parsedFormula.currency } : undefined,
+          ),
           ...fontOpt,
         });
         break;

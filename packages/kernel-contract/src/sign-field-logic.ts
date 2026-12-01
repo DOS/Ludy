@@ -1,0 +1,1131 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared pure AST formula parser, conditional visibility evaluator, graph validator,
+// and formatting helpers for eSign Slice 7b-2 (#5695).
+// Runs identically in browser (apps/app), kernel HTTP edge (apps/kernel), and sign module (modules/sign).
+import { z } from 'zod';
+
+export const SIGN_FIELD_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+export const SIGN_NUMERIC_VALUE_PATTERN = /^-?[0-9]+(?:\.[0-9]+)?$/;
+export const SIGN_FORMULA_EXPRESSION_MAX = 300;
+export const SIGN_FORMULA_MAX_AST_NODES = 64;
+export const SIGN_FORMULA_MAX_AST_DEPTH = 16;
+export const SIGN_CONDITION_RULES_MAX = 10;
+export const SIGN_CONDITION_VALUE_MAX = 200;
+
+export const SIGN_CONDITION_MODES = ['all', 'any'] as const;
+export type SignConditionMode = (typeof SIGN_CONDITION_MODES)[number];
+
+export const SIGN_CONDITION_OPS = [
+  'equals',
+  'not_equals',
+  'is_checked',
+  'is_unchecked',
+  'is_filled',
+  'is_empty',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+] as const;
+export type SignConditionOp = (typeof SIGN_CONDITION_OPS)[number];
+
+export const SIGN_FORMULA_DECIMALS = [0, 1, 2, 3, 4] as const;
+export type SignFormulaDecimals = (typeof SIGN_FORMULA_DECIMALS)[number];
+
+export const SIGN_FORMULA_CURRENCIES = ['VND', 'USD', 'none'] as const;
+export type SignFormulaCurrency = (typeof SIGN_FORMULA_CURRENCIES)[number];
+
+export const SIGN_UNCONDITIONAL_FIELD_TYPES: ReadonlySet<string> = new Set([
+  'signature',
+  'stamp',
+  'initials',
+]);
+
+export interface SignDecimalLike {
+  plus(other: string | number): SignDecimalLike;
+  minus(other: string | number): SignDecimalLike;
+  times(other: string | number): SignDecimalLike;
+  div(other: string | number): SignDecimalLike;
+  cmp(other: string | number): number;
+  isZero(): boolean;
+  toDecimalPlaces(dp: number): SignDecimalLike;
+  toFixed(dp?: number): string;
+}
+
+export type SignDecimalCtor = new (value: string | number) => SignDecimalLike;
+
+export const zSignFieldKey = z
+  .string()
+  .regex(SIGN_FIELD_KEY_PATTERN, 'fieldKey must start with a-z and contain only a-z, 0-9, _ (max 64 chars)');
+
+export const zSignConditionMode = z.enum(SIGN_CONDITION_MODES);
+export const zSignConditionOp = z.enum(SIGN_CONDITION_OPS);
+export const zSignFormulaDecimals = z.union([
+  z.literal(0),
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+]);
+export const zSignFormulaCurrency = z.enum(SIGN_FORMULA_CURRENCIES);
+
+export const zSignFieldConditionRule = z
+  .strictObject({
+    fieldKey: zSignFieldKey,
+    op: zSignConditionOp,
+    value: z.string().max(SIGN_CONDITION_VALUE_MAX).optional(),
+  })
+  .superRefine((rule, ctx) => {
+    if (rule.op === 'gt' || rule.op === 'gte' || rule.op === 'lt' || rule.op === 'lte') {
+      const trimmed = (rule.value ?? '').trim();
+      if (!SIGN_NUMERIC_VALUE_PATTERN.test(trimmed)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['value'],
+          message: `Operator "${rule.op}" requires a valid decimal number value`,
+        });
+      }
+    } else if (rule.op === 'equals' || rule.op === 'not_equals') {
+      if (rule.value === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['value'],
+          message: `Operator "${rule.op}" requires a value`,
+        });
+      }
+    }
+  });
+
+export type SignFieldConditionRule = z.infer<typeof zSignFieldConditionRule>;
+
+export const zSignFieldCondition = z.strictObject({
+  mode: zSignConditionMode,
+  rules: z.array(zSignFieldConditionRule).min(1).max(SIGN_CONDITION_RULES_MAX),
+});
+
+export type SignFieldCondition = z.infer<typeof zSignFieldCondition>;
+
+export type SignFormulaCompareOp = '=' | '!=' | '<' | '<=' | '>' | '>=';
+export type SignFormulaFnName = 'ROUND' | 'MIN' | 'MAX' | 'SUM' | 'IF' | 'VAT';
+
+export type SignFormulaAstNode =
+  | { kind: 'number'; raw: string }
+  | { kind: 'ident'; fieldKey: string }
+  | { kind: 'unary'; op: '+' | '-'; arg: SignFormulaAstNode }
+  | { kind: 'binary'; op: '+' | '-' | '*' | '/'; left: SignFormulaAstNode; right: SignFormulaAstNode }
+  | { kind: 'compare'; op: SignFormulaCompareOp; left: SignFormulaAstNode; right: SignFormulaAstNode }
+  | { kind: 'call'; fn: SignFormulaFnName; args: readonly SignFormulaAstNode[] };
+
+export type ParseSignFormulaResult =
+  | { ok: true; ast: SignFormulaAstNode; references: string[]; nodeCount: number }
+  | { ok: false; error: string };
+
+interface FormulaToken {
+  kind: 'number' | 'ident' | 'op' | 'lparen' | 'rparen' | 'comma';
+  value: string;
+  pos: number;
+}
+
+function isDigitChar(ch: string): boolean {
+  return ch >= '0' && ch <= '9';
+}
+
+function isIdentStart(ch: string): boolean {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_';
+}
+
+function isIdentRest(ch: string): boolean {
+  return isIdentStart(ch) || isDigitChar(ch);
+}
+
+function tokenizeSignFormula(input: string): { ok: true; tokens: FormulaToken[] } | { ok: false; error: string } {
+  const tokens: FormulaToken[] = [];
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    const ch = input[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+
+    if (isDigitChar(ch)) {
+      const start = i;
+      while (i < len && isDigitChar(input[i]!)) {
+        i += 1;
+      }
+      if (i < len && input[i] === '.') {
+        i += 1;
+        if (i >= len || !isDigitChar(input[i]!)) {
+          return { ok: false, error: `Invalid decimal number at position ${start}` };
+        }
+        while (i < len && isDigitChar(input[i]!)) {
+          i += 1;
+        }
+      }
+      if (i < len && input[i] === '.') {
+        return { ok: false, error: `Unexpected decimal point at position ${i}` };
+      }
+      tokens.push({ kind: 'number', value: input.slice(start, i), pos: start });
+      continue;
+    }
+
+    if (isIdentStart(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && isIdentRest(input[i]!)) {
+        i += 1;
+      }
+      tokens.push({ kind: 'ident', value: input.slice(start, i), pos: start });
+      continue;
+    }
+
+    if (ch === '(') {
+      tokens.push({ kind: 'lparen', value: '(', pos: i });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ kind: 'rparen', value: ')', pos: i });
+      i += 1;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ kind: 'comma', value: ',', pos: i });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '=') {
+      tokens.push({ kind: 'op', value: ch, pos: i });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '!' && i + 1 < len && input[i + 1] === '=') {
+      tokens.push({ kind: 'op', value: '!=', pos: i });
+      i += 2;
+      continue;
+    }
+
+    if (ch === '<' || ch === '>') {
+      if (i + 1 < len && input[i + 1] === '=') {
+        tokens.push({ kind: 'op', value: `${ch}=`, pos: i });
+        i += 2;
+      } else {
+        tokens.push({ kind: 'op', value: ch, pos: i });
+        i += 1;
+      }
+      continue;
+    }
+
+    return { ok: false, error: `Unsupported character "${ch}" at position ${i}` };
+  }
+
+  return { ok: true, tokens };
+}
+
+const ALLOWED_FN_SET: ReadonlySet<string> = new Set(['ROUND', 'MIN', 'MAX', 'SUM', 'IF', 'VAT']);
+const COMPARE_OPS: ReadonlySet<string> = new Set(['=', '!=', '<', '<=', '>', '>=']);
+
+function isLiteralZeroNode(node: SignFormulaAstNode): boolean {
+  if (node.kind === 'number') {
+    return /^0+(?:\.0+)?$/.test(node.raw);
+  }
+  if (node.kind === 'unary') {
+    return isLiteralZeroNode(node.arg);
+  }
+  return false;
+}
+
+export function parseSignFormulaAst(expression: string): ParseSignFormulaResult {
+  const trimmed = expression.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: 'Formula expression must not be empty' };
+  }
+  if (trimmed.length > SIGN_FORMULA_EXPRESSION_MAX) {
+    return { ok: false, error: `Formula expression exceeds ${SIGN_FORMULA_EXPRESSION_MAX} characters` };
+  }
+
+  const lexed = tokenizeSignFormula(trimmed);
+  if (!lexed.ok) {
+    return lexed;
+  }
+  const tokens = lexed.tokens;
+  if (tokens.length === 0) {
+    return { ok: false, error: 'Formula expression must not be empty' };
+  }
+
+  let cursor = 0;
+  let nodeCount = 0;
+  const refSet = new Set<string>();
+  const references: string[] = [];
+
+  const peek = (): FormulaToken | undefined => tokens[cursor];
+  const consume = (): FormulaToken => {
+    const tok = tokens[cursor]!;
+    cursor += 1;
+    return tok;
+  };
+
+  const countNode = (depth: number, node: SignFormulaAstNode): SignFormulaAstNode => {
+    if (depth > SIGN_FORMULA_MAX_AST_DEPTH) {
+      throw new Error(`Formula exceeds maximum nesting depth of ${SIGN_FORMULA_MAX_AST_DEPTH}`);
+    }
+    nodeCount += 1;
+    if (nodeCount > SIGN_FORMULA_MAX_AST_NODES) {
+      throw new Error(`Formula exceeds maximum complexity of ${SIGN_FORMULA_MAX_AST_NODES} AST nodes`);
+    }
+    return node;
+  };
+
+  const parseAdditive = (depth: number): SignFormulaAstNode => {
+    if (depth > SIGN_FORMULA_MAX_AST_DEPTH) {
+      throw new Error(`Formula exceeds maximum nesting depth of ${SIGN_FORMULA_MAX_AST_DEPTH}`);
+    }
+    let left = parseMultiplicative(depth);
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.kind !== 'op' || (tok.value !== '+' && tok.value !== '-')) {
+        break;
+      }
+      consume();
+      const right = parseMultiplicative(depth + 1);
+      left = countNode(depth, { kind: 'binary', op: tok.value, left, right });
+    }
+    return left;
+  };
+
+  const parseMultiplicative = (depth: number): SignFormulaAstNode => {
+    if (depth > SIGN_FORMULA_MAX_AST_DEPTH) {
+      throw new Error(`Formula exceeds maximum nesting depth of ${SIGN_FORMULA_MAX_AST_DEPTH}`);
+    }
+    let left = parseUnary(depth);
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.kind !== 'op' || (tok.value !== '*' && tok.value !== '/')) {
+        break;
+      }
+      consume();
+      const right = parseUnary(depth + 1);
+      if (tok.value === '/' && isLiteralZeroNode(right)) {
+        throw new Error('Division by zero in formula');
+      }
+      left = countNode(depth, { kind: 'binary', op: tok.value, left, right });
+    }
+    return left;
+  };
+
+  const parseUnary = (depth: number): SignFormulaAstNode => {
+    if (depth > SIGN_FORMULA_MAX_AST_DEPTH) {
+      throw new Error(`Formula exceeds maximum nesting depth of ${SIGN_FORMULA_MAX_AST_DEPTH}`);
+    }
+    const tok = peek();
+    if (tok && tok.kind === 'op' && (tok.value === '+' || tok.value === '-')) {
+      consume();
+      const arg = parseUnary(depth + 1);
+      return countNode(depth, { kind: 'unary', op: tok.value, arg });
+    }
+    return parsePrimary(depth);
+  };
+
+  const parseIfCondition = (depth: number): SignFormulaAstNode => {
+    const left = parseAdditive(depth);
+    const tok = peek();
+    if (tok && tok.kind === 'op' && COMPARE_OPS.has(tok.value)) {
+      consume();
+      const right = parseAdditive(depth + 1);
+      return countNode(depth, {
+        kind: 'compare',
+        op: tok.value as SignFormulaCompareOp,
+        left,
+        right,
+      });
+    }
+    return left;
+  };
+
+  const parsePrimary = (depth: number): SignFormulaAstNode => {
+    if (depth > SIGN_FORMULA_MAX_AST_DEPTH) {
+      throw new Error(`Formula exceeds maximum nesting depth of ${SIGN_FORMULA_MAX_AST_DEPTH}`);
+    }
+    const tok = peek();
+    if (!tok) {
+      throw new Error('Unexpected end of formula expression');
+    }
+
+    if (tok.kind === 'number') {
+      consume();
+      return countNode(depth, { kind: 'number', raw: tok.value });
+    }
+
+    if (tok.kind === 'lparen') {
+      consume();
+      const inner = parseAdditive(depth + 1);
+      const close = peek();
+      if (!close || close.kind !== 'rparen') {
+        throw new Error(`Missing closing parenthesis for "(" at position ${tok.pos}`);
+      }
+      consume();
+      return inner;
+    }
+
+    if (tok.kind === 'ident') {
+      consume();
+      const next = peek();
+      if (next && next.kind === 'lparen') {
+        const upper = tok.value.toUpperCase();
+        if (!ALLOWED_FN_SET.has(upper)) {
+          throw new Error(`Unsupported formula function "${tok.value}"`);
+        }
+        const fnName = upper as SignFormulaFnName;
+        consume(); // '('
+        const args: SignFormulaAstNode[] = [];
+        if (peek()?.kind !== 'rparen') {
+          while (true) {
+            const argNode =
+              fnName === 'IF' && args.length === 0 ? parseIfCondition(depth + 1) : parseAdditive(depth + 1);
+            args.push(argNode);
+            const after = peek();
+            if (!after) {
+              throw new Error(`Unclosed function call "${fnName}("`);
+            }
+            if (after.kind === 'comma') {
+              consume();
+              continue;
+            }
+            if (after.kind === 'rparen') {
+              break;
+            }
+            throw new Error(`Unexpected token "${after.value}" inside "${fnName}(...)" at position ${after.pos}`);
+          }
+        }
+        const close = peek();
+        if (!close || close.kind !== 'rparen') {
+          throw new Error(`Missing closing parenthesis in "${fnName}(...)"`);
+        }
+        consume();
+
+        if (fnName === 'ROUND') {
+          if (args.length !== 2) {
+            throw new Error('ROUND(x, n) requires exactly 2 arguments');
+          }
+          const scaleArg = args[1]!;
+          if (scaleArg.kind !== 'number' || !/^[0-9]+$/.test(scaleArg.raw)) {
+            throw new Error('ROUND(x, n) second argument must be an integer between 0 and 4');
+          }
+          const scaleNum = Number(scaleArg.raw);
+          if (!Number.isInteger(scaleNum) || scaleNum < 0 || scaleNum > 4) {
+            throw new Error('ROUND(x, n) precision must be between 0 and 4');
+          }
+        } else if (fnName === 'IF') {
+          if (args.length !== 3) {
+            throw new Error('IF(cond, thenValue, elseValue) requires exactly 3 arguments');
+          }
+        } else if (fnName === 'VAT') {
+          if (args.length !== 2) {
+            throw new Error('VAT(amount, percent) requires exactly 2 arguments');
+          }
+        } else {
+          if (args.length < 1 || args.length > 32) {
+            throw new Error(`${fnName}(...) requires between 1 and 32 arguments`);
+          }
+        }
+
+        return countNode(depth, { kind: 'call', fn: fnName, args });
+      }
+
+      if (!SIGN_FIELD_KEY_PATTERN.test(tok.value)) {
+        throw new Error(`Invalid field reference "${tok.value}" at position ${tok.pos}`);
+      }
+      if (!refSet.has(tok.value)) {
+        refSet.add(tok.value);
+        references.push(tok.value);
+      }
+      return countNode(depth, { kind: 'ident', fieldKey: tok.value });
+    }
+
+    throw new Error(`Unexpected token "${tok.value}" at position ${tok.pos}`);
+  };
+
+  try {
+    const ast = parseAdditive(1);
+    if (cursor < tokens.length) {
+      const leftover = tokens[cursor]!;
+      return { ok: false, error: `Unexpected token "${leftover.value}" at position ${leftover.pos}` };
+    }
+    return { ok: true, ast, references, nodeCount };
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Invalid formula syntax' };
+  }
+}
+
+export function extractSignFormulaReferences(expression: string): string[] {
+  const parsed = parseSignFormulaAst(expression);
+  return parsed.ok ? parsed.references : [];
+}
+
+export const zSignFieldFormula = z
+  .strictObject({
+    expression: z.string().trim().min(1).max(SIGN_FORMULA_EXPRESSION_MAX),
+    decimals: zSignFormulaDecimals,
+    currency: zSignFormulaCurrency.optional(),
+  })
+  .superRefine((formula, ctx) => {
+    const parsed = parseSignFormulaAst(formula.expression);
+    if (!parsed.ok) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expression'],
+        message: parsed.error,
+      });
+    }
+  });
+
+export type SignFieldFormula = z.infer<typeof zSignFieldFormula>;
+
+export interface SignDependencyFieldValue {
+  fieldType?: string | null | undefined;
+  valueText?: string | null | undefined;
+  valueChecked?: boolean | null | undefined;
+  filled?: boolean | undefined;
+}
+
+export interface SignLogicGraphFieldInput {
+  id?: string | null | undefined;
+  fieldKey?: string | null | undefined;
+  fieldType: string;
+  ownerId: string;
+  routingOrder: number;
+  condition?: SignFieldCondition | null | undefined;
+  formula?: SignFieldFormula | null | undefined;
+}
+
+export interface SignLogicGraphValidationResult {
+  ok: boolean;
+  errors: string[];
+  topologicalOrder: number[];
+}
+
+export function extractSignConditionReferences(condition: SignFieldCondition | null | undefined): string[] {
+  if (!condition) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rule of condition.rules) {
+    if (!seen.has(rule.fieldKey)) {
+      seen.add(rule.fieldKey);
+      out.push(rule.fieldKey);
+    }
+  }
+  return out;
+}
+
+export function validateSignFieldLogicGraph(
+  fields: readonly SignLogicGraphFieldInput[],
+  options?: { routingMode?: 'parallel' | 'sequential' | string | undefined },
+): SignLogicGraphValidationResult {
+  const errors: string[] = [];
+  const routingMode = options?.routingMode === 'sequential' ? 'sequential' : 'parallel';
+  const indexByKey = new Map<string, number>();
+
+  for (let i = 0; i < fields.length; i += 1) {
+    const f = fields[i]!;
+    const rawKey = f.fieldKey ?? null;
+    if (rawKey !== null && rawKey !== undefined) {
+      if (!SIGN_FIELD_KEY_PATTERN.test(rawKey)) {
+        errors.push(`Field #${i + 1} has invalid fieldKey "${rawKey}"`);
+      } else if (indexByKey.has(rawKey)) {
+        errors.push(`Duplicate fieldKey "${rawKey}"`);
+      } else {
+        indexByKey.set(rawKey, i);
+      }
+    }
+
+    if (f.condition !== null && f.condition !== undefined) {
+      if (SIGN_UNCONDITIONAL_FIELD_TYPES.has(f.fieldType)) {
+        errors.push(`Conditional visibility is not allowed on "${f.fieldType}" fields`);
+      }
+      const condParsed = zSignFieldCondition.safeParse(f.condition);
+      if (!condParsed.success) {
+        errors.push(condParsed.error.issues[0]?.message ?? `Invalid condition on field #${i + 1}`);
+      }
+    }
+
+    if (f.fieldType === 'formula') {
+      if (!f.formula) {
+        errors.push(`Formula field "${rawKey ?? `#${i + 1}`}" requires a formula definition`);
+      } else {
+        const formulaParsed = zSignFieldFormula.safeParse(f.formula);
+        if (!formulaParsed.success) {
+          errors.push(formulaParsed.error.issues[0]?.message ?? `Invalid formula on field #${i + 1}`);
+        }
+      }
+    } else if (f.formula !== null && f.formula !== undefined) {
+      errors.push(`Field #${i + 1} of type "${f.fieldType}" cannot define a formula`);
+    }
+  }
+
+  const n = fields.length;
+  const inDegree = Array.from({ length: n }, () => 0);
+  const dependents: number[][] = Array.from({ length: n }, () => []);
+  const edgeSet = new Set<string>();
+
+  for (let i = 0; i < n; i += 1) {
+    const f = fields[i]!;
+    const refs = new Set<string>();
+    for (const k of extractSignConditionReferences(f.condition)) refs.add(k);
+    if (f.fieldType === 'formula' && f.formula) {
+      for (const k of extractSignFormulaReferences(f.formula.expression)) refs.add(k);
+    }
+
+    for (const refKey of refs) {
+      const targetIdx = indexByKey.get(refKey);
+      if (targetIdx === undefined) {
+        errors.push(`Field "${f.fieldKey ?? `#${i + 1}`}" references unknown fieldKey "${refKey}"`);
+        continue;
+      }
+      if (targetIdx === i) {
+        errors.push(`Field "${refKey}" cannot reference itself`);
+        continue;
+      }
+      const depField = fields[targetIdx]!;
+      const sameOwner = depField.ownerId === f.ownerId;
+      if (routingMode === 'parallel') {
+        if (!sameOwner) {
+          errors.push(
+            `Field "${f.fieldKey ?? `#${i + 1}`}" cannot depend on "${refKey}" belonging to another signer in parallel routing mode`,
+          );
+        }
+      } else {
+        const strictlyEarlierOrder = depField.routingOrder < f.routingOrder;
+        if (!sameOwner && !strictlyEarlierOrder) {
+          errors.push(
+            `Field "${f.fieldKey ?? `#${i + 1}`}" (order ${f.routingOrder}) can only depend on same-signer or strictly earlier signingOrder fields (referenced "${refKey}" is order ${depField.routingOrder})`,
+          );
+        }
+      }
+
+      const edgeId = `${targetIdx}->${i}`;
+      if (!edgeSet.has(edgeId)) {
+        edgeSet.add(edgeId);
+        dependents[targetIdx]!.push(i);
+        inDegree[i] = (inDegree[i] ?? 0) + 1;
+      }
+    }
+  }
+
+  const queue: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (inDegree[i] === 0) queue.push(i);
+  }
+  const order: number[] = [];
+  let head = 0;
+  while (head < queue.length) {
+    const u = queue[head]!;
+    head += 1;
+    order.push(u);
+    for (const v of dependents[u]!) {
+      inDegree[v] = (inDegree[v] ?? 0) - 1;
+      if (inDegree[v] === 0) {
+        queue.push(v);
+      }
+    }
+  }
+
+  if (order.length < n) {
+    errors.push('Cyclic dependency detected across conditional/formula fields');
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    topologicalOrder: order,
+  };
+}
+
+export interface SignEvaluatableField {
+  id: string;
+  fieldKey?: string | null | undefined;
+  fieldType: string;
+  required: boolean;
+  valueText?: string | null | undefined;
+  condition?: SignFieldCondition | null | undefined;
+  formula?: SignFieldFormula | null | undefined;
+}
+
+export interface SignFieldAnswerInput {
+  valueText?: string | null | undefined;
+  valueChecked?: boolean | null | undefined;
+  signaturePngBase64?: string | null | undefined;
+  hasAttachment?: boolean | undefined;
+}
+
+export type SignFormulaEvalErrorCode =
+  | 'SYNTAX_ERROR'
+  | 'DIVISION_BY_ZERO'
+  | 'NON_NUMERIC_DEPENDENCY'
+  | 'CYCLE_ERROR';
+
+export interface EvaluateSignFieldLogicResult {
+  visibleByFieldId: Record<string, boolean>;
+  hiddenFieldIds: string[];
+  computedFormulas: Record<string, string>;
+  formulaErrors: Record<string, SignFormulaEvalErrorCode>;
+}
+
+interface ResolvedFieldRuntimeState {
+  visible: boolean;
+  fieldType: string;
+  filled: boolean;
+  valueText: string;
+  valueChecked: boolean;
+}
+
+function resolveNumericString(state: ResolvedFieldRuntimeState | undefined): { ok: true; value: string } | { ok: false } {
+  if (!state || !state.visible) {
+    return { ok: true, value: '0' };
+  }
+  if (state.fieldType === 'checkbox') {
+    return { ok: true, value: state.valueChecked ? '1' : '0' };
+  }
+  const trimmed = state.valueText.trim();
+  if (trimmed === '') {
+    return { ok: true, value: '0' };
+  }
+  if (!SIGN_NUMERIC_VALUE_PATTERN.test(trimmed)) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function evaluateConditionRule(
+  rule: SignFieldConditionRule,
+  depState: ResolvedFieldRuntimeState | undefined,
+  Decimal: SignDecimalCtor,
+): boolean {
+  const visible = depState?.visible ?? true;
+  const filled = visible && Boolean(depState?.filled);
+  const checked = visible && Boolean(depState?.valueChecked);
+  const textVal = visible ? (depState?.valueText ?? '').trim() : '';
+
+  switch (rule.op) {
+    case 'is_filled':
+      return filled;
+    case 'is_empty':
+      return !filled;
+    case 'is_checked':
+      return checked;
+    case 'is_unchecked':
+      return !checked;
+    case 'equals':
+      return textVal === (rule.value ?? '').trim();
+    case 'not_equals':
+      return textVal !== (rule.value ?? '').trim();
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      const numeric = resolveNumericString(depState);
+      if (!numeric.ok) return false;
+      const rhsRaw = (rule.value ?? '').trim();
+      if (!SIGN_NUMERIC_VALUE_PATTERN.test(rhsRaw)) return false;
+      const cmp = new Decimal(numeric.value).cmp(rhsRaw);
+      if (rule.op === 'gt') return cmp > 0;
+      if (rule.op === 'gte') return cmp >= 0;
+      if (rule.op === 'lt') return cmp < 0;
+      return cmp <= 0;
+    }
+  }
+}
+
+function evaluateCondition(
+  condition: SignFieldCondition | null | undefined,
+  resolvedByKey: ReadonlyMap<string, ResolvedFieldRuntimeState>,
+  Decimal: SignDecimalCtor,
+): boolean {
+  if (!condition) return true;
+  if (condition.rules.length === 0) return true;
+  if (condition.mode === 'all') {
+    return condition.rules.every((r) => evaluateConditionRule(r, resolvedByKey.get(r.fieldKey), Decimal));
+  }
+  return condition.rules.some((r) => evaluateConditionRule(r, resolvedByKey.get(r.fieldKey), Decimal));
+}
+
+function evaluateFormulaAstNode(
+  node: SignFormulaAstNode,
+  resolvedByKey: ReadonlyMap<string, ResolvedFieldRuntimeState>,
+  Decimal: SignDecimalCtor,
+): SignDecimalLike {
+  switch (node.kind) {
+    case 'number':
+      return new Decimal(node.raw);
+    case 'ident': {
+      const numeric = resolveNumericString(resolvedByKey.get(node.fieldKey));
+      if (!numeric.ok) {
+        throw new Error('NON_NUMERIC_DEPENDENCY');
+      }
+      return new Decimal(numeric.value);
+    }
+    case 'unary': {
+      const val = evaluateFormulaAstNode(node.arg, resolvedByKey, Decimal);
+      return node.op === '-' ? new Decimal(0).minus(val.toFixed()) : val;
+    }
+    case 'binary': {
+      const left = evaluateFormulaAstNode(node.left, resolvedByKey, Decimal);
+      const right = evaluateFormulaAstNode(node.right, resolvedByKey, Decimal);
+      switch (node.op) {
+        case '+':
+          return left.plus(right.toFixed());
+        case '-':
+          return left.minus(right.toFixed());
+        case '*':
+          return left.times(right.toFixed());
+        case '/': {
+          if (right.isZero()) {
+            throw new Error('DIVISION_BY_ZERO');
+          }
+          return left.div(right.toFixed());
+        }
+      }
+    }
+    case 'compare': {
+      const left = evaluateFormulaAstNode(node.left, resolvedByKey, Decimal);
+      const right = evaluateFormulaAstNode(node.right, resolvedByKey, Decimal);
+      const cmp = left.cmp(right.toFixed());
+      let matched = false;
+      if (node.op === '=') matched = cmp === 0;
+      else if (node.op === '!=') matched = cmp !== 0;
+      else if (node.op === '<') matched = cmp < 0;
+      else if (node.op === '<=') matched = cmp <= 0;
+      else if (node.op === '>') matched = cmp > 0;
+      else matched = cmp >= 0;
+      return new Decimal(matched ? 1 : 0);
+    }
+    case 'call': {
+      switch (node.fn) {
+        case 'ROUND': {
+          const val = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          const dpNode = node.args[1]!;
+          const dp = dpNode.kind === 'number' ? Number(dpNode.raw) : 0;
+          return val.toDecimalPlaces(dp);
+        }
+        case 'MIN': {
+          let minVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          for (let i = 1; i < node.args.length; i += 1) {
+            const nextVal = evaluateFormulaAstNode(node.args[i]!, resolvedByKey, Decimal);
+            if (nextVal.cmp(minVal.toFixed()) < 0) {
+              minVal = nextVal;
+            }
+          }
+          return minVal;
+        }
+        case 'MAX': {
+          let maxVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          for (let i = 1; i < node.args.length; i += 1) {
+            const nextVal = evaluateFormulaAstNode(node.args[i]!, resolvedByKey, Decimal);
+            if (nextVal.cmp(maxVal.toFixed()) > 0) {
+              maxVal = nextVal;
+            }
+          }
+          return maxVal;
+        }
+        case 'SUM': {
+          let acc: SignDecimalLike = new Decimal(0);
+          for (const arg of node.args) {
+            const nextVal = evaluateFormulaAstNode(arg, resolvedByKey, Decimal);
+            acc = acc.plus(nextVal.toFixed());
+          }
+          return acc;
+        }
+        case 'IF': {
+          const condVal = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          const branch = !condVal.isZero() ? node.args[1]! : node.args[2]!;
+          return evaluateFormulaAstNode(branch, resolvedByKey, Decimal);
+        }
+        case 'VAT': {
+          const amount = evaluateFormulaAstNode(node.args[0]!, resolvedByKey, Decimal);
+          const percent = evaluateFormulaAstNode(node.args[1]!, resolvedByKey, Decimal);
+          return amount.times(percent.toFixed()).div(100);
+        }
+      }
+    }
+  }
+}
+
+export function evaluateSignFieldLogic(params: {
+  fields: readonly SignEvaluatableField[];
+  answers: Readonly<Record<string, SignFieldAnswerInput | undefined>>;
+  dependencyValues?: Readonly<Record<string, SignDependencyFieldValue | string | null | undefined>> | undefined;
+  Decimal: SignDecimalCtor;
+}): EvaluateSignFieldLogicResult {
+  const { fields, answers, dependencyValues, Decimal } = params;
+  const visibleByFieldId: Record<string, boolean> = {};
+  const hiddenFieldIds: string[] = [];
+  const computedFormulas: Record<string, string> = {};
+  const formulaErrors: Record<string, SignFormulaEvalErrorCode> = {};
+
+  const resolvedByKey = new Map<string, ResolvedFieldRuntimeState>();
+  if (dependencyValues) {
+    for (const [key, rawDep] of Object.entries(dependencyValues)) {
+      if (!SIGN_FIELD_KEY_PATTERN.test(key)) continue;
+      if (typeof rawDep === 'string') {
+        const trimmed = rawDep.trim();
+        resolvedByKey.set(key, {
+          visible: true,
+          fieldType: 'text',
+          filled: trimmed.length > 0,
+          valueText: trimmed,
+          valueChecked: false,
+        });
+      } else if (rawDep && typeof rawDep === 'object') {
+        const textVal = typeof rawDep.valueText === 'string' ? rawDep.valueText.trim() : '';
+        const checkedVal = rawDep.valueChecked === true;
+        const fieldType = typeof rawDep.fieldType === 'string' && rawDep.fieldType ? rawDep.fieldType : 'text';
+        const filled =
+          typeof rawDep.filled === 'boolean'
+            ? rawDep.filled
+            : fieldType === 'checkbox'
+              ? checkedVal
+              : textVal.length > 0;
+        resolvedByKey.set(key, {
+          visible: true,
+          fieldType,
+          filled,
+          valueText: textVal,
+          valueChecked: checkedVal,
+        });
+      }
+    }
+  }
+
+  const indexByKey = new Map<string, number>();
+  for (let i = 0; i < fields.length; i += 1) {
+    const k = fields[i]!.fieldKey;
+    if (k && SIGN_FIELD_KEY_PATTERN.test(k) && !indexByKey.has(k)) {
+      indexByKey.set(k, i);
+    }
+  }
+
+  const n = fields.length;
+  const inDegree = Array.from({ length: n }, () => 0);
+  const dependents: number[][] = Array.from({ length: n }, () => []);
+  const edgeSet = new Set<string>();
+
+  for (let i = 0; i < n; i += 1) {
+    const f = fields[i]!;
+    const refs = new Set<string>();
+    for (const k of extractSignConditionReferences(f.condition)) refs.add(k);
+    if (f.fieldType === 'formula' && f.formula) {
+      for (const k of extractSignFormulaReferences(f.formula.expression)) refs.add(k);
+    }
+    for (const refKey of refs) {
+      const targetIdx = indexByKey.get(refKey);
+      if (targetIdx === undefined || targetIdx === i) continue;
+      const edgeId = `${targetIdx}->${i}`;
+      if (!edgeSet.has(edgeId)) {
+        edgeSet.add(edgeId);
+        dependents[targetIdx]!.push(i);
+        inDegree[i] = (inDegree[i] ?? 0) + 1;
+      }
+    }
+  }
+
+  const queue: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (inDegree[i] === 0) queue.push(i);
+  }
+  const order: number[] = [];
+  let head = 0;
+  while (head < queue.length) {
+    const u = queue[head]!;
+    head += 1;
+    order.push(u);
+    for (const v of dependents[u]!) {
+      inDegree[v] = (inDegree[v] ?? 0) - 1;
+      if (inDegree[v] === 0) queue.push(v);
+    }
+  }
+
+  const inOrderSet = new Set(order);
+  for (const idx of order) {
+    const f = fields[idx]!;
+    const isUnconditionalType = SIGN_UNCONDITIONAL_FIELD_TYPES.has(f.fieldType);
+    const visible = isUnconditionalType ? true : evaluateCondition(f.condition, resolvedByKey, Decimal);
+    visibleByFieldId[f.id] = visible;
+
+    if (!visible) {
+      hiddenFieldIds.push(f.id);
+      if (f.fieldKey) {
+        resolvedByKey.set(f.fieldKey, {
+          visible: false,
+          fieldType: f.fieldType,
+          filled: false,
+          valueText: '',
+          valueChecked: false,
+        });
+      }
+      continue;
+    }
+
+    if (f.fieldType === 'formula') {
+      if (!f.formula) {
+        formulaErrors[f.id] = 'SYNTAX_ERROR';
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'formula',
+            filled: false,
+            valueText: '',
+            valueChecked: false,
+          });
+        }
+        continue;
+      }
+      const parsed = parseSignFormulaAst(f.formula.expression);
+      if (!parsed.ok) {
+        formulaErrors[f.id] = 'SYNTAX_ERROR';
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'formula',
+            filled: false,
+            valueText: '',
+            valueChecked: false,
+          });
+        }
+        continue;
+      }
+      try {
+        const rawValue = evaluateFormulaAstNode(parsed.ast, resolvedByKey, Decimal);
+        const rounded = rawValue.toDecimalPlaces(f.formula.decimals);
+        const canonical = rounded.toFixed(f.formula.decimals);
+        computedFormulas[f.id] = canonical;
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'formula',
+            filled: true,
+            valueText: canonical,
+            valueChecked: false,
+          });
+        }
+      } catch (err: unknown) {
+        const code = err instanceof Error ? err.message : '';
+        if (code === 'DIVISION_BY_ZERO') {
+          formulaErrors[f.id] = 'DIVISION_BY_ZERO';
+        } else if (code === 'NON_NUMERIC_DEPENDENCY') {
+          formulaErrors[f.id] = 'NON_NUMERIC_DEPENDENCY';
+        } else {
+          formulaErrors[f.id] = 'SYNTAX_ERROR';
+        }
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'formula',
+            filled: false,
+            valueText: '',
+            valueChecked: false,
+          });
+        }
+      }
+      continue;
+    }
+
+    const ans = answers[f.id];
+    const valueText = (ans?.valueText ?? f.valueText ?? '').trim();
+    const valueChecked = ans?.valueChecked === true;
+    let filled = false;
+    if (f.fieldType === 'signature' || f.fieldType === 'stamp') {
+      filled = Boolean(ans?.signaturePngBase64);
+    } else if (f.fieldType === 'initials') {
+      filled = Boolean(ans?.signaturePngBase64 || valueText);
+    } else if (f.fieldType === 'checkbox') {
+      filled = valueChecked;
+    } else if (f.fieldType === 'attachment') {
+      filled = Boolean(ans?.hasAttachment);
+    } else {
+      filled = valueText.length > 0;
+    }
+
+    if (f.fieldKey) {
+      resolvedByKey.set(f.fieldKey, {
+        visible: true,
+        fieldType: f.fieldType,
+        filled,
+        valueText,
+        valueChecked,
+      });
+    }
+  }
+
+  for (let i = 0; i < n; i += 1) {
+    if (!inOrderSet.has(i)) {
+      const f = fields[i]!;
+      visibleByFieldId[f.id] = true;
+      if (f.fieldType === 'formula') {
+        formulaErrors[f.id] = 'CYCLE_ERROR';
+      }
+    }
+  }
+
+  return {
+    visibleByFieldId,
+    hiddenFieldIds,
+    computedFormulas,
+    formulaErrors,
+  };
+}
+
+function addThousandsCommas(intDigits: string): string {
+  if (intDigits.length <= 3) return intDigits;
+  let out = '';
+  let count = 0;
+  for (let i = intDigits.length - 1; i >= 0; i -= 1) {
+    if (count > 0 && count % 3 === 0) {
+      out = `,${out}`;
+    }
+    out = `${intDigits[i]}${out}`;
+    count += 1;
+  }
+  return out;
+}
+
+export function formatSignNumericValue(
+  canonicalDecimal: string | null | undefined,
+  options?: { decimals?: SignFormulaDecimals | undefined; currency?: SignFormulaCurrency | undefined } | undefined,
+): string {
+  const raw = (canonicalDecimal ?? '').trim();
+  if (!raw || !SIGN_NUMERIC_VALUE_PATTERN.test(raw)) {
+    return raw;
+  }
+  const negative = raw.startsWith('-');
+  const unsigned = negative ? raw.slice(1) : raw;
+  const dotIdx = unsigned.indexOf('.');
+  const intPartRaw = dotIdx === -1 ? unsigned : unsigned.slice(0, dotIdx);
+  const fracPartRaw = dotIdx === -1 ? '' : unsigned.slice(dotIdx + 1);
+  const intPartClean = intPartRaw.replace(/^0+(?=\d)/, '') || '0';
+
+  let fracOut = fracPartRaw;
+  if (options?.decimals !== undefined) {
+    if (options.decimals === 0) {
+      fracOut = '';
+    } else if (fracPartRaw.length < options.decimals) {
+      fracOut = fracPartRaw.padEnd(options.decimals, '0');
+    } else {
+      fracOut = fracPartRaw.slice(0, options.decimals);
+    }
+  }
+
+  const grouped = addThousandsCommas(intPartClean);
+  const numberBody = fracOut.length > 0 ? `${grouped}.${fracOut}` : grouped;
+  const currency = options?.currency ?? 'none';
+
+  if (currency === 'VND') {
+    return `${negative ? '-' : ''}${numberBody} VND`;
+  }
+  if (currency === 'USD') {
+    return `${negative ? '-$' : '$'}${numberBody}`;
+  }
+  return `${negative ? '-' : ''}${numberBody}`;
+}

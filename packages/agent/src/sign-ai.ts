@@ -565,6 +565,51 @@ export interface SignModelResponse<T> {
 
 export type SignModelCall<T> = (args: { system: string; prompt: string }) => Promise<SignModelResponse<T>>;
 
+export interface SignLogicSuggestFieldInput {
+  fieldId: string;
+  fieldKey: string;
+  fieldType: string;
+  label: string | null;
+  signerOrder: number;
+}
+
+export interface SignLogicSuggestRequest {
+  envelopeTitle: string;
+  routingMode: 'parallel' | 'sequential';
+  fields: readonly SignLogicSuggestFieldInput[];
+}
+
+export interface SignLogicSuggestConditionRuleOutput {
+  fieldKey: string;
+  op: 'equals' | 'not_equals' | 'is_checked' | 'is_unchecked' | 'is_filled' | 'is_empty' | 'gt' | 'gte' | 'lt' | 'lte';
+  value?: string | null;
+}
+
+export interface SignLogicSuggestModelItem {
+  fieldId: string;
+  fieldKey: string;
+  reason: string;
+  condition: {
+    mode: 'all' | 'any';
+    rules: SignLogicSuggestConditionRuleOutput[];
+  } | null;
+  formula: {
+    expression: string;
+    decimals: number;
+    currency?: 'VND' | 'USD' | 'none' | null;
+  } | null;
+}
+
+export interface SignLogicSuggestModelOutput {
+  suggestions: SignLogicSuggestModelItem[];
+}
+
+export interface SignLogicSuggestAiResult {
+  kind: 'suggestions' | 'none';
+  code: 'OK' | 'NO_FIELDS' | 'EMPTY';
+  suggestions: SignLogicSuggestModelItem[];
+}
+
 export interface SignAiGenerators {
   fieldPropose?: SignModelCall<SignFieldProposeModelOutput>;
   clauseSummary?: SignModelCall<SignClauseSummaryModelOutput>;
@@ -577,7 +622,52 @@ export interface SignAiGenerators {
   packetConsistency?: SignModelCall<SignPacketConsistencyModelOutput>;
   templatePrefill?: SignModelCall<SignTemplatePrefillModelOutput>;
   addendumDraft?: SignModelCall<SignAddendumDraftModelOutput>;
+  logicSuggest?: SignModelCall<SignLogicSuggestModelOutput>;
 }
+
+const zLogicSuggestModelOutput = z.strictObject({
+  suggestions: z
+    .array(
+      z.strictObject({
+        fieldId: z.string(),
+        fieldKey: z.string(),
+        reason: z.string(),
+        condition: z
+          .strictObject({
+            mode: z.enum(['all', 'any']),
+            rules: z
+              .array(
+                z.strictObject({
+                  fieldKey: z.string(),
+                  op: z.enum([
+                    'equals',
+                    'not_equals',
+                    'is_checked',
+                    'is_unchecked',
+                    'is_filled',
+                    'is_empty',
+                    'gt',
+                    'gte',
+                    'lt',
+                    'lte',
+                  ]),
+                  value: z.string().nullable().optional(),
+                }),
+              )
+              .max(10),
+          })
+          .nullable(),
+        formula: z
+          .strictObject({
+            expression: z.string(),
+            decimals: z.number().int().min(0).max(4),
+            currency: z.enum(['VND', 'USD', 'none']).nullable().optional(),
+          })
+          .nullable(),
+      }),
+    )
+    .max(30),
+});
 
 const zFieldProposeModelOutput = z.strictObject({
   fields: z.array(
@@ -4719,6 +4809,24 @@ export class SignAiReader {
             usage: { inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 },
           };
         }),
+      logicSuggest:
+        generate?.logicSuggest ??
+        (async ({ system, prompt }) => {
+          const r = await metered('sign.logic_suggest', () =>
+            generateText({
+              model: chatModel(this.config),
+              output: Output.object({ schema: zLogicSuggestModelOutput }),
+              system,
+              prompt,
+              abortSignal: AbortSignal.timeout(timeoutMs),
+              ...(this.config.maxRetries === undefined ? {} : { maxRetries: this.config.maxRetries }),
+            }),
+          );
+          return {
+            output: (r.output as SignLogicSuggestModelOutput | undefined) ?? null,
+            usage: { inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 },
+          };
+        }),
     };
   }
 
@@ -4909,6 +5017,38 @@ export class SignAiReader {
     });
     if (response.usage) onUsage?.(response.usage);
     return checkSignAddendumDraft(request, response.output);
+  }
+
+  async suggestFieldLogic(request: SignLogicSuggestRequest, onUsage?: AiUsageSink): Promise<SignLogicSuggestAiResult> {
+    if (request.fields.length < 2) {
+      return { kind: 'none', code: 'NO_FIELDS', suggestions: [] };
+    }
+    const system = [
+      'You are Vy, the AI coworker for Ludy eSign.',
+      'Suggest conditional visibility rules and pricing/VAT formulas for existing placed eSign fields.',
+      'Only reference fieldKey values from the provided field list. Never invent fieldId or fieldKey values.',
+      'Never attach conditions to signature, stamp, or initials fields.',
+      'Allowed formula functions: ROUND(x, n), MIN(...), MAX(...), SUM(...), IF(cond, a, b), VAT(amount, percent).',
+      'Respond with concise Vietnamese reasons and strict JSON matching the schema.',
+    ].join(' ');
+    const prompt = JSON.stringify({
+      envelopeTitle: request.envelopeTitle.slice(0, 200),
+      routingMode: request.routingMode,
+      fields: request.fields.slice(0, 80).map((f) => ({
+        fieldId: f.fieldId,
+        fieldKey: f.fieldKey,
+        fieldType: f.fieldType,
+        label: f.label ? f.label.slice(0, 120) : null,
+        signerOrder: f.signerOrder,
+      })),
+    });
+    const response = await this.generate.logicSuggest({ system, prompt });
+    if (response.usage) onUsage?.(response.usage);
+    const items = Array.isArray(response.output?.suggestions) ? response.output.suggestions : [];
+    if (items.length === 0) {
+      return { kind: 'none', code: 'EMPTY', suggestions: [] };
+    }
+    return { kind: 'suggestions', code: 'OK', suggestions: items };
   }
 }
 
