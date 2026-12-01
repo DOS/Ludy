@@ -112,18 +112,8 @@ describe('which cards each tab of Settings holds', () => {
     expect(html.indexOf('Nhắc duyệt đề xuất')).toBeGreaterThan(html.indexOf('data-card="members"'));
   });
 
-  it('Ứng dụng: the switches, the retention of conversations, the minutes templates, and the eSign link when sign runs', () => {
+  it('Ứng dụng: the switches, the retention of conversations and the minutes templates', () => {
     expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps', 'conversation-retention', 'minutes-templates']);
-    expect(render('SettingsAppsPage')).not.toContain('href="/o/$slug/sign/settings"');
-    modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings', 'sign'];
-    try {
-      const withSign = render('SettingsAppsPage');
-      expect(withSign).toContain('href="/o/$slug/sign/settings"');
-      expect(withSign).toContain('Chữ ký số &amp; con dấu');
-      expect(render('SettingsAppsPage', 'owner', 'en')).toContain('CA &amp; stamps');
-    } finally {
-      modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
-    }
   });
 
   it('Lịch hẹn: the working hours and the booking event types', () => {
@@ -146,9 +136,19 @@ describe('which cards each tab of Settings holds', () => {
     expect(cardsOf(render('SettingsAccountingPage'))).toEqual(['chart-of-accounts', 'misa-goods-codes', 'account-rules', 'bank-party-rules', 'bank-account-rules']);
   });
 
-  it('Kết nối: the integrations and the bank account numbers', () => {
+  it('Kết nối: the integrations, the bank account numbers, and the eSign link when sign runs', () => {
     expect(cardsOf(render('SettingsConnectionsPage'))).toEqual(['integrations', 'bank-account-numbers']);
     expect(cardsOf(render('SettingsConnectionsPage', 'member'))).toEqual(['integrations']);
+    expect(render('SettingsConnectionsPage')).not.toContain('href="/o/$slug/sign/settings"');
+    modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings', 'sign'];
+    try {
+      const withSign = render('SettingsConnectionsPage');
+      expect(withSign).toContain('href="/o/$slug/sign/settings"');
+      expect(withSign).toContain('Chữ ký số &amp; con dấu');
+      expect(render('SettingsConnectionsPage', 'owner', 'en')).toContain('CA &amp; stamps');
+    } finally {
+      modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
+    }
   });
 
   it('Bảo mật tài khoản: the person\'s own second factor and devices, and the team\'s devices for an admin', () => {
