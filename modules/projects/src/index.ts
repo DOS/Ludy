@@ -41,6 +41,29 @@ import {
   projectTimeSummary,
   projectTimeUpdate,
 } from './time.ts';
+import {
+  buildWorkloadWeekBuckets,
+  computeOverloadState,
+  isoWeekInfo,
+  isoWeekStart,
+  projectCapacityUpsert,
+  projectTaskSetEstimate,
+  projectWorkloadRebalance,
+  projectWorkloadSummary,
+  projectsWorkloadCommands,
+  projectsWorkloadQueries,
+} from './workload.ts';
+
+export {
+  buildWorkloadWeekBuckets,
+  computeOverloadState,
+  isoWeekInfo,
+  isoWeekStart,
+  projectCapacityUpsert,
+  projectTaskSetEstimate,
+  projectWorkloadRebalance,
+  projectWorkloadSummary,
+};
 
 export { hasDependencyPath, projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 export {
@@ -323,6 +346,7 @@ export const projectsCommands = [
   projectTimeLog,
   projectTimeUpdate,
   projectTimeDelete,
+  ...projectsWorkloadCommands,
 ];
 
 export const projectsQueries = [
@@ -351,4 +375,5 @@ export const projectsQueries = [
   ...projectGithubQueries,
   projectTimeSummary,
   projectTimeExportCsv,
+  ...projectsWorkloadQueries,
 ];

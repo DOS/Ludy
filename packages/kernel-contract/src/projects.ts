@@ -32,6 +32,23 @@ export const PROJECT_CYCLE_LIST_LIMIT = 100;
 export const PROJECT_CYCLE_VELOCITY_LIMIT = 12;
 export const PROJECT_TASK_STORY_POINTS_MIN = 0;
 export const PROJECT_TASK_STORY_POINTS_MAX = 100;
+export const PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES = 2400;
+export const PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES = 60;
+export const PROJECT_WORKLOAD_MAX_WEEKLY_MINUTES = 5040;
+export const PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS = 8;
+export const PROJECT_WORKLOAD_MIN_ACTIVE_TASKS = 1;
+export const PROJECT_WORKLOAD_MAX_ACTIVE_TASKS = 50;
+export const PROJECT_TASK_ESTIMATE_MIN_MINUTES = 15;
+export const PROJECT_TASK_ESTIMATE_MAX_MINUTES = 60000;
+export const PROJECT_WORKLOAD_TASKS_LIMIT = 2000;
+export const PROJECT_WORKLOAD_HORIZONS = ['1w', '2w', '4w'] as const;
+export type ProjectWorkloadHorizon = (typeof PROJECT_WORKLOAD_HORIZONS)[number];
+export const zProjectWorkloadHorizon = z.enum(PROJECT_WORKLOAD_HORIZONS);
+export const zProjectTaskEstimatedMinutes = z
+  .number()
+  .int()
+  .min(PROJECT_TASK_ESTIMATE_MIN_MINUTES)
+  .max(PROJECT_TASK_ESTIMATE_MAX_MINUTES);
 
 export const BUILTIN_PROJECT_TEMPLATE_KEYS = [
   'software-project',
@@ -327,6 +344,7 @@ export const zProjectTaskCreate = z.strictObject({
   checklist: zTaskChecklist.optional(),
   cycleId: zId.nullable().optional(),
   storyPoints: zProjectStoryPoints.nullable().optional(),
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
 });
 export type ProjectTaskCreateInput = z.infer<typeof zProjectTaskCreate>;
 
@@ -412,6 +430,7 @@ export const zProjectTaskCard = z.object({
   addedAt: z.string(),
   cycleId: zId.nullable().optional(),
   storyPoints: zProjectStoryPoints.nullable().optional(),
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
   recurrence: zProjectTaskRecurrence.nullable().optional(),
   recurrenceCount: z.number().int().nonnegative().optional(),
   recurrenceLastDue: zLocalDate.nullable().optional(),
@@ -1566,3 +1585,255 @@ export const zProjectTimeExportCsvResult = z.object({
 });
 export type ProjectTimeExportCsvResult = z.infer<typeof zProjectTimeExportCsvResult>;
 
+
+// Wave 8 resource planning, weekly team workload, and per-member capacity (#2602, #5461, ADR-0061).
+export const PROJECT_WORKLOAD_OVERLOAD_REASONS = ['minutes', 'tasks'] as const;
+export type ProjectWorkloadOverloadReason = (typeof PROJECT_WORKLOAD_OVERLOAD_REASONS)[number];
+
+export const zProjectWorkloadSummaryInput = z.strictObject({
+  horizon: zProjectWorkloadHorizon.default('2w'),
+  weekStart: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  projectId: zId.optional(),
+  projectStatus: z.array(zProjectStatus).max(4).optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type ProjectWorkloadSummaryInput = z.input<typeof zProjectWorkloadSummaryInput>;
+
+export const zProjectWorkloadWeekBucket = z.object({
+  weekStart: zLocalDate,
+  weekEnd: zLocalDate,
+  isoWeek: z.number().int().min(1).max(53),
+  isoYear: z.number().int().min(2000).max(2100),
+});
+export type ProjectWorkloadWeekBucket = z.infer<typeof zProjectWorkloadWeekBucket>;
+
+export const zProjectWorkloadTaskItem = z.object({
+  id: zId,
+  projectId: zId,
+  projectName: z.string(),
+  title: z.string(),
+  tainted: z.boolean(),
+  status: zTaskStatus,
+  assigneePositionId: zId.nullable(),
+  assigneeUserId: zId.nullable(),
+  startOn: zLocalDate.nullable(),
+  due: z.string().nullable(),
+  dueDate: zLocalDate.nullable(),
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
+  storyPoints: zProjectStoryPoints.nullable(),
+  openBlockerCount: z.number().int().nonnegative(),
+  isBlocked: z.boolean(),
+  isOverdue: z.boolean(),
+  checkedOut: z.boolean(),
+  revision: z.number().int().positive(),
+});
+export type ProjectWorkloadTaskItem = z.infer<typeof zProjectWorkloadTaskItem>;
+
+export const zProjectWorkloadCell = z.object({
+  weekStart: zLocalDate,
+  openTasks: z.number().int().nonnegative(),
+  todoTasks: z.number().int().nonnegative(),
+  inProgressTasks: z.number().int().nonnegative(),
+  inReviewTasks: z.number().int().nonnegative(),
+  waitingTasks: z.number().int().nonnegative(),
+  blockedTasks: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+  unestimatedTasks: z.number().int().nonnegative(),
+  loggedMinutes: z.number().int().nonnegative(),
+  storyPoints: z.number().int().nonnegative(),
+  overloaded: z.boolean(),
+  overloadReasons: z.array(z.enum(PROJECT_WORKLOAD_OVERLOAD_REASONS)),
+  tasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadCell = z.infer<typeof zProjectWorkloadCell>;
+
+export const zProjectWorkloadMemberCapacity = z.object({
+  weeklyMinutes: z.number().int().min(PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES).max(PROJECT_WORKLOAD_MAX_WEEKLY_MINUTES),
+  maxActiveTasks: z.number().int().min(PROJECT_WORKLOAD_MIN_ACTIVE_TASKS).max(PROJECT_WORKLOAD_MAX_ACTIVE_TASKS).nullable(),
+  hasOverride: z.boolean(),
+  canEdit: z.boolean(),
+});
+export type ProjectWorkloadMemberCapacity = z.infer<typeof zProjectWorkloadMemberCapacity>;
+
+export const zProjectWorkloadMemberOverdue = z.object({
+  openTasks: z.number().int().nonnegative(),
+  blockedTasks: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+  unestimatedTasks: z.number().int().nonnegative(),
+  storyPoints: z.number().int().nonnegative(),
+  tasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadMemberOverdue = z.infer<typeof zProjectWorkloadMemberOverdue>;
+
+export const zProjectWorkloadMemberRow = z.object({
+  userId: zId,
+  role: zRole,
+  displayName: z.string().nullable(),
+  email: z.string().nullable(),
+  positionIds: z.array(zId),
+  positionTitles: z.array(z.string()),
+  capacity: zProjectWorkloadMemberCapacity,
+  weeks: z.array(zProjectWorkloadCell),
+  overdue: zProjectWorkloadMemberOverdue,
+  unscheduledCount: z.number().int().nonnegative(),
+  unscheduledTasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadMemberRow = z.infer<typeof zProjectWorkloadMemberRow>;
+
+export const zProjectWorkloadUnassignedWeekCell = z.object({
+  weekStart: zLocalDate,
+  openTasks: z.number().int().nonnegative(),
+  blockedTasks: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+  storyPoints: z.number().int().nonnegative(),
+  tasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadUnassignedWeekCell = z.infer<typeof zProjectWorkloadUnassignedWeekCell>;
+
+export const zProjectWorkloadUnassignedBucket = z.object({
+  totalOpenTasks: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  unscheduledCount: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+  storyPoints: z.number().int().nonnegative(),
+  weeks: z.array(zProjectWorkloadUnassignedWeekCell),
+  tasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadUnassignedBucket = z.infer<typeof zProjectWorkloadUnassignedBucket>;
+
+export const zProjectWorkloadUnscheduledBucket = z.object({
+  totalCount: z.number().int().nonnegative(),
+  unassignedCount: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+  tasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadUnscheduledBucket = z.infer<typeof zProjectWorkloadUnscheduledBucket>;
+
+export const zProjectWorkloadAgentStripItem = z.object({
+  positionId: zId,
+  positionTitle: z.string(),
+  agentId: zId,
+  agentName: z.string().nullable(),
+  openTasks: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+  tasks: z.array(zProjectWorkloadTaskItem),
+});
+export type ProjectWorkloadAgentStripItem = z.infer<typeof zProjectWorkloadAgentStripItem>;
+
+export const zProjectWorkloadProjectOption = z.object({
+  id: zId,
+  name: z.string(),
+  status: zProjectStatus,
+  visibility: zProjectVisibility,
+});
+export type ProjectWorkloadProjectOption = z.infer<typeof zProjectWorkloadProjectOption>;
+
+export const zProjectWorkloadTotals = z.object({
+  membersCount: z.number().int().nonnegative(),
+  overloadedMembersCount: z.number().int().nonnegative(),
+  overloadedCellsCount: z.number().int().nonnegative(),
+  openTasksInWindow: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  blockedTasks: z.number().int().nonnegative(),
+  unassignedTasks: z.number().int().nonnegative(),
+  unscheduledTasks: z.number().int().nonnegative(),
+  estimatedMinutesInWindow: z.number().int().nonnegative(),
+  loggedMinutesInWindow: z.number().int().nonnegative(),
+  hiddenByEntityCount: z.number().int().nonnegative(),
+});
+export type ProjectWorkloadTotals = z.infer<typeof zProjectWorkloadTotals>;
+
+export const zProjectWorkloadSummary = z.object({
+  timeZone: z.string(),
+  today: zLocalDate,
+  horizon: zProjectWorkloadHorizon,
+  window: z.object({
+    startDate: zLocalDate,
+    endDate: zLocalDate,
+    weeks: z.array(zProjectWorkloadWeekBucket),
+  }),
+  defaults: z.object({
+    weeklyMinutes: z.number().int().positive(),
+    maxActiveTasks: z.number().int().positive(),
+  }),
+  canEditAnyCapacity: z.boolean(),
+  canEditOwnCapacity: z.boolean(),
+  canWriteTasks: z.boolean(),
+  viewerUserId: zId,
+  projects: z.array(zProjectWorkloadProjectOption),
+  seats: z.array(zProjectSeat),
+  members: z.array(zProjectWorkloadMemberRow),
+  unassigned: zProjectWorkloadUnassignedBucket,
+  unscheduled: zProjectWorkloadUnscheduledBucket,
+  aiAgents: z.array(zProjectWorkloadAgentStripItem),
+  totals: zProjectWorkloadTotals,
+  truncated: z.boolean(),
+});
+export type ProjectWorkloadSummary = z.infer<typeof zProjectWorkloadSummary>;
+
+export const zProjectCapacityUpsertInput = z.strictObject({
+  userId: zId,
+  weeklyMinutes: z.number().int().min(PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES).max(PROJECT_WORKLOAD_MAX_WEEKLY_MINUTES),
+  maxActiveTasks: z.number().int().min(PROJECT_WORKLOAD_MIN_ACTIVE_TASKS).max(PROJECT_WORKLOAD_MAX_ACTIVE_TASKS).nullable(),
+});
+export type ProjectCapacityUpsertInput = z.infer<typeof zProjectCapacityUpsertInput>;
+
+export const zProjectCapacityUpsertResult = z.object({
+  userId: zId,
+  weeklyMinutes: z.number().int().min(PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES).max(PROJECT_WORKLOAD_MAX_WEEKLY_MINUTES),
+  maxActiveTasks: z.number().int().min(PROJECT_WORKLOAD_MIN_ACTIVE_TASKS).max(PROJECT_WORKLOAD_MAX_ACTIVE_TASKS).nullable(),
+  hasOverride: z.literal(true),
+  updatedAt: z.string(),
+});
+export type ProjectCapacityUpsertResult = z.infer<typeof zProjectCapacityUpsertResult>;
+
+export const zProjectTaskSetEstimateInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
+});
+export type ProjectTaskSetEstimateInput = z.infer<typeof zProjectTaskSetEstimateInput>;
+
+export const zProjectTaskSetEstimateResult = z.object({
+  projectId: zId,
+  taskId: zId,
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
+});
+export type ProjectTaskSetEstimateResult = z.infer<typeof zProjectTaskSetEstimateResult>;
+
+export const zProjectWorkloadRebalanceFields = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  assigneePositionId: zId.nullable().optional(),
+  due: z.iso.datetime({ offset: true }).nullable().optional(),
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
+  expectedRevision: z.number().int().positive().optional(),
+});
+export const validWorkloadRebalanceInput = (v: {
+  assigneePositionId?: string | null | undefined;
+  due?: string | null | undefined;
+  estimatedMinutes?: number | null | undefined;
+}): boolean =>
+  v.assigneePositionId !== undefined || v.due !== undefined || v.estimatedMinutes !== undefined;
+export const PROJECT_WORKLOAD_REBALANCE_ISSUE = {
+  message: 'Provide at least one field to rebalance (assigneePositionId, due, or estimatedMinutes)',
+  path: ['assigneePositionId'],
+};
+export const zProjectWorkloadRebalanceInput = zProjectWorkloadRebalanceFields.refine(
+  validWorkloadRebalanceInput,
+  PROJECT_WORKLOAD_REBALANCE_ISSUE,
+);
+export type ProjectWorkloadRebalanceInput = z.infer<typeof zProjectWorkloadRebalanceInput>;
+
+export const zProjectWorkloadRebalanceResult = z.object({
+  projectId: zId,
+  taskId: zId,
+  revision: z.number().int().positive(),
+  assigneePositionId: zId.nullable(),
+  due: z.string().nullable(),
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
+});
+export type ProjectWorkloadRebalanceResult = z.infer<typeof zProjectWorkloadRebalanceResult>;
