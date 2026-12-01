@@ -11938,6 +11938,8 @@ export const en = {
       MATCH_STALE: 'The MISA catalogue changed since the check; nothing was sent. Check against the catalogue again, then send again.',
       MATCH_UNREAD: 'The MISA catalogue could not be read to check it again before sending (it is too large, or MISA answered something unreadable); nothing was sent. Try again later or contact support.',
       STALE: 'The voucher changed since you confirmed; nothing was sent. Preview again, then send again.',
+      CONFIRMED_IN_AMIS: 'Confirmed in MISA by a member after checking directly in AMIS.',
+      NOT_IN_AMIS: 'Marked not in MISA by a member; you can send this voucher again.',
     },
   },
   misaCheck: {

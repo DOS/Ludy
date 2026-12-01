@@ -11935,6 +11935,8 @@ export const vi = {
       MATCH_STALE: 'Danh mục MISA đã đổi so với lần kiểm tra; chưa gửi gì. Hãy kiểm tra lại với danh mục rồi gửi lại.',
       MATCH_UNREAD: 'Không đọc được danh mục MISA để kiểm tra lại trước khi gửi (danh mục quá lớn hoặc MISA trả lời không đọc được); chưa gửi gì. Hãy thử lại sau hoặc liên hệ hỗ trợ.',
       STALE: 'Chứng từ đã đổi so với lúc bạn xác nhận; chưa gửi gì. Hãy xem trước lại rồi gửi lại.',
+      CONFIRMED_IN_AMIS: 'Đã được thành viên xác nhận có trên MISA sau khi kiểm tra trực tiếp trong AMIS.',
+      NOT_IN_AMIS: 'Đã được thành viên đánh dấu chưa có trên MISA; bạn có thể gửi lại chứng từ này.',
     },
   },
   misaCheck: {
