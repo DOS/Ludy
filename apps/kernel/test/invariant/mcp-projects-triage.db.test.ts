@@ -54,7 +54,7 @@ interface TriageSummaryOut {
 }
 
 suite('invariant (#4493): projects.mcp.triage_summary privacy, meeting retention, and grant bounds', () => {
-  const dbName = `crove_test_mcp_triage_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_triage_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -127,10 +127,10 @@ suite('invariant (#4493): projects.mcp.triage_summary privacy, meeting retention
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);

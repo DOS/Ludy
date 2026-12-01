@@ -57,12 +57,12 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
     }
   }
   // What a key lookup finds: the hooks of that key (a key that matches nothing finds no row).
-  const lookup = async (key: string | null) => (await appPool.query<{ hook_id: string; standing: string }>("SELECT hook_id, standing FROM crove_finance.marketplace_hook_lookup('lazada', $1)", [key])).rows;
+  const lookup = async (key: string | null) => (await appPool.query<{ hook_id: string; standing: string }>("SELECT hook_id, standing FROM ludy_finance.marketplace_hook_lookup('lazada', $1)", [key])).rows;
   const putNotice = async (key: string, dedupe: string) =>
-    String((await appPool.query<{ put: string }>('SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, NULL) AS put', [hookId, key, dedupe, HEADER, BODY])).rows[0]?.put);
+    String((await appPool.query<{ put: string }>('SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, NULL) AS put', [hookId, key, dedupe, HEADER, BODY])).rows[0]?.put);
   const appPut = async (dedupe: string) =>
-    (await appPool.query<{ n: number }>("SELECT crove_finance.marketplace_app_push_put('lazada', $1, $2, $3, $4, $5, NULL) AS n", [APP_KEY, SELLER, dedupe, HEADER, BODY])).rows[0]?.n;
-  const noticeCount = () => withAdmin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM crove_finance.marketplace_hook_notice WHERE hook_id = $1', [hookId])).rows[0]?.n));
+    (await appPool.query<{ n: number }>("SELECT ludy_finance.marketplace_app_push_put('lazada', $1, $2, $3, $4, $5, NULL) AS n", [APP_KEY, SELLER, dedupe, HEADER, BODY])).rows[0]?.n;
+  const noticeCount = () => withAdmin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.marketplace_hook_notice WHERE hook_id = $1', [hookId])).rows[0]?.n));
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -74,9 +74,9 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appPool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     appDb = createDb(appPool);
@@ -86,10 +86,10 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
     const channelId = randomUUID();
     connectionId = randomUUID();
     await withAdmin(async (c) => {
-      await c.query("INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'marketplace_lazada', $3, 'Sàn invariant', $4)", [orgId, channelId, `acct-${randomUUID().slice(0, 8)}`, ownerId]);
-      await c.query("INSERT INTO crove_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform, app_key, seller_ref) VALUES ($1, $2, $3, 'marketplace_lazada', 'lazada', $4, $5)", [orgId, connectionId, channelId, APP_KEY, SELLER]);
+      await c.query("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'marketplace_lazada', $3, 'Sàn invariant', $4)", [orgId, channelId, `acct-${randomUUID().slice(0, 8)}`, ownerId]);
+      await c.query("INSERT INTO ludy_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform, app_key, seller_ref) VALUES ($1, $2, $3, 'marketplace_lazada', 'lazada', $4, $5)", [orgId, connectionId, channelId, APP_KEY, SELLER]);
       // The connection's address as it was before the deployment's app: a KEY hook with the hash of OLD_KEY.
-      hookId = String((await c.query<{ id: string }>('INSERT INTO crove_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id', [orgId, connectionId, OLD_KEY])).rows[0]?.id);
+      hookId = String((await c.query<{ id: string }>('INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id', [orgId, connectionId, OLD_KEY])).rows[0]?.id);
     });
   }, 120_000);
 
@@ -112,7 +112,7 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
 
     // A push for the app makes it an app hook (pass 1): the key is gone and so is what waited for it.
     expect(await appPut(sha('the-push-that-converts'))).toBe(1);
-    const hook = await withAdmin(async (c) => (await c.query<{ id: string; kind: string; key_sha256: string | null }>('SELECT id, kind, key_sha256 FROM crove_finance.marketplace_hook WHERE marketplace_connection_id = $1', [connectionId])).rows);
+    const hook = await withAdmin(async (c) => (await c.query<{ id: string; kind: string; key_sha256: string | null }>('SELECT id, kind, key_sha256 FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [connectionId])).rows);
     expect(hook).toEqual([{ id: hookId, kind: 'app', key_sha256: null }]);
 
     // The key that WAS its key finds nothing now, and the key put with it stores nothing.
@@ -127,7 +127,7 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
     for (const key of candidates) expect(await lookup(key), String(key)).toEqual([]);
     // A NULL key must not match the app hook's NULL key: the key put refuses it as invalid (22P02) and stores nothing, rather than answering 'accepted'.
     const waiting = await noticeCount();
-    await expect(appPool.query('SELECT crove_finance.marketplace_hook_put_notice($1::uuid, NULL, $2, $3, $4, NULL)', [hookId, sha('null-key'), HEADER, BODY])).rejects.toMatchObject({ code: '22P02' });
+    await expect(appPool.query('SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, NULL, $2, $3, $4, NULL)', [hookId, sha('null-key'), HEADER, BODY])).rejects.toMatchObject({ code: '22P02' });
     for (const key of [sha('anything'), '0'.repeat(64)]) expect(await putNotice(key, sha(`wrong-key-${key.slice(0, 4)}`)), key).toBe('gone');
     expect(await noticeCount()).toBe(waiting);
   });
@@ -136,13 +136,13 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(ownerId, orgId)]);
-      const set = await client.query<{ set: boolean }>('SELECT crove_finance.marketplace_hook_set($1::uuid, $2) AS set', [connectionId, NEW_KEY]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(ownerId, orgId)]);
+      const set = await client.query<{ set: boolean }>('SELECT ludy_finance.marketplace_hook_set($1::uuid, $2) AS set', [connectionId, NEW_KEY]);
       // The connection already had a hook (the app hook), so it is not new: it became a key hook with the new key (the table itself is definer-only, so the proof is the lookup below: the new key finds it).
       expect(set.rows[0]?.set).toBe(false);
-      const found = await client.query<{ hook_id: string; standing: string }>("SELECT hook_id, standing FROM crove_finance.marketplace_hook_lookup('lazada', $1)", [NEW_KEY]);
+      const found = await client.query<{ hook_id: string; standing: string }>("SELECT hook_id, standing FROM ludy_finance.marketplace_hook_lookup('lazada', $1)", [NEW_KEY]);
       expect(found.rows).toEqual([{ hook_id: hookId, standing: 'ok' }]);
-      const old = await client.query("SELECT hook_id FROM crove_finance.marketplace_hook_lookup('lazada', $1)", [OLD_KEY]);
+      const old = await client.query("SELECT hook_id FROM ludy_finance.marketplace_hook_lookup('lazada', $1)", [OLD_KEY]);
       expect(old.rows).toEqual([]);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -154,14 +154,14 @@ suite('an app hook of the marketplace push has no key that reaches it (#5550 L1)
 
   it('keeps the key and the kind together in the data: no app hook holds a key hash and no key hook is without one', async () => {
     await withAdmin(async (c) => {
-      const mixed = await c.query<{ kind: string; n: string }>("SELECT kind, count(*)::text AS n FROM crove_finance.marketplace_hook WHERE (kind = 'app' AND key_sha256 IS NOT NULL) OR (kind = 'key' AND key_sha256 IS NULL) GROUP BY kind");
+      const mixed = await c.query<{ kind: string; n: string }>("SELECT kind, count(*)::text AS n FROM ludy_finance.marketplace_hook WHERE (kind = 'app' AND key_sha256 IS NOT NULL) OR (kind = 'key' AND key_sha256 IS NULL) GROUP BY kind");
       expect(mixed.rows).toEqual([]);
       // There is at least one app hook in this database, so the line above looked at something.
-      const apps = await c.query<{ n: string }>("SELECT count(*)::text AS n FROM crove_finance.marketplace_hook WHERE kind = 'app'");
+      const apps = await c.query<{ n: string }>("SELECT count(*)::text AS n FROM ludy_finance.marketplace_hook WHERE kind = 'app'");
       expect(Number(apps.rows[0]?.n)).toBeGreaterThan(0);
       // The CHECK itself, not only its effect: even the superuser cannot give an app hook a key (23514), so removing the CHECK fails here on its own.
-      await expect(c.query("UPDATE crove_finance.marketplace_hook SET key_sha256 = $1 WHERE id = $2 AND kind = 'app'", [sha('a-key-for-an-app-hook'), hookId])).rejects.toMatchObject({ code: '23514' });
-      expect(await c.query("SELECT 1 FROM crove_finance.marketplace_hook WHERE id = $1 AND kind = 'app' AND key_sha256 IS NULL", [hookId]).then((r) => r.rowCount)).toBe(1);
+      await expect(c.query("UPDATE ludy_finance.marketplace_hook SET key_sha256 = $1 WHERE id = $2 AND kind = 'app'", [sha('a-key-for-an-app-hook'), hookId])).rejects.toMatchObject({ code: '23514' });
+      expect(await c.query("SELECT 1 FROM ludy_finance.marketplace_hook WHERE id = $1 AND kind = 'app' AND key_sha256 IS NULL", [hookId]).then((r) => r.rowCount)).toBe(1);
     });
   });
 });

@@ -80,7 +80,7 @@ function makePngBase64(width = 160, height = 60): string {
 const VALID_PNG_BASE64 = makePngBase64();
 
 suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () => {
-  const dbName = `crove_test_sign_hr_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_hr_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -142,11 +142,11 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     const ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'hr-inv-app-pw', crove_worker: 'hr-inv-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'hr-inv-app-pw', ludy_worker: 'hr-inv-worker-pw' }, ids);
 
     adminPool = wrapPool(createPool({ connectionString: adminUrl, max: 2 }), ids);
-    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_app', 'hr-inv-app-pw', ids), max: 6 }), ids);
-    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_worker', 'hr-inv-worker-pw', ids), max: 3 }), ids);
+    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_app', 'hr-inv-app-pw', ids), max: 6 }), ids);
+    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_worker', 'hr-inv-worker-pw', ids), max: 3 }), ids);
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const appDb = createDb(appPool);
@@ -201,7 +201,7 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
     otherOrgId = (await createOrg(runtime, asUser(otherOwnerId), 'Cong ty Nhan su B')).orgId;
 
     await adminPool.query(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1::uuid, $2::uuid, 'admin'),
               ($1::uuid, $3::uuid, 'admin'),
               ($1::uuid, $4::uuid, 'member'),
@@ -401,7 +401,7 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
 
     // Demote creatorDemotedId to ordinary member: they must still retain created_by access to creatorEnv ONLY, never ownerEnv!
     await adminPool!.query(
-      `UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
+      `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
       [orgId, creatorDemotedId],
     );
 
@@ -551,10 +551,10 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
 
     // 4. Zero-existence-oracle 404 parity on all reads with AI enabled AND with AI stopped.
     for (const aiStopped of [false, true]) {
-      await adminPool!.query(`DELETE FROM crove_kernel.kill_switch WHERE org_id = $1::uuid`, [orgId]);
+      await adminPool!.query(`DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1::uuid`, [orgId]);
       if (aiStopped) {
         await adminPool!.query(
-          `INSERT INTO crove_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+          `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
            VALUES ($1::uuid, 'module', 'sign', 'AI stopped for invariant test', $2::uuid)`,
           [orgId, ownerId],
         );
@@ -608,7 +608,7 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
       );
       expect(adminAi?.summaryText).toContain('45.000.000 VND');
     }
-    await adminPool!.query(`DELETE FROM crove_kernel.kill_switch WHERE org_id = $1::uuid`, [orgId]);
+    await adminPool!.query(`DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1::uuid`, [orgId]);
 
     // 5. Mutation, template cloning, and sourceFileId reuse attempts by unauthorized member all fail closed.
     await expect(
@@ -744,26 +744,26 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
 
     // Public signing ceremony works end-to-end for the employee holding the capability token.
     const fieldRows = await adminPool!.query<{ id: string }>(
-      `SELECT id FROM crove_sign.field WHERE org_id = $1::uuid AND envelope_id = $2::uuid`,
+      `SELECT id FROM ludy_sign.field WHERE org_id = $1::uuid AND envelope_id = $2::uuid`,
       [orgId, ownerEnv.envelopeId],
     );
     const sigFieldId = fieldRows.rows[0]!.id;
 
     const tokenSha = hashSigningToken(rawSignToken);
     const viewed = await appPool!.query<{ v: Record<string, unknown> }>(
-      `SELECT crove_sign.public_record_view($1, $2, $3) AS v`,
+      `SELECT ludy_sign.public_record_view($1, $2, $3) AS v`,
       [tokenSha, ipHash, 'EmployeeBrowser/1.0'],
     );
     expect(viewed.rows[0]?.v).toMatchObject({ state: 'ready', signerName: 'Nguyen Van A' });
 
     const pdfSource = await appPool!.query<{ v: Record<string, unknown> }>(
-      `SELECT crove_sign.public_pdf_source($1) AS v`,
+      `SELECT ludy_sign.public_pdf_source($1) AS v`,
       [tokenSha],
     );
     expect(pdfSource.rows[0]?.v).toMatchObject({ orgId, otpRequired: false });
 
     const submitted = await appPool!.query<{ v: { status: string; completed?: boolean; envelopeStatus?: string } }>(
-      `SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'EmployeeBrowser/1.0', $4) AS v`,
+      `SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, $3, 'EmployeeBrowser/1.0', $4) AS v`,
       [
         tokenSha,
         JSON.stringify([{ fieldId: sigFieldId, signaturePngBase64: VALID_PNG_BASE64 }]),
@@ -896,12 +896,12 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
       }),
     ]);
 
-    // 7. Direct SQL RLS & SECURITY DEFINER checks under crove_tenant (member, viewer, and cross-org).
+    // 7. Direct SQL RLS & SECURITY DEFINER checks under ludy_tenant (member, viewer, and cross-org).
     const appClient = await appPool!.connect();
     try {
       for (const unauthorizedUserId of [memberId, viewerId]) {
         await appClient.query('BEGIN');
-        const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+        const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
           userId: unauthorizedUserId,
           orgId,
           sessionId: null,
@@ -909,27 +909,27 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
           mfaAt: null,
         });
         await appClient.query(
-          `SELECT crove_kernel.enter_user_context($1::uuid, $2::text)`,
+          `SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`,
           [orgId, ctxToken],
         );
 
         for (const table of ['envelope', 'signer', 'field', 'ai_analysis', 'signing_event'] as const) {
           const col = table === 'envelope' ? 'id' : 'envelope_id';
           const res = await appClient.query<{ cnt: string }>(
-            `SELECT count(*)::text AS cnt FROM crove_sign.${table} WHERE org_id = $1::uuid AND ${col} = $2::uuid`,
+            `SELECT count(*)::text AS cnt FROM ludy_sign.${table} WHERE org_id = $1::uuid AND ${col} = $2::uuid`,
             [orgId, ownerEnv.envelopeId],
           );
           expect(Number(res.rows[0]?.cnt ?? -1)).toBe(0);
         }
 
         const canReadRes = await appClient.query<{ ok: boolean }>(
-          `SELECT crove_sign.can_read_sign_file($1::uuid) AS ok`,
+          `SELECT ludy_sign.can_read_sign_file($1::uuid) AS ok`,
           [sealedFileId],
         );
         expect(canReadRes.rows[0]?.ok).toBe(false);
 
         const updRes = await appClient.query(
-          `UPDATE crove_sign.envelope SET title = 'RLS Bypass' WHERE org_id = $1::uuid AND id = $2::uuid`,
+          `UPDATE ludy_sign.envelope SET title = 'RLS Bypass' WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgId, ownerEnv.envelopeId],
         );
         expect(updRes.rowCount).toBe(0);
@@ -938,7 +938,7 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
         let mintErr: unknown;
         try {
           await appClient.query(
-            `SELECT crove_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval '1 day')`,
+            `SELECT ludy_sign.mint_signing_token($1::uuid, $2::uuid, $3::text, now() + interval '1 day')`,
             [ownerEnv.envelopeId, addedSigner.signerId, hashSigningToken(generateRawSigningToken())],
           );
         } catch (err) {
@@ -951,7 +951,7 @@ suite('eSign HR contract envelope confidentiality invariants (#3553, A4)', () =>
         await appClient.query('SAVEPOINT sp_revoke');
         let revokeErr: unknown;
         try {
-          await appClient.query(`SELECT crove_sign.revoke_envelope_tokens($1::uuid)`, [ownerEnv.envelopeId]);
+          await appClient.query(`SELECT ludy_sign.revoke_envelope_tokens($1::uuid)`, [ownerEnv.envelopeId]);
         } catch (err) {
           revokeErr = err;
         } finally {

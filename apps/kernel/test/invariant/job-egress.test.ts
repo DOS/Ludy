@@ -195,9 +195,9 @@ const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {
-  // A client's answer on a review link (crove_social review link definers, run by the public link's route).
+  // A client's answer on a review link (ludy_social review link definers, run by the public link's route).
   'social.review.answered': 'the review link definers',
-  // A visitor's booking request and a visitor's ask from a manage link (crove_crm.booking_request and booking_manage_request,
+  // A visitor's booking request and a visitor's ask from a manage link (ludy_crm.booking_request and booking_manage_request,
   // run by the public booking page's route): the worker decides them after checking the slot at the hosts' connected calendars (#2139).
   'crm.booking.requested': 'the booking request definer',
   'crm.booking.manage_requested': 'the booking manage request definer',

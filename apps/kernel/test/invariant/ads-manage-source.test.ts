@@ -191,9 +191,9 @@ describe('what may change a running ad at the platform (#3835, W4)', () => {
     // The record never calls anything and writes nothing of the launch, its commitment or the caps: the change's state and the call's ledger row only.
     const record = commands.slice(commands.indexOf("name: 'ads.manage.record'"), commands.indexOf('export const adsManageState'));
     expect(record).not.toMatch(/ad_launch|ad_spend_cap|ad_org_setting|insertInto/);
-    expect([...new Set([...record.matchAll(/updateTable\('([a-z_.]+)'\)/g)].map((m) => m[1]?.replace(/^ludy_/, 'crove_')))].sort()).toEqual([
-      'crove_ads.ad_manage_change',
-      'crove_kernel.external_call',
+    expect([...new Set([...record.matchAll(/updateTable\('([a-z_.]+)'\)/g)].map((m) => m[1]))].sort()).toEqual([
+      'ludy_ads.ad_manage_change',
+      'ludy_kernel.external_call',
     ]);
   });
 });

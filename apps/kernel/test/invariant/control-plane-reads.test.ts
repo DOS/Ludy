@@ -2,7 +2,7 @@
 // control-plane tables only through SECURITY DEFINER functions (member_profiles, enter_context, session_check,
 // identity_resolve, my_orgs and the like), which a multi-cell setup can reimplement as a call to the control plane.
 // No TypeScript source of an app, a module or a package may name a control-plane table, whether through Kysely
-// (selectFrom, a join, withSchema) or raw SQL. crove_kernel.user_account also has no Kysely type
+// (selectFrom, a join, withSchema) or raw SQL. ludy_kernel.user_account also has no Kysely type
 // (packages/db/src/schema.ts), and since step 2 of #169 (#222) the tenant roles hold no grant on it, so the database
 // enforces the rule too. Keep this directory self-contained: no imports from outside test/invariant/.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -27,7 +27,7 @@ const CONTROL_PLANE = ['user_account', 'auth_session', 'inbound_address', 'inbou
 const NAMES = CONTROL_PLANE.join('|');
 // Schema-qualified anywhere (Kysely table names, raw SQL, sql.table), optionally quoted, in any case (PostgreSQL
 // folds unquoted names) and across line breaks; or the bare name as a whole string literal, optionally aliased
-// (withSchema('crove_kernel').selectFrom('user_account as u'), sql.id(...)). auth_session_org is tenant data and
+// (withSchema('ludy_kernel').selectFrom('user_account as u'), sql.id(...)). auth_session_org is tenant data and
 // does not match.
 const REFERENCE = new RegExp(`\\b(?:crove|ludy)_kernel"?\\s*\\.\\s*"?(${NAMES})\\b|(['"\`])(${NAMES})(\\s+as\\s+\\w+)?\\2`, 'gi');
 

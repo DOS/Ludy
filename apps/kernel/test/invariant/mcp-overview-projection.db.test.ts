@@ -26,7 +26,7 @@ const daysAgo = (n: number) => new Date(Date.now() - n * DAY_MS).toISOString().s
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
-  const dbName = `crove_test_mcp_overview_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_overview_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -55,29 +55,29 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
     const orgLabel = `Org ${randomUUID().slice(0, 6)} Chủ TK PayTo ${tag}`;
     const { orgId } = await createOrg(rt, user(owner), orgLabel);
     const [member, adminUser, branchAdmin] = [await identity('member'), await identity('admin'), await identity('branch')];
-    const entity = (await rows<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
-    await rows("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin'), ($1, $4, 'admin')", [orgId, member, adminUser, branchAdmin]);
+    const entity = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))[0]?.id as string;
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin'), ($1, $4, 'admin')", [orgId, member, adminUser, branchAdmin]);
     if (withBranch) {
-      const branch = (await rows<{ id: string }>("INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
-      await rows("INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner]);
+      const branch = (await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
+      await rows("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner]);
     }
     // Planted on purpose (#3928 F1): org bank account number and holder (payTo), supplier bank account, party contact details, and party notes.
     const payToBank = `Ngân hàng PayTo ${tag}`;
     const payToNumber = tag === 'main' ? '4455667788' : '5566778899';
-    await rows("INSERT INTO crove_finance.org_account (org_id, code, name, parent_code, root_code) VALUES ($1, '1121.PAYTO', $2, '1121', '1121')", [orgId, payToBank]);
-    await rows("INSERT INTO crove_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number) VALUES ($1, $2, '1121.PAYTO', $3)", [orgId, entity, payToNumber]);
+    await rows("INSERT INTO ludy_finance.org_account (org_id, code, name, parent_code, root_code) VALUES ($1, '1121.PAYTO', $2, '1121', '1121')", [orgId, payToBank]);
+    await rows("INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number) VALUES ($1, $2, '1121.PAYTO', $3)", [orgId, entity, payToNumber]);
 
     const customerName = `Khách bí mật ${tag}`;
     const supplierName = `NCC bí mật ${tag}`;
     const customer = (
       await rows<{ id: string }>(
-        "INSERT INTO crove_kernel.party (org_id, name, kind, email, phone, address) VALUES ($1, $2, 'organization', $3, '0900000000', $4) RETURNING id",
+        "INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone, address) VALUES ($1, $2, 'organization', $3, '0900000000', $4) RETURNING id",
         [orgId, customerName, `secret-customer-${tag}@example.test`, `Số 9 Đường Bí Mật ${tag}`],
       )
     )[0]?.id as string;
     const supplier = (
       await rows<{ id: string }>(
-        "INSERT INTO crove_kernel.party (org_id, name, kind, email, phone, address) VALUES ($1, $2, 'organization', $3, '0911111111', $4) RETURNING id",
+        "INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone, address) VALUES ($1, $2, 'organization', $3, '0911111111', $4) RETURNING id",
         [orgId, supplierName, `secret-supplier-${tag}@example.test`, `Số 10 Đường NCC ${tag}`],
       )
     )[0]?.id as string;
@@ -90,16 +90,16 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
     const customerPrivateNoteBody = `Nội dung ghi chú riêng tư khách ${tag}`;
     const supplierOrgNoteTitle = `Tiêu đề ghi chú gắn NCC ${tag}`;
     const supplierOrgNoteBody = `Nội dung ghi chú nội bộ NCC ${tag}`;
-    await rows("INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary) VALUES ($1, 'kernel.party', $2, 'party.note', $3), ($1, 'kernel.party', $4, 'party.note', $5)", [
+    await rows("INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary) VALUES ($1, 'kernel.party', $2, 'party.note', $3), ($1, 'kernel.party', $4, 'party.note', $5)", [
       orgId,
       customer,
       customerActivityNote,
       supplier,
       supplierActivityNote,
     ]);
-    const custNoteId = (await rows<{ id: string }>("INSERT INTO crove_notes.note (org_id, author_user_id, visibility, title, body) VALUES ($1, $2, 'private', $3, $4) RETURNING id", [orgId, owner, customerPrivateNoteTitle, customerPrivateNoteBody]))[0]?.id as string;
-    const suppNoteId = (await rows<{ id: string }>("INSERT INTO crove_notes.note (org_id, author_user_id, visibility, title, body) VALUES ($1, $2, 'org', $3, $4) RETURNING id", [orgId, owner, supplierOrgNoteTitle, supplierOrgNoteBody]))[0]?.id as string;
-    await rows("INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, party_id, created_by) VALUES ($1, $2, 'kernel.party', $3, $3, $4), ($1, $5, 'kernel.party', $6, $6, $4)", [
+    const custNoteId = (await rows<{ id: string }>("INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body) VALUES ($1, $2, 'private', $3, $4) RETURNING id", [orgId, owner, customerPrivateNoteTitle, customerPrivateNoteBody]))[0]?.id as string;
+    const suppNoteId = (await rows<{ id: string }>("INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body) VALUES ($1, $2, 'org', $3, $4) RETURNING id", [orgId, owner, supplierOrgNoteTitle, supplierOrgNoteBody]))[0]?.id as string;
+    await rows("INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, party_id, created_by) VALUES ($1, $2, 'kernel.party', $3, $3, $4), ($1, $5, 'kernel.party', $6, $6, $4)", [
       orgId,
       custNoteId,
       customer,
@@ -117,13 +117,13 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
       { partyId: supplier, bankName: supplierBankName, accountHolder: supplierHolder, accountNumber: supplierAccountNumber },
       { actor: mfaUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    const sealedSupplier = (await rows<{ number_sealed: string; account_holder_sealed: string; number_hash: string }>('SELECT number_sealed, account_holder_sealed, number_hash FROM crove_finance.supplier_bank_account WHERE org_id = $1 AND party_id = $2', [orgId, supplier]))[0];
+    const sealedSupplier = (await rows<{ number_sealed: string; account_holder_sealed: string; number_hash: string }>('SELECT number_sealed, account_holder_sealed, number_hash FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND party_id = $2', [orgId, supplier]))[0];
     expect(sealedSupplier).toBeTruthy();
 
     const grant = async (userId: string) => {
       const id = randomUUID();
       await rows(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3)`,
         [orgId, id, userId, `oauth-${id}`, `client-${id}`],
       );
@@ -136,9 +136,9 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
       admin(async (c) => {
         await c.query('BEGIN');
         const entry = randomUUID();
-        await c.query(`INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $6, 'finance.test', $4, $5)`, [orgId, entry, date, randomUUID(), entity, journalText]);
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $6, 'finance.test', $4, $5)`, [orgId, entry, date, randomUUID(), entity, journalText]);
         await c.query(
-          `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, memo) VALUES ($1, $2, 1, $3, $5, 0, $6, $7), ($1, $2, 2, $4, 0, $5, $6, $7)`,
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, memo) VALUES ($1, $2, 1, $3, $5, 0, $6, $7), ($1, $2, 2, $4, 0, $5, $6, $7)`,
           [orgId, entry, debit, credit, amount, entity, journalMemo],
         );
         await c.query('COMMIT');
@@ -149,20 +149,20 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
         const doc = randomUUID();
         await c.query('BEGIN');
         await c.query(
-          `INSERT INTO crove_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
            VALUES ($1, $2, $3, $4, $5, $6, 'VND', $7, 0, $7, $8, $9)`,
           [orgId, doc, partyId, `SECRETSERIES-${tag}`, number, date, total, direction, entity],
         );
         await c.query(
-          `INSERT INTO crove_finance.purchase_line (org_id, document_id, line_no, description, amount, ${direction === 'sale' ? 'credit_account' : 'debit_account'}, legal_entity_id)
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, ${direction === 'sale' ? 'credit_account' : 'debit_account'}, legal_entity_id)
            VALUES ($1, $2, 1, $3, $4, $5, $6)`,
           [orgId, doc, lineDescription, total, direction === 'sale' ? '511' : '156', entity],
         );
         const entry = randomUUID();
-        await c.query(`INSERT INTO crove_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $6, 'finance.purchase_document', $4, $5)`, [orgId, entry, date, doc, entity, journalText]);
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $6, 'finance.purchase_document', $4, $5)`, [orgId, entry, date, doc, entity, journalText]);
         const [debit, credit] = direction === 'sale' ? ['131', '511'] : ['156', '331'];
         await c.query(
-          `INSERT INTO crove_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id, memo) VALUES ($1, $2, 1, $5, $3, 0, $4, $6, $7), ($1, $2, 2, $8, 0, $3, $4, $6, $7)`,
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id, memo) VALUES ($1, $2, 1, $5, $3, 0, $4, $6, $7), ($1, $2, 2, $8, 0, $3, $4, $6, $7)`,
           [orgId, entry, total, partyId, debit, entity, journalMemo, credit],
         );
         await c.query('COMMIT');
@@ -210,9 +210,9 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     db = createDb(pool);

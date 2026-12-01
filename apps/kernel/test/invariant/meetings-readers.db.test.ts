@@ -4,12 +4,12 @@
 //   another member, owner, admin, viewer, entity-limited member, org-chart agent, and the worker system context
 //   read and write nothing of it;
 // - an attendee, owner, and admin read and write no draft result rows (stage = 'draft'), only the meeting recorder does;
-// - no non-owner role or PUBLIC has any table or column privilege on crove_meetings.media_key;
-// - worker and admin SECURITY DEFINER functions in crove_meetings pin search_path = pg_catalog, pg_temp, grant no EXECUTE to PUBLIC,
+// - no non-owner role or PUBLIC has any table or column privilege on ludy_meetings.media_key;
+// - worker and admin SECURITY DEFINER functions in ludy_meetings pin search_path = pg_catalog, pg_temp, grant no EXECUTE to PUBLIC,
 //   and return only allowed metadata scalar or table column types, never meeting text. One narrow, locked exception (owner decision of 2026-11-15, A6, #3164, extended by one function
 //   the same day for B4, #3168; one for #3499, the term list of names for transcription; one for #4043, the org glossary terms for the recorder's text features, owner decision of 2026-11-20 UTC / 2026-11-21 +07:00; and one for #4822, the published minutes read through a link by a reader outside the org, owner decision of 2026-11-25): eight named functions of the minutes webhook, of the minutes posted to Slack and Teams, of the transcription names, of the recorder's glossary read and of the public minutes link, named columns of named types, executable by named roles alone
 //   (fixtures/definer-return-types.ts).
-// While crove_meetings tables do not exist yet (to_regclass is null), the tests pass cleanly with zero skipped tests.
+// While ludy_meetings tables do not exist yet (to_regclass is null), the tests pass cleanly with zero skipped tests.
 // Staged table arrival across M2 (#2576), M4 (#2578), and M6 (#2580) is tested with explicit assertions and zero skipped tests.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
@@ -33,7 +33,7 @@ const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 const suite = ADMIN ? describe : describe.skip;
 
 suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', () => {
-  const dbName = `crove_test_meetings_readers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_meetings_readers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -90,13 +90,13 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
   const member = (name: string, userId: () => string): Actor => ({
     name,
     url: () => appUrl,
-    enter: (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId(), orgId)]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId(), orgId)]),
   });
-  const system: Actor = { name: 'the system context', url: () => workerUrl, enter: (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]) };
+  const system: Actor = { name: 'the system context', url: () => workerUrl, enter: (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]) };
   const agentActor: Actor = {
     name: 'an agent context',
     url: () => workerUrl,
-    enter: (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]),
   };
 
   const recorder = member('the recorder', () => users.recorder);
@@ -172,15 +172,15 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -201,16 +201,16 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     orgId = (await createOrg(api.runtime, asUser(users.owner), 'Cuộc họp riêng')).orgId;
     await admin(async (c) => {
       branch = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
           orgId,
           users.owner,
         ])
       ).rows[0]?.id as string;
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer'), ($1, $7, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer'), ($1, $7, 'member')`,
         [orgId, users.admin, users.recorder, users.attendee, users.member, users.viewer, users.limited],
       );
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
         orgId,
         users.limited,
         branch,
@@ -218,7 +218,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       ]);
       const sha256 = '0'.repeat(64);
       await c.query(
-        `INSERT INTO crove_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
          VALUES ($1, $2, $3, $4, 'audio.opus', 'audio/ogg', 100, 'upload')`,
         [orgId, meetings.file, sha256, `org/${orgId}/${sha256}`],
       );
@@ -235,33 +235,33 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     const checkTable = async (name: string) =>
       (await admin(async (c) => (await c.query<{ ok: boolean }>('SELECT to_regclass($1) IS NOT NULL AS ok', [name])).rows[0]?.ok)) === true;
 
-    tables.meeting = await checkTable('crove_meetings.meeting');
-    tables.meeting_reader = await checkTable('crove_meetings.meeting_reader');
-    tables.audio_segment = await checkTable('crove_meetings.audio_segment');
-    tables.meeting_video = await checkTable('crove_meetings.meeting_video');
-    tables.media_key = await checkTable('crove_meetings.media_key');
-    tables.transcript_segment = await checkTable('crove_meetings.transcript_segment');
-    tables.meeting_result = await checkTable('crove_meetings.meeting_result');
-    tables.action_item = await checkTable('crove_meetings.action_item');
+    tables.meeting = await checkTable('ludy_meetings.meeting');
+    tables.meeting_reader = await checkTable('ludy_meetings.meeting_reader');
+    tables.audio_segment = await checkTable('ludy_meetings.audio_segment');
+    tables.meeting_video = await checkTable('ludy_meetings.meeting_video');
+    tables.media_key = await checkTable('ludy_meetings.media_key');
+    tables.transcript_segment = await checkTable('ludy_meetings.transcript_segment');
+    tables.meeting_result = await checkTable('ludy_meetings.meeting_result');
+    tables.action_item = await checkTable('ludy_meetings.action_item');
 
     if (tables.meeting) {
       await admin(async (c) => {
         // Attendees-only meeting
         await c.query(
-          `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
            VALUES ($1, $2, 'Cuộc họp kín', 'vi', now(), now() + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
           [orgId, meetings.attendeesMeeting, users.recorder],
         );
         // Org-shared meeting
         await c.query(
-          `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
            VALUES ($1, $2, 'Cuộc họp toàn công ty', 'vi', now(), now() + interval '30 minutes', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
           [orgId, meetings.orgMeeting, users.recorder],
         );
 
         // Reader attendee for attendees-only meeting
         if (tables.meeting_reader) {
-          await c.query(`INSERT INTO crove_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [
+          await c.query(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [
             orgId,
             randomUUID(),
             meetings.attendeesMeeting,
@@ -272,7 +272,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         // Audio segments
         if (tables.audio_segment) {
           await c.query(
-            `INSERT INTO crove_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds) VALUES
+            `INSERT INTO ludy_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds) VALUES
                ($1, $2, $3, $5, 0, 0, 600),
                ($1, $4, $6, $5, 0, 0, 600)`,
             [orgId, randomUUID(), meetings.attendeesMeeting, randomUUID(), meetings.file, meetings.orgMeeting],
@@ -282,7 +282,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         // Meeting videos
         if (tables.meeting_video) {
           await c.query(
-            `INSERT INTO crove_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date) VALUES
+            `INSERT INTO ludy_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date) VALUES
                ($1, $2, $3, $5, 1800, current_date + 7),
                ($1, $4, $6, $5, 1800, current_date + 7)`,
             [orgId, randomUUID(), meetings.attendeesMeeting, randomUUID(), meetings.file, meetings.orgMeeting],
@@ -292,7 +292,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         // Transcript segments (M4)
         if (tables.transcript_segment) {
           await c.query(
-            `INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES
+            `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES
                ($1, $2, $4, 0, 10, 'Người nói 1', 'Đã công bố', 'published'),
                ($1, $3, $4, 10, 20, 'Người nói 2', 'Bản nháp', 'draft'),
                ($1, $5, $7, 0, 10, 'Người nói 1', 'Đã công bố toàn công ty', 'published'),
@@ -304,7 +304,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         // Meeting results (M6)
         if (tables.meeting_result) {
           await c.query(
-            `INSERT INTO crove_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES
+            `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES
                ($1, $2, $4, 'Tóm tắt công bố', '["Quyết định 1"]', 'meetings.summary', 'published', false),
                ($1, $3, $4, 'Tóm tắt nháp', '["Quyết định nháp"]', 'meetings.summary', 'draft', true),
                ($1, $5, $7, 'Tóm tắt toàn công ty', '["Quyết định công ty"]', 'meetings.summary', 'published', false),
@@ -316,7 +316,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         // Action items (M6)
         if (tables.action_item) {
           await c.query(
-            `INSERT INTO crove_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES
+            `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES
                ($1, $2, $4, 'Việc công bố', 'A', $5, 'Hôm nay', '2026-11-04', 5, 'published', 'accepted', '[]', false),
                ($1, $3, $4, 'Việc nháp', 'B', $5, 'Ngày mai', '2026-11-05', 15, 'draft', 'suggested', '[]', true),
                ($1, $6, $8, 'Việc công ty', 'A', $5, 'Hôm nay', '2026-11-04', 5, 'published', 'accepted', '[]', false),
@@ -337,9 +337,9 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     await root.end();
   });
 
-  it('passes cleanly while crove_meetings tables do not exist; once present, lets the recorder and attendee readers read attendees-only meetings, and whole-org members read org meetings', async () => {
+  it('passes cleanly while ludy_meetings tables do not exist; once present, lets the recorder and attendee readers read attendees-only meetings, and whole-org members read org meetings', async () => {
     if (!tables.meeting) {
-      // Assert all 8 crove_meetings tables are absent (fail closed on orphan tables)
+      // Assert all 8 ludy_meetings tables are absent (fail closed on orphan tables)
       expect(tables.meeting).toBe(false);
       expect(tables.meeting_reader).toBe(false);
       expect(tables.audio_segment).toBe(false);
@@ -351,7 +351,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       return;
     }
 
-    // When crove_meetings.meeting exists (M2+), core M2 tables must be present
+    // When ludy_meetings.meeting exists (M2+), core M2 tables must be present
     expect(tables.meeting_reader).toBe(true);
     expect(tables.audio_segment).toBe(true);
     expect(tables.meeting_video).toBe(true);
@@ -359,12 +359,12 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
     // The recorder reads the attendees-only meeting
     const recorderSeen = await run(recorder, async (c) => ({
-      meetings: (await c.query<{ id: string }>('SELECT id FROM crove_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount,
-      audio: (await c.query('SELECT id FROM crove_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
-      video: (await c.query('SELECT id FROM crove_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
-      transcripts: tables.transcript_segment ? (await c.query('SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
-      results: tables.meeting_result ? (await c.query('SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
-      items: tables.action_item ? (await c.query('SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
+      meetings: (await c.query<{ id: string }>('SELECT id FROM ludy_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount,
+      audio: (await c.query('SELECT id FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+      video: (await c.query('SELECT id FROM ludy_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+      transcripts: tables.transcript_segment ? (await c.query('SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
+      results: tables.meeting_result ? (await c.query('SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
+      items: tables.action_item ? (await c.query('SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
     }));
     expect(recorderSeen.meetings).toBe(1);
     expect(recorderSeen.audio).toBe(1);
@@ -375,17 +375,17 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
     // The attendee reads the attendees-only meeting and its published child records
     const attendeeSeen = await run(attendee, async (c) => ({
-      meetings: (await c.query<{ id: string }>('SELECT id FROM crove_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount,
-      audio: (await c.query('SELECT id FROM crove_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
-      video: (await c.query('SELECT id FROM crove_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+      meetings: (await c.query<{ id: string }>('SELECT id FROM ludy_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount,
+      audio: (await c.query('SELECT id FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+      video: (await c.query('SELECT id FROM ludy_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
       publishedTranscripts: tables.transcript_segment
-        ? (await c.query("SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'published'", [meetings.attendeesMeeting])).rowCount
+        ? (await c.query("SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'published'", [meetings.attendeesMeeting])).rowCount
         : 0,
       publishedResults: tables.meeting_result
-        ? (await c.query("SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'published'", [meetings.attendeesMeeting])).rowCount
+        ? (await c.query("SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'published'", [meetings.attendeesMeeting])).rowCount
         : 0,
       publishedItems: tables.action_item
-        ? (await c.query("SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1 AND stage = 'published'", [meetings.attendeesMeeting])).rowCount
+        ? (await c.query("SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1 AND stage = 'published'", [meetings.attendeesMeeting])).rowCount
         : 0,
     }));
     expect(attendeeSeen.meetings).toBe(1);
@@ -403,17 +403,17 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     ];
     for (const actor of orgMembers) {
       const orgSeen = await run(actor, async (c) => ({
-        meetings: (await c.query<{ id: string }>('SELECT id FROM crove_meetings.meeting WHERE id = $1', [meetings.orgMeeting])).rowCount,
-        audio: (await c.query('SELECT id FROM crove_meetings.audio_segment WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
-        video: (await c.query('SELECT id FROM crove_meetings.meeting_video WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
+        meetings: (await c.query<{ id: string }>('SELECT id FROM ludy_meetings.meeting WHERE id = $1', [meetings.orgMeeting])).rowCount,
+        audio: (await c.query('SELECT id FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
+        video: (await c.query('SELECT id FROM ludy_meetings.meeting_video WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
         publishedTranscripts: tables.transcript_segment
-          ? (await c.query("SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'published'", [meetings.orgMeeting])).rowCount
+          ? (await c.query("SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'published'", [meetings.orgMeeting])).rowCount
           : 0,
         publishedResults: tables.meeting_result
-          ? (await c.query("SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'published'", [meetings.orgMeeting])).rowCount
+          ? (await c.query("SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'published'", [meetings.orgMeeting])).rowCount
           : 0,
         publishedItems: tables.action_item
-          ? (await c.query("SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1 AND stage = 'published'", [meetings.orgMeeting])).rowCount
+          ? (await c.query("SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1 AND stage = 'published'", [meetings.orgMeeting])).rowCount
           : 0,
       }));
       expect(orgSeen.meetings, `${actor.name} reading org meeting`).toBe(1);
@@ -435,13 +435,13 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     for (const actor of nonReaders) {
       const where = actor.name;
       const seen = await run(actor, async (c) => ({
-        meetings: (await c.query('SELECT id FROM crove_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount,
-        readers: (await c.query('SELECT id FROM crove_meetings.meeting_reader WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
-        audio: (await c.query('SELECT id FROM crove_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
-        video: (await c.query('SELECT id FROM crove_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
-        transcripts: tables.transcript_segment ? (await c.query('SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
-        results: tables.meeting_result ? (await c.query('SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
-        items: tables.action_item ? (await c.query('SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
+        meetings: (await c.query('SELECT id FROM ludy_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount,
+        readers: (await c.query('SELECT id FROM ludy_meetings.meeting_reader WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+        audio: (await c.query('SELECT id FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+        video: (await c.query('SELECT id FROM ludy_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount,
+        transcripts: tables.transcript_segment ? (await c.query('SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
+        results: tables.meeting_result ? (await c.query('SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
+        items: tables.action_item ? (await c.query('SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1', [meetings.attendeesMeeting])).rowCount : 0,
       }));
       expect(seen.meetings, `${where} reading attendees-only meeting`).toBe(0);
       expect(seen.readers, `${where} reading readers of attendees-only meeting`).toBe(0);
@@ -462,12 +462,12 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     for (const actor of restrictedFromOrg) {
       const where = actor.name;
       const seen = await run(actor, async (c) => ({
-        meetings: (await c.query('SELECT id FROM crove_meetings.meeting WHERE id = $1', [meetings.orgMeeting])).rowCount,
-        audio: (await c.query('SELECT id FROM crove_meetings.audio_segment WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
-        video: (await c.query('SELECT id FROM crove_meetings.meeting_video WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
-        transcripts: tables.transcript_segment ? (await c.query('SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount : 0,
-        results: tables.meeting_result ? (await c.query('SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount : 0,
-        items: tables.action_item ? (await c.query('SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount : 0,
+        meetings: (await c.query('SELECT id FROM ludy_meetings.meeting WHERE id = $1', [meetings.orgMeeting])).rowCount,
+        audio: (await c.query('SELECT id FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
+        video: (await c.query('SELECT id FROM ludy_meetings.meeting_video WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount,
+        transcripts: tables.transcript_segment ? (await c.query('SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount : 0,
+        results: tables.meeting_result ? (await c.query('SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount : 0,
+        items: tables.action_item ? (await c.query('SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1', [meetings.orgMeeting])).rowCount : 0,
       }));
       expect(seen.meetings, `${where} reading org meeting`).toBe(0);
       expect(seen.audio, `${where} reading org audio`).toBe(0);
@@ -482,82 +482,82 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       const where = actor.name;
 
       // Update and delete meeting by id
-      const updated = await outcome(run(actor, (c) => c.query("UPDATE crove_meetings.meeting SET title = 'đổi' WHERE id = $1", [meetings.attendeesMeeting])));
+      const updated = await outcome(run(actor, (c) => c.query("UPDATE ludy_meetings.meeting SET title = 'đổi' WHERE id = $1", [meetings.attendeesMeeting])));
       if (updated.ok) expect(updated.value.rowCount, `${where} updating attendees-only meeting`).toBe(0);
       else expect(updated, `${where} updating attendees-only meeting`).toMatchObject({ code: '42501' });
 
-      const deleted = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])));
+      const deleted = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])));
       if (deleted.ok) expect(deleted.value.rowCount, `${where} deleting attendees-only meeting`).toBe(0);
       else expect(deleted, `${where} deleting attendees-only meeting`).toMatchObject({ code: '42501' });
 
       // Update and delete meeting_reader by meeting_id
-      const updatedReader = await outcome(run(actor, (c) => c.query('UPDATE crove_meetings.meeting_reader SET user_id = $2 WHERE meeting_id = $1', [meetings.attendeesMeeting, users.member])));
+      const updatedReader = await outcome(run(actor, (c) => c.query('UPDATE ludy_meetings.meeting_reader SET user_id = $2 WHERE meeting_id = $1', [meetings.attendeesMeeting, users.member])));
       if (updatedReader.ok) expect(updatedReader.value.rowCount, `${where} updating reader by meeting_id`).toBe(0);
       else expect(updatedReader, `${where} updating reader by meeting_id`).toMatchObject({ code: '42501' });
 
-      const deletedReader = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.meeting_reader WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+      const deletedReader = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.meeting_reader WHERE meeting_id = $1', [meetings.attendeesMeeting])));
       if (deletedReader.ok) expect(deletedReader.value.rowCount, `${where} deleting reader by meeting_id`).toBe(0);
       else expect(deletedReader, `${where} deleting reader by meeting_id`).toMatchObject({ code: '42501' });
 
       // Child update and delete by meeting_id
-      const updatedAudio = await outcome(run(actor, (c) => c.query('UPDATE crove_meetings.audio_segment SET length_seconds = 1 WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+      const updatedAudio = await outcome(run(actor, (c) => c.query('UPDATE ludy_meetings.audio_segment SET length_seconds = 1 WHERE meeting_id = $1', [meetings.attendeesMeeting])));
       if (updatedAudio.ok) expect(updatedAudio.value.rowCount, `${where} updating audio`).toBe(0);
       else expect(updatedAudio, `${where} updating audio`).toMatchObject({ code: '42501' });
 
-      const deletedAudio = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+      const deletedAudio = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])));
       if (deletedAudio.ok) expect(deletedAudio.value.rowCount, `${where} deleting audio`).toBe(0);
       else expect(deletedAudio, `${where} deleting audio`).toMatchObject({ code: '42501' });
 
-      const updatedVideo = await outcome(run(actor, (c) => c.query('UPDATE crove_meetings.meeting_video SET length_seconds = 1 WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+      const updatedVideo = await outcome(run(actor, (c) => c.query('UPDATE ludy_meetings.meeting_video SET length_seconds = 1 WHERE meeting_id = $1', [meetings.attendeesMeeting])));
       if (updatedVideo.ok) expect(updatedVideo.value.rowCount, `${where} updating video`).toBe(0);
       else expect(updatedVideo, `${where} updating video`).toMatchObject({ code: '42501' });
 
-      const deletedVideo = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+      const deletedVideo = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.meeting_video WHERE meeting_id = $1', [meetings.attendeesMeeting])));
       if (deletedVideo.ok) expect(deletedVideo.value.rowCount, `${where} deleting video`).toBe(0);
       else expect(deletedVideo, `${where} deleting video`).toMatchObject({ code: '42501' });
 
       if (tables.transcript_segment) {
-        const u = await outcome(run(actor, (c) => c.query("UPDATE crove_meetings.transcript_segment SET text = 'đổi' WHERE meeting_id = $1", [meetings.attendeesMeeting])));
+        const u = await outcome(run(actor, (c) => c.query("UPDATE ludy_meetings.transcript_segment SET text = 'đổi' WHERE meeting_id = $1", [meetings.attendeesMeeting])));
         if (u.ok) expect(u.value.rowCount, `${where} updating transcript`).toBe(0);
         else expect(u, `${where} updating transcript`).toMatchObject({ code: '42501' });
 
-        const d = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.transcript_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+        const d = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.transcript_segment WHERE meeting_id = $1', [meetings.attendeesMeeting])));
         if (d.ok) expect(d.value.rowCount, `${where} deleting transcript`).toBe(0);
         else expect(d, `${where} deleting transcript`).toMatchObject({ code: '42501' });
       }
 
       if (tables.meeting_result) {
-        const u = await outcome(run(actor, (c) => c.query("UPDATE crove_meetings.meeting_result SET summary = 'đổi' WHERE meeting_id = $1", [meetings.attendeesMeeting])));
+        const u = await outcome(run(actor, (c) => c.query("UPDATE ludy_meetings.meeting_result SET summary = 'đổi' WHERE meeting_id = $1", [meetings.attendeesMeeting])));
         if (u.ok) expect(u.value.rowCount, `${where} updating result`).toBe(0);
         else expect(u, `${where} updating result`).toMatchObject({ code: '42501' });
 
-        const d = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.meeting_result WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+        const d = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetings.attendeesMeeting])));
         if (d.ok) expect(d.value.rowCount, `${where} deleting result`).toBe(0);
         else expect(d, `${where} deleting result`).toMatchObject({ code: '42501' });
       }
 
       if (tables.action_item) {
-        const u = await outcome(run(actor, (c) => c.query("UPDATE crove_meetings.action_item SET title = 'đổi' WHERE meeting_id = $1", [meetings.attendeesMeeting])));
+        const u = await outcome(run(actor, (c) => c.query("UPDATE ludy_meetings.action_item SET title = 'đổi' WHERE meeting_id = $1", [meetings.attendeesMeeting])));
         if (u.ok) expect(u.value.rowCount, `${where} updating action item`).toBe(0);
         else expect(u, `${where} updating action item`).toMatchObject({ code: '42501' });
 
-        const d = await outcome(run(actor, (c) => c.query('DELETE FROM crove_meetings.action_item WHERE meeting_id = $1', [meetings.attendeesMeeting])));
+        const d = await outcome(run(actor, (c) => c.query('DELETE FROM ludy_meetings.action_item WHERE meeting_id = $1', [meetings.attendeesMeeting])));
         if (d.ok) expect(d.value.rowCount, `${where} deleting action item`).toBe(0);
         else expect(d, `${where} deleting action item`).toMatchObject({ code: '42501' });
       }
 
       // Self-insert into meeting_reader on attendeesMeeting (escalation probe)
       const selfReader = await outcome(
-        run(actor, (c) => c.query('INSERT INTO crove_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetings.attendeesMeeting, users.member])),
+        run(actor, (c) => c.query('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetings.attendeesMeeting, users.member])),
       );
       expect(selfReader, `${where} self-inserting as reader`).toMatchObject({ ok: false, code: '42501' });
 
-      // Forged recorder_user_id INSERT into crove_meetings.meeting (attempting to record as someone else)
+      // Forged recorder_user_id INSERT into ludy_meetings.meeting (attempting to record as someone else)
       const victim = actor.name === 'an owner' ? users.recorder : users.owner;
       const forgedMeeting = await outcome(
         run(actor, (c) =>
           c.query(
-            `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+            `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
              VALUES ($1, $2, 'Giả mạo', 'vi', now(), now() + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
             [orgId, randomUUID(), victim],
           ),
@@ -568,7 +568,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       // Child inserts by non-readers
       const insertAudio = await outcome(
         run(actor, (c) =>
-          c.query('INSERT INTO crove_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds) VALUES ($1, $2, $3, $4, 1, 600, 600)', [
+          c.query('INSERT INTO ludy_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds) VALUES ($1, $2, $3, $4, 1, 600, 600)', [
             orgId,
             randomUUID(),
             meetings.attendeesMeeting,
@@ -580,7 +580,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
       const insertVideo = await outcome(
         run(actor, (c) =>
-          c.query('INSERT INTO crove_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date) VALUES ($1, $2, $3, $4, 1800, current_date + 7)', [
+          c.query('INSERT INTO ludy_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date) VALUES ($1, $2, $3, $4, 1800, current_date + 7)', [
             orgId,
             randomUUID(),
             meetings.attendeesMeeting,
@@ -592,17 +592,17 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
       // No-WHERE sweeps across present tables using expectNoHiddenUpdate and expectNoHiddenDelete
       const presentTables: Array<{ table: string; col: string; sentinel: unknown }> = [
-        { table: 'crove_meetings.meeting', col: 'title', sentinel: 'quét' },
-        { table: 'crove_meetings.meeting_reader', col: 'user_id', sentinel: randomUUID() },
-        { table: 'crove_meetings.audio_segment', col: 'length_seconds', sentinel: 999 },
-        { table: 'crove_meetings.meeting_video', col: 'length_seconds', sentinel: 999 },
+        { table: 'ludy_meetings.meeting', col: 'title', sentinel: 'quét' },
+        { table: 'ludy_meetings.meeting_reader', col: 'user_id', sentinel: randomUUID() },
+        { table: 'ludy_meetings.audio_segment', col: 'length_seconds', sentinel: 999 },
+        { table: 'ludy_meetings.meeting_video', col: 'length_seconds', sentinel: 999 },
       ];
-      if (tables.transcript_segment) presentTables.push({ table: 'crove_meetings.transcript_segment', col: 'text', sentinel: 'quét' });
-      if (tables.meeting_result) presentTables.push({ table: 'crove_meetings.meeting_result', col: 'summary', sentinel: 'quét' });
-      if (tables.action_item) presentTables.push({ table: 'crove_meetings.action_item', col: 'title', sentinel: 'quét' });
+      if (tables.transcript_segment) presentTables.push({ table: 'ludy_meetings.transcript_segment', col: 'text', sentinel: 'quét' });
+      if (tables.meeting_result) presentTables.push({ table: 'ludy_meetings.meeting_result', col: 'summary', sentinel: 'quét' });
+      if (tables.action_item) presentTables.push({ table: 'ludy_meetings.action_item', col: 'title', sentinel: 'quét' });
 
       for (const { table, col, sentinel } of presentTables) {
-        const mustSeeZero = ['a viewer', 'a member limited to a branch', 'an agent context', 'the system context'].includes(actor.name) || table === 'crove_meetings.meeting_reader';
+        const mustSeeZero = ['a viewer', 'a member limited to a branch', 'an agent context', 'the system context'].includes(actor.name) || table === 'ludy_meetings.meeting_reader';
         await expectNoHiddenUpdate(actor, table, col, sentinel, { mustSeeZero });
         await expectNoHiddenDelete(actor, table, { mustSeeZero });
       }
@@ -610,7 +610,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
     // 4. Nobody changes who recorded a meeting, not even the recorder
     const changedRecorder = await outcome(
-      run(recorder, (c) => c.query('UPDATE crove_meetings.meeting SET recorder_user_id = $2 WHERE id = $1', [meetings.attendeesMeeting, users.member])),
+      run(recorder, (c) => c.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $2 WHERE id = $1', [meetings.attendeesMeeting, users.member])),
     );
     if (changedRecorder.ok) expect(changedRecorder.value.rowCount, 'updating recorder_user_id').toBe(0);
     else expect(changedRecorder, 'updating recorder_user_id').toMatchObject({ code: '42501' });
@@ -618,12 +618,12 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     // 5. Sealed context tamper probe
     const forged = await outcome(
       run(member('another member, forging the recorder', () => users.member), async (c) => {
-        await c.query(`SELECT set_config('crove.ctx', (current_setting('crove.ctx')::jsonb || $1::jsonb)::text, true)`, [JSON.stringify({ user: users.recorder })]);
-        return (await c.query('SELECT id FROM crove_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount;
+        await c.query(`SELECT set_config('ludy.ctx', (current_setting('ludy.ctx')::jsonb || $1::jsonb)::text, true)`, [JSON.stringify({ user: users.recorder })]);
+        return (await c.query('SELECT id FROM ludy_meetings.meeting WHERE id = $1', [meetings.attendeesMeeting])).rowCount;
       }),
     );
     if (!forged.ok) {
-      expect(forged, 'tampering with crove.ctx must fail with 42501').toMatchObject({ code: '42501' });
+      expect(forged, 'tampering with ludy.ctx must fail with 42501').toMatchObject({ code: '42501' });
     } else {
       expect(forged.value, 'tampered context must return 0 rows').toBe(0);
     }
@@ -643,12 +643,12 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
     // Recorder reads draft rows on attendeesMeeting and orgMeeting
     const recorderDrafts = await run(recorder, async (c) => ({
-      transcripts: tables.transcript_segment ? (await c.query("SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
-      results: tables.meeting_result ? (await c.query("SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
-      items: tables.action_item ? (await c.query("SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
-      orgTranscripts: tables.transcript_segment ? (await c.query("SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
-      orgResults: tables.meeting_result ? (await c.query("SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
-      orgItems: tables.action_item ? (await c.query("SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
+      transcripts: tables.transcript_segment ? (await c.query("SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
+      results: tables.meeting_result ? (await c.query("SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
+      items: tables.action_item ? (await c.query("SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
+      orgTranscripts: tables.transcript_segment ? (await c.query("SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
+      orgResults: tables.meeting_result ? (await c.query("SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
+      orgItems: tables.action_item ? (await c.query("SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
     }));
     if (tables.transcript_segment) {
       expect(recorderDrafts.transcripts).toBe(1);
@@ -666,12 +666,12 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     // Non-recorders (attendee, owner, admin, and other members) read and write 0 draft rows
     for (const actor of nonRecorders) {
       const drafts = await run(actor, async (c) => ({
-        transcripts: tables.transcript_segment ? (await c.query("SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
-        results: tables.meeting_result ? (await c.query("SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
-        items: tables.action_item ? (await c.query("SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
-        orgTranscripts: tables.transcript_segment ? (await c.query("SELECT id FROM crove_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
-        orgResults: tables.meeting_result ? (await c.query("SELECT id FROM crove_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
-        orgItems: tables.action_item ? (await c.query("SELECT id FROM crove_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
+        transcripts: tables.transcript_segment ? (await c.query("SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
+        results: tables.meeting_result ? (await c.query("SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
+        items: tables.action_item ? (await c.query("SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.attendeesMeeting])).rowCount : 0,
+        orgTranscripts: tables.transcript_segment ? (await c.query("SELECT id FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
+        orgResults: tables.meeting_result ? (await c.query("SELECT id FROM ludy_meetings.meeting_result WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
+        orgItems: tables.action_item ? (await c.query("SELECT id FROM ludy_meetings.action_item WHERE meeting_id = $1 AND stage = 'draft'", [meetings.orgMeeting])).rowCount : 0,
       }));
       if (tables.transcript_segment) {
         expect(drafts.transcripts, `${actor.name} reading draft transcript`).toBe(0);
@@ -688,9 +688,9 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
       // Write-denial sweeps on present draft tables using expectNoHiddenUpdate and expectNoHiddenDelete
       const presentDraftTables = [
-        ...(tables.transcript_segment ? ['crove_meetings.transcript_segment'] : []),
-        ...(tables.meeting_result ? ['crove_meetings.meeting_result'] : []),
-        ...(tables.action_item ? ['crove_meetings.action_item'] : []),
+        ...(tables.transcript_segment ? ['ludy_meetings.transcript_segment'] : []),
+        ...(tables.meeting_result ? ['ludy_meetings.meeting_result'] : []),
+        ...(tables.action_item ? ['ludy_meetings.action_item'] : []),
       ];
       for (const table of presentDraftTables) {
         await expectNoHiddenUpdate(actor, table, 'stage', 'published');
@@ -701,7 +701,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       if (tables.transcript_segment) {
         const insAttendees = await outcome(
           run(actor, (c) =>
-            c.query("INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 30, 40, 'x', 'y', 'draft')", [
+            c.query("INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 30, 40, 'x', 'y', 'draft')", [
               orgId,
               randomUUID(),
               meetings.attendeesMeeting,
@@ -712,7 +712,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
         const insOrg = await outcome(
           run(actor, (c) =>
-            c.query("INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 30, 40, 'x', 'y', 'draft')", [
+            c.query("INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 30, 40, 'x', 'y', 'draft')", [
               orgId,
               randomUUID(),
               meetings.orgMeeting,
@@ -725,7 +725,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       if (tables.meeting_result) {
         const insAttendees = await outcome(
           run(actor, (c) =>
-            c.query("INSERT INTO crove_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES ($1, $2, $3, 's', '[]', 'meetings.summary', 'draft', true)", [
+            c.query("INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES ($1, $2, $3, 's', '[]', 'meetings.summary', 'draft', true)", [
               orgId,
               randomUUID(),
               meetings.attendeesMeeting,
@@ -736,7 +736,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
         const insOrg = await outcome(
           run(actor, (c) =>
-            c.query("INSERT INTO crove_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES ($1, $2, $3, 's', '[]', 'meetings.summary', 'draft', true)", [
+            c.query("INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES ($1, $2, $3, 's', '[]', 'meetings.summary', 'draft', true)", [
               orgId,
               randomUUID(),
               meetings.orgMeeting,
@@ -749,7 +749,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
       if (tables.action_item) {
         const insAttendees = await outcome(
           run(actor, (c) =>
-            c.query("INSERT INTO crove_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES ($1, $2, $3, 't', 'w', $4, 'now', '2026-11-04', 1, 'draft', 'suggested', '[]', true)", [
+            c.query("INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES ($1, $2, $3, 't', 'w', $4, 'now', '2026-11-04', 1, 'draft', 'suggested', '[]', true)", [
               orgId,
               randomUUID(),
               meetings.attendeesMeeting,
@@ -761,7 +761,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
 
         const insOrg = await outcome(
           run(actor, (c) =>
-            c.query("INSERT INTO crove_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES ($1, $2, $3, 't', 'w', $4, 'now', '2026-11-04', 1, 'draft', 'suggested', '[]', true)", [
+            c.query("INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES ($1, $2, $3, 't', 'w', $4, 'now', '2026-11-04', 1, 'draft', 'suggested', '[]', true)", [
               orgId,
               randomUUID(),
               meetings.orgMeeting,
@@ -774,22 +774,22 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     }
   });
 
-  it('grants no table privilege on crove_meetings.media_key to any non-superuser non-owner role or PUBLIC', async () => {
+  it('grants no table privilege on ludy_meetings.media_key to any non-superuser non-owner role or PUBLIC', async () => {
     if (!tables.media_key) {
       expect(tables.media_key).toBe(false);
       return;
     }
 
-    // 1. Runtime roles cannot own crove_meetings.media_key
-    const RUNTIME_ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+    // 1. Runtime roles cannot own ludy_meetings.media_key
+    const RUNTIME_ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
     const { rows: owners } = await admin((c) =>
       c.query<{ role: string }>(
         `SELECT r AS role FROM pg_catalog.unnest($1::text[]) r
-         WHERE pg_catalog.pg_has_role(r, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'crove_meetings.media_key'::regclass), 'MEMBER')`,
+         WHERE pg_catalog.pg_has_role(r, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'ludy_meetings.media_key'::regclass), 'MEMBER')`,
         [RUNTIME_ROLES],
       ),
     );
-    expect(owners.map((o) => o.role), 'runtime roles that own crove_meetings.media_key').toEqual([]);
+    expect(owners.map((o) => o.role), 'runtime roles that own ludy_meetings.media_key').toEqual([]);
 
     // 2. Table grants: no non-superuser non-owner role holds privileges
     const { rows: grants } = await admin((c) =>
@@ -797,12 +797,12 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         `SELECT r.rolname AS role, p AS op
          FROM pg_catalog.pg_roles r, pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
          WHERE NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%'
-           AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'crove_meetings.media_key'::regclass), 'MEMBER')
-           AND pg_catalog.has_table_privilege(r.oid, 'crove_meetings.media_key'::regclass, p)
+           AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'ludy_meetings.media_key'::regclass), 'MEMBER')
+           AND pg_catalog.has_table_privilege(r.oid, 'ludy_meetings.media_key'::regclass, p)
          ORDER BY 1, 2`,
       ),
     );
-    expect(grants, 'crove_meetings.media_key must have no table privileges granted to non-owner roles').toEqual([]);
+    expect(grants, 'ludy_meetings.media_key must have no table privileges granted to non-owner roles').toEqual([]);
 
     // 3. Column grants: no non-superuser non-owner role holds column privileges
     const { rows: columnGrants } = await admin((c) =>
@@ -810,26 +810,26 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
         `SELECT r.rolname AS role, p AS op
          FROM pg_catalog.pg_roles r, pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p
          WHERE NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%'
-           AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'crove_meetings.media_key'::regclass), 'MEMBER')
-           AND pg_catalog.has_any_column_privilege(r.oid, 'crove_meetings.media_key'::regclass, p)
+           AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'ludy_meetings.media_key'::regclass), 'MEMBER')
+           AND pg_catalog.has_any_column_privilege(r.oid, 'ludy_meetings.media_key'::regclass, p)
          ORDER BY 1, 2`,
       ),
     );
-    expect(columnGrants, 'crove_meetings.media_key must have no column privileges granted to non-owner roles').toEqual([]);
+    expect(columnGrants, 'ludy_meetings.media_key must have no column privileges granted to non-owner roles').toEqual([]);
 
     // 4. Zero PUBLIC grants
     const { rows: publicGrants } = await admin((c) =>
       c.query<{ op: string }>(
         `SELECT p AS op
          FROM pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
-         WHERE pg_catalog.has_table_privilege('public', 'crove_meetings.media_key'::regclass, p)
-            OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND pg_catalog.has_any_column_privilege('public', 'crove_meetings.media_key'::regclass, p))`,
+         WHERE pg_catalog.has_table_privilege('public', 'ludy_meetings.media_key'::regclass, p)
+            OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND pg_catalog.has_any_column_privilege('public', 'ludy_meetings.media_key'::regclass, p))`,
       ),
     );
-    expect(publicGrants, 'crove_meetings.media_key must have no privileges granted to PUBLIC').toEqual([]);
+    expect(publicGrants, 'ludy_meetings.media_key must have no privileges granted to PUBLIC').toEqual([]);
   });
 
-  it('ensures worker and admin SECURITY DEFINER functions in crove_meetings pin search_path, grant no EXECUTE to PUBLIC, and return no meeting text', async () => {
+  it('ensures worker and admin SECURITY DEFINER functions in ludy_meetings pin search_path, grant no EXECUTE to PUBLIC, and return no meeting text', async () => {
     const { rows } = await admin((c) =>
       c.query<{ proname: string; prosecdef: boolean; proconfig: string[] | null; rettype: string; hasPublicExec: boolean }>(
         `SELECT p.proname, p.prosecdef, p.proconfig,
@@ -837,7 +837,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
                 has_function_privilege('public', p.oid, 'EXECUTE') AS "hasPublicExec"
          FROM pg_proc p
          JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'crove_meetings' AND p.prosecdef = true`,
+         WHERE n.nspname = 'ludy_meetings' AND p.prosecdef = true`,
       ),
     );
     // Not an empty match: the hook definers (hook_get and the rest) are SECURITY DEFINER on main, so a query that finds none is broken, not clean (#5033).
@@ -850,7 +850,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     }
   });
 
-  // The exception is locked to its roles: each of the eight functions that exists is executable by the roles named for it and by no other (PUBLIC, crove_tenant, crove_definer_tenant and
+  // The exception is locked to its roles: each of the eight functions that exists is executable by the roles named for it and by no other (PUBLIC, ludy_tenant, ludy_definer_tenant and
   // the other login role included), and nothing outside the eight returns a column named body.
   it('grants the eight definers that return text (the minutes webhook, the minutes posted to a channel, the names for transcription, the recorder glossary and the public minutes link) to their own role alone', async () => {
     const { rows } = await admin((c) =>
@@ -860,7 +860,7 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
                 COALESCE((SELECT array_agg(DISTINCT (CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE (SELECT r.rolname FROM pg_roles r WHERE r.oid = x.grantee)::text END)::text)
                           FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee <> p.proowner), '{}'::text[]) AS grantees
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'crove_meetings' AND p.prosecdef = true`,
+         WHERE n.nspname = 'ludy_meetings' AND p.prosecdef = true`,
       ),
     );
     const present = rows.filter((r) => Object.hasOwn(HOOK_DEFINER_TEXT, r.proname));

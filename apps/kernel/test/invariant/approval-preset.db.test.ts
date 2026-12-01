@@ -21,13 +21,13 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Actor = { type: 'user'; userId: string; aal: 'aal1' | 'aal2'; sessionId?: string; mfaAt?: number };
 
 suite('approval policy presets on PostgreSQL (#1402)', () => {
-  const dbName = `crove_test_presets_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_presets_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -94,7 +94,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     const app = await connect(appUrl);
     await app.query('BEGIN');
     try {
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       await fn(app);
       await app.query('COMMIT');
     } catch (error) {
@@ -109,13 +109,13 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     const owner = await person('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Presets ${randomUUID().slice(0, 6)}`);
     const [admin, chief] = [await person('admin'), await person('chief')];
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [orgId, admin, chief]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [orgId, admin, chief]));
     const exec = <T>(actor: Actor, command: string, input: unknown) => rt.execute<T>(command, input, { actor, orgId, idempotencyKey: randomUUID() });
     const setPreset = (actor: Actor, preset: string) => exec<{ preset: string; version: number }>(actor, 'kernel.org.set_approval_preset', { preset });
     const policy = () =>
       withAdmin(
         async (c) =>
-          (await c.query<{ preset: string; version: number }>('SELECT approval_preset AS preset, approval_policy_version AS version FROM crove_kernel.tenant WHERE org_id = $1', [orgId]))
+          (await c.query<{ preset: string; version: number }>('SELECT approval_preset AS preset, approval_policy_version AS version FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]))
             .rows[0],
       );
     // An entry posted through the posting path as the API login role, and a proposal to reverse it raised by `requester`
@@ -124,7 +124,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
       let entryId = '';
       await committedInContext(owner, orgId, async (app) => {
         const { rows } = await app.query<{ id: string }>(
-          `SELECT crove_finance.post_journal_entry('2026-10-01'::date, 'test', 'test', $1::uuid, $2::jsonb) AS id`,
+          `SELECT ludy_finance.post_journal_entry('2026-10-01'::date, 'test', 'test', $1::uuid, $2::jsonb) AS id`,
           [
             randomUUID(),
             JSON.stringify([
@@ -144,13 +144,13 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     };
     const approve = (actor: Actor, id: string) => exec<{ journalEntryId: string }>(actor, 'kernel.proposal.approve', { id, revision: 1 });
     const snapshot = async (id: string) =>
-      withAdmin(async (c) => (await c.query<{ e: string[] }>('SELECT eligible_approvers AS e FROM crove_kernel.proposal WHERE id = $1', [id])).rows[0]?.e ?? []);
+      withAdmin(async (c) => (await c.query<{ e: string[] }>('SELECT eligible_approvers AS e FROM ludy_kernel.proposal WHERE id = $1', [id])).rows[0]?.e ?? []);
     const audit = async (command: string, targetOrDetail: string | null = null) =>
       withAdmin(
         async (c) =>
           (
             await c.query<{ detail: Record<string, unknown> }>(
-              `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' AND ($3::uuid IS NULL OR target_id = $3::uuid)
+              `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' AND ($3::uuid IS NULL OR target_id = $3::uuid)
                ORDER BY occurred_at DESC, id DESC LIMIT 1`,
               [orgId, command, targetOrDetail],
             )
@@ -169,9 +169,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
@@ -180,7 +180,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     const workerUrl = new URL(adminUrl);
-    workerUrl.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
     workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
@@ -204,17 +204,17 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     const o = await org();
     expect(await o.policy()).toEqual({ preset: 'founder', version: 1 });
     const { presets, writes, callers } = await withAdmin(async (c) => ({
-      presets: (await c.query('SELECT key, ledger_chief_accountant_only AS chief FROM crove_kernel.approval_preset ORDER BY key')).rows,
+      presets: (await c.query('SELECT key, ledger_chief_accountant_only AS chief FROM ludy_kernel.approval_preset ORDER BY key')).rows,
       writes: (
         await c.query<{ role: string; op: string }>(
           `SELECT r AS role, p AS op FROM unnest($1::text[]) r, unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
-           WHERE has_table_privilege(r, 'crove_kernel.approval_preset', p) ORDER BY 1, 2`,
+           WHERE has_table_privilege(r, 'ludy_kernel.approval_preset', p) ORDER BY 1, 2`,
           [ROLES],
         )
       ).rows,
       callers: (
         await c.query<{ fn: string; role: string }>(
-          `SELECT f AS fn, r AS role FROM unnest(ARRAY['crove_kernel.tenant_approval_policy_guard()', 'crove_kernel.tenant_approval_policy_requires_audit()']) f, unnest($1::text[]) r
+          `SELECT f AS fn, r AS role FROM unnest(ARRAY['ludy_kernel.tenant_approval_policy_guard()', 'ludy_kernel.tenant_approval_policy_requires_audit()']) f, unnest($1::text[]) r
            WHERE has_function_privilege(r, f::regprocedure, 'EXECUTE')`,
           [ROLES],
         )
@@ -254,19 +254,19 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     await o.exec(asMfa(o.owner), 'kernel.member.role.assign', { userId: o.chief, roleKey: 'finance.chief_accountant', legalEntityId: null });
     const write = (userId: string, sql: string) => committedInContext(userId, o.orgId, async (c) => void (await c.query(sql, [o.orgId])));
     // An admin, a member, an owner that skips the version or keeps it, and an owner without the command's audit row.
-    await expect(write(o.admin, "UPDATE crove_kernel.tenant SET approval_preset = 'accountant', approval_policy_version = 2 WHERE org_id = $1")).rejects.toMatchObject({
+    await expect(write(o.admin, "UPDATE ludy_kernel.tenant SET approval_preset = 'accountant', approval_policy_version = 2 WHERE org_id = $1")).rejects.toMatchObject({
       message: 'APPROVAL_POLICY_FORBIDDEN',
     });
-    await expect(write(o.chief, "UPDATE crove_kernel.tenant SET approval_preset = 'accountant', approval_policy_version = 2 WHERE org_id = $1")).rejects.toMatchObject({
+    await expect(write(o.chief, "UPDATE ludy_kernel.tenant SET approval_preset = 'accountant', approval_policy_version = 2 WHERE org_id = $1")).rejects.toMatchObject({
       message: 'APPROVAL_POLICY_FORBIDDEN',
     });
-    await expect(write(o.owner, "UPDATE crove_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1")).rejects.toMatchObject({
+    await expect(write(o.owner, "UPDATE ludy_kernel.tenant SET approval_preset = 'accountant' WHERE org_id = $1")).rejects.toMatchObject({
       message: 'APPROVAL_POLICY_FORBIDDEN',
     });
-    await expect(write(o.owner, 'UPDATE crove_kernel.tenant SET approval_policy_version = 5 WHERE org_id = $1')).rejects.toMatchObject({
+    await expect(write(o.owner, 'UPDATE ludy_kernel.tenant SET approval_policy_version = 5 WHERE org_id = $1')).rejects.toMatchObject({
       message: 'APPROVAL_POLICY_FORBIDDEN',
     });
-    await expect(write(o.owner, "UPDATE crove_kernel.tenant SET approval_preset = 'accountant', approval_policy_version = 2 WHERE org_id = $1")).rejects.toMatchObject({
+    await expect(write(o.owner, "UPDATE ludy_kernel.tenant SET approval_preset = 'accountant', approval_policy_version = 2 WHERE org_id = $1")).rejects.toMatchObject({
       message: 'APPROVAL_POLICY_UNAUDITED',
     });
     expect(await o.policy()).toEqual({ preset: 'founder', version: 1 });
@@ -351,7 +351,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     await expect(o.exec(asMfa(o.owner), 'kernel.member.role.revoke', { assignmentId })).rejects.toMatchObject({ code: 'LAST_CHIEF_ACCOUNTANT', status: 409 });
     await expect(o.exec(asMfa(o.owner), 'kernel.member.change_role', { userId: o.chief, role: 'viewer' })).rejects.toMatchObject({ code: 'LAST_CHIEF_ACCOUNTANT' });
     await expect(o.exec(asMfa(o.owner), 'kernel.member.remove', { userId: o.chief })).rejects.toMatchObject({ code: 'LAST_CHIEF_ACCOUNTANT' });
-    expect(await withAdmin(async (c) => (await c.query('SELECT 1 FROM crove_kernel.role_assignment WHERE id = $1', [assignmentId])).rowCount)).toBe(1);
+    expect(await withAdmin(async (c) => (await c.query('SELECT 1 FROM ludy_kernel.role_assignment WHERE id = $1', [assignmentId])).rowCount)).toBe(1);
     // Other changes of that member, and changes once someone else holds the role, go through.
     await expect(o.exec(asMfa(o.owner), 'kernel.member.change_role', { userId: o.chief, role: 'admin' })).resolves.toMatchObject({ role: 'admin' });
     const second = await o.exec<{ assignmentId: string }>(asMfa(o.owner), 'kernel.member.role.assign', {
@@ -381,9 +381,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     const removerPid = await backendPid(remover);
     await remover.query('BEGIN');
     try {
-      await remover.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
+      await remover.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
       // The last chief accountant's assignment is deleted, and not committed yet.
-      await remover.query('SELECT * FROM crove_kernel.role_assignment_revoke($1::uuid)', [assignmentId]);
+      await remover.query('SELECT * FROM ludy_kernel.role_assignment_revoke($1::uuid)', [assignmentId]);
       let settled = false;
       const switching = o.setPreset(asMfa(o.owner), 'accountant').then(
         (value) => {
@@ -406,7 +406,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
       await remover.query('ROLLBACK').catch(() => {});
     }
     expect(await o.policy()).toEqual({ preset: 'founder', version: 1 });
-    expect(await withAdmin(async (c) => (await c.query('SELECT 1 FROM crove_kernel.role_assignment WHERE id = $1', [assignmentId])).rowCount)).toBe(0);
+    expect(await withAdmin(async (c) => (await c.query('SELECT 1 FROM ludy_kernel.role_assignment WHERE id = $1', [assignmentId])).rowCount)).toBe(0);
   });
 
   // #1943: the other order. The switch locks the tenant row first and is held there: an admin session holds the activity
@@ -428,8 +428,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     await hold.query('BEGIN');
     await remover.query('BEGIN');
     try {
-      await hold.query('LOCK TABLE crove_kernel.activity IN EXCLUSIVE MODE');
-      await remover.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
+      await hold.query('LOCK TABLE ludy_kernel.activity IN EXCLUSIVE MODE');
+      await remover.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.owner, o.orgId)]);
       const switching = o.setPreset(asMfa(o.owner), 'accountant');
       // Awaited below; on a run that fails before, its refusal is not reported a second time as unhandled.
       switching.catch(() => {});
@@ -437,9 +437,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
       const switchPid = await until('the switch never reached its activity row', async () => (await blockedBy(holdPid))[0]);
       // It holds the tenant row: a lock that conflicts with its FOR UPDATE is refused at once.
       await expect(
-        withAdmin((c) => c.query('SELECT 1 FROM crove_kernel.tenant WHERE org_id = $1 FOR KEY SHARE NOWAIT', [o.orgId])),
+        withAdmin((c) => c.query('SELECT 1 FROM ludy_kernel.tenant WHERE org_id = $1 FOR KEY SHARE NOWAIT', [o.orgId])),
       ).rejects.toMatchObject({ code: '55P03' });
-      const revoking = remover.query('SELECT * FROM crove_kernel.role_assignment_revoke($1::uuid)', [assignmentId]).then(
+      const revoking = remover.query('SELECT * FROM ludy_kernel.role_assignment_revoke($1::uuid)', [assignmentId]).then(
         () => 'revoked',
         (error: Error) => error.message,
       );
@@ -453,7 +453,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
       await remover.query('ROLLBACK').catch(() => {});
     }
     expect(await o.policy()).toEqual({ preset: 'accountant', version: 2 });
-    expect(await withAdmin(async (c) => (await c.query('SELECT 1 FROM crove_kernel.role_assignment WHERE id = $1', [assignmentId])).rowCount)).toBe(1);
+    expect(await withAdmin(async (c) => (await c.query('SELECT 1 FROM ludy_kernel.role_assignment WHERE id = $1', [assignmentId])).rowCount)).toBe(1);
   });
 
   it('refuses the switch to an AI agent', async () => {

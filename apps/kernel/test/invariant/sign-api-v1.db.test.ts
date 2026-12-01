@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Self-contained HTTP edge and PostgreSQL 17 security invariants for scoped org API keys and `/api/v1/sign/*` (#4441, Slice 5c):
 //   - Edge-generated `ludy_sk_<base64url>` secrets via `/api/rpc/sign/api_keys/create`: owner/admin RBAC only,
-//     SHA-256 stored in `crove_sign.api_key` (`MACHINERY`), zero cleartext secret in DB, audit_event, or idempotency_key.
+//     SHA-256 stored in `ludy_sign.api_key` (`MACHINERY`), zero cleartext secret in DB, audit_event, or idempotency_key.
 //   - Query-string `?token=`, `?api_key=`, `?access_token=`, `?key=` rejected with `400 SIGN_QUERY_TOKEN_FORBIDDEN`
 //     before auth; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` on all responses.
 //   - Missing/malformed/unknown/expired/revoked Bearer key -> `401 UNAUTHENTICATED` + `WWW-Authenticate: Bearer`.
@@ -151,7 +151,7 @@ function assertNoStoreHeaders(res: Response) {
 }
 
 suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', () => {
-  const dbName = `crove_test_sign_api_v1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_api_v1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let tmpWebDist = '';
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -501,7 +501,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     ids.signingToken = sentCompleted.links[0]!.token;
     const fRow = await admin(async (c) =>
       (
-        await c.query<{ id: string }>('SELECT id FROM crove_sign.field WHERE org_id = $1 AND envelope_id = $2', [
+        await c.query<{ id: string }>('SELECT id FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2', [
           orgA.orgId,
           ids.completedEnv,
         ])
@@ -509,7 +509,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     );
     await admin((c) =>
       c.query(
-        `SELECT crove_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, NULL, 'SignApiV1Inv/1.0', NULL)`,
+        `SELECT ludy_sign.public_submit($1, true, 'draw', NULL, $2::jsonb, NULL, 'SignApiV1Inv/1.0', NULL)`,
         [sha256Hex(ids.signingToken!), JSON.stringify([{ fieldId: fRow.id, signaturePngBase64: VALID_PNG_BASE64 }])],
       ),
     );
@@ -745,7 +745,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     // Verify SHA-256 storage and zero cleartext secret persistence anywhere in Postgres!
     await admin(async (c) => {
       const stored = await c.query<{ key_sha256: string }>(
-        'SELECT key_sha256 FROM crove_sign.api_key WHERE org_id = $1 AND id = $2',
+        'SELECT key_sha256 FROM ludy_sign.api_key WHERE org_id = $1 AND id = $2',
         [orgA.orgId, fullScopeKeyId],
       );
       expect(stored.rows[0]?.key_sha256).toBe(sha256Hex(fullScopeSecret));
@@ -892,7 +892,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     assertNoStoreHeaders(unentitledRes);
 
     await admin((c) =>
-      c.query('UPDATE crove_sign.api_key SET last_used_at = NULL WHERE org_id = $1 AND id = $2', [
+      c.query('UPDATE ludy_sign.api_key SET last_used_at = NULL WHERE org_id = $1 AND id = $2', [
         orgA.orgId,
         fullScopeKeyId,
       ]),
@@ -919,7 +919,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
       const lastUsed = await admin(async (c) =>
         (
           await c.query<{ last_used_at: string | null }>(
-            'SELECT last_used_at FROM crove_sign.api_key WHERE org_id = $1 AND id = $2',
+            'SELECT last_used_at FROM ludy_sign.api_key WHERE org_id = $1 AND id = $2',
             [orgA.orgId, fullScopeKeyId],
           )
         ).rows[0]?.last_used_at,
@@ -1003,7 +1003,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
   it('creates draft-only envelopes via POST /api/v1/sign/envelopes/from-template with textDefaults and zero signing tokens or outbound emails', async () => {
     const tokenCountBefore = await admin(async (c) =>
-      Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM crove_sign.signing_token WHERE org_id = $1', [orgA.orgId])).rows[0]!.n),
+      Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_sign.signing_token WHERE org_id = $1', [orgA.orgId])).rows[0]!.n),
     );
     const mailCountBefore = await admin(async (c) =>
       Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.mail_message WHERE org_id = $1', [orgA.orgId])).rows[0]!.n),
@@ -1037,7 +1037,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     await admin(async (c) => {
       const envRow = (
         await c.query<{ status: string; source_kind: string; title: string }>(
-          'SELECT status, source_kind, title FROM crove_sign.envelope WHERE org_id = $1 AND id = $2',
+          'SELECT status, source_kind, title FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
           [orgA.orgId, created.id],
         )
       ).rows[0]!;
@@ -1049,7 +1049,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
       const textField = (
         await c.query<{ value_text: string | null }>(
-          `SELECT value_text FROM crove_sign.field WHERE org_id = $1 AND envelope_id = $2 AND field_type = 'text'`,
+          `SELECT value_text FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2 AND field_type = 'text'`,
           [orgA.orgId, created.id],
         )
       ).rows[0]!;
@@ -1057,7 +1057,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
       const evRow = (
         await c.query<{ event_type: string; actor_label: string; event_hash: string }>(
-          `SELECT event_type, actor_label, event_hash FROM crove_sign.signing_event WHERE org_id = $1 AND envelope_id = $2`,
+          `SELECT event_type, actor_label, event_hash FROM ludy_sign.signing_event WHERE org_id = $1 AND envelope_id = $2`,
           [orgA.orgId, created.id],
         )
       ).rows[0]!;
@@ -1066,7 +1066,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
       expect(evRow.event_hash).toMatch(/^[0-9a-f]{64}$/);
 
       const tokenCountAfter = Number(
-        (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM crove_sign.signing_token WHERE org_id = $1', [orgA.orgId])).rows[0]!.n,
+        (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_sign.signing_token WHERE org_id = $1', [orgA.orgId])).rows[0]!.n,
       );
       const mailCountAfter = Number(
         (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.mail_message WHERE org_id = $1', [orgA.orgId])).rows[0]!.n,
@@ -1080,7 +1080,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     const draftClientSignerId = await admin(async (c) =>
       (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_sign.signer WHERE org_id = $1 AND envelope_id = $2 AND role_key = 'client'`,
+          `SELECT id FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2 AND role_key = 'client'`,
           [orgA.orgId, created.id],
         )
       ).rows[0]!.id,
@@ -2058,14 +2058,14 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
     // Expiring readOnlySecret cuts access immediately.
     await admin((c) =>
-      c.query(`UPDATE crove_sign.api_key SET expires_at = now() - interval '1 minute' WHERE key_sha256 = $1`, [
+      c.query(`UPDATE ludy_sign.api_key SET expires_at = now() - interval '1 minute' WHERE key_sha256 = $1`, [
         sha256Hex(readOnlySecret),
       ]),
     );
     const afterExpire = await apiGet('/api/v1/sign/envelopes', `Bearer ${readOnlySecret}`);
     expect(afterExpire.status).toBe(401);
 
-    // Verify ludy_kernel.org_purge cleanly deletes an org holding crove_sign.api_key rows.
+    // Verify ludy_kernel.org_purge cleanly deletes an org holding ludy_sign.api_key rows.
     const purgeOrg = await createOrg(runtime, asUser(owner), 'Cong ty Purge API Key');
     const purgeKeyRes = await rpc<{ apiKey: { id: string } }>(
       'sign/api_keys/create',
@@ -2106,7 +2106,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
     const remaining = await admin(async (c) =>
       Number(
-        (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM crove_sign.api_key WHERE org_id = $1', [purgeOrg.orgId]))
+        (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_sign.api_key WHERE org_id = $1', [purgeOrg.orgId]))
           .rows[0]!.n,
       ),
     );
