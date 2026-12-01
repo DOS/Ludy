@@ -677,6 +677,7 @@ export interface CrmBookingTable {
   meeting_state: Generated<string>;
   meeting_url: string | null;
   deal_id: string | null;
+  deal_link_source: string | null;
 }
 
 /** ludy_crm.deal_next_step */

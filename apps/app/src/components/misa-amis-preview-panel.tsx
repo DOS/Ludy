@@ -9,6 +9,7 @@ import { MISA_AMIS_BLOCKERS, MISA_AMIS_KINDS, type MisaAmisBlockerNotes, type Mi
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
@@ -133,9 +134,9 @@ export function MisaAmisPreviewPanel({
       <p className="mt-2 text-muted-foreground">{t('hint')}</p>
       <div className="mt-3 flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
-          <label htmlFor={`${id}-kind`} className="text-xs text-muted-foreground">
+          <Label htmlFor={`${id}-kind`} className="text-xs font-normal text-muted-foreground">
             {t('kindLabel')}
-          </label>
+          </Label>
           <NativeSelect id={`${id}-kind`} value={kind} onChange={(e) => setKind(e.target.value as MisaAmisKind)}>
             {MISA_AMIS_KINDS.map((k) => (
               <NativeSelectOption key={k} value={k}>
@@ -145,49 +146,49 @@ export function MisaAmisPreviewPanel({
           </NativeSelect>
         </div>
         <div className="flex flex-col gap-1">
-          <label htmlFor={`${id}-from`} className="text-xs text-muted-foreground">
+          <Label htmlFor={`${id}-from`} className="text-xs font-normal text-muted-foreground">
             {t('from')}
-          </label>
+          </Label>
           <Input id={`${id}-from`} type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         </div>
         <div className="flex flex-col gap-1">
-          <label htmlFor={`${id}-to`} className="text-xs text-muted-foreground">
+          <Label htmlFor={`${id}-to`} className="text-xs font-normal text-muted-foreground">
             {t('to')}
-          </label>
+          </Label>
           <Input id={`${id}-to`} type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </div>
         {kind === 'purchase_services' && (
           <div className="flex flex-col gap-1">
-            <label htmlFor={`${id}-service`} className="text-xs text-muted-foreground">
+            <Label htmlFor={`${id}-service`} className="text-xs font-normal text-muted-foreground">
               {t('serviceItem')}
-            </label>
+            </Label>
             <Input id={`${id}-service`} className="min-w-40" maxLength={50} autoComplete="off" value={serviceItemCode} onChange={(e) => setServiceItemCode(e.target.value)} />
             {push && <MisaAmisDefaultItem connectionId={push.connectionId} role="service" typed={serviceItemCode} saved={defaults?.service ?? null} canManage={checkConnectionId !== undefined} onPick={setServiceItemCode} />}
           </div>
         )}
         {kind === 'sales' && (
           <div className="flex flex-col gap-1">
-            <label htmlFor={`${id}-sales`} className="text-xs text-muted-foreground">
+            <Label htmlFor={`${id}-sales`} className="text-xs font-normal text-muted-foreground">
               {t('salesItem')}
-            </label>
+            </Label>
             <Input id={`${id}-sales`} className="min-w-40" maxLength={50} autoComplete="off" value={salesItemCode} onChange={(e) => setSalesItemCode(e.target.value)} />
             {push && <MisaAmisDefaultItem connectionId={push.connectionId} role="sales" typed={salesItemCode} saved={defaults?.sales ?? null} canManage={checkConnectionId !== undefined} onPick={setSalesItemCode} />}
           </div>
         )}
         {kind === 'sales' && product === 'asp' && push && (
           <div className="flex flex-col gap-1">
-            <label htmlFor={`${id}-sales-stock`} className="text-xs text-muted-foreground">
+            <Label htmlFor={`${id}-sales-stock`} className="text-xs font-normal text-muted-foreground">
               {t('salesStock')}
-            </label>
+            </Label>
             <Input id={`${id}-sales-stock`} className="min-w-40 max-md:min-h-11" maxLength={50} autoComplete="off" readOnly={checkConnectionId === undefined} value={checkConnectionId === undefined ? (defaults?.salesStock ?? '') : salesStockCode} onChange={(e) => setSalesStockCode(e.target.value)} />
             <MisaAmisDefaultItem connectionId={push.connectionId} role="sales_stock" typed={salesStockCode} saved={defaults?.salesStock ?? null} canManage={checkConnectionId !== undefined} />
           </div>
         )}
         {(kind === 'purchase_services' || kind === 'purchase_goods' || kind === 'cash_payment' || kind === 'bank_debit') && (
           <div className="flex flex-col gap-1">
-            <label htmlFor={`${id}-purpose`} className="text-xs text-muted-foreground">
+            <Label htmlFor={`${id}-purpose`} className="text-xs font-normal text-muted-foreground">
               {t('purposeLabel')}
-            </label>
+            </Label>
             <NativeSelect id={`${id}-purpose`} value={purpose} onChange={(e) => setPurpose(e.target.value as Purpose)}>
               {PURPOSES.map((p) => (
                 <NativeSelectOption key={p} value={p}>
