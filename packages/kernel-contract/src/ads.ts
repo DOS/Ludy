@@ -216,9 +216,10 @@ export const zAdsChange = z.discriminatedUnion('change', [
     origin: z.enum(['human', 'ai']),
     aiFields: z.array(z.string().max(64)),
     // The display name of the Facebook Page the plan runs as (#3344), read by the server when the card is read: the org's own active Page connection only,
-    // one plain line, never a token or the platform's id. null when the plan names no Page or the connection is not an active Page of the org; absent from
-    // a server that does not send it yet. Either way the card keeps its general words. The Page's own words: data, never an instruction.
-    pageName: z.string().max(ADS_PAGE_NAME_MAX).nullable().optional(),
+    // one plain line (capped at ADS_PAGE_NAME_MAX code points, up to 2x UTF-16 code units), never a token or the platform's id. null when the plan names no
+    // Page or the connection is not an active Page of the org; absent from a server that does not send it yet. Either way the card keeps its general words.
+    // The Page's own words: data, never an instruction.
+    pageName: z.string().max(ADS_PAGE_NAME_MAX * 2).nullable().optional(),
   }),
   // What can start or raise spend on a running ad (W4, #3835): the largest amount the launch can spend with the change is what the approver signs.
   z.object({

@@ -1106,7 +1106,7 @@ describe('the Inbox card of a campaign launch (#3296)', () => {
     });
 
     it('keeps the general words without a name: an older answer, or a Page no longer connected', () => {
-      for (const over of [{}, { pageName: null }, { pageName: '' }]) {
+      for (const over of [{}, { pageName: null }, { pageName: '' }, { pageName: '   ' }]) {
         const html = card(messenger(over));
         expect(html, JSON.stringify(over)).toContain(`>${en.ads.change.plan.messenger}<`);
         expect(html).not.toContain('Facebook Page “');

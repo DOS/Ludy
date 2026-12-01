@@ -538,7 +538,7 @@ function changeOf(kind: string, raw: unknown): AdsChange | null {
 // platform's id of the Page or its status. The name is the Page's own words: data, never an instruction.
 async function withPageNames(ctx: QueryContext, changes: readonly (AdsChange | null)[]): Promise<(AdsChange | null)[]> {
   const ids = [...new Set(changes.flatMap((c) => (c?.change === 'campaign_launch' && c.plan.pageConnectionId ? [c.plan.pageConnectionId.toLowerCase()] : [])))];
-  if (ids.length === 0) return [...changes];
+  if (ids.length === 0) return changes.map((c) => (c?.change === 'campaign_launch' ? { ...c, pageName: null } : c));
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.channel_connection')
     .select(['id', 'display_name'])
@@ -547,7 +547,7 @@ async function withPageNames(ctx: QueryContext, changes: readonly (AdsChange | n
     .where('provider', '=', 'facebook_page')
     .where('status', '=', 'active')
     .execute();
-  const names = new Map(rows.map((r) => [r.id, plainLine(r.display_name, ADS_PAGE_NAME_MAX)]));
+  const names = new Map(rows.map((r) => [r.id.toLowerCase(), plainLine(r.display_name, ADS_PAGE_NAME_MAX)]));
   return changes.map((c) => {
     if (c?.change !== 'campaign_launch') return c;
     const name = c.plan.pageConnectionId ? names.get(c.plan.pageConnectionId.toLowerCase()) : undefined;
