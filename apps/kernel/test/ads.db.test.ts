@@ -5778,9 +5778,10 @@ suite('ads on PostgreSQL (#2217)', () => {
       for (const made of [a1, a2]) expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId])).toEqual([]);
       expect(await adsDeletionStatus(api, code1)).toMatchObject({ accounts: 2 });
       expect((await adsDeletionStatus(api, code1))?.completedAt).not.toBeNull();
-      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request_erased WHERE code = $1`, [code1])).toEqual([{ n: '0' }]);
+      // Markers remain for 7 days so a late racing worker cannot double-count after completion.
+      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request_erased WHERE code = $1`, [code1])).toEqual([{ n: '2' }]);
 
-      // 2. Two concurrent workers claiming the same open request never double-count any account.
+      // 2. Two concurrent workers claiming the same open request both succeed without deferring and never double-count.
       const b1 = await linkedAs(orgId, asOwner(), 'Hai worker 1', '7775');
       const b2 = await linkedAs(orgId, asOwner(), 'Hai worker 2', '7775');
       const accepted2 = await acceptAdsDeletion(api, SECRET_META, form(signed('7775')));
@@ -5804,15 +5805,32 @@ suite('ads on PostgreSQL (#2217)', () => {
           },
         } as unknown as typeof worker;
       };
-      await Promise.all([
-        runAdsDeletions({ runtime: barrierWorker(), workerDb }),
-        runAdsDeletions({ runtime: barrierWorker(), workerDb }),
-      ]);
+      expect(
+        await Promise.all([
+          runAdsDeletions({ runtime: barrierWorker(), workerDb }),
+          runAdsDeletions({ runtime: barrierWorker(), workerDb }),
+        ]),
+      ).toEqual([1, 1]);
       for (const made of [b1, b2]) expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId])).toEqual([]);
       expect(await adsDeletionStatus(api, code2)).toMatchObject({ accounts: 2 });
       expect((await adsDeletionStatus(api, code2))?.completedAt).not.toBeNull();
 
-      // 3. Grants and direct table access isolation for the new definer and machinery tables.
+      // 3. Interleaving where worker 2 completes the request before worker 1 calls mark_erased: late mark_erased still
+      // records the account once (no undercount) and a duplicate call does not double-count.
+      const c1 = await linkedAs(orgId, asOwner(), 'Hoàn tất trước mark', '7776');
+      const accepted3 = await acceptAdsDeletion(api, SECRET_META, form(signed('7776')));
+      expect(accepted3.status).toBe(200);
+      const code3 = (accepted3 as { code: string }).code;
+      await worker.execute('kernel.channel.revoke_by_platform', { connectionId: c1.connectionId }, sys);
+      await worker.execute('ads.account.erase', { adAccountId: c1.adAccountId }, sys);
+      // Worker 2 claims after the row was deleted and completes with 0 before worker 1 calls mark_erased.
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      expect(await adsDeletionStatus(api, code3)).toMatchObject({ accounts: 0 });
+      await workerPool.query('SELECT ludy_ads.deletion_request_mark_erased($1, $2::uuid, $3::uuid)', [code3, orgId, c1.adAccountId]);
+      await workerPool.query('SELECT ludy_ads.deletion_request_mark_erased($1, $2::uuid, $3::uuid)', [code3, orgId, c1.adAccountId]);
+      expect(await adsDeletionStatus(api, code3)).toMatchObject({ accounts: 1 });
+
+      // 4. Grants and direct table access isolation for the new definer and machinery tables.
       const can = async (role: string, signature: string) =>
         (await row<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
       const mark = 'ludy_ads.deletion_request_mark_erased(text, uuid, uuid)';

@@ -57,32 +57,32 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
   if (targets.length === 0) return { status: 401, code: 'DELETION_SIGNATURE' };
   const fresh = randomBytes(16).toString('hex');
   try {
-    const codes = await runtime.orgless(async (db) => {
-      const out: string[] = [];
-      for (const t of targets) {
-        const hash = platformUserHash(t.secret, t.userId);
-        const { rows } =
-          t.side === 'ads'
-            ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed, t.secret)}) AS code`.execute(db)
-            : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}, ${conversationSignedRequestHash(signed, t.secret)}) AS code`.execute(db);
-        if (rows[0]?.code) out.push(rows[0].code);
-      }
-      return out;
-    });
-    const [first, second] = codes;
-    if (!first) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-    // Two sides with two codes (the person's earlier request is still open on one of them): the answer is the Ads side's code and the
-    // conversations side's request is linked to it, so the status page of either code waits for both sides before it says "done".
-    if (second && second !== first) {
-      const linked = await runtime.orgless(async (db) => {
-        const { rows } = await sql<{ linked: boolean }>`SELECT ludy_kernel.conversation_deletion_link(${second}, ${first}) AS linked`.execute(db);
-        return rows[0]?.linked === true;
-      });
-      // Not linked (the request closed meanwhile, or too many codes hang on it): the answer is not given, Meta asks again, and the next
-      // request finds the sides as they are, so the page is never tied to one side only.
-      if (!linked) return { status: 503, code: 'DELETION_BACKLOG' };
-    }
-    return { status: 200, code: first };
+    // Enqueue both sides and link differing sibling codes inside one transaction so a failed link rolls back both
+    // replay-hash writes and notifications instead of trapping Meta retries in a 24-hour 503 loop (#5508).
+    const code = await runtime.orgless((db) =>
+      db.transaction().execute(async (trx) => {
+        const out: string[] = [];
+        for (const t of targets) {
+          const hash = platformUserHash(t.secret, t.userId);
+          const { rows } =
+            t.side === 'ads'
+              ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed, t.secret)}) AS code`.execute(trx)
+              : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}, ${conversationSignedRequestHash(signed, t.secret)}) AS code`.execute(trx);
+          if (rows[0]?.code) out.push(rows[0].code);
+        }
+        const [first, second] = out;
+        if (!first) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        // Two sides with two codes (the person's earlier request is still open on one of them): the answer is the Ads side's code and the
+        // conversations side's request is linked to it, so the status page of either code waits for both sides before it says "done".
+        if (second && second !== first) {
+          const { rows } = await sql<{ linked: boolean }>`SELECT ludy_kernel.conversation_deletion_link(${second}, ${first}) AS linked`.execute(trx);
+          // Not linked (the request closed meanwhile, or too many codes hang on it): roll back and answer 503 so Meta retries cleanly.
+          if (rows[0]?.linked !== true) throw new DomainError('OVERLOADED', 503, 'Hệ thống đang bận');
+        }
+        return first;
+      }),
+    );
+    return { status: 200, code };
   } catch (error) {
     // The API login is not trusted with volume: past a table's limit its definer raises configuration_limit_exceeded, which the
     // runtime reports as OVERLOADED; Meta tries again later (an open request is found again by its person, so no row doubles).

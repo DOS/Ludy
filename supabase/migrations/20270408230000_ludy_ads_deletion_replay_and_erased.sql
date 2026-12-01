@@ -41,6 +41,7 @@ INSERT INTO ludy_ads.deletion_request_hash (request_hash, user_hash, code, seen_
 SELECT r.request_hash, r.user_hash, r.code, r.requested_at
 FROM ludy_ads.deletion_request r
 WHERE r.request_hash IS NOT NULL
+ORDER BY r.requested_at DESC, r.code DESC
 ON CONFLICT (request_hash, user_hash) DO NOTHING;
 
 -- Per-request deduplicated erased-account markers (salted SHA-256 of code:org_id:ad_account_id; no org_id or tenant ids kept).
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.deletion_request_erased (
   erased_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (code, account_hash)
 );
+CREATE INDEX IF NOT EXISTS deletion_request_erased_erased_at_idx ON ludy_ads.deletion_request_erased (erased_at);
 
 ALTER TABLE ludy_ads.deletion_request_erased ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE ludy_ads.deletion_request_erased FROM PUBLIC;
@@ -154,7 +156,11 @@ BEGIN
   IF p_code IS NULL OR p_code !~ '^[0-9a-f]{32}$' OR p_org_id IS NULL OR p_ad_account_id IS NULL THEN
     RAISE EXCEPTION 'ADS_DELETION_INVALID' USING ERRCODE = '22P02';
   END IF;
-  PERFORM 1 FROM ludy_ads.deletion_request r WHERE r.code = p_code AND r.completed_at IS NULL FOR UPDATE;
+  -- Allow recording an account erased right before a racing second worker completed the request (within the 7-day
+  -- marker retention window); ON CONFLICT deduplicates any duplicate late call while older rows are refused.
+  PERFORM 1 FROM ludy_ads.deletion_request r
+  WHERE r.code = p_code AND (r.completed_at IS NULL OR r.completed_at > pg_catalog.now() - interval '7 days')
+  FOR UPDATE;
   IF NOT FOUND THEN
     RETURN;
   END IF;
@@ -169,11 +175,11 @@ BEGIN
   IF v_inserted > 0 THEN
     UPDATE ludy_ads.deletion_request r
     SET accounts = COALESCE(r.accounts, 0) + 1
-    WHERE r.code = p_code AND r.completed_at IS NULL;
+    WHERE r.code = p_code AND (r.completed_at IS NULL OR r.completed_at > pg_catalog.now() - interval '7 days');
   END IF;
 END $$;
 
--- Marks a request completed (worker login only), drops its per-account dedup markers, and prunes expired hashes and
+-- Marks a request completed (worker login only), and prunes expired dedup markers, expired replay hashes, and
 -- completed requests older than 90 days.
 CREATE OR REPLACE FUNCTION ludy_ads.deletion_request_complete(p_code text, p_accounts integer)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -185,7 +191,7 @@ BEGIN
   SET completed_at = pg_catalog.now(),
       accounts = COALESCE(r.accounts, 0) + GREATEST(p_accounts, 0)
   WHERE r.code = p_code AND r.completed_at IS NULL;
-  DELETE FROM ludy_ads.deletion_request_erased e WHERE e.code = p_code;
+  DELETE FROM ludy_ads.deletion_request_erased e WHERE e.erased_at < pg_catalog.now() - interval '7 days';
   DELETE FROM ludy_ads.deletion_request_hash h WHERE h.seen_at < pg_catalog.now() - interval '7 days';
   DELETE FROM ludy_ads.deletion_request r WHERE r.completed_at < pg_catalog.now() - interval '90 days';
 END $$;

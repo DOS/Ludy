@@ -146,11 +146,11 @@ export async function runAdsDeletions(deps: { runtime: Runtime; workerDb: Db }):
         const options = { actor: SYSTEM, orgId: account.orgId };
         await deps.runtime.execute('kernel.channel.revoke_by_platform', { connectionId: account.connectionId }, options);
         // The erasure closes the account's write connection too. When two workers claim the same request concurrently, the
-        // second worker may see NOT_FOUND after the first erased the row; mark_erased deduplicates per (code, org, account).
+        // second worker may see ADS_ACCOUNT_NOT_FOUND after the first erased the row; mark_erased deduplicates per (code, org, account).
         try {
           await deps.runtime.execute('ads.account.erase', { adAccountId: account.adAccountId }, options);
         } catch (error) {
-          if (!(error instanceof DomainError && error.code === 'NOT_FOUND')) throw error;
+          if (!(error instanceof DomainError && error.code === 'ADS_ACCOUNT_NOT_FOUND')) throw error;
         }
         await sql`SELECT ludy_ads.deletion_request_mark_erased(${code}, ${account.orgId}::uuid, ${account.adAccountId}::uuid)`.execute(deps.workerDb);
       }

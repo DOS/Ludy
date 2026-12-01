@@ -620,6 +620,19 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
       expect(await threads(relinked2)).toEqual(['linked-keep']);
 
+      // Failed link rolls back both replay-hash writes atomically so Meta retries are not trapped in a 503 loop.
+      const fullHash = platformUserHash(SECRET, '8203');
+      const fullConvCode = randomBytes(16).toString('hex');
+      const siblings = Array.from({ length: 20 }, () => randomBytes(16).toString('hex'));
+      await pool.query('SELECT ludy_kernel.conversation_deletion_enqueue($1, $2)', [fullConvCode, fullHash]);
+      await rows('UPDATE ludy_kernel.conversation_deletion_request SET sibling_codes = $2 WHERE code = $1', [fullConvCode, siblings]);
+      const blockedReq = form(signed('8203', SECRET, nowSec - 45));
+      expect(await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, blockedReq)).toEqual({ status: 503, code: 'DELETION_BACKLOG' });
+      expect(await rows('SELECT 1 FROM ludy_ads.deletion_request WHERE user_hash = $1', [fullHash])).toEqual([]);
+      expect(await rows('SELECT 1 FROM ludy_ads.deletion_request_hash WHERE user_hash = $1', [fullHash])).toEqual([]);
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request_hash WHERE user_hash = $1', [fullHash])).toEqual([]);
+      await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 0)', [fullConvCode]);
+
       // Grants and table isolation for the 3-arg conversations enqueue and hash table.
       const can = async (role: string, signature: string) =>
         (await rows<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
