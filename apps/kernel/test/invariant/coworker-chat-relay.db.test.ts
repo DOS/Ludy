@@ -92,7 +92,12 @@ suite('coworker chat relay security invariants (#5682)', () => {
   }
 
   const sqlAdmin = (text: string, params: unknown[] = []) => admin((c) => c.query(text, params));
-  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asUser = (userId: string, sessionId = randomUUID()): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal1',
+    sessionId,
+  });
 
   async function tokenFor(
     account: Pick<Account, 'subject' | 'email' | 'session'>,
