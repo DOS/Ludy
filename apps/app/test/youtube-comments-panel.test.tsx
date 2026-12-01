@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { YOUTUBE_POLL_BUDGET_UNITS, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
+import { YOUTUBE_ORG_DAILY_BUDGET_UNITS, YOUTUBE_POLL_BUDGET_UNITS, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -42,6 +42,8 @@ const status = (over: Partial<YoutubeCommentsStatus> = {}): YoutubeCommentsStatu
   pollUnitsUsed: 12,
   pollBudget: YOUTUBE_POLL_BUDGET_UNITS,
   replyUnitsUsed: 100,
+  orgUnitsUsed: 112,
+  orgBudget: YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   resetAt: '2026-11-14T08:01:00.000Z',
   blockedUntil: null,
   nextPollAt: '2026-11-13T12:30:00.000Z',
@@ -95,14 +97,29 @@ describe('YoutubeCommentsPanel (#3134)', () => {
     expect(render([status()], true)).not.toMatch(/<button[^>]*disabled/);
   });
 
-  it('shows the day’s units against the budget, the replies, and when it reads next', () => {
+  it('shows the day’s units against the budget, the org share, the replies, and when it reads next', () => {
     const html = render([status()]);
     expect(html).toContain(`Today: reading used 12 of ${YOUTUBE_POLL_BUDGET_UNITS} units; replies and hides used 100 units (50 each)`);
+    expect(html).toContain(`Organization today: 112 of 1,000 YouTube units`);
     expect(html).toContain('Next reading:');
     expect(html).toContain('Last reading:');
     expect(html).toContain('The quota resets:');
     expect(html).not.toContain('youtube-quota-blocked');
     expect(html).not.toContain('youtube-quota-budget');
+    expect(html).not.toContain('youtube-quota-org-budget');
+    expect(html).not.toContain('youtube-quota-org-replies');
+  });
+
+  it('says when the organization’s daily quota share holds replies/hides or all reading (#3149)', () => {
+    const repliesHeld = render([status({ orgUnitsUsed: YOUTUBE_ORG_DAILY_BUDGET_UNITS - 20 })]);
+    expect(repliesHeld).toContain('data-testid="youtube-quota-org-replies"');
+    expect(repliesHeld).toContain('Next reading:');
+    const allHeld = render([status({ orgUnitsUsed: YOUTUBE_ORG_DAILY_BUDGET_UNITS - 4 })]);
+    expect(allHeld).toContain('data-testid="youtube-quota-org-budget"');
+    expect(allHeld).not.toContain('Next reading:');
+    const bothHeld = render([status({ pollUnitsUsed: YOUTUBE_POLL_BUDGET_UNITS - 3, orgUnitsUsed: YOUTUBE_ORG_DAILY_BUDGET_UNITS - 20 })]);
+    expect(bothHeld).toContain('data-testid="youtube-quota-org-budget"');
+    expect(bothHeld).not.toContain('replies still go out');
   });
 
   it('says why reading stopped: Google’s quota is spent (replies stop too), or this channel’s own budget is used up (replies still go)', () => {

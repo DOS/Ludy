@@ -156,7 +156,7 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
       <div className="flex flex-wrap items-end gap-2">
         {products.length > 1 && (
           <div className="flex flex-col gap-1">
-            <Label htmlFor={productKey} className="text-xs text-muted-foreground">
+            <Label htmlFor={productKey} className="text-xs font-normal text-muted-foreground">
               {t('productLabel')}
             </Label>
             <NativeSelect id={productKey} className="min-w-48" value={product} onChange={(e) => setChosen(e.target.value as MisaAmisProduct)}>
@@ -170,7 +170,7 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
         )}
         {entities.length > 1 ? (
           <div className="flex flex-col gap-1">
-            <Label htmlFor={entityKey} className="text-xs text-muted-foreground">
+            <Label htmlFor={entityKey} className="text-xs font-normal text-muted-foreground">
               {t('entity')}
             </Label>
             <NativeSelect id={entityKey} className="min-w-48" value={entity?.id ?? ''} onChange={(e) => setEntityId(e.target.value)}>
@@ -191,7 +191,7 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
           )
         )}
         <div className="flex flex-col gap-1">
-          <Label htmlFor={codeKey} className="text-xs text-muted-foreground">
+          <Label htmlFor={codeKey} className="text-xs font-normal text-muted-foreground">
             {t(product === 'asp' ? 'accessCodeAsp' : 'accessCode')}
           </Label>
           <Input id={codeKey} className="min-w-48" maxLength={500} autoComplete="off" type="password" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />

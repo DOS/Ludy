@@ -848,4 +848,92 @@ suite('a supplier\'s bank accounts (#3113 S1)', () => {
       }
     }
   });
+
+  it('refuses erase with 409 SUPPLIER_PAYMENT_WAITING while a payment proposal is pending without tearing down accounts or key, and erases cleanly once rejected or expired (#5094)', async () => {
+    const o = await org();
+    const account = await add(o);
+    const subject = `supplier:${o.supplier}`;
+    const insertInvoice = async (): Promise<string> => {
+      const doc = randomUUID();
+      const entry = randomUUID();
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query(
+          "INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total) VALUES ($1, $2, $3, $4, '2026-10-01', 100, 10, 110)",
+          [o.orgId, doc, o.supplier, `inv-${doc.slice(0, 8)}`],
+        );
+        await c.query(
+          "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'pending prelock erase test', 'finance.purchase_document', $3)",
+          [o.orgId, entry, doc],
+        );
+        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)", [o.orgId, entry]);
+        await c.query('COMMIT');
+      });
+      return doc;
+    };
+
+    const [docRejected, docExpired] = [await insertInvoice(), await insertInvoice()];
+    const reqRejected = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.supplier_payment.record', input: { purchaseDocumentId: docRejected } }, o.owner);
+    const reqExpired = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.supplier_payment.record', input: { purchaseDocumentId: docExpired } }, o.owner);
+
+    const [beforeAccount] = await rows<{ status: string; number_sealed: string; number_hash: string; last4: string }>(
+      'SELECT status, number_sealed, number_hash, last4 FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND id = $2',
+      [o.orgId, account.id],
+    );
+    expect(beforeAccount?.number_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    // While pending, erase refuses cleanly with 409 SUPPLIER_PAYMENT_WAITING without modifying the account, key, change log, or proposals.
+    await expect(execute(o, 'finance.supplier_bank_account.erase', { partyId: o.supplier }, o.owner)).rejects.toMatchObject({
+      code: 'SUPPLIER_PAYMENT_WAITING',
+      status: 409,
+    });
+    const [midAccount] = await rows<{ status: string; number_hash: string; last4: string }>(
+      'SELECT status, number_hash, last4 FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND id = $2',
+      [o.orgId, account.id],
+    );
+    expect(midAccount).toEqual({ status: 'active', number_hash: beforeAccount?.number_hash, last4: LAST4 });
+    expect((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2', [o.orgId, subject]))[0]?.n).toBe('1');
+    expect(await query(o, 'ts3113.open', { sealed: beforeAccount?.number_sealed, ref: subject })).toBe(DIGITS);
+
+    // Rejecting one proposal while the other remains pending still refuses erase with 409 SUPPLIER_PAYMENT_WAITING.
+    await execute(o, 'kernel.proposal.reject', { id: reqRejected.proposalId, revision: 1, reason: 'Từ chối trước khi xóa' }, o.admin);
+    await expect(execute(o, 'finance.supplier_bank_account.erase', { partyId: o.supplier }, o.owner)).rejects.toMatchObject({
+      code: 'SUPPLIER_PAYMENT_WAITING',
+      status: 409,
+    });
+
+    // Once the remaining proposal expires, erase succeeds cleanly and wipes last4 across accounts, change log, and both terminal proposals.
+    await admin((c) => c.query("UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2", [o.orgId, reqExpired.proposalId]));
+    const erased = await execute<{ partyId: string; shreddedKeys: number; retired: number }>(o, 'finance.supplier_bank_account.erase', { partyId: o.supplier }, o.owner);
+    expect(erased).toEqual({ partyId: o.supplier, shreddedKeys: 1, retired: 1 });
+
+    const [afterAccount] = await rows<{ status: string; number_hash: string; last4: string }>(
+      'SELECT status, number_hash, last4 FROM ludy_finance.supplier_bank_account WHERE org_id = $1 AND id = $2',
+      [o.orgId, account.id],
+    );
+    expect(afterAccount).toEqual({ status: 'retired', number_hash: 'erased', last4: '****' });
+    expect((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2', [o.orgId, subject]))[0]?.n).toBe('0');
+    expect(await query(o, 'ts3113.open', { sealed: beforeAccount?.number_sealed, ref: subject })).toEqual({ erased: true });
+
+    const changeRows = await rows<{ kind: string; old_number_hash: string | null; new_number_hash: string | null }>(
+      'SELECT kind, old_number_hash, new_number_hash FROM ludy_finance.supplier_bank_account_change WHERE org_id = $1 AND party_id = $2 ORDER BY changed_at, id',
+      [o.orgId, o.supplier],
+    );
+    expect(changeRows).toEqual([
+      { kind: 'added', old_number_hash: null, new_number_hash: 'erased' },
+      { kind: 'retired', old_number_hash: 'erased', new_number_hash: null },
+    ]);
+
+    const proposalRows = await rows<{ status: string; payload_last4: string | null; result_last4: string | null }>(
+      `SELECT status, payload ->> 'last4' AS payload_last4, result ->> 'last4' AS result_last4
+       FROM ludy_kernel.proposal
+       WHERE org_id = $1 AND command = 'finance.supplier_payment.record'
+       ORDER BY status, id`,
+      [o.orgId],
+    );
+    expect(proposalRows).toEqual([
+      { status: 'expired', payload_last4: '****', result_last4: null },
+      { status: 'rejected', payload_last4: '****', result_last4: null },
+    ]);
+  });
 });

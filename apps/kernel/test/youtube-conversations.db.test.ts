@@ -11,8 +11,8 @@ import { YouTubePublisher, type ConversationAdapter, type Fetch } from '@ludy/ch
 import { metered, type AiUsage, type ReplyDraftRequest, type ReplyDraftResult } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { CONVERSATION_PROVIDER_RULES, YOUTUBE_COMMENT_SCOPE, YOUTUBE_POLL_BUDGET_UNITS, YOUTUBE_POLL_MAX_UNITS, type ConversationDetail, type ConversationListed, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
+import { buildKernelCommands, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { CONVERSATION_PROVIDER_RULES, YOUTUBE_COMMENT_SCOPE, YOUTUBE_ORG_DAILY_BUDGET_UNITS, YOUTUBE_POLL_BUDGET_UNITS, YOUTUBE_POLL_MAX_UNITS, type ConversationDetail, type ConversationListed, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime } from '@ludy/kernel-runtime';
 import { dueConversationSync, runConversationDraft, runConversationJob, runConversationSync } from '../src/conversations-worker.ts';
 import { systemMeter } from '../src/ai-meter.ts';
@@ -366,17 +366,19 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(await message()).toMatchObject({ hidden: false, hideRequest: null });
     expect(await units()).toBe(100);
 
-    // A refusal (the quota spent on YouTube's side) leaves the comment as it was, shows the code, and spends no unit of ours.
+    // A refusal (the quota spent on YouTube's side) leaves the comment as it was, shows the code, spends no unit of ours,
+    // and sets quota_blocked_until automatically so the next hide is refused up front without another call (#3149).
     answer = { status: 403, body: { error: { code: 403, message: 'refused', errors: [{ reason: 'quotaExceeded' }] } } };
     await rt.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner);
     expect(await runConversationJob(deps, job)).toBe('rejected');
     expect(await message()).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'YOUTUBE_QUOTA' });
     expect(await units()).toBe(100);
     expect((await calls()).at(-1)).toMatchObject({ state: 'failed' });
+    const blockedAfterHide = (await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === connectionId);
+    expect(blockedAfterHide?.blockedUntil).not.toBeNull();
     answer = { status: 204 };
 
     // While the quota is known to be spent the command is refused up front with the reason, and no call is made.
-    await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET quota_blocked_until = now() + interval '2 hours' WHERE org_id = $1 AND id = $2", [orgId, connectionId]));
     const before = platform.length;
     await expect(rt.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_QUOTA_SPENT' });
     expect(platform).toHaveLength(before);
@@ -396,5 +398,254 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     }
     const audited = await admin((c) => c.query<{ n: string }>("SELECT count(*) AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.conversation.hide' AND outcome = 'ok'", [orgId]));
     expect(Number(audited.rows[0]?.n)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('enforces the per-org daily Google quota fair share across channels, replies, hides, in-flight sends, and revoked channels (#3149)', async () => {
+    const orgBudget = 120;
+    const cappedReg = {
+      commands: buildKernelCommands({ youtubeOrgDailyBudget: orgBudget }),
+      queries: kernelQueries({ inboundDomain: null, youtubeOrgDailyBudget: orgBudget }),
+    };
+    const cappedRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(cappedReg);
+    const cappedWorker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(cappedReg);
+
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-cap.test`, name: null });
+    const { orgId } = await createOrg(cappedRt, asUser(owner), `YouTube Cap ${randomUUID().slice(0, 6)}`);
+    const asOwner = { actor: asUser(owner), orgId };
+    const connect = (accountId: string, name: string) => {
+      const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: accountId });
+      return cappedRt.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'youtube', externalAccountId: accountId, displayName: name, scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+        asOwner,
+      );
+    };
+    const chA = (await connect(CHANNEL, 'Kênh A')).connectionId;
+    const chB = (await connect(OTHER_CHANNEL, 'Kênh B')).connectionId;
+    await cappedRt.execute('kernel.conversation.youtube_comments_set', { connectionId: chA, enabled: true }, asOwner);
+    await cappedRt.execute('kernel.conversation.youtube_comments_set', { connectionId: chB, enabled: true }, asOwner);
+
+    const at = new Date().toISOString();
+    await cappedWorker.execute(
+      'kernel.conversation.ingest',
+      { connectionId: chA, events: [{ kind: 'comment_thread', threadId: THREAD, postId: VIDEO, messageId: THREAD, direction: 'in', contact: { id: CUSTOMER }, text: 'Hỏi giá kênh A', at }] },
+      { actor: SYSTEM, orgId },
+    );
+    await cappedWorker.execute(
+      'kernel.conversation.ingest',
+      { connectionId: chB, events: [{ kind: 'comment_thread', threadId: SECOND, postId: VIDEO, messageId: SECOND, direction: 'in', contact: { id: CUSTOMER }, text: 'Hỏi giá kênh B', at }] },
+      { actor: SYSTEM, orgId },
+    );
+    const convs = (await cappedRt.query<ConversationListed>('kernel.conversation.list', {}, asOwner)).conversations;
+    const convA = convs.find((c) => c.channel.connectionId === chA)!.id;
+    const convB = convs.find((c) => c.channel.connectionId === chB)!.id;
+    const msgAId = (await cappedRt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convA }, asOwner)).messages[0]!.id;
+
+    let replySeq = 0;
+    let pollCalls = 0;
+    const adapter: ConversationAdapter = {
+      provider: 'youtube',
+      reply: async () => ({ kind: 'accepted', externalId: `${THREAD}.r${++replySeq}abcdefghi` }),
+      hide: async () => ({ kind: 'done' }),
+      history: async () => {
+        pollCalls++;
+        return { kind: 'ok', events: [], complete: true, oldest: null, units: YOUTUBE_POLL_MAX_UNITS };
+      },
+    };
+    const deps = { runtime: cappedWorker, broker, adapter: (p: string) => (p === 'youtube' ? adapter : undefined) };
+    const statusOf = async (id: string) => (await cappedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === id)!;
+
+    // Reply 1 on Channel A (50 units): accepted and counted in orgUnitsUsed.
+    const r1 = await cappedRt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convA, body: 'Trả lời 1', lastSeenSeq: 1 }, asOwner);
+    expect(await runConversationJob(deps, { orgId, connectionId: chA, messageId: r1.messageId, action: 'reply' })).toBe('accepted');
+    expect(await statusOf(chA)).toMatchObject({ replyUnitsUsed: 50, orgUnitsUsed: 50, orgBudget });
+    expect(await statusOf(chB)).toMatchObject({ replyUnitsUsed: 0, orgUnitsUsed: 50, orgBudget });
+
+    // Reply 2 queued on Channel B reserves 50 in-flight units (50 + 50 = 100 <= 120).
+    const r2 = await cappedRt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convB, body: 'Trả lời 2', lastSeenSeq: 1 }, asOwner);
+    // While Reply 2 is still queued, a 3rd reply on Channel A (50 spent + 50 in-flight + 50 = 150 > 120) is refused up front.
+    await expect(cappedRt.execute('kernel.conversation.reply', { conversationId: convA, body: 'Trả lời 3', lastSeenSeq: 2 }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_ORG_QUOTA_SPENT' });
+    // And a hide on Channel A (50 units) is also refused up front while org cap cannot fit 50 more units.
+    await expect(cappedRt.execute('kernel.conversation.hide', { messageId: msgAId, hidden: true }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_ORG_QUOTA_SPENT' });
+
+    // Finish Reply 2 -> orgUnitsUsed is now 100 (50 on A + 50 on B).
+    expect(await runConversationJob(deps, { orgId, connectionId: chB, messageId: r2.messageId, action: 'reply' })).toBe('accepted');
+    expect(await statusOf(chA)).toMatchObject({ orgUnitsUsed: 100, orgBudget });
+
+    // Polls (8 units max each): 2 polls fit (100 + 8 = 108, 108 + 8 = 116), the 3rd poll (116 + 8 = 124 > 120) is held until reset.
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('complete');
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chB })).toBe('complete');
+    expect(pollCalls).toBe(2);
+    expect(await statusOf(chA)).toMatchObject({ pollUnitsUsed: 8, orgUnitsUsed: 116, orgBudget });
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('none');
+    expect(pollCalls).toBe(2);
+    const heldA = await statusOf(chA);
+    expect(Date.parse(heldA.nextPollAt as string)).toBeGreaterThanOrEqual(Date.parse(heldA.resetAt) - 1);
+
+    // Disconnecting Channel B does NOT erase its 58 units from today's org total (cannot bypass fair share by reconnecting).
+    await cappedRt.execute('kernel.channel.disconnect', { connectionId: chB }, asOwner);
+    expect(await statusOf(chA)).toMatchObject({ orgUnitsUsed: 116, orgBudget });
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('none');
+    expect(pollCalls).toBe(2);
+
+    // After Pacific midnight reset, orgUnitsUsed drops to 0 and polling + replying resume.
+    const resetMs = Date.parse(heldA.resetAt);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(resetMs + 1000));
+      expect(await statusOf(chA)).toMatchObject({ pollUnitsUsed: 0, replyUnitsUsed: 0, orgUnitsUsed: 0, orgBudget });
+      expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('complete');
+      expect(pollCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sets quota_blocked_until when a reply is refused for Google quota, failing already-queued replies fast and holding all org channels (#3149)', async () => {
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-qblock.test`, name: null });
+    const { orgId } = await createOrg(rt, asUser(owner), `YouTube Block ${randomUUID().slice(0, 6)}`);
+    const asOwner = { actor: asUser(owner), orgId };
+    const connect = (accountId: string, name: string) => {
+      const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: accountId });
+      return rt.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'youtube', externalAccountId: accountId, displayName: name, scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+        asOwner,
+      );
+    };
+    const chA = (await connect(CHANNEL, 'Kênh Chính')).connectionId;
+    const chB = (await connect(OTHER_CHANNEL, 'Kênh Phụ')).connectionId;
+    await rt.execute('kernel.conversation.youtube_comments_set', { connectionId: chA, enabled: true }, asOwner);
+    await rt.execute('kernel.conversation.youtube_comments_set', { connectionId: chB, enabled: true }, asOwner);
+    const at = new Date().toISOString();
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: chA,
+        events: [
+          { kind: 'comment_thread', threadId: THREAD, postId: VIDEO, messageId: THREAD, direction: 'in', contact: { id: CUSTOMER }, text: 'Bình luận 1', at },
+          { kind: 'comment_thread', threadId: SECOND, postId: VIDEO, messageId: SECOND, direction: 'in', contact: { id: CUSTOMER }, text: 'Bình luận 2', at },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      { connectionId: chB, events: [{ kind: 'comment_thread', threadId: 'UgxCCCCCCCCCCCCCCCCCCCCCCCC', postId: VIDEO, messageId: 'UgxCCCCCCCCCCCCCCCCCCCCCCCC', direction: 'in', contact: { id: CUSTOMER }, text: 'Bình luận kênh B', at }] },
+      { actor: SYSTEM, orgId },
+    );
+    const convs = (await rt.query<ConversationListed>('kernel.conversation.list', {}, asOwner)).conversations;
+    const [convA1, convA2] = convs.filter((c) => c.channel.connectionId === chA).map((c) => c.id) as [string, string];
+    const convB = convs.find((c) => c.channel.connectionId === chB)!.id;
+
+    // Queue two replies on Channel A before Google reports quotaExceeded.
+    const r1 = await rt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convA1, body: 'Trả lời A1', lastSeenSeq: 1 }, asOwner);
+    const r2 = await rt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: convA2, body: 'Trả lời A2', lastSeenSeq: 1 }, asOwner);
+
+    const platformCalls: string[] = [];
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      platformCalls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+      return new Response(JSON.stringify({ error: { code: 403, message: 'quotaExceeded', errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
+    };
+    const deps = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetchImpl).conversations : undefined) };
+
+    // First reply hits Google quotaExceeded -> rejected and sets quota_blocked_until + history_next_at.
+    expect(await runConversationJob(deps, { orgId, connectionId: chA, messageId: r1.messageId, action: 'reply' })).toBe('rejected');
+    expect(platformCalls).toEqual(['POST /youtube/v3/comments']);
+    const statuses = await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner);
+    const statusA = statuses.find((s) => s.connectionId === chA)!;
+    const statusB = statuses.find((s) => s.connectionId === chB)!;
+    expect(statusA.blockedUntil).not.toBeNull();
+    expect(statusB.blockedUntil).toBe(statusA.blockedUntil);
+    expect(Date.parse(statusA.nextPollAt as string)).toBeGreaterThanOrEqual(Date.parse(statusA.blockedUntil as string) - 1);
+
+    // Second already-queued reply fails fast inside reply_begin WITHOUT calling Google.
+    expect(await runConversationJob(deps, { orgId, connectionId: chA, messageId: r2.messageId, action: 'reply' })).toBe('quota_blocked');
+    expect(platformCalls).toHaveLength(1);
+    const detailA2 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convA2 }, asOwner);
+    expect(detailA2.messages.at(-1)).toMatchObject({ sendState: 'failed', sendErrorCode: 'YOUTUBE_QUOTA' });
+
+    // New replies, retries, hides, and polls on Channel B are also held up front with zero API calls.
+    await expect(rt.execute('kernel.conversation.reply', { conversationId: convB, body: 'Trả lời B', lastSeenSeq: 1 }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_QUOTA_SPENT' });
+    await expect(rt.execute('kernel.conversation.reply_settle', { messageId: r1.messageId, action: 'retry' }, asOwner)).rejects.toMatchObject({ code: 'YOUTUBE_QUOTA_SPENT' });
+    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chB })).toBe('none');
+    expect(platformCalls).toHaveLength(1);
+  });
+
+  it('uses the injected clock in youtube_comments and aligns viewer access and channel_access scoping with channel list queries (#3149)', async () => {
+    let clock = new Date('2026-11-13T12:00:00Z');
+    const clockedRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null, now: () => clock })],
+    });
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-view.test`, name: null });
+    const viewer = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `viewer-${randomUUID().slice(0, 8)}@yt-view.test`, name: null });
+    const scopedViewer = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `scoped-${randomUUID().slice(0, 8)}@yt-view.test`, name: null });
+    const { orgId } = await createOrg(clockedRt, asUser(owner), `YouTube View ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer'), ($1, $3, 'viewer')", [orgId, viewer, scopedViewer]));
+    const asOwner = { actor: asUser(owner), orgId };
+    const asViewer = { actor: asUser(viewer), orgId };
+    const asScopedViewer = { actor: asUser(scopedViewer), orgId };
+    const connect = (accountId: string, name: string) => {
+      const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: accountId });
+      return clockedRt.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'youtube', externalAccountId: accountId, displayName: name, scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+        asOwner,
+      );
+    };
+    const chA = (await connect(CHANNEL, 'Kênh Công Khai A')).connectionId;
+    const chB = (await connect(OTHER_CHANNEL, 'Kênh Công Khai B')).connectionId;
+    await admin((c) => c.query('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [orgId, scopedViewer, chA, owner]));
+
+    // Seed live counters expiring at 2026-11-14T08:01:00Z (Pacific midnight reset for 2026-11-13T12:00:00Z).
+    const resetAt = '2026-11-14T08:01:00.000Z';
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.channel_connection SET comments_enabled = true, quota_reset_at = $3, quota_poll_units = 10, quota_reply_units = 50, quota_blocked_until = $3 WHERE org_id = $1 AND id = $2', [
+        orgId,
+        chA,
+        resetAt,
+      ]),
+    );
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.channel_connection SET comments_enabled = true, quota_reset_at = $3, quota_poll_units = 5, quota_reply_units = 100 WHERE org_id = $1 AND id = $2', [
+        orgId,
+        chB,
+        resetAt,
+      ]),
+    );
+
+    // Unscoped viewer matches kernel.channel.list (sees displayName and operational usage counters for all active YouTube channels, cannot mutate).
+    const listedChannels = await clockedRt.query<Array<{ id: string; displayName: string }>>('kernel.channel.list', {}, asViewer);
+    expect(listedChannels.map((c) => c.displayName).sort()).toEqual(['Kênh Công Khai A', 'Kênh Công Khai B']);
+    const viewerRows = await clockedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asViewer);
+    expect(viewerRows).toHaveLength(2);
+    expect(viewerRows.find((r) => r.connectionId === chA)).toMatchObject({
+      displayName: 'Kênh Công Khai A',
+      pollUnitsUsed: 10,
+      replyUnitsUsed: 50,
+      orgUnitsUsed: 165,
+      orgBudget: YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+      resetAt,
+      blockedUntil: resetAt,
+    });
+    await expect(clockedRt.execute('kernel.conversation.youtube_comments_set', { connectionId: chA, enabled: false }, asViewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Channel-scoped viewer sees only their permitted channel (matching social.channel.waiting and conversation.list).
+    const scopedRows = await clockedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asScopedViewer);
+    expect(scopedRows.map((r) => r.connectionId)).toEqual([chA]);
+    expect(scopedRows[0]).toMatchObject({ displayName: 'Kênh Công Khai A', orgUnitsUsed: 165, orgBudget: YOUTUBE_ORG_DAILY_BUDGET_UNITS });
+
+    // Advancing the injected clock past resetAt rolls counters and blockedUntil over without relying on wall clock or fake timers.
+    clock = new Date('2026-11-14T08:01:01.000Z');
+    const afterReset = await clockedRt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asViewer);
+    expect(afterReset.find((r) => r.connectionId === chA)).toMatchObject({
+      pollUnitsUsed: 0,
+      replyUnitsUsed: 0,
+      orgUnitsUsed: 0,
+      blockedUntil: null,
+      resetAt: '2026-11-15T08:01:00.000Z',
+    });
   });
 });

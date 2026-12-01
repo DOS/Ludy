@@ -169,6 +169,19 @@ export async function buildRunPosting(ctx: CommandContext, runId: string, lock: 
     };
   });
 
+  const hasExpenseReimbursement = stored.some((l) => {
+    const raw = (l.breakdown as { pay?: { expenseReimbursement?: unknown } } | null)?.pay?.expenseReimbursement;
+    return typeof raw === 'string' && money(raw).greaterThan(0);
+  });
+  if (hasExpenseReimbursement) {
+    throw new DomainError(
+      'HR_POSTING_MAP_UNCONFIRMED',
+      409,
+      'Quy tắc hạch toán khoản hoàn chi công tác gộp trong bảng lương chưa được kế toán xác nhận; chưa hạch toán được',
+      { rule: 'expense_reimbursement' },
+    );
+  }
+
   const { date, regime, chartVersion, result } = await finishPosting(ctx, run, lines, stored.some((l) => l.kind !== 'pay'));
   return { payrollRun: run, date, regime, chartVersion, result, lines: stored.length, adjustments: stored.filter((l) => l.kind !== 'pay').length, nets: netsByPerson(stored) };
 }

@@ -193,6 +193,7 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
       payouts: { settlementId: string; received: string; proposalId: string | null; candidates: { id: string; date: string; amount: string; reference: string | null }[]; adjustable: { lineId: string; source: string; amount: string; suggestedCostAmount?: string }[] }[];
       invoices: { documentId: string; clearable: string; invoice: string; proposalId: string | null }[];
       halfReversed: { settlementId: string; standingMonths: number; reversedMonths: number }[];
+      accruals: { legalEntityId: string; platform: string; month: string; date: string; amount: string; expenseAccount: string; accruedAccount: string; description: string; proposalId: string | null }[];
     }>('finance.marketplace.worklist', legalEntityId === undefined ? {} : { legalEntityId }, { actor: asUser(o.owner), orgId: o.orgId });
   const facts = (o: Org) => rt.query<{ settlementsToPost: number; payoutsToMatch: number }>('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId });
 
@@ -923,5 +924,37 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
     expect(countEntityQueries()).toBe(1);
     expect(countBooksQueries()).toBe(2);
     expect(countTodayQueries()).toBe(1);
+
+    // Fee accrual offers across multiple platforms on a non-household entity share booksCache with settlements and confirmation flags across dates.
+    const branchShopee = randomUUID();
+    const branchLazada = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Shopee Branch'), ($1, $3, 'organization', 'Lazada Branch')", [o.orgId, branchShopee, branchLazada]);
+      await c.query("INSERT INTO ludy_finance.marketplace_party (org_id, legal_entity_id, platform, party_id) VALUES ($1, $2, 'shopee', $3), ($1, $2, 'lazada', $4)", [o.orgId, branch, branchShopee, branchLazada]);
+      await c.query(
+        `WITH e AS (INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-12-20', 'Phi san T12', 'test', $2, $3) RETURNING id)
+         INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         SELECT $1, e.id, v.n, v.account, v.debit, v.credit, v.party, $3 FROM e, (VALUES (1, '331', 12000, 0, $4::uuid), (2, '131', 0, 12000, $4::uuid), (3, '331', 8000, 0, $5::uuid), (4, '131', 0, 8000, $5::uuid)) AS v(n, account, debit, credit, party)`,
+        [o.orgId, randomUUID(), branch, branchShopee, branchLazada],
+      );
+    });
+
+    todayRef.value = '2027-01-01';
+    recordedSql.length = 0;
+    const accrualsPreSwitch = await worklist(o, rtSplit);
+    expect(accrualsPreSwitch.accruals.map((a) => [a.legalEntityId, a.platform, a.month, a.amount, a.expenseAccount])).toEqual([
+      [branch, 'lazada', '2026-12', '8000', '6421'],
+      [branch, 'shopee', '2026-12', '12000', '6421'],
+    ]);
+    expect(countBooksQueries()).toBe(2);
+
+    todayRef.value = '2027-02-01';
+    recordedSql.length = 0;
+    const accrualsPostSwitch = await worklist(o, rtSplit, branch);
+    expect(accrualsPostSwitch.accruals.map((a) => [a.legalEntityId, a.platform, a.month, a.amount, a.expenseAccount])).toEqual([
+      [branch, 'lazada', '2027-01', '8000', '6417'],
+      [branch, 'shopee', '2027-01', '12000', '6417'],
+    ]);
+    expect(countBooksQueries()).toBe(1);
   });
 });
