@@ -394,6 +394,194 @@ suite('invoice draft and stock move from a sales order (#2818)', () => {
       expect(await sources(o)).toHaveLength(1);
     });
 
+    it('refuses tampering quantity, unit price or VAT rate at the same line amount, while allowing unit fixes and decimal-equivalent values (#2848)', async () => {
+      const o = await org();
+      await addSeries(o);
+      const handoff = handoffOf(o.entity, [
+        { description: 'Hàng A', quantity: '2', unitPrice: '100000', vatRate: '10%' },
+        { description: 'Hàng miễn thuế', quantity: '1', unitPrice: '50000', vatRate: '0%' },
+      ]);
+      const draft = await draftFrom(o, handoff);
+      const saveForm = (lines: Array<Record<string, unknown>>) => ({
+        draftId: draft.id,
+        legalEntityId: null,
+        date: today(),
+        seriesId: draft.seriesId,
+        buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email: null },
+        lines,
+      });
+
+      // Equivalent decimal formatting, unit/description fixes, and appending a manual line are permitted.
+      const saved = await execute<Draft>(
+        o,
+        'finance.einvoice_draft.save',
+        saveForm([
+          { description: 'Hàng A (chính xác)', unit: 'Hộp', quantity: '2.00', unitPrice: '100000.00', vatRate: '10' },
+          { description: 'Hàng miễn thuế', unit: 'Gói', quantity: '1', unitPrice: '50000', vatRate: '0' },
+          { description: 'Phụ phí thêm', unit: null, quantity: '1', unitPrice: '10000', vatRate: '10%' },
+        ]),
+      );
+      expect(saved.lines).toHaveLength(3);
+
+      // Tampering quantity & unitPrice while keeping line amount 200000 is refused.
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveForm([
+            { description: 'Hàng A (chính xác)', unit: 'Hộp', quantity: '4', unitPrice: '50000', vatRate: '10%' },
+            { description: 'Hàng miễn thuế', unit: 'Gói', quantity: '1', unitPrice: '50000', vatRate: '0%' },
+            { description: 'Phụ phí thêm', unit: null, quantity: '1', unitPrice: '10000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+
+      // Tampering vatRate at equal line amount (10% -> 5%) is refused.
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveForm([
+            { description: 'Hàng A (chính xác)', unit: 'Hộp', quantity: '2', unitPrice: '100000', vatRate: '5%' },
+            { description: 'Hàng miễn thuế', unit: 'Gói', quantity: '1', unitPrice: '50000', vatRate: '0%' },
+            { description: 'Phụ phí thêm', unit: null, quantity: '1', unitPrice: '10000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+
+      // Tampering vatRate even at equal amount and equal 0 VAT (0% -> KCT) is refused.
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveForm([
+            { description: 'Hàng A (chính xác)', unit: 'Hộp', quantity: '2', unitPrice: '100000', vatRate: '10%' },
+            { description: 'Hàng miễn thuế', unit: 'Gói', quantity: '1', unitPrice: '50000', vatRate: 'KCT' },
+            { description: 'Phụ phí thêm', unit: null, quantity: '1', unitPrice: '10000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+
+      const stored = await rows<{ line_no: number; quantity: string; unit_price: string; vat_rate: string; source_kind: string | null; source_id: string | null; source_line_no: number | null }>(
+        'SELECT line_no, quantity::text, unit_price::text, vat_rate, source_kind, source_id, source_line_no FROM ludy_finance.einvoice_draft_line WHERE org_id = $1 AND draft_id = $2 ORDER BY line_no',
+        [o.orgId, draft.id],
+      );
+      expect(stored.map((r) => [r.line_no, money(r.quantity).toFixed(), money(r.unit_price).toFixed(), r.vat_rate, r.source_kind, r.source_id, r.source_line_no])).toEqual([
+        [1, '2', '100000', '10%', 'crm.sales_order', handoff.orderId, 1],
+        [2, '1', '50000', '0%', 'crm.sales_order', handoff.orderId, 2],
+        [3, '1', '10000', '10%', null, null, null],
+      ]);
+    });
+
+    it('refuses swapping sources across two equal-amount sourced lines, preserving exact source pairing (#2848)', async () => {
+      const o = await org();
+      await addSeries(o);
+      // Case 1: equal line amount (200000) via different quantity/unitPrice/vatRate.
+      const diffRates = handoffOf(o.entity, [
+        { description: 'Hàng A', quantity: '2', unitPrice: '100000', vatRate: '10%' },
+        { description: 'Hàng B', quantity: '1', unitPrice: '200000', vatRate: '5%' },
+      ]);
+      const draftOne = await draftFrom(o, diffRates);
+      const saveOne = (lines: Array<Record<string, unknown>>) => ({
+        draftId: draftOne.id,
+        legalEntityId: null,
+        date: today(),
+        seriesId: draftOne.seriesId,
+        buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email: null },
+        lines,
+      });
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveOne([
+            { description: 'Hàng B', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '5%' },
+            { description: 'Hàng A', unit: 'Gói', quantity: '2', unitPrice: '100000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+      expect((await sources(o)).map((s) => [s.source_id, s.source_line_no, s.line_no])).toEqual([
+        [diffRates.orderId, 1, 1],
+        [diffRates.orderId, 2, 2],
+      ]);
+
+      // Case 2: equal line amount AND identical quantity/unitPrice/vatRate, swapping lines 1 and 2 even while editing line 3.
+      const sameRates = handoffOf(o.entity, [
+        { description: 'Gói X', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+        { description: 'Gói Y', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+        { description: 'Gói Z', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+      ]);
+      const draftTwo = await draftFrom(o, sameRates);
+      const saveTwo = (lines: Array<Record<string, unknown>>) => ({
+        draftId: draftTwo.id,
+        legalEntityId: null,
+        date: today(),
+        seriesId: draftTwo.seriesId,
+        buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email: null },
+        lines,
+      });
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveTwo([
+            { description: 'Gói Y', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Gói X', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Gói Z (sửa mô tả)', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+      // Simultaneous unit edit during a description swap must still be refused.
+      await refused(
+        execute(
+          o,
+          'finance.einvoice_draft.save',
+          saveTwo([
+            { description: 'Gói Y', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Gói X', unit: 'Hộp', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Gói Z', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+          ]),
+        ),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+      const storedTwo = await rows<{ line_no: number; description: string; source_kind: string | null; source_id: string | null; source_line_no: number | null }>(
+        'SELECT line_no, description, source_kind, source_id, source_line_no FROM ludy_finance.einvoice_draft_line WHERE org_id = $1 AND draft_id = $2 ORDER BY line_no',
+        [o.orgId, draftTwo.id],
+      );
+      expect(storedTwo.map((r) => [r.line_no, r.description, r.source_kind, r.source_id, r.source_line_no])).toEqual([
+        [1, 'Gói X', 'crm.sales_order', sameRates.orderId, 1],
+        [2, 'Gói Y', 'crm.sales_order', sameRates.orderId, 2],
+        [3, 'Gói Z', 'crm.sales_order', sameRates.orderId, 3],
+      ]);
+
+      // Case 3: equal-amount sourced lines that start with different units also refuse a description swap.
+      const diffUnits = handoffOf(o.entity, [
+        { description: 'Dịch vụ A', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+        { description: 'Dịch vụ B', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+      ]);
+      diffUnits.lines[1] = { ...(diffUnits.lines[1] as object), unit: 'Tháng' };
+      const draftThree = await draftFrom(o, diffUnits);
+      await refused(
+        execute(o, 'finance.einvoice_draft.save', {
+          draftId: draftThree.id,
+          legalEntityId: null,
+          date: today(),
+          seriesId: draftThree.seriesId,
+          buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email: null },
+          lines: [
+            { description: 'Dịch vụ B', unit: 'Gói', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+            { description: 'Dịch vụ A', unit: 'Tháng', quantity: '1', unitPrice: '200000', vatRate: '10%' },
+          ],
+        }),
+        'EINVOICE_SOURCE_LINE_LOCKED',
+      );
+    });
+
     it('refuses a discounted line, a text line, an unknown line and a payload whose amounts do not add up', async () => {
       const o = await org();
       const handoff = handoffOf(o.entity, [{ description: 'Hàng A', discountPercent: '10' }, { description: 'Hàng B' }, { description: 'Ghi chú', kind: 'text' }]);

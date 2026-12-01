@@ -91,6 +91,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['meetings', 'notes'],
     why: "the recorder's own Vy reads the recorder's own recording through the audited kernel.member_vy.meeting_audio.open, which calls the definer crove_meetings.audio_for_member_vy (#2578): a run exists only after meetings.transcript.start (a meetings command, registered only when meetings is installed), and the definer refuses anything but that run's own meeting; and kernel.member_vy.run.start (#4725) gates note-bound runs behind ctx.installed('notes') and ctx.appEnabled('notes') before checking existence and deleted_at on ludy_notes.note under RLS and the per-org note_vy advisory lock",
   },
+  'packages/kernel/src/notifications.ts': {
+    modules: ['meetings'],
+    why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886)",
+  },
   'packages/kernel/src/offboarding.ts': {
     modules: ['ads', 'crm', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the org export lists every table of every schema (its manifest needs a part per table): a module left out exports its old rows or none, and its data stays, as ADR-0031 says; hr is read only by the owner-run people export (#2676)',
@@ -102,6 +106,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'packages/kernel/src/personal-data.ts': {
     modules: ['crm', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the personal-data registry, find and erase: an erasure reaches data an earlier install of the module left, whatever is installed now; private notes and to-dos are counted through crove_notes.private_matches (#1678); the payroll people (#2530) are registered here and their sealed columns listed; the meeting columns (#2579) are registered, and erased by deleting the meeting; project names and descriptions (#2591) are redacted in place; unsealed crove_sign.signer rows are deleted on erasure via crove_sign.personal_erase_unsealed_signers (#3427), eSign OTP emails via crove_sign.personal_erase_otp (#3323), and matching crove_sign.kyc_check findings via crove_sign.personal_data_erase_kyc_check (#4443)',
+  },
+  'packages/kernel/src/push.ts': {
+    modules: ['meetings'],
+    why: 'kernel.push.targets calls the worker-only definer ludy_meetings.can_read_meeting_for_push (#4589) for meeting-scoped push kinds (meetings.summary_ready, meetings.tracker_alert) so revoked readers, demoted members, or deleted/expired meetings are not pushed; the definer also returns false when meetings is off (org_app_on)',
   },
   'packages/kernel/src/queries.ts': {
     modules: ['sign'],
@@ -128,6 +136,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/marketplace-retention.ts': { modules: ['finance'], why: "the nightly deletion of the original file and the per-order amounts of a decided marketplace report (#2516, ADR-0045 point 8): the worker-only crove_finance definers, run only when finance is installed (worker.ts)" },
   'apps/kernel/src/meeting-hook-sweep.ts': { modules: ['meetings'], why: "the minute sweep of a member's minutes webhook (A6, #3164): the worker-only crove_meetings definer that lists the deliveries waiting, only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-series-nudge.ts': { modules: ['meetings'], why: "the 5 minute sweep of the series nudge (#3542): the worker-only crove_meetings definer that lists the nudges due, worked and scheduled only when meetings is installed (worker.ts)" },
+  'apps/kernel/src/meetings-summary-sweep.ts': { modules: ['meetings'], why: 'the 5 minute sweep that closes expired meetings.summary runs (#2906): the worker-only ludy_meetings definer that lists due runs, worked and scheduled only when meetings is installed (worker.ts)' },
   'apps/kernel/src/meeting-chat-sweep.ts': { modules: ['meetings'], why: "the minute sweep of the minutes posted to Slack and Teams (B4, #3168): the worker-only crove_meetings definer that lists the posts waiting, only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-weekly.ts': { modules: ['meetings'], why: "the 5 minute sweep of the opt-in weekly notice of the week's meetings (#4967): the worker-only ludy_meetings definer that lists the members due, worked and scheduled only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-brief-daily.ts': { modules: ['meetings'], why: "the 5 minute sweep and nightly expiry purge for daily member-Vy morning briefing prep lines (#5073): the worker-only ludy_meetings definers run only when meetings is installed (worker.ts)" },
@@ -147,8 +156,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
-    modules: ['crm', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed) and ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed)',
+    modules: ['crm', 'meetings', 'social'],
+    why: 'orgless public-page entitlement gate (#3393, #4903, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

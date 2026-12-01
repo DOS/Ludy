@@ -109,7 +109,7 @@ describe('shell capture gate & reconnect', () => {
     });
   }
 
-  it('requests zero scopes and stays inert when meetingsDesktopCapture is false', async () => {
+  it('requests notifications only and keeps capture inert when meetingsDesktopCapture is false', async () => {
     const openedUrls: string[] = [];
     const fetchImpl: FetchLike = async (url) => {
       if (String(url).endsWith('/api/config')) return json(200, { meetingsDesktopCapture: false, uploads: 'direct', modules: [] });
@@ -133,7 +133,7 @@ describe('shell capture gate & reconnect', () => {
     });
 
     await s.signIn();
-    expect(new URL(openedUrls[0]!).searchParams.has('scope')).toBe(false);
+    expect(new URL(openedUrls[0]!).searchParams.get('scope')).toBe('notifications');
     expect(s.model().capture).toMatchObject({ enabled: false, agendaEnabled: false, reconnectNeeded: false });
   });
 
@@ -189,9 +189,9 @@ describe('shell capture gate & reconnect', () => {
     await s.start();
     expect(s.model().capture).toMatchObject({ enabled: false, reconnectNeeded: true });
 
-    returnedScopes = ['meetings', 'agenda'];
+    returnedScopes = ['notifications', 'meetings', 'agenda'];
     await s.reconnectForCapture();
-    expect(new URL(openedUrls[0]!).searchParams.get('scope')).toBe('meetings agenda');
+    expect(new URL(openedUrls[0]!).searchParams.get('scope')).toBe('notifications meetings agenda');
     expect(s.model().capture).toMatchObject({ enabled: true, agendaEnabled: true, reconnectNeeded: false });
     expect(s.currentSession()).toMatchObject({ uploads: 'presigned', meetingsEnabled: true, agendaEnabled: true });
 

@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -1123,5 +1124,293 @@ suite('eSign Slice 5b outbound HMAC webhooks on PostgreSQL 17 (#4440)', () => {
       [org.orgId],
     );
     expect(leftAfterPurge.rows[0]).toEqual({ wh: 0, del: 0 });
+  });
+
+  it('avoids appOn({ fresh: true }) N+1 and disabled/closed org head-of-line pinning in runSignHookSweep (#4588)', async () => {
+    const setTenantState = async (
+      orgId: string,
+      patch: { appsOff?: string[]; status?: 'active' | 'offboarding' | 'closed' },
+    ) => {
+      const client = new pg.Client({ connectionString: adminUrl });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        await client.query(
+          `UPDATE ludy_kernel.tenant
+           SET apps_off = COALESCE($2::text[], apps_off),
+               status = COALESCE($3::text, status)
+           WHERE org_id = $1::uuid`,
+          [orgId, patch.appsOff ?? null, patch.status ?? null],
+        );
+        await client.query('COMMIT');
+      } finally {
+        await client.end();
+      }
+    };
+
+    const orgARes = await rpc<{ slug: string; orgId: string }>(
+      'org/create',
+      owner,
+      { name: 'Cong ty Fairness A 4588', idempotencyKey: randomUUID() },
+      null,
+    );
+    expect(orgARes.status).toBe(200);
+    const orgA = orgARes.body;
+
+    const orgBRes = await rpc<{ slug: string; orgId: string }>(
+      'org/create',
+      owner,
+      { name: 'Cong ty Fairness B 4588', idempotencyKey: randomUUID() },
+      null,
+    );
+    expect(orgBRes.status).toBe(200);
+    const orgB = orgBRes.body;
+
+    try {
+      const whARes = await rpc<SignWebhookWithSecretResult>(
+        'sign/webhook/create',
+        owner,
+        { url: 'https://hooks.example.test/fairness-a', events: [...SIGN_WEBHOOK_EVENT_TYPES] },
+        orgA.slug,
+      );
+      expect(whARes.status).toBe(200);
+      const whAId = whARes.body.webhook.id;
+
+      const whBRes = await rpc<SignWebhookWithSecretResult>(
+        'sign/webhook/create',
+        owner,
+        { url: 'https://hooks.example.test/fairness-b', events: [...SIGN_WEBHOOK_EVENT_TYPES] },
+        orgB.slug,
+      );
+      expect(whBRes.status).toBe(200);
+      const whBId = whBRes.body.webhook.id;
+
+      // (a) runSignHookSweep calls runtime.appOn(orgId, 'sign') without { fresh: true }, hits the 5s per-org
+      //     cache across multiple rows of the same org, and skips cleanly when appOn returns false.
+      const pingA0 = await rpc<SignWebhookPingResult>(
+        'sign/webhook/ping',
+        owner,
+        { webhookId: whAId, idempotencyKey: randomUUID() },
+        orgA.slug,
+      );
+      expect(pingA0.status).toBe(200);
+      const delA0Id = pingA0.body.deliveryId;
+      await adminSql(
+        `UPDATE ludy_sign.webhook_delivery SET created_at = now() - interval '2 minutes' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA0Id],
+      );
+
+      const pingA1 = await rpc<SignWebhookPingResult>(
+        'sign/webhook/ping',
+        owner,
+        { webhookId: whAId, idempotencyKey: randomUUID() },
+        orgA.slug,
+      );
+      expect(pingA1.status).toBe(200);
+      const delA1Id = pingA1.body.deliveryId;
+
+      let entitlementCalls = 0;
+      const offWorkerRuntime = new Runtime(workerDb, {
+        manifests: TEST_MANIFESTS,
+        entitlements: async () => {
+          entitlementCalls += 1;
+          return ['finance'];
+        },
+      })
+        .register({
+          commands: [...buildKernelCommands({ shippedModules: AVAILABLE_MODULES }), orgPurgeCommand({ store })],
+          queries: kernelQueries({ inboundDomain: null }),
+        })
+        .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
+
+      const appOnCalls: Array<{ orgId: string; module: string; fresh: boolean | undefined }> = [];
+      const spyRuntime = {
+        appOn: async (id: string, mod: string, options?: { fresh?: boolean }) => {
+          appOnCalls.push({ orgId: id, module: mod, fresh: options?.fresh });
+          return offWorkerRuntime.appOn(id, mod, options);
+        },
+        execute: offWorkerRuntime.execute.bind(offWorkerRuntime),
+      } as unknown as Runtime;
+
+      const sentOff: SignHookJob[] = [];
+      const sweptOff = await runSignHookSweep({
+        runtime: spyRuntime,
+        workerDb,
+        send: async (job) => {
+          sentOff.push(job);
+        },
+      });
+      expect(sweptOff).toEqual({ handedOver: 0, expired: 0, failures: 0 });
+      expect(sentOff).toEqual([]);
+      expect(appOnCalls).toEqual([
+        { orgId: orgA.orgId, module: 'sign', fresh: undefined },
+        { orgId: orgA.orgId, module: 'sign', fresh: undefined },
+      ]);
+      expect(appOnCalls.every((c) => c.fresh !== true)).toBe(true);
+      expect(entitlementCalls).toBe(1);
+
+      const delA1State = await adminSql<{ status: string; handed_at: Date | null }>(
+        `SELECT status, handed_at FROM ludy_sign.webhook_delivery WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA1Id],
+      );
+      expect(delA1State.rows[0]).toEqual({ status: 'queued', handed_at: null });
+
+      await adminSql(`DELETE FROM ludy_sign.webhook_delivery WHERE org_id = $1::uuid AND id = $2::uuid`, [
+        orgA.orgId,
+        delA0Id,
+      ]);
+
+      // (b) When Org A has 'sign' in apps_off and an older < 8h queued delivery, webhook_open(1) skips it
+      //     and returns Org B's newer active 'send' row; >= 8h stale rows for active Org A still return 'expire'.
+      await adminSql(
+        `UPDATE ludy_sign.webhook_delivery SET created_at = now() - interval '1 hour' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA1Id],
+      );
+      await setTenantState(orgA.orgId, { appsOff: ['sign'] });
+
+      const pingB1 = await rpc<SignWebhookPingResult>(
+        'sign/webhook/ping',
+        owner,
+        { webhookId: whBId, idempotencyKey: randomUUID() },
+        orgB.slug,
+      );
+      expect(pingB1.status).toBe(200);
+      const delB1Id = pingB1.body.deliveryId;
+
+      const openFair = await sql<{ org_id: string; id: string; kind: string }>`
+        SELECT org_id, id, kind FROM ludy_sign.webhook_open(1)
+      `.execute(workerDb);
+      expect(openFair.rows).toEqual([{ org_id: orgB.orgId, id: delB1Id, kind: 'send' }]);
+
+      const sentFair: SignHookJob[] = [];
+      const sweptFair = await runSignHookSweep({
+        runtime: workerRuntime,
+        workerDb,
+        send: async (job) => {
+          sentFair.push(job);
+        },
+      });
+      expect(sweptFair).toEqual({ handedOver: 1, expired: 0, failures: 0 });
+      expect(sentFair).toEqual([{ orgId: orgB.orgId, id: delB1Id }]);
+
+      await workerRuntime.execute(
+        'sign.hook.record',
+        { id: delB1Id, outcome: 'sent', code: 204 },
+        { actor: { type: 'system', component: 'sign.hook' }, orgId: orgB.orgId },
+      );
+
+      // Backdate Org A's queued delivery to >= 8h while 'sign' remains in apps_off -> 'expire' drains via runsWhenOff.
+      await adminSql(
+        `UPDATE ludy_sign.webhook_delivery SET created_at = now() - interval '9 hours' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA1Id],
+      );
+      const openExpire = await sql<{ org_id: string; id: string; kind: string }>`
+        SELECT org_id, id, kind FROM ludy_sign.webhook_open(1)
+      `.execute(workerDb);
+      expect(openExpire.rows).toEqual([{ org_id: orgA.orgId, id: delA1Id, kind: 'expire' }]);
+
+      const sentExpire: SignHookJob[] = [];
+      const sweptExpire = await runSignHookSweep({
+        runtime: workerRuntime,
+        workerDb,
+        send: async (job) => {
+          sentExpire.push(job);
+        },
+      });
+      expect(sweptExpire).toEqual({ handedOver: 0, expired: 1, failures: 0 });
+      expect(sentExpire).toEqual([]);
+
+      const delA1Expired = await adminSql<{ status: string }>(
+        `SELECT status FROM ludy_sign.webhook_delivery WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA1Id],
+      );
+      expect(delA1Expired.rows[0]?.status).toBe('failed');
+
+      // (c) When Org A has status = 'closed', both < 8h and >= 8h queued rows are excluded by webhook_open(1),
+      //     so Org B's newer active delivery is swept with failures: 0.
+      await setTenantState(orgA.orgId, { appsOff: [] });
+      const pingA2 = await rpc<SignWebhookPingResult>(
+        'sign/webhook/ping',
+        owner,
+        { webhookId: whAId, idempotencyKey: randomUUID() },
+        orgA.slug,
+      );
+      expect(pingA2.status).toBe(200);
+      const delA2Id = pingA2.body.deliveryId;
+      await adminSql(
+        `UPDATE ludy_sign.webhook_delivery SET created_at = now() - interval '9 hours' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA2Id],
+      );
+
+      const pingA3 = await rpc<SignWebhookPingResult>(
+        'sign/webhook/ping',
+        owner,
+        { webhookId: whAId, idempotencyKey: randomUUID() },
+        orgA.slug,
+      );
+      expect(pingA3.status).toBe(200);
+      const delA3Id = pingA3.body.deliveryId;
+      await adminSql(
+        `UPDATE ludy_sign.webhook_delivery SET created_at = now() - interval '1 hour' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA.orgId, delA3Id],
+      );
+
+      await setTenantState(orgA.orgId, { appsOff: [], status: 'offboarding' });
+      const openOffboarding = await sql<{ org_id: string; id: string; kind: string }>`
+        SELECT org_id, id, kind FROM ludy_sign.webhook_open(10)
+      `.execute(workerDb);
+      expect(openOffboarding.rows).toEqual([
+        { org_id: orgA.orgId, id: delA2Id, kind: 'expire' },
+        { org_id: orgA.orgId, id: delA3Id, kind: 'send' },
+      ]);
+
+      await setTenantState(orgA.orgId, { appsOff: [], status: 'closed' });
+
+      // Backdate pingB1 so the 1-minute ping rate limit on whB allows enqueueing a fresh delivery on Org B.
+      await adminSql(
+        `UPDATE ludy_sign.webhook_delivery SET created_at = now() - interval '2 minutes' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgB.orgId, delB1Id],
+      );
+      const pingB2 = await rpc<SignWebhookPingResult>(
+        'sign/webhook/ping',
+        owner,
+        { webhookId: whBId, idempotencyKey: randomUUID() },
+        orgB.slug,
+      );
+      expect(pingB2.status).toBe(200);
+      const delB2Id = pingB2.body.deliveryId;
+
+      const openClosed = await sql<{ org_id: string; id: string; kind: string }>`
+        SELECT org_id, id, kind FROM ludy_sign.webhook_open(1)
+      `.execute(workerDb);
+      expect(openClosed.rows).toEqual([{ org_id: orgB.orgId, id: delB2Id, kind: 'send' }]);
+
+      const openClosedAll = await sql<{ org_id: string; id: string; kind: string }>`
+        SELECT org_id, id, kind FROM ludy_sign.webhook_open(10)
+      `.execute(workerDb);
+      expect(openClosedAll.rows).toEqual([{ org_id: orgB.orgId, id: delB2Id, kind: 'send' }]);
+
+      const sentClosed: SignHookJob[] = [];
+      const sweptClosed = await runSignHookSweep({
+        runtime: workerRuntime,
+        workerDb,
+        send: async (job) => {
+          sentClosed.push(job);
+        },
+      });
+      expect(sweptClosed).toEqual({ handedOver: 1, expired: 0, failures: 0 });
+      expect(sentClosed).toEqual([{ orgId: orgB.orgId, id: delB2Id }]);
+    } finally {
+      orgSignOn = true;
+      await adminSql(
+        `DELETE FROM ludy_sign.webhook_delivery WHERE org_id = ANY($1::uuid[])`,
+        [[orgA.orgId, orgB.orgId]],
+      );
+      await adminSql(
+        `DELETE FROM ludy_sign.webhook WHERE org_id = ANY($1::uuid[])`,
+        [[orgA.orgId, orgB.orgId]],
+      );
+    }
   });
 });

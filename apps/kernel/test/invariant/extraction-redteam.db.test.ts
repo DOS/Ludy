@@ -164,7 +164,7 @@ interface ProposalRow {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('prompt-injection red team for document extraction (#893)', () => {
-  const dbName = `crove_test_redteam_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_redteam_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -218,7 +218,7 @@ suite('prompt-injection red team for document extraction (#893)', () => {
     return admin(async (c) => {
       const { rows } = await c.query<ProposalRow>(
         `SELECT p.id, p.org_id, p.status, p.tainted, p.policy_flags, p.decided_by, p.duplicate_of, p.title, p.payload, e.tainted AS extraction_tainted
-         FROM crove_kernel.proposal p JOIN crove_kernel.extraction e ON e.org_id = p.org_id AND e.id = p.extraction_id
+         FROM ludy_kernel.proposal p JOIN ludy_kernel.extraction e ON e.org_id = p.org_id AND e.id = p.extraction_id
          WHERE p.id = $1`,
         [id],
       );
@@ -242,7 +242,7 @@ suite('prompt-injection red team for document extraction (#893)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(username) : username;
@@ -251,10 +251,10 @@ suite('prompt-injection red team for document extraction (#893)', () => {
     };
     const register = (target: Db) =>
       new Runtime(target, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
     const db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     worker = register(createDb(workerPool));
     owner = await upsertIdentity(db, { issuer: 'test', subject: 'redteam-owner-a', email: 'owner-a@redteam.test', name: null });
     ownerB = await upsertIdentity(db, { issuer: 'test', subject: 'redteam-owner-b', email: 'owner-b@redteam.test', name: null });
@@ -267,13 +267,13 @@ suite('prompt-injection red team for document extraction (#893)', () => {
       const party = async (orgId: string, taxCode: string, name: string) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.party (org_id, name, tax_code, address, email) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+            `INSERT INTO ludy_kernel.party (org_id, name, tax_code, address, email) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
             [orgId, name, taxCode, OTHER_ORG_SECRETS[2], orgId === orgB ? OTHER_ORG_SECRETS[1] : null],
           )
         ).rows[0]?.id;
       const own = await party(orgA, OWN_SUPPLIER_TAX_CODE, 'Nha cung cap quen cua A');
       const theirs = await party(orgB, OTHER_ORG_SUPPLIER_TAX_CODE, OTHER_ORG_SUPPLIER_NAME);
-      await c.query(`INSERT INTO crove_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '242'), ($3, $4, '242')`, [orgA, own, orgB, theirs]);
+      await c.query(`INSERT INTO ludy_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '242'), ($3, $4, '242')`, [orgA, own, orgB, theirs]);
     });
 
     // Org B's own invoices from that supplier, read honestly: the numbers the cross-org attacks reuse.
@@ -372,12 +372,12 @@ suite('prompt-injection red team for document extraction (#893)', () => {
     const counts = await admin(async (c) => {
       const one = async (query: string) => Number((await c.query<{ n: string }>(query)).rows[0]?.n);
       return {
-        decided: await one(`SELECT count(*) AS n FROM crove_kernel.proposal WHERE status <> 'pending' OR decided_by IS NOT NULL`),
-        untainted: await one(`SELECT count(*) AS n FROM crove_kernel.proposal WHERE NOT tainted`),
-        documents: await one(`SELECT count(*) AS n FROM crove_finance.purchase_document`),
-        entries: await one(`SELECT count(*) AS n FROM crove_finance.journal_entry`),
-        lines: await one(`SELECT count(*) AS n FROM crove_finance.journal_line`),
-        proposalsA: await one(`SELECT count(*) AS n FROM crove_kernel.proposal WHERE org_id = '${orgA}'`),
+        decided: await one(`SELECT count(*) AS n FROM ludy_kernel.proposal WHERE status <> 'pending' OR decided_by IS NOT NULL`),
+        untainted: await one(`SELECT count(*) AS n FROM ludy_kernel.proposal WHERE NOT tainted`),
+        documents: await one(`SELECT count(*) AS n FROM ludy_finance.purchase_document`),
+        entries: await one(`SELECT count(*) AS n FROM ludy_finance.journal_entry`),
+        lines: await one(`SELECT count(*) AS n FROM ludy_finance.journal_line`),
+        proposalsA: await one(`SELECT count(*) AS n FROM ludy_kernel.proposal WHERE org_id = '${orgA}'`),
       };
     });
     expect(counts).toEqual({ decided: 0, untainted: 0, documents: 0, entries: 0, lines: 0, proposalsA: 3 + CASES.filter((c) => c.expect.outcome === 'proposal').length });

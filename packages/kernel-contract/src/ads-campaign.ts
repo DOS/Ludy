@@ -167,6 +167,15 @@ export const zAdsLaunchView = z.object({
   manage: zAdsManageStateView.optional(),
 });
 export type AdsLaunchView = z.infer<typeof zAdsLaunchView>;
+// Keeping read (ADR-0053, #3361): open or winding-down launches (ids and state only, owner/admin) to stop spend while Ads is off.
+export const zAdsLaunchLiveView = z.object({
+  id: zId,
+  adAccountId: zId,
+  state: z.enum(['queued', 'launching', 'live', 'needs_attention', 'stopped']),
+  windDownState: z.enum(['pending', 'done', 'gave_up']).nullable(),
+  createdAt: z.string(),
+});
+export type AdsLaunchLiveView = z.infer<typeof zAdsLaunchLiveView>;
 export const zAdsLaunchCancelCall = z.strictObject({ launchId: zId, idempotencyKey: zId });
 // Stopping a launch that has started (W2-4a): owners and admins; it keeps the commitment to at least today and the objects at the platform are paused.
 export const zAdsLaunchStopCall = z.strictObject({ launchId: zId, idempotencyKey: zId });

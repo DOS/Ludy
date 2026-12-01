@@ -31,7 +31,7 @@ interface Created {
 }
 
 suite('invites that carry a department role on PostgreSQL (#2611)', () => {
-  const dbName = `crove_test_role_invites_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_role_invites_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -72,10 +72,10 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     const owner = await person('owner');
     const adminUser = await person('admin');
     const { orgId } = await createOrg(runtime, asUser(owner.id), `RoleInv ${randomUUID().slice(0, 6)}`);
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser.id]));
     const entity = await admin(
       async (c) =>
-        (await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh A', 'branch', $2) RETURNING id`, [orgId, owner.id]))
+        (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh A', 'branch', $2) RETURNING id`, [orgId, owner.id]))
           .rows[0]?.id as string,
     );
     return { orgId, owner, adminUser, entity };
@@ -91,21 +91,21 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
       async (c) =>
         (
           await c.query<{ role_key: string; legal_entity_id: string | null; granted_by: string }>(
-            'SELECT role_key, legal_entity_id, granted_by FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 ORDER BY role_key',
+            'SELECT role_key, legal_entity_id, granted_by FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 ORDER BY role_key',
             [orgId, userId],
           )
         ).rows,
     );
   const membership = (orgId: string, userId: string) =>
-    admin(async (c) => (await c.query<{ role: string }>('SELECT role FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role ?? null);
+    admin(async (c) => (await c.query<{ role: string }>('SELECT role FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role ?? null);
   const inviteStatus = (orgId: string, inviteId: string) =>
-    admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM crove_kernel.member_invite WHERE org_id = $1 AND id = $2', [orgId, inviteId])).rows[0]?.status);
+    admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.member_invite WHERE org_id = $1 AND id = $2', [orgId, inviteId])).rows[0]?.status);
   const auditOf = (orgId: string, command: string, actor: string) =>
     admin(
       async (c) =>
         (
           await c.query<{ detail: Record<string, unknown> }>(
-            `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' AND actor_id = $3 ORDER BY occurred_at DESC LIMIT 1`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' AND actor_id = $3 ORDER BY occurred_at DESC LIMIT 1`,
             [orgId, command, actor],
           )
         ).rows[0]?.detail,
@@ -117,9 +117,9 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     await app.connect();
     try {
       await app.query('BEGIN');
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(contextUser, orgId)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(contextUser, orgId)]);
       await app.query(
-        `INSERT INTO crove_kernel.member_invite (org_id, email, role, invited_by, role_key, legal_entity_ids) VALUES ($1, $2, $3, $4, $5, $6::uuid[])`,
+        `INSERT INTO ludy_kernel.member_invite (org_id, email, role, invited_by, role_key, legal_entity_ids) VALUES ($1, $2, $3, $4, $5, $6::uuid[])`,
         [orgId, `raw-${randomUUID().slice(0, 6)}@roleinv.test`, columns.role ?? 'member', inviter, columns.roleKey, columns.entities ?? null],
       );
       await app.query('COMMIT');
@@ -141,9 +141,9 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
@@ -175,7 +175,7 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     await expect(invite(o.orgId, o.owner.id, invitee.email, 'member', { roleKey: 'not.a_role' })).rejects.toMatchObject({ code: 'VALIDATION' });
     // A viewer gets no role that grants a permission, the rule of role.assign (ROLE_PRIVILEGED_FOR_VIEWER).
     await expect(invite(o.orgId, o.owner.id, invitee.email, 'viewer', { roleKey: 'finance.chief_accountant' })).rejects.toMatchObject({ code: 'ROLE_PRIVILEGED_FOR_VIEWER' });
-    expect(await admin(async (c) => (await c.query('SELECT 1 FROM crove_kernel.member_invite WHERE org_id = $1', [o.orgId])).rowCount)).toBe(0);
+    expect(await admin(async (c) => (await c.query('SELECT 1 FROM ludy_kernel.member_invite WHERE org_id = $1', [o.orgId])).rowCount)).toBe(0);
     // What the inviter gets back is the same as for any invite: no role key in it (the list and the audit carry it).
     const ok = await invite(o.orgId, o.owner.id, invitee.email, 'viewer', { roleKey: 'finance.accountant' });
     expect(Object.keys(ok).sort()).toEqual(['acceptPath', 'email', 'expiresAt', 'inviteId', 'role']);
@@ -196,8 +196,8 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
   it('never changes the role key after insert', async () => {
     const o = await org();
     const created = await invite(o.orgId, o.owner.id, (await person('fixed')).email, 'member', { roleKey: 'finance.accountant' });
-    await expect(admin((c) => c.query("UPDATE crove_kernel.member_invite SET role_key = 'finance.viewer' WHERE id = $1", [created.inviteId]))).rejects.toMatchObject({ message: 'INVITE_IMMUTABLE' });
-    await expect(admin((c) => c.query('UPDATE crove_kernel.member_invite SET role_key = NULL WHERE id = $1', [created.inviteId]))).rejects.toMatchObject({ message: 'INVITE_IMMUTABLE' });
+    await expect(admin((c) => c.query("UPDATE ludy_kernel.member_invite SET role_key = 'finance.viewer' WHERE id = $1", [created.inviteId]))).rejects.toMatchObject({ message: 'INVITE_IMMUTABLE' });
+    await expect(admin((c) => c.query('UPDATE ludy_kernel.member_invite SET role_key = NULL WHERE id = $1', [created.inviteId]))).rejects.toMatchObject({ message: 'INVITE_IMMUTABLE' });
   });
 
   it('gives the invitee the role as the inviter, in their first context, with the key in the audit and the preview', async () => {
@@ -209,9 +209,9 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     ]);
     expect(await auditOf(o.orgId, 'kernel.member.invite.create', o.owner.id)).toMatchObject({ invite_id: created.inviteId, role: 'member', role_key: 'finance.chief_accountant' });
     // The preview names the role's key and nothing of what it grants (it is reachable before membership); invite_peek itself is unchanged.
-    const peek = await admin(async (c) => (await c.query<Record<string, unknown>>('SELECT * FROM crove_kernel.invite_peek($1::uuid, $2, false)', [invitee.id, tokenOf(created)])).rows[0]);
+    const peek = await admin(async (c) => (await c.query<Record<string, unknown>>('SELECT * FROM ludy_kernel.invite_peek($1::uuid, $2, false)', [invitee.id, tokenOf(created)])).rows[0]);
     expect(Object.keys(peek ?? {}).sort()).toEqual(['expires_at', 'invited_by_email', 'invited_by_name', 'org_name', 'role']);
-    const roleKey = await admin(async (c) => (await c.query<Record<string, unknown>>('SELECT * FROM crove_kernel.invite_role_key($1::uuid, $2, false)', [invitee.id, tokenOf(created)])).rows[0]);
+    const roleKey = await admin(async (c) => (await c.query<Record<string, unknown>>('SELECT * FROM ludy_kernel.invite_role_key($1::uuid, $2, false)', [invitee.id, tokenOf(created)])).rows[0]);
     expect(roleKey).toEqual({ invite_role_key: 'finance.chief_accountant' });
     await expect(accept(tokenOf(created), invitee.id)).resolves.toMatchObject({ orgId: o.orgId, role: 'member' });
     expect(await assignments(o.orgId, invitee.id)).toEqual([{ role_key: 'finance.chief_accountant', legal_entity_id: null, granted_by: o.owner.id }]);
@@ -226,11 +226,11 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
   it('adds nobody when the inviter is no longer an owner, never falling back to the base role', async () => {
     const o = await org();
     const coOwner = await person('co-owner');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
     const late = await person('late');
     const byCoOwner = await invite(o.orgId, coOwner.id, late.email, 'member', { roleKey: 'finance.accountant' });
     // Demoted to admin behind the command's back: an admin may still invite a member, but no longer give a role.
-    await admin((c) => c.query("UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [o.orgId, coOwner.id]));
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [o.orgId, coOwner.id]));
     await expect(accept(tokenOf(byCoOwner), late.id)).rejects.toMatchObject({ code: 'INVITE_ROLE_STALE', status: 409 });
     expect(await membership(o.orgId, late.id)).toBeNull();
     expect(await assignments(o.orgId, late.id)).toEqual([]);
@@ -239,9 +239,9 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     // Removed from the org: the invite is revoked by the command and stays refused behind its back.
     const gone = await person('gone');
     const removed = await person('removed-owner');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, removed.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, removed.id]));
     const byRemoved = await invite(o.orgId, removed.id, gone.email, 'member', { roleKey: 'finance.accountant' });
-    await admin((c) => c.query('DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [o.orgId, removed.id]));
+    await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [o.orgId, removed.id]));
     await expect(accept(tokenOf(byRemoved), gone.id)).rejects.toMatchObject({ code: 'INVITE_REVOKED' });
     expect(await membership(o.orgId, gone.id)).toBeNull();
   });
@@ -249,7 +249,7 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
   it('revokes a demoted owner\'s role invites in the same command, and keeps the invites an admin may still send', async () => {
     const o = await org();
     const coOwner = await person('demoted');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
     const withRole = await invite(o.orgId, coOwner.id, (await person('with-role')).email, 'member', { roleKey: 'finance.accountant' });
     const plain = await invite(o.orgId, coOwner.id, (await person('plain-member')).email, 'member');
     await runtime.execute('kernel.member.change_role', { userId: coOwner.id, role: 'admin' }, { actor: asMfa(o.owner.id), orgId: o.orgId });
@@ -264,11 +264,11 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     // finance.accountant grants nothing, so a viewer may take it; if the role later grants a permission, a viewer may not.
     const viewer = await person('viewer');
     const created = await invite(o.orgId, o.owner.id, viewer.email, 'viewer', { roleKey: 'finance.accountant' });
-    await admin((c) => c.query("INSERT INTO crove_kernel.role_permission (role_key, permission) VALUES ('finance.accountant', 'finance.test.probe')"));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('finance.accountant', 'finance.test.probe')"));
     try {
       await expect(accept(tokenOf(created), viewer.id)).rejects.toMatchObject({ code: 'INVITE_ROLE_STALE', status: 409 });
     } finally {
-      await admin((c) => c.query("DELETE FROM crove_kernel.role_permission WHERE role_key = 'finance.accountant' AND permission = 'finance.test.probe'"));
+      await admin((c) => c.query("DELETE FROM ludy_kernel.role_permission WHERE role_key = 'finance.accountant' AND permission = 'finance.test.probe'"));
     }
     expect(await membership(o.orgId, viewer.id)).toBeNull();
     expect(await assignments(o.orgId, viewer.id)).toEqual([]);
@@ -291,7 +291,7 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
     const second = await person('second');
     const pending = await invite(o.orgId, o.owner.id, second.email, 'member', { roleKey: 'finance.accountant' });
     // The invitee joined another way while the invite was pending: refused, nothing changed, the invite still pending.
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, second.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, second.id]));
     await expect(accept(tokenOf(pending), second.id)).rejects.toMatchObject({ code: 'INVITE_ROLE_ALREADY_MEMBER', status: 409 });
     expect(await inviteStatus(o.orgId, pending.inviteId)).toBe('pending');
     expect(await membership(o.orgId, second.id)).toBe('member');
@@ -300,15 +300,15 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
 
   it('keeps the EXECUTE matrix of invite_accept and invite_peek, and no login role can call the guard or the check', async () => {
     const functions = [
-      'crove_kernel.invite_accept(uuid,text,boolean)',
-      'crove_kernel.invite_peek(uuid,text,boolean)',
-      'crove_kernel.invite_role_key(uuid,text,boolean)',
-      'crove_kernel.invite_for_user(uuid,text,boolean,boolean)',
-      'crove_kernel.member_invite_guard()',
-      'crove_kernel.member_invite_role_guard()',
-      'crove_kernel.role_assignment_check(uuid,uuid,text,text,uuid)',
+      'ludy_kernel.invite_accept(uuid,text,boolean)',
+      'ludy_kernel.invite_peek(uuid,text,boolean)',
+      'ludy_kernel.invite_role_key(uuid,text,boolean)',
+      'ludy_kernel.invite_for_user(uuid,text,boolean,boolean)',
+      'ludy_kernel.member_invite_guard()',
+      'ludy_kernel.member_invite_role_guard()',
+      'ludy_kernel.role_assignment_check(uuid,uuid,text,text,uuid)',
     ];
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const matrix = await admin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r`,
@@ -317,20 +317,20 @@ suite('invites that carry a department role on PostgreSQL (#2611)', () => {
       return Object.fromEntries(functions.map((f) => [f, roles.filter((r) => rows.some((row) => row.fn === f && row.role === r && row.can))]));
     });
     expect(matrix).toEqual({
-      'crove_kernel.invite_accept(uuid,text,boolean)': ['crove_app'],
-      'crove_kernel.invite_peek(uuid,text,boolean)': ['crove_app'],
-      'crove_kernel.invite_role_key(uuid,text,boolean)': ['crove_app'],
-      'crove_kernel.invite_for_user(uuid,text,boolean,boolean)': [],
-      'crove_kernel.member_invite_guard()': [],
-      'crove_kernel.member_invite_role_guard()': [],
-      'crove_kernel.role_assignment_check(uuid,uuid,text,text,uuid)': [],
+      'ludy_kernel.invite_accept(uuid,text,boolean)': ['ludy_app'],
+      'ludy_kernel.invite_peek(uuid,text,boolean)': ['ludy_app'],
+      'ludy_kernel.invite_role_key(uuid,text,boolean)': ['ludy_app'],
+      'ludy_kernel.invite_for_user(uuid,text,boolean,boolean)': [],
+      'ludy_kernel.member_invite_guard()': [],
+      'ludy_kernel.member_invite_role_guard()': [],
+      'ludy_kernel.role_assignment_check(uuid,uuid,text,text,uuid)': [],
     });
     // The guard and the check keep their search_path pinned.
     const catalog = await admin(
       async (c) =>
         (
           await c.query<{ proname: string; config: string[] | null }>(
-            `SELECT proname, proconfig AS config FROM pg_proc WHERE oid IN ('crove_kernel.member_invite_role_guard()'::regprocedure, 'crove_kernel.role_assignment_check(uuid,uuid,text,text,uuid)'::regprocedure) ORDER BY proname`,
+            `SELECT proname, proconfig AS config FROM pg_proc WHERE oid IN ('ludy_kernel.member_invite_role_guard()'::regprocedure, 'ludy_kernel.role_assignment_check(uuid,uuid,text,text,uuid)'::regprocedure) ORDER BY proname`,
           )
         ).rows,
     );

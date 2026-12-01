@@ -7,6 +7,7 @@
 // (#1159, a campaign recap; the page never shows the label's name), and may leave out who follows the channels (#1155).
 // A link may choose its sections and their order (#1259): report_link_view returns only those, the rest as null.
 import { createHash, randomBytes } from 'node:crypto';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { zId, zSocialReportSections, zSocialReportTopCount, type SocialReportSection } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -242,5 +243,40 @@ export const reportLinkList = defineQuery({
   },
 });
 
+export interface ReportLinkLiveView {
+  id: string;
+  scheduled: boolean;
+  state: 'live';
+  createdAt: string;
+  expiresAt: string;
+}
+
+// Live report links (ids and state only) for owners and admins to revoke even while Social is switched off (#3361).
+export const reportLinkLive = defineQuery({
+  name: 'social.report_link.live',
+  runsWhenOff: 'lists live client report links (ids and state only) for owners and admins to revoke while Social is off',
+  input: z.object({}),
+  access: ADMINS,
+  handler: async (ctx): Promise<ReportLinkLiveView[]> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_social.report_link')
+      .select(['id', 'schedule_id', 'created_at', 'expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('revoked_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      scheduled: r.schedule_id !== null,
+      state: 'live',
+      createdAt: new Date(r.created_at).toISOString(),
+      expiresAt: new Date(r.expires_at).toISOString(),
+    }));
+  },
+});
+
 export const reportLinkCommands = [reportLinkCreate, reportLinkRevoke];
-export const reportLinkQueries = [reportLinkList];
+export const reportLinkQueries = [reportLinkList, reportLinkLive];

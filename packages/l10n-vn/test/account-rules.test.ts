@@ -193,6 +193,34 @@ describe('suggestDebitAccount order (#1399)', () => {
     // Purchase suggestions ignore direction: 'sale' rules.
     expect(suggestDebitAccount(line('Thanh lý dịch vụ'), null, rules)).toMatchObject({ account: '6422', rule: { source: 'builtin' } });
   });
+
+  it('ignores rules with omitted direction on sales even when the account is a revenue code (#1452)', () => {
+    const omittedDirectionRevenue = rule({ id: 'omitted-5113', kind: 'keyword', text: 'tu van', account: '5113' });
+    const omittedDirection511 = rule({ id: 'omitted-511', vendor: false, kind: 'description', text: 'dich vu tu van', account: '511' });
+    const explicitSale = rule({ id: 'explicit-sale', kind: 'keyword', text: 'tu van', account: '5118', direction: 'sale' });
+
+    // Omitted direction defaults to 'purchase' and must never match suggestSalesAccount or bookableSaleLines.
+    expect(suggestSalesAccount(line('Dịch vụ tư vấn'), [omittedDirectionRevenue, omittedDirection511])).toMatchObject({
+      account: '511',
+      rule: { source: 'builtin' },
+    });
+    expect(
+      bookableSaleLines({ lines: [line('Dịch vụ tư vấn')] } as unknown as ParsedInvoice, [omittedDirectionRevenue, omittedDirection511])[0],
+    ).toMatchObject({
+      debitAccount: '511',
+      accountRule: { source: 'builtin' },
+    });
+
+    // Omitted direction still applies on purchase suggestions, while explicit direction: 'sale' matches sales.
+    expect(suggestDebitAccount(line('Dịch vụ tư vấn'), null, [omittedDirectionRevenue])).toMatchObject({
+      account: '5113',
+      rule: { source: 'learned', ruleId: 'omitted-5113' },
+    });
+    expect(suggestSalesAccount(line('Dịch vụ tư vấn'), [omittedDirectionRevenue, omittedDirection511, explicitSale])).toMatchObject({
+      account: '5118',
+      rule: { source: 'learned', ruleId: 'explicit-sale' },
+    });
+  });
 });
 
 describe('classification check (#2091)', () => {

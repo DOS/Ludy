@@ -105,6 +105,11 @@ suite('social attention in the inbox on PostgreSQL (#771)', () => {
     // An e-invoice provider's broken connection is the finance module's, not a Social channel to reconnect.
     const einvoice = await connection(o.orgId, o.owner, 'einvoice_sandbox');
     await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET status = 'error' WHERE id = $1", [einvoice]));
+    // So are a bank feed's, an ad account's, a marketplace seller's, an accounting integration's, a GitHub integration's and the Inbox's email connection (#2565): none is listed.
+    for (const provider of ['bank_tingee', 'sandbox_ads', 'marketplace_sandbox', 'accounting_misa_amis', 'github_app', 'email']) {
+      const other = await connection(o.orgId, o.owner, provider);
+      await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET status = 'error' WHERE id = $1", [other]));
+    }
     const seen = await attention(o, o.owner);
     expect(seen.total).toBe(2);
     expect(seen.channels).toEqual([expect.objectContaining({ connectionId: conn, status: 'expired' })]);

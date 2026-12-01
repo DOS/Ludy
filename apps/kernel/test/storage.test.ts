@@ -1,5 +1,5 @@
 // The blob store the API and the worker build from configuration (External-tenant gate T7). Every case runs on
-// local disk, and on an S3-compatible server when CROVE_TEST_S3_URL is set
+// local disk, and on an S3-compatible server when LUDY_TEST_S3_URL (or CROVE_TEST_S3_URL) is set
 // (http://<access key>:<secret>@<host>:<port>/<bucket>, as for packages/kernel-runtime). A "restart" is a new
 // store instance built from the same configuration, used by a new HTTP app or worker call.
 import { randomUUID } from 'node:crypto';
@@ -99,6 +99,11 @@ describe('storage configuration', () => {
     const store = createBlobStore(loadConfig(r2));
     expect(store.direct).toBeUndefined();
     expect(store.fetchUrls).toBeDefined();
+    // Only the two words are accepted; anything else stops start-up.
+    expect(() => loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'false' })).toThrow();
+    // The explicit opt-out never signs a platform address, on the same https endpoint (#2208).
+    expect(createBlobStore(loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'off' })).fetchUrls).toBeUndefined();
+    expect(createBlobStore(loadConfig({ ...r2, S3_PLATFORM_FETCH_URLS: 'auto' })).fetchUrls).toBeDefined();
     // Local disk has no URL to give; a plain http endpoint (an internal MinIO) would hand a platform an address it cannot reach.
     expect(createBlobStore(loadConfig(BASE)).fetchUrls).toBeUndefined();
     expect(createBlobStore(loadConfig({ ...r2, S3_ENDPOINT: 'http://minio:9000' })).fetchUrls).toBeUndefined();

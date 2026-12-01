@@ -9,7 +9,7 @@
 // @ludy/l10n-vn (the one an e-invoice draft uses), never taken from the caller. The audit rows and the timeline hold ids and counts, never a customer
 // value, a price or a line text.
 import { createHash, randomBytes } from 'node:crypto';
-import { sql } from 'kysely';
+import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import {
   QUOTE_DEFAULT_VAT,
@@ -39,6 +39,7 @@ import {
   type QuoteDeleted,
   type QuoteHint,
   type QuoteLinkCreated,
+  type QuoteLinkLive,
   type QuoteLinkRevoked,
   type QuoteLinkSummary,
   type QuoteLine,
@@ -49,7 +50,7 @@ import {
   type QuoteStatus,
   type QuoteSummary,
 } from '@ludy/kernel-contract';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -244,7 +245,7 @@ function trimDecimal(value: string): string {
 // Reading
 // ---------------------------------------------------------------------------------------------------------------
 
-interface SummaryRow {
+export interface SummaryRow {
   id: string;
   deal_id: string;
   party_id: string;
@@ -276,7 +277,14 @@ interface SummaryRow {
   buyer_email: string | null;
 }
 
-function base(ctx: Reader) {
+export type QuoteBaseDb = Database & {
+  q: Database['ludy_crm.quote'];
+  d: Database['ludy_crm.deal'];
+  p: Database['ludy_kernel.party'];
+  r: Nullable<Database['ludy_crm.quote']>;
+};
+
+function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r', SummaryRow> {
   return ctx.trx
     .selectFrom('ludy_crm.quote as q')
     .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'q.org_id').onRef('d.id', '=', 'q.deal_id'))
@@ -939,8 +947,35 @@ export async function dealHasQuotes(ctx: Pick<CommandContext, 'trx' | 'orgId'>, 
   return row !== undefined;
 }
 
+// Live public quote links (ids and state only) for owners and admins to revoke even while CRM is switched off (#3361).
+export const quoteLiveLinks = defineQuery({
+  name: 'crm.quote.live_links',
+  runsWhenOff: 'lists live public quote links (ids and state only) for owners and admins to revoke while CRM is off',
+  input: z.strictObject({}),
+  access: MANAGERS,
+  handler: async (ctx): Promise<QuoteLinkLive[]> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_crm.quote_link')
+      .select(['id', 'quote_id', 'created_at', 'expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('revoked_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      quoteId: r.quote_id,
+      state: 'live',
+      createdAt: iso(r.created_at),
+      expiresAt: iso(r.expires_at),
+    }));
+  },
+});
+
 export const quoteCommands = [quoteSave, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
-export const quoteQueries = [quoteGet, quoteList, dealQuotes, quoteDefaults, quoteSettingGet];
+export const quoteQueries = [quoteGet, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
 
 // The quote reads' own rows for the MCP projection (crm.mcp.quotes, crm.mcp.quote), under names that do not clash with the deal reads'.
 export { base as quoteBase, summary as quoteSummaryView };

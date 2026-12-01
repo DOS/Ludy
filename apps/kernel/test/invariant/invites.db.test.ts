@@ -35,7 +35,7 @@ interface Created {
 }
 
 suite('member invites with consent on PostgreSQL (issue #35)', () => {
-  const dbName = `crove_test_invites_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_invites_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -77,7 +77,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
   const accept = (token: string, userId: string) => runtime.executeOrgless<{ orgId: string; role: string }>('kernel.member.invite.accept', { token }, { actor: asUser(userId) });
 
   async function memberships(userId: string) {
-    return admin(async (c) => (await c.query<{ org_id: string; role: string }>('SELECT org_id, role FROM crove_kernel.tenant_member WHERE user_id = $1', [userId])).rows);
+    return admin(async (c) => (await c.query<{ org_id: string; role: string }>('SELECT org_id, role FROM ludy_kernel.tenant_member WHERE user_id = $1', [userId])).rows);
   }
 
   beforeAll(async () => {
@@ -90,9 +90,9 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
@@ -125,7 +125,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
       code: 'COMMAND_NOT_FOUND',
     });
     await admin(async (c) => {
-      const { rows } = await c.query(`SELECT pg_catalog.to_regprocedure('crove_kernel.user_id_by_email(text)') AS fn`);
+      const { rows } = await c.query(`SELECT pg_catalog.to_regprocedure('ludy_kernel.user_id_by_email(text)') AS fn`);
       expect(rows).toEqual([{ fn: null }]);
     });
     // Nobody joined: the invitee is not a member until they accept.
@@ -135,14 +135,14 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     // Only the token's SHA-256 is stored; the token appears in no table.
     const token = tokenOf(toKnown);
     await admin(async (c) => {
-      const { rows } = await c.query('SELECT token_sha256 FROM crove_kernel.member_invite WHERE id = $1', [toKnown.inviteId]);
+      const { rows } = await c.query('SELECT token_sha256 FROM ludy_kernel.member_invite WHERE id = $1', [toKnown.inviteId]);
       expect(rows).toEqual([{ token_sha256: createHash('sha256').update(token).digest('hex') }]);
       for (const table of ['member_invite', 'audit_event', 'activity', 'outbox_event', 'idempotency_key']) {
-        const found = await c.query(`SELECT 1 FROM crove_kernel.${table} t WHERE t::text LIKE '%' || $1 || '%'`, [token]);
+        const found = await c.query(`SELECT 1 FROM ludy_kernel.${table} t WHERE t::text LIKE '%' || $1 || '%'`, [token]);
         expect(found.rowCount, `${table} holds the raw token`).toBe(0);
       }
       // The audit row of the invite records the invite, not the email's account.
-      const audit = await c.query(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.invite.create' AND outcome = 'ok'`, [orgId]);
+      const audit = await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.invite.create' AND outcome = 'ok'`, [orgId]);
       expect(JSON.stringify(audit.rows)).not.toContain(known.id);
     });
   });
@@ -178,9 +178,9 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     const topUp = async (email: string, total: number) =>
       admin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.member_invite (org_id, email, role, token_sha256, invited_by, status, revoked_at, revoked_by)
+          `INSERT INTO ludy_kernel.member_invite (org_id, email, role, token_sha256, invited_by, status, revoked_at, revoked_by)
            SELECT $1::uuid, $3, 'member', encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'), $2::uuid, 'revoked', now(), $2::uuid
-           FROM generate_series(1, $4::int - (SELECT count(*)::int FROM crove_kernel.member_invite WHERE email = $3))`,
+           FROM generate_series(1, $4::int - (SELECT count(*)::int FROM ludy_kernel.member_invite WHERE email = $3))`,
           [otherOrg, elsewhere.id, email, total],
         ),
       );
@@ -208,7 +208,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     // The refused invites wrote nothing in the inviting org: one invite per capped address, two per other one.
     await admin(async (c) => {
       const { rows } = await c.query<{ email: string; n: number }>(
-        `SELECT email, count(*)::int AS n FROM crove_kernel.member_invite WHERE org_id = $1 GROUP BY email ORDER BY email`,
+        `SELECT email, count(*)::int AS n FROM ludy_kernel.member_invite WHERE org_id = $1 GROUP BY email ORDER BY email`,
         [orgId],
       );
       expect(rows).toEqual(
@@ -218,11 +218,11 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
 
     // The definers that lock and count other orgs' invites (the precheck counts without the locks, #270): only the
     // API login role may call them, pinned, never public, and they answer nothing.
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const FNS = [
-      'crove_kernel.invite_mail_gate(text,integer,integer,integer)',
-      'crove_kernel.invite_mail_lock(text)',
-      'crove_kernel.invite_mail_precheck(text,integer,integer,integer)',
+      'ludy_kernel.invite_mail_gate(text,integer,integer,integer)',
+      'ludy_kernel.invite_mail_lock(text)',
+      'ludy_kernel.invite_mail_precheck(text,integer,integer,integer)',
     ];
     const { matrix, shape } = await admin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string }>(
@@ -238,11 +238,11 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
       );
       return { matrix: rows.map((r) => [r.fn, r.role]), shape: defs };
     });
-    expect(matrix).toEqual(FNS.map((f) => [f, 'crove_app']));
+    expect(matrix).toEqual(FNS.map((f) => [f, 'ludy_app']));
     expect(shape).toEqual(FNS.map(() => ({ definer: true, config: ['search_path=pg_catalog, pg_temp'], returns: 'void', public: false })));
     // The checks they share run only inside them: no role may call those directly. The cap key (#270) is a pure
     // function of its argument, executable by the roles that write invites (it is part of an index).
-    const INTERNAL = ['crove_kernel.invite_mail_caller(text)', 'crove_kernel.invite_mail_counts(text,integer,integer,integer,boolean)'];
+    const INTERNAL = ['ludy_kernel.invite_mail_caller(text)', 'ludy_kernel.invite_mail_counts(text,integer,integer,integer,boolean)'];
     const helpers = await admin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string }>(
         `SELECT f AS fn, r AS role FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r
@@ -253,7 +253,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
         `SELECT p.prosecdef AS definer, p.provolatile AS volatility, p.proconfig AS config,
                 EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS public,
                 md5(replace(p.prosrc, E'\r', '')) AS body
-         FROM pg_proc p WHERE p.oid = 'crove_kernel.invite_cap_key(text)'::regprocedure`,
+         FROM pg_proc p WHERE p.oid = 'ludy_kernel.invite_cap_key(text)'::regprocedure`,
       );
       return { internal: rows, key: key[0] };
     });
@@ -269,13 +269,13 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     });
     // A member who may not invite can neither ask nor hold the locks.
     for (const call of [
-      sql`SELECT crove_kernel.invite_mail_gate(${nobody}, 50, 3, 1)`,
-      sql`SELECT crove_kernel.invite_mail_lock(${nobody})`,
-      sql`SELECT crove_kernel.invite_mail_precheck(${nobody}, 50, 3, 1)`,
+      sql`SELECT ludy_kernel.invite_mail_gate(${nobody}, 50, 3, 1)`,
+      sql`SELECT ludy_kernel.invite_mail_lock(${nobody})`,
+      sql`SELECT ludy_kernel.invite_mail_precheck(${nobody}, 50, 3, 1)`,
     ]) {
       await expect(
         db.transaction().execute(async (trx) => {
-          await sql`SELECT crove_kernel.enter_user_context(${otherOrg}::uuid, ${contextToken(memberElsewhere.id, otherOrg)}::text)`.execute(trx);
+          await sql`SELECT ludy_kernel.enter_user_context(${otherOrg}::uuid, ${contextToken(memberElsewhere.id, otherOrg)}::text)`.execute(trx);
           await call.execute(trx);
         }),
       ).rejects.toThrow(/INVITE_GATE_FORBIDDEN/);
@@ -301,9 +301,9 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     expect(await memberships(stranger.id)).toEqual([]);
 
     // A disabled account is refused even with the right email.
-    await admin((c) => c.query('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = $1', [invitee.id]));
+    await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [invitee.id]));
     await expect(accept(token, invitee.id)).rejects.toMatchObject({ code: 'INVITE_EMAIL_MISMATCH' });
-    await admin((c) => c.query('UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = $1', [invitee.id]));
+    await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [invitee.id]));
 
     await expect(accept(token, invitee.id)).resolves.toMatchObject({ orgId, role: 'viewer' });
     expect(await memberships(invitee.id)).toEqual([{ org_id: orgId, role: 'viewer' }]);
@@ -384,20 +384,20 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     });
     const denied = await admin(
       async (c) =>
-        (await c.query(`SELECT outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.invite.create' AND outcome = 'denied'`, [orgId]))
+        (await c.query(`SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.invite.create' AND outcome = 'denied'`, [orgId]))
           .rows,
     );
     expect(denied.map((r) => r.detail.code).sort()).toEqual(['FORBIDDEN', 'FORBIDDEN', 'FORBIDDEN', 'STEP_UP_REQUIRED']);
   });
 
   async function inviteStatus(id: string) {
-    return admin(async (c) => (await c.query<{ status: string; revoked_by: string | null }>('SELECT status, revoked_by FROM crove_kernel.member_invite WHERE id = $1', [id])).rows[0]);
+    return admin(async (c) => (await c.query<{ status: string; revoked_by: string | null }>('SELECT status, revoked_by FROM ludy_kernel.member_invite WHERE id = $1', [id])).rows[0]);
   }
   async function lastAudit(orgId: string, command: string) {
     return admin(
       async (c) =>
         (await c.query<{ outcome: string; detail: Record<string, unknown> }>(
-          'SELECT outcome, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id DESC LIMIT 1',
+          'SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id DESC LIMIT 1',
           [orgId, command],
         )).rows[0],
     );
@@ -454,7 +454,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     await runtime.execute('kernel.member.remove', { userId: coOwner.id }, { actor: asMfa(owner.id), orgId });
     await expect(accept(tokenOf(byRemoved), c2.id)).rejects.toMatchObject({ code: 'INVITE_REVOKED' });
     // Removal also revokes the removed member's pending invites, so inviting them back does not revive them.
-    const status = await admin(async (c) => (await c.query('SELECT status, revoked_by FROM crove_kernel.member_invite WHERE id = $1', [byRemoved.inviteId])).rows);
+    const status = await admin(async (c) => (await c.query('SELECT status, revoked_by FROM ludy_kernel.member_invite WHERE id = $1', [byRemoved.inviteId])).rows);
     expect(status).toEqual([{ status: 'revoked', revoked_by: owner.id }]);
 
     for (const who of [a, a2, b, c2]) expect(await memberships(who.id)).toEqual([]);
@@ -468,7 +468,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     const other = await person('other');
     const toHeld = await invite(orgId, owner.id, held.email, 'admin');
     const toOther = await invite(orgId, owner.id, other.email, 'viewer');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, held.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, held.id]));
 
     await runtime.execute('kernel.member.remove', { userId: held.id }, { actor: asMfa(owner.id), orgId });
     // Matched on the normalized email, whatever its case in the account.
@@ -496,7 +496,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     const [oldEmail, newEmail] = [`old-${subject.slice(0, 8)}@invites.test`, `new-${subject.slice(0, 8)}@invites.test`];
     const moved = await upsertIdentity(db, { issuer: 'test', subject, email: oldEmail, name: null });
     const toNewEmail = await invite(orgId, owner.id, newEmail, 'member');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, moved]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, moved]));
     await runtime.execute('kernel.member.remove', { userId: moved }, { actor: asMfa(owner.id), orgId });
     expect(await inviteStatus(toNewEmail.inviteId)).toEqual({ status: 'pending', revoked_by: null });
     expect(await upsertIdentity(db, { issuer: 'test', subject, email: newEmail, name: null })).toBe(moved);
@@ -618,9 +618,9 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     });
     // Raw SQL as the API role in B's context reaches none of A's invites.
     const touched = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgB}::uuid, ${contextToken(ownerB.id, orgB)}::text)`.execute(trx);
-      const seen = await sql`SELECT 1 FROM crove_kernel.member_invite WHERE id = ${created.inviteId}::uuid`.execute(trx);
-      const updated = await sql`UPDATE crove_kernel.member_invite SET status = 'revoked', revoked_at = now(), revoked_by = ${ownerB.id}::uuid
+      await sql`SELECT ludy_kernel.enter_user_context(${orgB}::uuid, ${contextToken(ownerB.id, orgB)}::text)`.execute(trx);
+      const seen = await sql`SELECT 1 FROM ludy_kernel.member_invite WHERE id = ${created.inviteId}::uuid`.execute(trx);
+      const updated = await sql`UPDATE ludy_kernel.member_invite SET status = 'revoked', revoked_at = now(), revoked_by = ${ownerB.id}::uuid
                                 WHERE id = ${created.inviteId}::uuid`.execute(trx);
       return seen.rows.length + Number(updated.numAffectedRows ?? 0);
     });
@@ -635,7 +635,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     // The acceptance is audited in A, by the invitee.
     const audit = await admin(
       async (c) =>
-        (await c.query(`SELECT org_id, actor_id, detail FROM crove_kernel.audit_event WHERE command = 'kernel.member.invite.accept' AND actor_id = $1`, [invitee.id])).rows,
+        (await c.query(`SELECT org_id, actor_id, detail FROM ludy_kernel.audit_event WHERE command = 'kernel.member.invite.accept' AND actor_id = $1`, [invitee.id])).rows,
     );
     expect(audit).toEqual([{ org_id: orgA, actor_id: invitee.id, detail: expect.objectContaining({ invite_id: created.inviteId, role: 'member' }) }]);
   });
@@ -647,40 +647,40 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     const created = await invite(orgId, owner.id, outsider.email);
     const asApp = <T>(fn: (trx: Transaction<Database>) => Promise<T>) =>
       db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${orgId}::uuid, ${contextToken(owner.id, orgId)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(owner.id, orgId)}::text)`.execute(trx);
         return fn(trx);
       });
-    await expect(asApp((trx) => sql`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES (${orgId}::uuid, ${outsider.id}::uuid, 'member')`.execute(trx))).rejects.toThrow(
+    await expect(asApp((trx) => sql`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES (${orgId}::uuid, ${outsider.id}::uuid, 'member')`.execute(trx))).rejects.toThrow(
       /permission denied for table tenant_member/,
     );
-    await expect(asApp((trx) => sql`UPDATE crove_kernel.tenant_member SET user_id = ${outsider.id}::uuid WHERE user_id = ${owner.id}::uuid`.execute(trx))).rejects.toThrow(
+    await expect(asApp((trx) => sql`UPDATE ludy_kernel.tenant_member SET user_id = ${outsider.id}::uuid WHERE user_id = ${owner.id}::uuid`.execute(trx))).rejects.toThrow(
       /permission denied for table tenant_member/,
     );
     await expect(
-      asApp((trx) => sql`UPDATE crove_kernel.member_invite SET accepted_at = now(), accepted_by = ${outsider.id}::uuid WHERE id = ${created.inviteId}::uuid`.execute(trx)),
+      asApp((trx) => sql`UPDATE ludy_kernel.member_invite SET accepted_at = now(), accepted_by = ${outsider.id}::uuid WHERE id = ${created.inviteId}::uuid`.execute(trx)),
     ).rejects.toThrow(/permission denied for table member_invite/);
-    await expect(asApp((trx) => sql`UPDATE crove_kernel.member_invite SET status = 'accepted' WHERE id = ${created.inviteId}::uuid`.execute(trx))).rejects.toMatchObject({
+    await expect(asApp((trx) => sql`UPDATE ludy_kernel.member_invite SET status = 'accepted' WHERE id = ${created.inviteId}::uuid`.execute(trx))).rejects.toMatchObject({
       code: '23514',
     });
-    await expect(asApp((trx) => sql`UPDATE crove_kernel.member_invite SET email = 'other@invites.test' WHERE id = ${created.inviteId}::uuid`.execute(trx))).rejects.toThrow(
+    await expect(asApp((trx) => sql`UPDATE ludy_kernel.member_invite SET email = 'other@invites.test' WHERE id = ${created.inviteId}::uuid`.execute(trx))).rejects.toThrow(
       /permission denied for table member_invite/,
     );
-    await expect(asApp((trx) => sql`DELETE FROM crove_kernel.member_invite WHERE id = ${created.inviteId}::uuid`.execute(trx))).rejects.toThrow(
+    await expect(asApp((trx) => sql`DELETE FROM ludy_kernel.member_invite WHERE id = ${created.inviteId}::uuid`.execute(trx))).rejects.toThrow(
       /permission denied for table member_invite/,
     );
     expect(await memberships(outsider.id)).toEqual([]);
 
     // EXECUTE matrix: only the API login role accepts and previews; the helper and the triggers are nobody's.
     const functions = [
-      'crove_kernel.invite_accept(uuid,text,boolean)',
-      'crove_kernel.invite_peek(uuid,text,boolean)',
-      'crove_kernel.invite_for_user(uuid,text,boolean,boolean)',
-      'crove_kernel.auth_email_confirmed(uuid)',
-      'crove_kernel.auth_email_check_ready()',
-      'crove_kernel.member_invite_guard()',
-      'crove_kernel.member_invite_requires_audit()',
+      'ludy_kernel.invite_accept(uuid,text,boolean)',
+      'ludy_kernel.invite_peek(uuid,text,boolean)',
+      'ludy_kernel.invite_for_user(uuid,text,boolean,boolean)',
+      'ludy_kernel.auth_email_confirmed(uuid)',
+      'ludy_kernel.auth_email_check_ready()',
+      'ludy_kernel.member_invite_guard()',
+      'ludy_kernel.member_invite_requires_audit()',
     ];
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant'];
     const matrix = await admin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r`,
@@ -689,20 +689,20 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
       return Object.fromEntries(functions.map((f) => [f, roles.filter((r) => rows.some((row) => row.fn === f && row.role === r && row.can))]));
     });
     expect(matrix).toEqual({
-      'crove_kernel.invite_accept(uuid,text,boolean)': ['crove_app'],
-      'crove_kernel.invite_peek(uuid,text,boolean)': ['crove_app'],
-      'crove_kernel.invite_for_user(uuid,text,boolean,boolean)': [],
-      'crove_kernel.auth_email_confirmed(uuid)': [],
-      'crove_kernel.auth_email_check_ready()': [],
-      'crove_kernel.member_invite_guard()': [],
-      'crove_kernel.member_invite_requires_audit()': [],
+      'ludy_kernel.invite_accept(uuid,text,boolean)': ['ludy_app'],
+      'ludy_kernel.invite_peek(uuid,text,boolean)': ['ludy_app'],
+      'ludy_kernel.invite_for_user(uuid,text,boolean,boolean)': [],
+      'ludy_kernel.auth_email_confirmed(uuid)': [],
+      'ludy_kernel.auth_email_check_ready()': [],
+      'ludy_kernel.member_invite_guard()': [],
+      'ludy_kernel.member_invite_requires_audit()': [],
     });
     // The variants without the confirmed-email flag are gone, so no caller can skip that check.
     await admin(async (c) => {
       const { rows } = await c.query(
-        `SELECT pg_catalog.to_regprocedure('crove_kernel.invite_accept(uuid,text)') AS accept,
-                pg_catalog.to_regprocedure('crove_kernel.invite_peek(uuid,text)') AS peek,
-                pg_catalog.to_regprocedure('crove_kernel.invite_for_user(uuid,text,boolean)') AS helper`,
+        `SELECT pg_catalog.to_regprocedure('ludy_kernel.invite_accept(uuid,text)') AS accept,
+                pg_catalog.to_regprocedure('ludy_kernel.invite_peek(uuid,text)') AS peek,
+                pg_catalog.to_regprocedure('ludy_kernel.invite_for_user(uuid,text,boolean)') AS helper`,
       );
       expect(rows).toEqual([{ accept: null, peek: null, helper: null }]);
     });
@@ -710,11 +710,11 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     const privileges = await admin(async (c) => {
       const { rows } = await c.query(
         `SELECT r AS role,
-                has_table_privilege(r, 'crove_kernel.tenant_member', 'INSERT') AS insert,
-                has_table_privilege(r, 'crove_kernel.tenant_member', 'UPDATE') AS update_any,
-                has_column_privilege(r, 'crove_kernel.tenant_member', 'role', 'UPDATE') AS update_role,
-                has_column_privilege(r, 'crove_kernel.tenant_member', 'user_id', 'UPDATE') AS update_user,
-                has_column_privilege(r, 'crove_kernel.tenant_member', 'org_id', 'UPDATE') AS update_org
+                has_table_privilege(r, 'ludy_kernel.tenant_member', 'INSERT') AS insert,
+                has_table_privilege(r, 'ludy_kernel.tenant_member', 'UPDATE') AS update_any,
+                has_column_privilege(r, 'ludy_kernel.tenant_member', 'role', 'UPDATE') AS update_role,
+                has_column_privilege(r, 'ludy_kernel.tenant_member', 'user_id', 'UPDATE') AS update_user,
+                has_column_privilege(r, 'ludy_kernel.tenant_member', 'org_id', 'UPDATE') AS update_org
          FROM unnest($1::text[]) r ORDER BY 1`,
         [roles],
       );
@@ -722,7 +722,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     });
     expect(privileges.filter((p) => p.insert || p.update_any || p.update_user || p.update_org)).toEqual([]);
     // Role changes (kernel.member.change_role) still update the role column.
-    expect(privileges.filter((p) => ['crove_app', 'crove_tenant'].includes(p.role)).map((p) => p.update_role)).toEqual([true, true]);
+    expect(privileges.filter((p) => ['ludy_app', 'ludy_tenant'].includes(p.role)).map((p) => p.update_role)).toEqual([true, true]);
   });
 
   it('commits an accepted invite only with its audit row, and never changes an answered invite, even for the database owner', async () => {
@@ -733,19 +733,19 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     await admin(async (c) => {
       // Calling the definer outside execute(): no audit row, so the commit is refused and nothing stays.
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.invite_accept($1::uuid, $2, false)', [invitee.id, tokenOf(created)]);
+      await c.query('SELECT ludy_kernel.invite_accept($1::uuid, $2, false)', [invitee.id, tokenOf(created)]);
       await expect(c.query('COMMIT')).rejects.toThrow(/INVITE_ACCEPT_UNAUDITED/);
     });
     expect(await memberships(invitee.id)).toEqual([]);
     await accept(tokenOf(created), invitee.id);
     await admin(async (c) => {
       for (const change of [`status = 'pending', accepted_at = NULL, accepted_by = NULL`, `status = 'revoked', revoked_at = now(), revoked_by = '${owner.id}'`, `role = 'admin'`]) {
-        await expect(c.query(`UPDATE crove_kernel.member_invite SET ${change} WHERE id = $1`, [created.inviteId])).rejects.toThrow(/INVITE_IMMUTABLE/);
+        await expect(c.query(`UPDATE ludy_kernel.member_invite SET ${change} WHERE id = $1`, [created.inviteId])).rejects.toThrow(/INVITE_IMMUTABLE/);
       }
       // A pending invite cannot be pointed at another email or role, or extended, either.
       const other = await invite(orgId, owner.id, `other-${randomUUID().slice(0, 8)}@invites.test`);
       for (const change of [`email = 'someone@invites.test'`, `role = 'admin'`, `expires_at = expires_at + interval '1 day'`, `token_sha256 = repeat('0', 64)`]) {
-        await expect(c.query(`UPDATE crove_kernel.member_invite SET ${change} WHERE id = $1`, [other.inviteId])).rejects.toThrow(/INVITE_IMMUTABLE/);
+        await expect(c.query(`UPDATE ludy_kernel.member_invite SET ${change} WHERE id = $1`, [other.inviteId])).rejects.toThrow(/INVITE_IMMUTABLE/);
       }
     });
   });
@@ -811,7 +811,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
 
     // Without the column grant the session check still passes, but invites fail closed (503) instead of skipping it.
     await admin((c) => c.query(`UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1`, [invitee.subject]));
-    await admin((c) => c.query('REVOKE SELECT (email_confirmed_at) ON auth.users FROM crove_auth_reader'));
+    await admin((c) => c.query('REVOKE SELECT (email_confirmed_at) ON auth.users FROM ludy_auth_reader'));
     await expect(upstream.query('kernel.org.get', {}, { actor: owner.actor, orgId })).resolves.toBeTruthy();
     await expect(peekUp(token, invitee)).rejects.toMatchObject({ code: 'AUTH_NOT_READY', status: 503 });
     await expect(acceptUp(token, invitee)).rejects.toMatchObject({ code: 'AUTH_NOT_READY', status: 503 });
@@ -822,7 +822,7 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
       async (c) =>
         (await c.query(
           `SELECT column_name FROM information_schema.column_privileges
-           WHERE grantee = 'crove_auth_reader' AND table_schema = 'auth' AND table_name = 'users' ORDER BY 1`,
+           WHERE grantee = 'ludy_auth_reader' AND table_schema = 'auth' AND table_name = 'users' ORDER BY 1`,
         )).rows,
     );
     expect(granted.map((r) => r.column_name)).toEqual(['banned_until', 'deleted_at', 'email_confirmed_at', 'id']);
@@ -844,10 +844,10 @@ suite('member invites with consent on PostgreSQL (issue #35)', () => {
     // Without the reader's row policy on auth.users the reader would see no rows, so a confirmed email would look
     // unconfirmed: preview and accept answer 503 instead, and the invite definer itself refuses (55000) even when
     // called past the request's session check.
-    await admin((c) => c.query('DROP POLICY crove_auth_reader_select ON auth.users'));
+    await admin((c) => c.query('DROP POLICY ludy_auth_reader_select ON auth.users'));
     await expect(peekUp(lateToken, late)).rejects.toMatchObject({ code: 'AUTH_NOT_READY', status: 503 });
     await expect(acceptUp(lateToken, late)).rejects.toMatchObject({ code: 'AUTH_NOT_READY', status: 503 });
-    await expect(admin((c) => c.query('SELECT * FROM crove_kernel.invite_peek($1::uuid, $2, true)', [late.id, lateToken]))).rejects.toMatchObject({
+    await expect(admin((c) => c.query('SELECT * FROM ludy_kernel.invite_peek($1::uuid, $2, true)', [late.id, lateToken]))).rejects.toMatchObject({
       code: '55000',
     });
     expect(await memberships(late.id)).toEqual([]);

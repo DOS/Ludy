@@ -36,7 +36,7 @@ describe('the icons of the shell menus (SH-6)', () => {
       ['employees', 'recruiting'],
       ['vouchers', 'payroll'],
       ['vouchers', 'aiUsage'],
-      ['notes', 'signTemplates'],
+      ['notes', 'signEnvelopes'],
       ['overview', 'accountingOverview'],
       ['settings', 'aiConnections'],
     ] as const) {

@@ -35,7 +35,7 @@ const base = { risk: 'R1' as const, sideEffect: 'none' as const, access: ['owner
 const SEALED = ['idNumber', 'dependents[].taxCode'];
 
 suite('sealed input on PostgreSQL (#2666)', () => {
-  const dbName = `crove_test_sealed_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sealed_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -110,7 +110,7 @@ suite('sealed input on PostgreSQL (#2666)', () => {
       await sql`SELECT ${Number((i as z.infer<typeof input>).idNumber.replace(/\D/g, ''))}::bigint AS value`.execute(ctx.trx);
       return {};
     }),
-    command('t2666.seal_reference', async (ctx, i) => ({ sealed: await ctx.seal(`employee:${(i as z.infer<typeof input>).idNumber.replace(/\D/g, '')}`, 'crove_hr.payroll_employee.national_id', 'x') })),
+    command('t2666.seal_reference', async (ctx, i) => ({ sealed: await ctx.seal(`employee:${(i as z.infer<typeof input>).idNumber.replace(/\D/g, '')}`, 'ludy_hr.payroll_employee.national_id', 'x') })),
     command('t2666.cause', async (_ctx, i) => {
       throw new Error('could not save the employee', { cause: new Error(`bad input ${(i as z.infer<typeof input>).idNumber}`) });
     }),
@@ -170,7 +170,7 @@ suite('sealed input on PostgreSQL (#2666)', () => {
     const { orgId } = await createOrg(rt, user(owner), `Sealed ${randomUUID().slice(0, 6)}`);
     const run = (name: string, body: unknown, key = randomUUID()) => rt.execute(name, body, { actor: user(owner), orgId, idempotencyKey: key });
     const hashes = (name: string) =>
-      withAdmin(async (c) => (await c.query<{ h: string }>('SELECT input_sha256 AS h FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id', [orgId, name])).rows.map((r) => r.h));
+      withAdmin(async (c) => (await c.query<{ h: string }>('SELECT input_sha256 AS h FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY id', [orgId, name])).rows.map((r) => r.h));
     return { orgId, owner, run, hashes };
   }
 
@@ -200,8 +200,8 @@ suite('sealed input on PostgreSQL (#2666)', () => {
     adminUrl = url.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...COMMANDS], queries: kernelQueries({ inboundDomain: null }) });
@@ -234,7 +234,7 @@ suite('sealed input on PostgreSQL (#2666)', () => {
     const key = randomUUID();
     const answer = await o.run('t2666.ok', body(), key);
     expect(await o.run('t2666.ok', body(), key)).toEqual(answer);
-    const rows = await withAdmin(async (c) => (await c.query<{ request_sha256: string; response: unknown }>('SELECT request_sha256, response FROM crove_kernel.idempotency_key WHERE org_id = $1 AND command = $2', [o.orgId, 't2666.ok'])).rows);
+    const rows = await withAdmin(async (c) => (await c.query<{ request_sha256: string; response: unknown }>('SELECT request_sha256, response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND command = $2', [o.orgId, 't2666.ok'])).rows);
     expect(rows).toHaveLength(1);
     // The same key with other sealed values is the same request (the masked hash is equal): it replays the first answer.
     expect(await o.run('t2666.ok', body(OTHER), key)).toEqual(answer);
@@ -291,7 +291,7 @@ suite('sealed input on PostgreSQL (#2666)', () => {
   it('drops an audit target that would carry the value instead of storing it or failing on it', async () => {
     const o = await org();
     expect(await o.run('t2666.target', body())).toEqual({ ok: true });
-    const rows = await withAdmin(async (c) => (await c.query<{ target_type: string | null; target_id: string | null }>("SELECT target_type, target_id FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't2666.target'", [o.orgId])).rows);
+    const rows = await withAdmin(async (c) => (await c.query<{ target_type: string | null; target_id: string | null }>("SELECT target_type, target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't2666.target'", [o.orgId])).rows);
     expect(rows).toEqual([{ target_type: null, target_id: null }]);
   });
 

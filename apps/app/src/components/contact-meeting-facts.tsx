@@ -8,6 +8,7 @@ import { Link } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MeetingBriefDraft, MeetingBriefTargetKind, MeetingFactsContact, MeetingResearchOutput, MeetingResearchWebsiteOutcome } from '@ludy/kernel-contract';
+import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -156,6 +157,7 @@ function ContactFactItem({
   const researchHeadingId = useId();
   const [editedText, setEditedText] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [truncatedNotice, setTruncatedNotice] = useState(false);
   const [readWebsite, setReadWebsite] = useState(false);
   const [research, setResearch] = useState<MeetingResearchOutput | null>(null);
   const [researchError, setResearchError] = useState<string | null>(null);
@@ -203,8 +205,10 @@ function ContactFactItem({
         partyId: contact.partyId,
         body,
       }),
+    onMutate: () => clearFeedback('save'),
     onSuccess: (res) => {
       setEditedText(res.draft.body);
+      setTruncatedNotice(false);
       setStatusMessage(t('draftSaved'));
       void invalidateDrafts();
     },
@@ -217,8 +221,10 @@ function ContactFactItem({
         targetId: d.targetId,
         partyId: contact.partyId,
       }),
+    onMutate: () => clearFeedback('remove'),
     onSuccess: () => {
       setEditedText(null);
+      setTruncatedNotice(false);
       setStatusMessage(t('draftRemoved'));
       void invalidateDrafts();
     },
@@ -245,15 +251,30 @@ function ContactFactItem({
         meetingId: linkedMeetingId,
       });
     },
+    onMutate: () => clearFeedback('put'),
     onSuccess: (res) => {
       if (!res) return;
-      setStatusMessage(t('addedToNotes'));
+      if (res.truncated) {
+        setStatusMessage(null);
+        setTruncatedNotice(true);
+      } else {
+        setTruncatedNotice(false);
+        setStatusMessage(t('addedToNotes'));
+      }
       void invalidateDrafts();
       if (linkedMeetingId) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key({ input: { meetingId: linkedMeetingId } }) });
       }
     },
   });
+
+  function clearFeedback(active?: 'save' | 'remove' | 'put'): void {
+    setStatusMessage(null);
+    setTruncatedNotice(false);
+    if (active !== 'save' && !saveDraft.isPending) saveDraft.reset();
+    if (active !== 'remove' && !removeDraft.isPending) removeDraft.reset();
+    if (active !== 'put' && !putToNotes.isPending) putToNotes.reset();
+  }
 
   const builtDraft = formatContactBriefDraft(
     contact,
@@ -535,7 +556,7 @@ function ContactFactItem({
                 value={currentBody}
                 maxLength={DRAFT_MAX_CHARS}
                 onChange={(e) => {
-                  setStatusMessage(null);
+                  clearFeedback();
                   setEditedText(e.target.value);
                 }}
                 aria-describedby={hintId}
@@ -592,6 +613,16 @@ function ContactFactItem({
             <p role="status" aria-live="polite" className="text-xs text-foreground" data-testid="contact-facts-status">
               {statusMessage}
             </p>
+          )}
+          {truncatedNotice && (
+            <Alert
+              role="status"
+              aria-live="polite"
+              className="border-warning/40 bg-warning/10 text-xs text-foreground"
+              data-testid="contact-facts-truncated-notice"
+            >
+              {t('addedToNotesTruncated')}
+            </Alert>
           )}
           {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
         </div>

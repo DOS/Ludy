@@ -66,13 +66,13 @@ export const MARKETPLACE_PROFILES: readonly MarketplaceProfile[] = [
   {
     // "Order.all" of the Shopee seller centre. Vietnamese headers from a Vietnamese seller's file as far as help pages quote them, the English ones of the same product beside them.
     platform: 'shopee',
-    version: 'shopee-2026-11-a',
+    version: 'shopee-2026-11-b',
     confirmed: false,
     markers: ['ma don hang', 'trang thai don hang', 'sku phan loai hang', 'sku reference no', 'deal price', 'shopee voucher', 'gia uu dai', 'tong gia ban san pham'],
     rowPerUnit: false,
     columns: {
       orderNo: { contains: ['ma don hang', 'order id'] },
-      lineKey: NONE,
+      lineKey: { contains: ['ma dong don hang', 'order line id', 'line key'], exact: ['ma dong'] },
       orderedAt: { contains: ['ngay dat hang', 'order creation date', 'order date'] },
       shippedAt: { contains: ['ngay gui hang', 'thoi gian giao hang cho don vi van chuyen', 'ship time', 'shipping date'] },
       // The completion column of the file (unverified against a real export, #2521): the day the order was completed is the day of successful delivery.
@@ -144,11 +144,109 @@ export const MARKETPLACE_PROFILES: readonly MarketplaceProfile[] = [
 
 const cellText = (cell: StatementCell | undefined): string => (cell?.value ?? '').trim();
 
+// A header whose text names the buyer or the recipient. Denied during header matching (defence in depth on top of the allow-list) and blanked by the column-mapping sheet so buyer columns can
+// never be claimed or exposed. Matched on the header key (no marks, lower case), so "Tên người mua" and "Buyer Name" both fall here.
+const BUYER_WORDS = [
+  // Vietnamese: the buyer, the recipient, contact, address and its parts, tax code, free text a buyer writes.
+  'nguoi mua',
+  'nguoi nhan',
+  'nguoi dat',
+  'khach hang',
+  'khach',
+  'kh',
+  'ho ten',
+  'ho va ten',
+  'ten dang nhap',
+  'so dien thoai',
+  'dien thoai',
+  'so dt',
+  'sdt',
+  'lien he',
+  'dia chi',
+  'tinh thanh',
+  'thanh pho',
+  'quan huyen',
+  'huyen',
+  'phuong xa',
+  'phuong',
+  'quoc gia',
+  'ma so thue',
+  'ghi chu',
+  'loi nhan',
+  'nhan xet',
+  // English and the export field names.
+  'buyer',
+  'customer',
+  'recipient',
+  'receiver',
+  'consignee',
+  'username',
+  'user name',
+  'nickname',
+  'phone',
+  'tel',
+  'mobile',
+  'e mail',
+  'email',
+  'contact',
+  'ship to',
+  'address',
+  'ward',
+  'district',
+  'regency',
+  'province',
+  'city',
+  'country',
+  'village',
+  'postal',
+  'postcode',
+  'post code',
+  'zip',
+  'zipcode',
+  'tax code',
+  'taxcode',
+  'national',
+  'cccd',
+  'cmnd',
+  'shipping name',
+  'delivery name',
+  'billing',
+  'message',
+  'note',
+  'remark',
+  'comment',
+];
+
+// Vietnamese words of five or six letters that are substrings of unrelated shipping or payment terms ("vanchuyen", "khuyenmai", "phuongthuc") stay word-boundary-only.
+const WORD_BOUNDARY_ONLY = new Set(['huyen', 'phuong']);
+// A header is buyer-looking when one of the words is a word of the header (so "ward" is not found inside "reward" and "kh" not inside another word), or, for a safe word of five letters or more,
+// when it is found in the header with its spaces and marks removed ("BUYERNAME", "shippingcity", "nguoimua").
+const JOINED = BUYER_WORDS.filter((word) => !WORD_BOUNDARY_ONLY.has(word)).map((word) => word.replace(/ /g, '')).filter((word) => word.length >= 5);
+// Strips combining marks and maps Đ/đ to D/d while preserving letter case so Vietnamese camelCase headers ("SĐTNhanHang", "tênNgườiNhận") split cleanly before lowercasing.
+const asciiCase = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd');
+
+export function isBuyerHeader(text: string): boolean {
+  // headerKey does not split camelCase ("buyerName", "SDTNhanHang" would stay one word), so boundaries are split first.
+  const split = asciiCase(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
+  const key = headerKey(split);
+  const padded = ` ${key} `;
+  if (BUYER_WORDS.some((word) => padded.includes(` ${word} `) || padded.includes(` ${word}s `))) return true;
+  const joined = headerKey(text).replace(/ /g, '');
+  return JOINED.some((word) => joined.includes(word));
+}
+
 // The 0-based column of each field of a profile (null when the file has none). A column is claimed once, fields in the order of ORDER_FIELDS minus the ones that share words, with the
-// most specific words first inside a field.
-function claim(profile: MarketplaceProfile, headers: Map<number, string>): Record<OrderField, number | null> {
+// most specific words first inside a field. Buyer headers are pre-marked taken so no synonym (even a substring match) can claim them.
+function claim(profile: MarketplaceProfile, headers: Map<number, string>, buyerCols: ReadonlySet<number>): Record<OrderField, number | null> {
   const columns = Object.fromEntries(ORDER_FIELDS.map((f) => [f, null])) as Record<OrderField, number | null>;
-  const taken = new Set<number>();
+  const taken = new Set<number>(buyerCols);
   // The specific fields before the ones whose words are short ("sku", "status", "quantity") so a longer header is not taken by a shorter word.
   const order: OrderField[] = ['orderNo', 'lineKey', 'returnStatus', 'orderedAt', 'shippedAt', 'deliveredAt', 'status', 'itemName', 'variation', 'sku', 'quantity', 'unitPrice', 'amount'];
   for (const field of order) {
@@ -189,17 +287,24 @@ export function findOrderColumns(rows: StatementGrid): OrderMapping | null {
     const headers = new Map<number, string>();
     const labels = new Map<number, string>();
     for (const [col, cell] of rows.get(n) ?? []) {
-      const key = headerKey(cellText(cell));
+      const text = cellText(cell);
+      const key = headerKey(text);
       if (key) {
         headers.set(col, key);
-        labels.set(col, cellText(cell));
+        labels.set(col, text);
       }
     }
     if (headers.size < 3) continue;
+    const buyerCols = new Set<number>();
+    const nonBuyerKeys: string[] = [];
+    for (const [col, key] of headers) {
+      if (isBuyerHeader(labels.get(col) ?? key)) buyerCols.add(col);
+      else nonBuyerKeys.push(key);
+    }
     const fits: Array<{ profile: MarketplaceProfile; columns: Record<OrderField, number | null>; score: number }> = [];
     for (const profile of MARKETPLACE_PROFILES) {
-      if (!profile.markers.some((marker) => [...headers.values()].some((key) => key === marker || key.includes(marker)))) continue;
-      const columns = claim(profile, headers);
+      if (!profile.markers.some((marker) => nonBuyerKeys.some((key) => key === marker || key.includes(marker)))) continue;
+      const columns = claim(profile, headers, buyerCols);
       const hasLine = profile.rowPerUnit ? columns.lineKey !== null : columns.quantity !== null;
       if (columns.orderNo === null || !hasLine) continue;
       fits.push({ profile, columns, score: ORDER_FIELDS.filter((f) => columns[f] !== null).length });
@@ -231,7 +336,7 @@ export type OrderSkipReason = (typeof ORDER_SKIP_REASONS)[number];
 export interface OrderLine {
   rowNo: number;
   orderNo: string;
-  // The line inside the order: the unit's own item id (Lazada), else the SKU with the variation, else the product name; a second row with the same key in one order gets "#2" and so on.
+  // The line inside the order: the file's own line key (Lazada's item id, Ludy's Shopee report column, or a mapped column), else the SKU with the variation, else the product name; a second row with the same base key in one order gets "#2" and so on.
   lineKey: string;
   // YYYY-MM-DD, or null when the file has no such column or the cell is empty.
   orderedAt: string | null;
@@ -402,6 +507,7 @@ export function orderLines(rows: StatementGrid, mapping: OrderMapping, maxRows: 
   const skipped: OrderRead['skipped'] = [];
   const unknown = new Set<string>();
   const seen = new Map<string, number>();
+  const usedKeys = new Set<string>();
   const cell = (row: ReadonlyMap<number, StatementCell>, field: OrderField) => (columns[field] === null ? undefined : row.get(columns[field] as number));
   const text = (row: ReadonlyMap<number, StatementCell>, field: OrderField) => cellText(cell(row, field));
   let rowCount = 0;
@@ -466,15 +572,25 @@ export function orderLines(rows: StatementGrid, mapping: OrderMapping, maxRows: 
     const sku = text(row, 'sku');
     const name = text(row, 'itemName');
     const variation = text(row, 'variation');
-    const baseKey = shortKey(profile.rowPerUnit && text(row, 'lineKey') !== '' ? text(row, 'lineKey') : sku !== '' ? (variation !== '' ? `${sku}|${variation}` : sku) : `${name}|${variation}`);
+    const explicitLineKey = text(row, 'lineKey');
+    const baseKey =
+      explicitLineKey !== ''
+        ? explicitLineKey
+        : shortKey(sku !== '' ? (variation !== '' ? `${sku}|${variation}` : sku) : `${name}|${variation}`);
     const orderKey = `${orderNo}\u0000${baseKey}`;
-    const count = (seen.get(orderKey) ?? 0) + 1;
-    seen.set(orderKey, count);
-    const lineKey = count === 1 ? baseKey : `${baseKey}#${count}`;
+    let count = (seen.get(orderKey) ?? 0) + 1;
+    let lineKey = count === 1 ? baseKey : `${baseKey}#${count}`;
+    // Advance past any key already emitted in this order (for instance a literal "X#2" row) before enforcing MAX_KEY.
+    while (usedKeys.has(`${orderNo}\u0000${lineKey}`) && lineKey.length <= MAX_KEY) {
+      count += 1;
+      lineKey = `${baseKey}#${count}`;
+    }
     if (lineKey.length > MAX_KEY || sku.length > MAX_SKU) {
       skipped.push({ rowNo, reason: 'too_long' });
       continue;
     }
+    seen.set(orderKey, count);
+    usedKeys.add(`${orderNo}\u0000${lineKey}`);
     out.push({
       rowNo,
       orderNo,

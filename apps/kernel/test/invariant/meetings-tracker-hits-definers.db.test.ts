@@ -27,14 +27,11 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
 // The signatures as the invariant suite names them (the harness maps the module's schema to the active brand).
-const ALERT = 'crove_meetings.tracker_alert_hits(uuid,uuid,timestamptz)';
-const WEEKLY = 'crove_meetings.weekly_tracked_hits(uuid,uuid,timestamptz)';
-const HELPER = 'crove_meetings.tracker_hits_in(uuid,uuid)';
+const ALERT = 'ludy_meetings.tracker_alert_hits(uuid,uuid,timestamptz)';
+const WEEKLY = 'ludy_meetings.weekly_tracked_hits(uuid,uuid,timestamptz)';
+const HELPER = 'ludy_meetings.tracker_hits_in(uuid,uuid)';
 const DEFINERS = [ALERT, WEEKLY] as const;
 const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
-
-// A role name as the invariant suite writes it, whichever brand the database carries.
-const canonical = (role: string): string => role.replace(/^(crove|ludy)_/, 'crove_');
 
 describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, and how (#5044)', () => {
   const dbName = `ludy_test_tracker_hits_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -55,13 +52,13 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     adminUrl = dbBase.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const app = new URL(adminUrl);
-    app.username = dbIds.roleName('crove_app');
+    app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
     const worker = new URL(adminUrl);
-    worker.username = dbIds.roleName('crove_worker');
+    worker.username = dbIds.roleName('ludy_worker');
     worker.password = 'test-worker-pw';
 
     adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -82,8 +79,6 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     await root.end();
   });
 
-  const resolved = (signature: string): string => dbIds.rewriteSql(signature);
-
   it('has the two counting definers SECURITY DEFINER and the helper SECURITY INVOKER, each with its search_path pinned', async () => {
     const expected: Array<[string, boolean]> = [
       [ALERT, true],
@@ -93,7 +88,7 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     for (const [signature, definer] of expected) {
       const { rows } = await adminClient.query<{ secdef: boolean; config: string[] | null }>(
         `SELECT p.prosecdef AS secdef, p.proconfig AS config FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
-        [resolved(signature)],
+        [signature],
       );
       expect(rows, `${signature} exists`).toHaveLength(1);
       expect(rows[0]?.secdef, `${signature} ${definer ? 'is SECURITY DEFINER' : 'is SECURITY INVOKER'}`).toBe(definer);
@@ -110,12 +105,12 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
            LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
           WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
           ORDER BY 1`,
-        [resolved(signature)],
+        [signature],
       );
-      return rows.map((r) => canonical(r.grantee));
+      return rows.map((r) => r.grantee);
     };
     for (const signature of DEFINERS) {
-      expect(await granted(signature), `${signature} is granted to the worker alone`).toEqual(['crove_worker']);
+      expect(await granted(signature), `${signature} is granted to the worker alone`).toEqual(['ludy_worker']);
       // What each login can really do, membership included: the worker may, no other role that is not a superuser or a built-in one may.
       const { rows, activeAllowed } = await auditRoleFunctionExecute(adminClient, dbIds, signature, ['crove_worker'], 'non_system');
       expect(rows.some((r) => r.rolname === activeAllowed[0] && r.ok), `active role ${activeAllowed[0]} executes ${signature}`).toBe(true);
@@ -132,28 +127,28 @@ describe.skipIf(!ADMIN)('the tracked-word counting functions: who may run them, 
     const meeting = randomUUID();
     const member = randomUUID();
     // The worker's own login, with no context set: the definers answer NO_CONTEXT (42501) before they read a row; the helper is not for the worker, so it is a permission error.
-    await expect(workerClient.query('SELECT * FROM crove_meetings.tracker_alert_hits($1::uuid, $2::uuid, now())', [org, meeting])).rejects.toMatchObject({
+    await expect(workerClient.query('SELECT * FROM ludy_meetings.tracker_alert_hits($1::uuid, $2::uuid, now())', [org, meeting])).rejects.toMatchObject({
       code: '42501',
       message: expect.stringContaining('NO_CONTEXT'),
     });
-    await expect(workerClient.query('SELECT crove_meetings.weekly_tracked_hits($1::uuid, $2::uuid, now())', [org, member])).rejects.toMatchObject({
+    await expect(workerClient.query('SELECT ludy_meetings.weekly_tracked_hits($1::uuid, $2::uuid, now())', [org, member])).rejects.toMatchObject({
       code: '42501',
       message: expect.stringContaining('NO_CONTEXT'),
     });
-    await expect(workerClient.query('SELECT * FROM crove_meetings.tracker_hits_in($1::uuid, $2::uuid)', [org, meeting])).rejects.toMatchObject({
+    await expect(workerClient.query('SELECT * FROM ludy_meetings.tracker_hits_in($1::uuid, $2::uuid)', [org, meeting])).rejects.toMatchObject({
       code: '42501',
       message: expect.stringContaining('permission denied for function tracker_hits_in'),
     });
     // The API login holds no EXECUTE on any of them: the call stops at a permission check (the function's, or the schema's before it), never reaching the context gate.
-    await expect(appPool.query('SELECT * FROM crove_meetings.tracker_alert_hits($1::uuid, $2::uuid, now())', [org, meeting])).rejects.toMatchObject({
+    await expect(appPool.query('SELECT * FROM ludy_meetings.tracker_alert_hits($1::uuid, $2::uuid, now())', [org, meeting])).rejects.toMatchObject({
       code: '42501',
       message: expect.stringContaining('permission denied'),
     });
-    await expect(appPool.query('SELECT crove_meetings.weekly_tracked_hits($1::uuid, $2::uuid, now())', [org, member])).rejects.toMatchObject({
+    await expect(appPool.query('SELECT ludy_meetings.weekly_tracked_hits($1::uuid, $2::uuid, now())', [org, member])).rejects.toMatchObject({
       code: '42501',
       message: expect.stringContaining('permission denied'),
     });
-    await expect(appPool.query('SELECT * FROM crove_meetings.tracker_hits_in($1::uuid, $2::uuid)', [org, meeting])).rejects.toMatchObject({
+    await expect(appPool.query('SELECT * FROM ludy_meetings.tracker_hits_in($1::uuid, $2::uuid)', [org, meeting])).rejects.toMatchObject({
       code: '42501',
       message: expect.stringContaining('permission denied'),
     });

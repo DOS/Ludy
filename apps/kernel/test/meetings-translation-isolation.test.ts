@@ -162,6 +162,18 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_tax_lookup_cache.sql',
       // #5326 (cash forecast items): org_purge restates the full table list with ludy_finance.cash_forecast_item added.
       'ludy_kernel_org_purge_cash_forecast_item.sql',
+      // #5382 (HR Stage 7E): org_purge restates the full table list with ludy_hr.payslip_receipt and ludy_hr.policy_acknowledgement added.
+      'ludy_kernel_org_purge_stage7e_payslip_policy.sql',
+      // #4570 (contract step of #3736): org_purge restates the full table list with ludy_social.push_subscription removed.
+      'ludy_social_drop_push_subscription.sql',
+      // #5437 (eSign Slice 7a-2): org_purge restates the full table list with ludy_sign.template_document added.
+      'ludy_kernel_org_purge_template_document.sql',
+      // #5427 (Step 1): org_purge restates the full table list with ludy_finance.bank_account_rule added.
+      'ludy_finance_bank_account_rule.sql',
+      // #2209: org_purge restates the full table list to delete ludy_kernel.file before ludy_kernel.inbound_message.
+      'ludy_kernel_file_link_guard_system_only.sql',
+      // #5681 (Slice A of #5673): org_purge restates the full table list with ludy_kernel.member_coworker_thread and ludy_kernel.org_coworker_entitlement added.
+      'ludy_kernel_coworker_chat.sql',
     ]);
   });
 });

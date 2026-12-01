@@ -493,7 +493,7 @@ describe('what the grant wake-up tables may hold (#3024)', () => {
     const tables = statements('agent_grant_wake');
     if (tables.length === 0) return;
     const columns = columnsOf(tables, 'agent_grant_wake');
-    expect(columns.length, 'a migration creates crove_kernel.agent_grant_wake with its columns').toBeGreaterThan(5);
+    expect(columns.length, 'a migration creates ludy_kernel.agent_grant_wake with its columns').toBeGreaterThan(5);
     // Every column that could hold a secret is one of the sealed ones, a key id or the public hint; none is plain text.
     for (const [name, type] of columns.filter(([n]) => /secret|token|signing|hmac|key|password|credential/i.test(n))) {
       expect(['secret_sealed', 'previous_sealed', 'secret_key_id', 'secret_hint'], `${name} ${type}`).toContain(name);

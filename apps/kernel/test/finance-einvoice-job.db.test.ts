@@ -58,6 +58,7 @@ interface DraftRow {
   next_check_at: Date | null;
   check_attempts: number;
   submitted_at: Date | null;
+  pinned_seller_name: string | null;
 }
 
 suite('the issue job of a sales e-invoice (#2502)', () => {
@@ -136,7 +137,7 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
   const draftRow = async (o: Org, id: string) =>
     (
       await rows<DraftRow>(
-        'SELECT state, provider_ref, issued_number, authority_code, signed_file_id, pdf_file_id, error_code, idempotency_key, next_check_at, check_attempts, submitted_at FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2',
+        'SELECT state, provider_ref, issued_number, authority_code, signed_file_id, pdf_file_id, error_code, idempotency_key, next_check_at, check_attempts, submitted_at, pinned_seller_name FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2',
         [o.orgId, id],
       )
     )[0] as DraftRow;
@@ -465,6 +466,72 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
     expect(await files({ kind: 'begin' })).toMatchObject({ ok: false, signedFileId: null });
   });
 
+  it('backs off an issued invoice whose files cannot be fetched on the three paths that set no wait: an adapter switched off, a ledger key closed, a store that throws (#2619 L4)', async () => {
+    const o = await org();
+    const draftId = await submitted(o);
+    const { provider } = createSandboxEInvoiceProvider();
+    expect(await run(o, draftId, provider)).toEqual({ action: 'issue', state: 'issued' });
+    const key = (await draftRow(o, draftId)).idempotency_key;
+    const sweep = async () => (await rows<{ draft_id: string }>('SELECT draft_id FROM ludy_finance.einvoice_due(NULL, NULL, 100) WHERE org_id = $1', [o.orgId])).map((r) => r.draft_id);
+    // The evidence was stored; take it away again, as if the fetch had never succeeded, and age the invoice so the sweep sees it. Nothing sets a wait yet.
+    const reset = async (age: string) => {
+      await fixture(`UPDATE ludy_finance.einvoice_draft SET signed_file_id = NULL, pdf_file_id = NULL, error_code = NULL, next_check_at = NULL, issued_at = pg_catalog.now() - interval '${age}' WHERE org_id = $1 AND id = $2`, [o.orgId, draftId]);
+      await fixture('DELETE FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `einvoice:files:${key}`]);
+    };
+    // The wait the draft now has, in seconds from now.
+    const waitSeconds = async () => {
+      const at = (await draftRow(o, draftId)).next_check_at;
+      expect(at).not.toBeNull();
+      return ((at as Date).getTime() - Date.now()) / 1000;
+    };
+    const near = (seconds: number, expected: number) => {
+      expect(seconds).toBeGreaterThan(expected - 120);
+      expect(seconds).toBeLessThan(expected + 120);
+    };
+
+    // (b) The adapter is switched off on this deployment while the connection is active.
+    await reset('1 hour');
+    expect(await sweep()).toContain(draftId);
+    expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: {} }, { orgId: o.orgId, draftId })).toEqual({ action: 'files', state: 'provider_off' });
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'issued', error_code: 'PROVIDER_UNAVAILABLE', signed_file_id: null });
+    near(await waitSeconds(), 900);
+    expect(await sweep()).not.toContain(draftId);
+
+    // The same on an old invoice waits longer: 6 hours after the first day.
+    await reset('2 days');
+    expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: {} }, { orgId: o.orgId, draftId })).toEqual({ action: 'files', state: 'provider_off' });
+    near(await waitSeconds(), 21_600);
+    expect(await sweep()).not.toContain(draftId);
+
+    // (c) The ledger closed the key after 1000 calls: it records nothing and fetches nothing, and the wait is set all the same.
+    await reset('7 hours');
+    await worker.execute('finance.einvoice.job_files', { draftId, step: { kind: 'begin' } }, { actor: { type: 'system', component: 'finance.einvoice' }, orgId: o.orgId });
+    await fixture("UPDATE ludy_kernel.external_call SET calls = 1000, state = 'ambiguous' WHERE org_id = $1 AND key = $2", [o.orgId, `einvoice:files:${key}`]);
+    await due(o, draftId);
+    expect(await sweep()).toContain(draftId);
+    const fetching = createSandboxEInvoiceProvider();
+    expect(await run(o, draftId, fetching.provider)).toEqual({ action: 'files', state: 'issued' });
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'issued', error_code: 'FILES_UNAVAILABLE', signed_file_id: null });
+    near(await waitSeconds(), 3600);
+    expect(await sweep()).not.toContain(draftId);
+
+    // (d) Storing the evidence throws after the fetch began: the error still goes up, and the draft is not taken again at once.
+    await reset('1 hour');
+    class FullStore extends MemoryStore {
+      override async put(): Promise<string> {
+        throw new Error('disk full');
+      }
+    }
+    await expect(runEInvoiceIssue({ runtime: worker, broker, store: new FullStore(), providers: { sandbox: provider } }, { orgId: o.orgId, draftId })).rejects.toThrow('disk full');
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'issued', error_code: 'FILES_UNAVAILABLE', signed_file_id: null });
+    near(await waitSeconds(), 900);
+    expect(await sweep()).not.toContain(draftId);
+    // The queue's retry finds it not due, and the sweep takes it again once the wait has passed.
+    expect(await run(o, draftId, provider)).toEqual({ action: 'none', state: 'NOT_DUE' });
+    await due(o, draftId);
+    expect(await sweep()).toContain(draftId);
+  });
+
   it('leaves a send that started a moment ago alone (it is in flight) and asks about it once it is old enough', async () => {
     const o = await org();
     const draftId = await submitted(o);
@@ -476,6 +543,74 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
     // Minutes later nobody answered: the provider is asked by the key before anything is sent again.
     await fixture("UPDATE ludy_kernel.external_call SET updated_at = pg_catalog.now() - interval '10 minutes' WHERE org_id = $1 AND key LIKE 'einvoice:issue:%'", [o.orgId]);
     expect(await begin()).toMatchObject({ action: 'ask' });
+  });
+
+  it('refuses before sending when the seller legal entity is renamed between approval and the first send (#2636)', async () => {
+    const o = await org();
+    const draftId = await submitted(o);
+    const before = await draftRow(o, draftId);
+    expect(before.pinned_seller_name).toBeTruthy();
+
+    // Rename the legal entity before the worker starts the first send.
+    const newName = 'Công ty Đổi Tên Trước Khi Gửi';
+    await execute(o, 'kernel.legal_entity.update', { legalEntityId: o.entityId, name: newName, kind: 'company', taxCode: SELLER_TAX_CODE, parentId: null });
+
+    const { provider, control } = createSandboxEInvoiceProvider();
+    expect(await run(o, draftId, provider)).toEqual({ action: 'none', state: 'SELLER_NAME_CHANGED' });
+    const released = await draftRow(o, draftId);
+    expect(released).toMatchObject({ state: 'draft', error_code: 'SELLER_NAME_CHANGED', submitted_at: null, pinned_seller_name: null });
+    expect(released.idempotency_key).not.toBe(before.idempotency_key);
+    expect(control.calls).toEqual([]);
+    expect(await calls(o)).toEqual([]);
+
+    // Asking again shows the new name, and approving sends and issues under it.
+    const { proposalId } = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId } });
+    const view = await rt.query<{ sellerName: string | null; current: boolean }>('finance.einvoice.issue_request', { proposalId }, { actor: asUser(o.admin), orgId: o.orgId });
+    expect(view).toEqual(expect.objectContaining({ sellerName: newName, current: true }));
+    await execute(o, 'kernel.proposal.approve', { id: proposalId, revision: 1 }, o.admin);
+    expect(await run(o, draftId, provider)).toEqual({ action: 'issue', state: 'issued' });
+    const issued = await draftRow(o, draftId);
+    expect(issued).toMatchObject({ state: 'issued', pinned_seller_name: newName });
+    const storageKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, issued.signed_file_id]))[0]?.storage_key ?? '';
+    expect(new TextDecoder().decode(await store.get(storageKey))).toContain(`<Ten>${newName}</Ten>`);
+  });
+
+  it('uses the pinned seller name on a resend after the first send even if the legal entity is renamed (#2636)', async () => {
+    const o = await org();
+    const originalName = (await rows<{ name: string }>('SELECT name FROM ludy_kernel.legal_entity WHERE org_id = $1 AND id = $2', [o.orgId, o.entityId]))[0]?.name ?? '';
+    const draftId = await submitted(o);
+    expect((await draftRow(o, draftId)).pinned_seller_name).toBe(originalName);
+
+    const { provider } = createSandboxEInvoiceProvider();
+    const sentSellerNames: string[] = [];
+    let failed = false;
+    const spy: EInvoiceProvider = {
+      ...provider,
+      issue: async (secret, request) => {
+        sentSellerNames.push(request.seller.name);
+        if (!failed) {
+          failed = true;
+          throw new EInvoiceProviderError('timeout');
+        }
+        return provider.issue(secret, request);
+      },
+    };
+
+    // First send times out after committing the issue call.
+    expect(await run(o, draftId, spy)).toEqual({ action: 'issue', state: 'submitting' });
+    expect(sentSellerNames).toEqual([originalName]);
+
+    // Rename the legal entity before the worker asks and resends after status -> unknown.
+    await execute(o, 'kernel.legal_entity.update', { legalEntityId: o.entityId, name: 'Công ty Đổi Tên Sau Khi Gửi', kind: 'company', taxCode: SELLER_TAX_CODE, parentId: null });
+    await due(o, draftId);
+    expect(await run(o, draftId, spy)).toEqual({ action: 'ask', state: 'issued' });
+    expect(sentSellerNames).toEqual([originalName, originalName]);
+
+    const issued = await draftRow(o, draftId);
+    expect(issued).toMatchObject({ state: 'issued', pinned_seller_name: originalName });
+    expect(issued.signed_file_id).toEqual(expect.any(String));
+    const storageKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, issued.signed_file_id]))[0]?.storage_key ?? '';
+    expect(new TextDecoder().decode(await store.get(storageKey))).toContain(`<Ten>${originalName}</Ten>`);
   });
 });
 

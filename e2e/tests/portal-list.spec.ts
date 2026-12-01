@@ -118,9 +118,9 @@ test('import the tax portal purchase list and see which invoices Ludy lacks', as
     const buffer = await portalList([row(1, '1234', SELLER_TAX_CODE, SELLER, 1_980_000), row(2, '5555', OTHER_SELLER_TAX_CODE, 'CÔNG TY TNHH BÊN BÁN KHÁC', 1_100_000), otherBuyer]);
     await page.getByLabel('Tải danh sách lên').setInputFiles({ name: 'DANH SÁCH HÓA ĐƠN.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer });
     await expect(page.getByText('Đã đọc 2 hóa đơn')).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText('1 dòng của người mua khác, đã bỏ qua')).toBeVisible();
+    await expect(page.getByText('1 dòng của người mua khác hoặc pháp nhân khác, đã bỏ qua')).toBeVisible();
     await expect(page.getByText('Đã bỏ qua 1 dòng không phải hóa đơn mua vào của công ty')).toBeVisible();
-    await expect(page.getByText('DANH SÁCH HÓA ĐƠN.xlsx: 1 dòng ghi người mua là doanh nghiệp khác')).toBeVisible();
+    await expect(page.getByText('DANH SÁCH HÓA ĐƠN.xlsx: 1 dòng là hóa đơn của người mua khác hoặc pháp nhân khác')).toBeVisible();
     await expect(page.getByRole('cell', { name: '01/09/2026 đến 30/09/2026', exact: true })).toBeVisible();
 
     const missing = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Cơ quan thuế có, Ludy chưa có (1)' }) });

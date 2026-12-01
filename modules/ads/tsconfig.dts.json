@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.dts.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "tsBuildInfoFile": ".tsbuild/tsconfig.dts.tsbuildinfo"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/db/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/kernel-contract/tsconfig.dts.json"
+    },
+    {
+      "path": "../../packages/kernel-runtime/tsconfig.dts.json"
+    }
+  ]
+}

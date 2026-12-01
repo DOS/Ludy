@@ -319,6 +319,33 @@ function resolveJobPdfFilename(state: RuntimeDocxState, cacheKey: string, hintFi
   return state.filenames.get(cacheKey, Date.now()) ?? pdfFilenameFromDocx(hintFilename);
 }
 
+async function readDocxSourceBytes(
+  store: BlobStore,
+  orgId: string,
+  inputStorageKey: string,
+  inputSha256: string,
+): Promise<Uint8Array> {
+  const ref = { key: inputStorageKey, generation: contentGeneration(inputSha256), sha256: inputSha256 };
+  try {
+    return await readVerified(store, ref, SIGN_DOCX_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      return readVerified(
+        store,
+        { key: fileKey(orgId, inputSha256), generation: contentGeneration(inputSha256), sha256: inputSha256 },
+        SIGN_DOCX_MAX_BYTES,
+      );
+    }
+    throw error;
+  }
+}
+
+function docxFilenameFromPdf(pdfFilename: string): string {
+  const base = pdfFilename.replace(/\.pdf$/i, '') || 'hop-dong';
+  const name = `${base}.docx`;
+  return name.length <= 255 ? name : `${name.slice(0, 250)}.docx`;
+}
+
 async function finalizeSignDocxResult(deps: {
   runtime: Runtime;
   store: BlobStore;
@@ -373,12 +400,36 @@ async function finalizeSignDocxResult(deps: {
       { actor, orgId },
     );
 
+    const detectedVariables = [...(status.detectedVariables ?? [])];
+    let sourceDocxFileId: string | null = null;
+    if (detectedVariables.length > 0) {
+      const docxBytes = await readDocxSourceBytes(store, orgId, status.inputStorageKey, status.inputSha256);
+      const docxPermanentKey = fileKey(orgId, status.inputSha256);
+      const docxGeneration = await putFile(store, docxPermanentKey, docxBytes, DOCX_MIME, status.inputSha256);
+      const ingestedDocx = await runtime.execute<{ fileId: string; duplicate: boolean }>(
+        'kernel.file.ingest',
+        {
+          filename: docxFilenameFromPdf(pdfFilename),
+          contentType: DOCX_MIME,
+          sizeBytes: docxBytes.byteLength,
+          sha256: status.inputSha256,
+          storageKey: docxPermanentKey,
+          generation: docxGeneration,
+          source: 'sign_template_docx',
+        },
+        { actor, orgId },
+      );
+      sourceDocxFileId = ingestedDocx.fileId;
+    }
+
     const result: SignDocxConvertCompletedResult = {
       status: 'completed',
       fileId: ingested.fileId,
       filename: pdfFilename,
       pageCount: status.pageCount!,
       sourceDocxSha256: status.inputSha256,
+      sourceDocxFileId,
+      detectedVariables,
       warnings: [...status.warnings],
     };
 

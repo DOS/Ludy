@@ -1,0 +1,887 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { oc } from '@orpc/contract';
+import {
+  zMeetingFactsInput,
+  zMeetingFactsOutput,
+  zMeetingResearchInput,
+  zMeetingResearchOutput,
+} from './crm-meeting-facts.ts';
+import { z } from 'zod';
+import {
+  zContact,
+  zContactGet,
+  zContactList,
+  zContactPage,
+} from './contacts.ts';
+import { zCompanySuggest, zCompanySuggested } from './contact-company.ts';
+import {
+  zImportBatch,
+  zImportCommit,
+  zImportCommitted,
+  zImportFillTaxSuggestions,
+  zImportFillTaxSuggestionsResult,
+  zImportPreview,
+  zImportPreviewQuery,
+  zImportRef,
+  zImportStage,
+  zImportTaxLookupResult,
+} from './contact-import.ts';
+import {
+  zConversationOther,
+} from './conversations.ts';
+import {
+  zQuoteAccept,
+  zQuoteDecided,
+  zQuoteDecline,
+  zSalesOrder,
+  zSalesOrderCancel,
+  zSalesOrderDeliver,
+  zSalesOrderDeliveryChanged,
+  zSalesOrderHandoff,
+  zSalesOrderListQuery,
+  zSalesOrderPage,
+  zSalesOrderRef,
+  zSalesOrderSummary,
+  zSalesOrderUndeliver,
+} from './crm-sales-orders.ts';
+import {
+  zPartyAttentionList,
+  zPartyAttentionMarkSeen,
+  zPartyAttentionQuery,
+  zPartyAttentionSeen,
+} from './crm-attention.ts';
+import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
+import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
+import {
+  zDealQuotesQuery,
+  zQuote,
+  zQuoteDefaults,
+  zQuoteDefaultsQuery,
+  zQuoteDeleted,
+  zQuoteReport,
+  zQuoteReportQuery,
+  zQuoteLinkCreated,
+  zQuoteLinkLive,
+  zQuoteLinkRevoke,
+  zQuoteLinkRevoked,
+  zQuoteListQuery,
+  zQuotePage,
+  zQuoteRef,
+  zQuoteSave,
+  zQuoteSend,
+  zQuoteSent,
+  zQuoteLogoSet,
+  zQuoteSetting,
+  zQuoteSettingSet,
+  zQuoteSuggestInput,
+  zQuoteSuggested,
+  zQuoteSummary,
+} from './crm-quotes.ts';
+import {
+  zBoard,
+  zBoardQuery,
+  zDeal,
+  zDealCreate,
+  zDealDeleted,
+  zDealListQuery,
+  zDealMove,
+  zDealPage,
+  zDealRef,
+  zDealSetting,
+  zDealSettingSet,
+  zDealUpdate,
+  zNextStepChanged,
+  zNextStepDone,
+  zNextStepListQuery,
+  zNextStepPage,
+  zNextStepSnooze,
+  zPartyChoice,
+  zPartyDealsQuery,
+  zPartySearchQuery,
+  zPipelineStage,
+  zStageAdd,
+  zStageRemove,
+  zStageRename,
+  zStageReorder,
+} from './crm-deals.ts';
+import {
+  zBookingCancel,
+  zBookingDealChanged,
+  zBookingDealLink,
+  zBookingDealUnlink,
+  zBookingItem,
+  zBookingListQuery,
+  zBookingMove,
+  zBookingSuggestInput,
+  zBookingSuggestion,
+  zEventType,
+  zEventTypeInput,
+  zEventTypeSetActive,
+  zEventTypeUpdate,
+  zDealBookings,
+  zDealBookingsQuery,
+} from './crm.ts';
+import {
+  zHrDepartmentAdd,
+  zHrDepartmentEdit,
+  zHrDepartmentList,
+  zHrDepartmentRef,
+  zHrDepartmentSetManager,
+  zHrDepartmentView,
+  zHrDepartmentWritten,
+  zHrDependentAdd,
+  zHrDependentEnd,
+  zHrEmployee,
+  zHrEmployeeAdd,
+  zHrEmployeeContractPdf,
+  zHrEmployeeContractPdfAsk,
+  zHrEmployeeEdit,
+  zHrFinalizationSet,
+  zHrEmployeeEnd,
+  zHrEmployeeErased,
+  zHrEmployeeJobLossAsk,
+  zHrEmployeeJobLossResult,
+  zHrEmployeeLinkMember,
+  zHrEmployeeList,
+  zHrEmployeeRef,
+  zHrEmployeeSeveranceAsk,
+  zHrEmployeeSeveranceResult,
+  zHrEmployeeSummary,
+  zHrEmploymentAdd,
+  zHrWritten,
+} from './hr.ts';
+import {
+  zHrBulkExportInput,
+  zHrBulkFileExportResult,
+  zHrBulkImportCommitInput,
+  zHrBulkImportCommitResult,
+  zHrBulkImportPreviewInput,
+  zHrBulkImportPreviewResult,
+  zHrBulkTemplateAsk,
+  zHrIdOcrAutofillInput,
+  zHrIdOcrAutofillResult,
+} from './hr-bulk.ts';
+import {
+  zPayrollSettlement,
+  zPayrollSettlementRef,
+  zHrCoworkerAsk,
+  zHrCoworkerExplained,
+  zHrCoworkerFlagged,
+  zHrCoworkerPayslipAsk,
+  zHrCoworkerPrepared,
+  zHrLineAdjust,
+  zHrLineInputsSet,
+  zHrPayrollDiffExplainAsk,
+  zHrPayrollDiffExplained,
+  zHrPayrollPreviewDiff,
+  zHrPayrollPreviewDiffAsk,
+  zHrPayslip,
+  zHrPayslipRef,
+  zHrRunApplyThirteenthMonth,
+  zHrRunApprove,
+  zHrRunImportTimekeeping,
+  zHrRunList,
+  zHrRunOpen,
+  zHrRunRecalculate,
+  zHrRunRef,
+  zHrRunSheet,
+  zHrRunSummary,
+  zHrRunSyncStage6b,
+  zHrRunThirteenthMonthPreview,
+  zHrRunWritten,
+  zHrThirteenthMonthPreviewResult,
+} from './hr-payroll.ts';
+import {
+  zHrBankTemplate,
+  zHrBankTemplateCreate,
+  zHrBankTemplateEdit,
+  zHrBankTemplateList,
+  zHrBankTemplateRef,
+  zHrBankTemplateWritten,
+} from './hr-bank-template.ts';
+import {
+  zHrExecutiveDashboardAsk,
+  zHrExecutiveDashboardResult,
+  zHrExecutiveDigestAsk,
+  zHrExecutiveDigestResult,
+  zHrExecutiveExportAsk,
+  zHrExecutiveExportResult,
+} from './hr-executive.ts';
+import {
+  zHrLeaveBalanceAsk,
+  zHrLeaveBalanceResult,
+  zHrLeaveDelete,
+  zHrLeaveRequestActionResult,
+  zHrLeaveRequestDecide,
+  zHrLeaveRequestList,
+  zHrLeaveRequestRef,
+  zHrLeaveRequestView,
+  zHrLeaveSet,
+  zHrLeaveWritten,
+  zHrSelfLeaveBalanceAsk,
+  zHrSelfLeaveBalanceResult,
+  zHrSelfLeaveRequestList,
+  zHrSelfLeaveRequestSubmit,
+  zHrSelfLeaveSubmitResult,
+  zHrSelfPayslipSummary,
+  zHrSelfPayslipsList,
+  zHrSelfProfile,
+  zHrSelfProfileAsk,
+} from './hr-leave.ts';
+import {
+  zHrAdminAttendanceRow,
+  zHrAttendanceAdjust,
+  zHrAttendanceAnomaliesAsk,
+  zHrAttendanceAnomaliesBrief,
+  zHrAttendanceList,
+  zHrAttendanceListResult,
+  zHrAttendanceLogView,
+  zHrAttendanceQrRotate,
+  zHrAttendanceQrRotateResult,
+  zHrAttendanceRollupResult,
+  zHrAttendanceRollupToPayroll,
+  zHrSelfAttendanceCheckIn,
+  zHrSelfAttendanceCheckOut,
+  zHrSelfAttendanceList,
+  zHrSelfAttendanceListResult,
+} from './hr-attendance.ts';
+import {
+  zHrOnboardingApproveResult,
+  zHrOnboardingCancelResult,
+  zHrOnboardingDecide,
+  zHrOnboardingList,
+  zHrOnboardingRejectResult,
+  zHrOnboardingSubmissionRef,
+  zHrOnboardingSubmissionView,
+  zHrSelfOnboardingState,
+  zHrSelfOnboardingSubmit,
+  zHrSelfOnboardingSubmitResult,
+} from './hr-onboarding.ts';
+import {
+  zHrOvertimeActionResult,
+  zHrOvertimeDecide,
+  zHrOvertimeList,
+  zHrOvertimeRef,
+  zHrOvertimeRequestView,
+  zHrOvertimeSettings,
+  zHrOvertimeSettingsGet,
+  zHrOvertimeSettingsSet,
+  zHrSelfOvertimeList,
+  zHrSelfOvertimeListResult,
+  zHrSelfOvertimeSubmit,
+  zHrSelfOvertimeSubmitResult,
+} from './hr-overtime.ts';
+import {
+  zHrProbationDecide,
+  zHrProbationDecideResult,
+  zHrProbationDraftAsk,
+  zHrProbationDraftResult,
+  zHrProbationList,
+  zHrProbationPreviewAsk,
+  zHrProbationPreviewResult,
+  zHrProbationReviewView,
+} from './hr-probation.ts';
+import {
+  zHrAdjustmentActionResult,
+  zHrAdjustmentCreate,
+  zHrAdjustmentDecide,
+  zHrAdjustmentItemView,
+  zHrAdjustmentList,
+  zHrAdjustmentRef,
+  zHrAdvanceActionResult,
+  zHrAdvanceDecide,
+  zHrAdvanceList,
+  zHrAdvanceRef,
+  zHrAdvanceRequestView,
+  zHrSelfAdvanceList,
+  zHrSelfAdvanceListResult,
+  zHrSelfAdvanceSubmit,
+  zHrSelfAdvanceSubmitResult,
+  zHrSelfTripList,
+  zHrSelfTripListResult,
+  zHrSelfTripSubmit,
+  zHrSelfTripSubmitResult,
+  zHrTripActionResult,
+  zHrTripDecide,
+  zHrTripList,
+  zHrTripRef,
+  zHrTripRequestView,
+} from './hr-stage6b.ts';
+import {
+  zHrSelfPolicyQaAsk,
+  zHrSelfPolicyQaResult,
+  zHrSelfRequestDraftAsk,
+  zHrSelfRequestDraftResult,
+} from './hr-self-coworker.ts';
+import {
+  zHrAddendumCheckAsk,
+  zHrAddendumCheckResult,
+  zHrAddendumCreate,
+  zHrAddendumIssue,
+  zHrAddendumList,
+  zHrAddendumPdfAsk,
+  zHrAddendumPdfResult,
+  zHrAddendumUpdate,
+  zHrAddendumView,
+  zHrAddendumVoid,
+  zHrAddendumWriteResult,
+  zHrAssetAssign,
+  zHrAssetList,
+  zHrAssetUpdateStatus,
+  zHrAssetView,
+  zHrAssetWriteResult,
+  zHrSelfAssetView,
+  zHrTimelineAsk,
+  zHrTimelineResult,
+} from './hr-addendum-assets.ts';
+import {
+  zHrOkrDraftCheckinAsk,
+  zHrOkrDraftCheckinResult,
+  zHrOkrKeyResultAdd,
+  zHrOkrKeyResultCheckin,
+  zHrOkrKeyResultMutationResult,
+  zHrOkrKeyResultRemove,
+  zHrOkrKeyResultRemoveResult,
+  zHrOkrKeyResultSyncProjects,
+  zHrOkrKeyResultUpdate,
+  zHrOkrObjectiveCreate,
+  zHrOkrObjectiveMutationResult,
+  zHrOkrObjectiveSetStatus,
+  zHrOkrObjectiveUpdate,
+  zHrOkrProjectOptionsAsk,
+  zHrOkrProjectOptionsResult,
+  zHrOkrProjectTasksAsk,
+  zHrOkrProjectTasksResult,
+  zHrOkrTreeAsk,
+  zHrOkrTreeResult,
+} from './hr-okr.ts';
+import {
+  zHrSelfShiftSwapCancel,
+  zHrSelfShiftSwapSubmit,
+  zHrSelfShiftsList,
+  zHrSelfShiftsResult,
+  zHrShiftAssignmentDelete,
+  zHrShiftAssignmentDeleteResult,
+  zHrShiftAssignmentUpsert,
+  zHrShiftAssignmentView,
+  zHrShiftCoverageAsk,
+  zHrShiftCoverageBrief,
+  zHrShiftRosterGet,
+  zHrShiftRosterResult,
+  zHrShiftSwapDecide,
+  zHrShiftSwapList,
+  zHrShiftSwapListResult,
+  zHrShiftSwapView,
+  zHrShiftTemplateArchive,
+  zHrShiftTemplateCreate,
+  zHrShiftTemplateList,
+  zHrShiftTemplateListResult,
+  zHrShiftTemplateSeedDefaults,
+  zHrShiftTemplateSeedResult,
+  zHrShiftTemplateUpdate,
+  zHrShiftTemplateView,
+} from './hr-shifts.ts';
+import {
+  zHrPayslipDisputeResolve,
+  zHrPayslipPublish,
+  zHrPayslipPublishResult,
+  zHrPayslipReceiptList,
+  zHrPayslipReceiptView,
+  zHrPolicyAcknowledgementList,
+  zHrPolicyAcknowledgementView,
+  zHrPolicyNotesListResult,
+  zHrPolicyPublish,
+  zHrPolicyPublishResult,
+  zHrSelfPayslipDispute,
+  zHrSelfPayslipReceiptRef,
+  zHrSelfPayslipReceiptView,
+  zHrSelfPolicyAcknowledge,
+  zHrSelfPolicyAcknowledgementView,
+  zHrSelfPolicyList,
+} from './hr-stage7e.ts';
+import {
+  zHrAbsenceCoverageAsk,
+  zHrAbsenceCoverageBrief,
+  zHrTeamAbsencesAsk,
+  zHrTeamAbsencesResult,
+  zHrTeamCelebrationsAsk,
+  zHrTeamCelebrationsResult,
+  zHrTeamDirectoryAsk,
+  zHrTeamDirectoryResult,
+  zHrTeamOrgChartAsk,
+  zHrTeamOrgChartResult,
+} from './hr-team.ts';
+import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
+import {
+  zHrCandidateAdd,
+  zHrCandidateEdit,
+  zHrCandidateEraseResult,
+  zHrCandidateHire,
+  zHrCandidateHireResult,
+  zHrCandidateInterviewCancelled,
+  zHrCandidateInterviewScheduled,
+  zHrCandidateList,
+  zHrCandidateMoveStage,
+  zHrCandidateRef,
+  zHrCandidateScheduleInterview,
+  zHrCandidateView,
+  zHrCandidateWritten,
+  zHrInterviewerOption,
+  zHrInterviewSlotsAsk,
+  zHrInterviewSlotsResult,
+  zHrInviteDraftAsk,
+  zHrInviteDraftResult,
+  zHrOpeningAdd,
+  zHrOpeningClose,
+  zHrOpeningEdit,
+  zHrOpeningList,
+  zHrOpeningView,
+  zHrOpeningWritten,
+  zHrRecruitingAnalyticsQuery,
+  zHrRecruitingAnalyticsResult,
+  zHrRecruitingBriefAsk,
+  zHrRecruitingBriefResult,
+} from './hr-recruiting.ts';
+
+  // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
+  // everyone reads; owners and admins manage them all, a member those they host.
+export const crmContract = {
+  eventTypes: {
+    list: oc.output(z.array(zEventType)),
+    create: oc.input(zEventTypeInput).output(zEventType),
+    update: oc.input(zEventTypeUpdate).output(zEventType),
+    setActive: oc.input(zEventTypeSetActive).output(zEventType),
+  },
+  // Bookings of the public booking page (#1320): a member lists those they host (owners and admins the org's), and
+  // the host cancels or moves one; the visitor is mailed.
+  bookings: {
+    list: oc.input(zBookingListQuery).output(z.array(zBookingItem)),
+    cancel: oc.input(zBookingCancel).output(z.object({ bookingId: z.string(), status: z.literal('cancelled') })),
+    move: oc.input(zBookingMove).output(z.object({ bookingId: z.string(), startsAt: z.string() })),
+    // Link a booking to a deal and take the link off (#3103); a person confirms Dy's suggestion with `linkDeal`. Neither mails anyone.
+    linkDeal: oc.input(zBookingDealLink).output(zBookingDealChanged),
+    unlinkDeal: oc.input(zBookingDealUnlink).output(zBookingDealChanged),
+    // Times to offer a client (#1440): read-only; the model, when the deployment has one, reads the pasted message.
+    suggest: oc.input(zBookingSuggestInput).output(zBookingSuggestion),
+    // Dy's brief before a confirmed, upcoming booking linked to a deal (#3115): the facts by code and, when the model is on, a summary and 2 to 3 points; computed when read, nothing stored or sent.
+    meetingBrief: oc.input(zMeetingBriefInput).output(zMeetingBrief),
+  },
+  // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
+  // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
+  contacts: {
+    list: oc.input(zContactList).output(zContactPage),
+    get: oc.input(zContactGet).output(zContact),
+    // The companies a person may work at (#2438): the sales coworker's suggestion, read only; a person links one with a click.
+    companySuggestions: oc.input(zCompanySuggest).output(zCompanySuggested),
+    // The conversations linked to the contact (#2333; for a company, its people's too), newest activity first, with no message body.
+    conversations: oc.input(zPartyDealsQuery).output(z.array(zConversationOther)),
+    // Pre-meeting deterministic facts brief for an agenda event, booking, or meeting matched by case-folded attendee email (#4991 PM1, AI-free).
+    meetingFacts: oc.input(zMeetingFactsInput).output(zMeetingFactsOutput),
+    // Dy's pre-meeting brief (PM2, #4992) from PM1 facts and optionally the contact's confirmed company website.
+    meetingResearch: oc.input(zMeetingResearchInput).output(zMeetingResearchOutput),
+    // SG1 contact "Can chu y" list and per-member "Da xem" marks (#4993).
+    attention: oc.input(zPartyAttentionQuery).output(zPartyAttentionList),
+    markAttentionSeen: oc.input(zPartyAttentionMarkSeen).output(zPartyAttentionSeen),
+  },
+  // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
+  // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every
+  // role may read a preview.
+  contactImport: {
+    stage: oc.input(zImportStage).output(zImportPreview),
+    preview: oc.input(zImportPreviewQuery).output(zImportPreview),
+    taxLookup: oc.input(zImportRef).output(zImportTaxLookupResult),
+    fillTaxSuggestions: oc.input(zImportFillTaxSuggestions).output(zImportFillTaxSuggestionsResult),
+    commit: oc.input(zImportCommit).output(zImportCommitted),
+    cancel: oc.input(zImportRef).output(zImportBatch),
+  },
+  // The org's one pipeline and its deals (#2225, docs/plan/crm.md): everyone reads; owners, admins and members write.
+  pipeline: {
+    stages: oc.input(z.strictObject({})).output(z.array(zPipelineStage)),
+    // Creates the default stages when the org has none; answers the stages either way.
+    setup: oc.input(z.strictObject({})).output(z.array(zPipelineStage)),
+    // Owners and admins edit the open stages; each answers the stages afterwards.
+    addStage: oc.input(zStageAdd).output(z.array(zPipelineStage)),
+    renameStage: oc.input(zStageRename).output(z.array(zPipelineStage)),
+    reorderStages: oc.input(zStageReorder).output(z.array(zPipelineStage)),
+    removeStage: oc.input(zStageRemove).output(z.array(zPipelineStage)),
+  },
+  parties: { search: oc.input(zPartySearchQuery).output(z.array(zPartyChoice)) },
+  deals: {
+    board: oc.input(zBoardQuery).output(zBoard),
+    list: oc.input(zDealListQuery).output(zDealPage),
+    get: oc.input(zDealRef).output(zDeal),
+    byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
+    // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
+    bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
+    // The conversations of the deal's contact since the deal opened (#2333), newest activity first, with no message body.
+    conversations: oc.input(zDealRef).output(z.array(zConversationOther)),
+    create: oc.input(zDealCreate).output(zDeal),
+    update: oc.input(zDealUpdate).output(zDeal),
+    move: oc.input(zDealMove).output(zDeal),
+    delete: oc.input(zDealRef).output(zDealDeleted),
+  },
+  // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
+  // or snooze them (up to 20 at once); the rule itself runs in the worker.
+  nextSteps: {
+    list: oc.input(zNextStepListQuery).output(zNextStepPage),
+    done: oc.input(zNextStepDone).output(zNextStepChanged),
+    snooze: oc.input(zNextStepSnooze).output(zNextStepChanged),
+    // Dy's draft of the follow-up message for one step (#3101): a read for owners, admins and members; it sends nothing and stores no text.
+    draft: oc.input(zFollowupDraftInput).output(zFollowupDrafted),
+  },
+  // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
+  dealSetting: {
+    get: oc.input(z.strictObject({})).output(zDealSetting),
+    set: oc.input(zDealSettingSet).output(zDealSetting),
+  },
+  // Quotes of a deal (#2693, docs/plan/crm-quotes.md): everyone reads; owners, admins and members write a draft, delete it, or revise a quote that has left
+  // `draft`; owners and admins set the org's defaults. Nothing here sends a quote (a later step).
+  quotes: {
+    list: oc.input(zQuoteListQuery).output(zQuotePage),
+    get: oc.input(zQuoteRef).output(zQuote),
+    byDeal: oc.input(zDealQuotesQuery).output(z.array(zQuoteSummary)),
+    defaults: oc.input(zQuoteDefaultsQuery).output(zQuoteDefaults),
+    // Dy's proposal for the lines (#2698): a read that never stores; a person applies or drops each line, and saves with `save`.
+    suggest: oc.input(zQuoteSuggestInput).output(zQuoteSuggested),
+    // The "Báo giá" tab of the Reports screen (#2699): counts and totals by status.
+    report: oc.input(zQuoteReportQuery).output(zQuoteReport),
+    save: oc.input(zQuoteSave).output(zQuote),
+    deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
+    send: oc.input(zQuoteSend).output(zQuoteSent),
+    createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
+    revokeLink: oc.input(zQuoteLinkRevoke).output(zQuoteLinkRevoked),
+    liveLinks: oc.input(z.strictObject({})).output(z.array(zQuoteLinkLive)),
+    setting: oc.input(z.strictObject({})).output(zQuoteSetting),
+    revise: oc.input(zQuoteRef).output(zQuote),
+    // A person records that the customer accepted (one frozen sales order is made) or declined a sent quote (#2696, ADR-0050).
+    accept: oc.input(zQuoteAccept).output(zQuoteDecided),
+    decline: oc.input(zQuoteDecline).output(zQuoteDecided),
+    setSetting: oc.input(zQuoteSettingSet).output(zQuoteSetting),
+    setLogo: oc.input(zQuoteLogoSet).output(zQuoteSetting),
+    removeLogo: oc.input(z.strictObject({})).output(zQuoteSetting),
+  },
+  // Sales orders of accepted quotes (#2696, ADR-0050): everyone reads; owners, admins and members cancel one that nothing was invoiced or delivered for. `handoff` is
+  // the facts Kế toán takes to make an e-invoice draft (it refuses a cancelled order).
+  salesOrders: {
+    list: oc.input(zSalesOrderListQuery).output(zSalesOrderPage),
+    get: oc.input(zSalesOrderRef).output(zSalesOrder),
+    byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
+    handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
+    cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
+    // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
+    deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
+    undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
+  },
+  // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
+  // own address; the token is in the create answer only.
+  bookingFeed: {
+    get: oc.input(z.object({})).output(z.object({ createdAt: z.string() }).nullable()),
+    create: oc.input(z.strictObject({})).output(z.object({ token: z.string() })),
+    revoke: oc.input(z.strictObject({})).output(z.object({ revoked: z.boolean() })),
+  },
+};
+
+  // HR (#2530, payroll plan 6.1), when the deployment runs the hr module: owners and admins only. Every read is a sensitive query (its audit row is written before it reads), and the
+  // identity number and the bank account number come back only from `get`, opened from their sealed form for the one employee asked for.
+export const hrContract = {
+  departments: {
+    list: oc.input(zHrDepartmentList).output(z.array(zHrDepartmentView)),
+    add: oc.input(zHrDepartmentAdd).output(zHrDepartmentWritten),
+    edit: oc.input(zHrDepartmentEdit).output(zHrDepartmentWritten),
+    setManager: oc.input(zHrDepartmentSetManager).output(zHrDepartmentWritten),
+    archive: oc.input(zHrDepartmentRef).output(zHrDepartmentWritten),
+  },
+  employee: {
+    contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
+  },
+  executive: {
+    dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
+    exportFile: oc.input(zHrExecutiveExportAsk).output(zHrExecutiveExportResult),
+    digest: oc.input(zHrExecutiveDigestAsk).output(zHrExecutiveDigestResult),
+  },
+  self: {
+    profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
+    leave: {
+      balance: oc.input(zHrSelfLeaveBalanceAsk).output(zHrSelfLeaveBalanceResult),
+      requests: oc.input(zHrSelfLeaveRequestList).output(z.array(zHrLeaveRequestView)),
+      submit: oc.input(zHrSelfLeaveRequestSubmit).output(zHrSelfLeaveSubmitResult),
+      cancel: oc.input(zHrLeaveRequestRef).output(zHrLeaveRequestActionResult),
+    },
+    payslips: {
+      list: oc.input(zHrSelfPayslipsList).output(z.array(zHrSelfPayslipSummary)),
+      get: oc.input(zHrPayslipRef).output(zHrPayslip),
+      receipts: oc.input(z.strictObject({})).output(z.array(zHrSelfPayslipReceiptView)),
+      markViewed: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
+      confirm: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
+      dispute: oc.input(zHrSelfPayslipDispute).output(zHrSelfPayslipReceiptView),
+      explain: oc.input(zHrCoworkerPayslipAsk).output(zHrCoworkerExplained),
+    },
+    policies: {
+      list: oc.input(zHrSelfPolicyList).output(z.array(zHrSelfPolicyAcknowledgementView)),
+      acknowledge: oc.input(zHrSelfPolicyAcknowledge).output(zHrSelfPolicyAcknowledgementView),
+    },
+    attendance: {
+      checkIn: oc.input(zHrSelfAttendanceCheckIn).output(zHrAttendanceLogView),
+      checkOut: oc.input(zHrSelfAttendanceCheckOut).output(zHrAttendanceLogView),
+      list: oc.input(zHrSelfAttendanceList).output(zHrSelfAttendanceListResult),
+    },
+    onboarding: {
+      get: oc.input(z.strictObject({})).output(zHrSelfOnboardingState),
+      submit: oc.input(zHrSelfOnboardingSubmit).output(zHrSelfOnboardingSubmitResult),
+      cancel: oc.input(zHrOnboardingSubmissionRef).output(zHrOnboardingCancelResult),
+      ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
+    },
+    overtime: {
+      list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
+      submit: oc.input(zHrSelfOvertimeSubmit).output(zHrSelfOvertimeSubmitResult),
+      cancel: oc.input(zHrOvertimeRef).output(zHrOvertimeActionResult),
+    },
+    salaryAdvance: {
+      list: oc.input(zHrSelfAdvanceList).output(zHrSelfAdvanceListResult),
+      submit: oc.input(zHrSelfAdvanceSubmit).output(zHrSelfAdvanceSubmitResult),
+      cancel: oc.input(zHrAdvanceRef).output(zHrAdvanceActionResult),
+    },
+    businessTrips: {
+      list: oc.input(zHrSelfTripList).output(zHrSelfTripListResult),
+      submit: oc.input(zHrSelfTripSubmit).output(zHrSelfTripSubmitResult),
+      cancel: oc.input(zHrTripRef).output(zHrTripActionResult),
+    },
+    requestDraft: oc.input(zHrSelfRequestDraftAsk).output(zHrSelfRequestDraftResult),
+    policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
+    assets: {
+      list: oc.input(z.strictObject({})).output(z.array(zHrSelfAssetView)),
+    },
+    shifts: {
+      list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
+      swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
+      swapCancel: oc.input(zHrSelfShiftSwapCancel).output(zHrShiftSwapView),
+    },
+  },
+  shifts: {
+    templates: {
+      list: oc.input(zHrShiftTemplateList).output(zHrShiftTemplateListResult),
+      create: oc.input(zHrShiftTemplateCreate).output(zHrShiftTemplateView),
+      update: oc.input(zHrShiftTemplateUpdate).output(zHrShiftTemplateView),
+      archive: oc.input(zHrShiftTemplateArchive).output(zHrShiftTemplateView),
+      seedDefaults: oc.input(zHrShiftTemplateSeedDefaults).output(zHrShiftTemplateSeedResult),
+    },
+    roster: {
+      get: oc.input(zHrShiftRosterGet).output(zHrShiftRosterResult),
+    },
+    assignments: {
+      upsert: oc.input(zHrShiftAssignmentUpsert).output(zHrShiftAssignmentView),
+      delete: oc.input(zHrShiftAssignmentDelete).output(zHrShiftAssignmentDeleteResult),
+    },
+    swaps: {
+      list: oc.input(zHrShiftSwapList).output(zHrShiftSwapListResult),
+      approve: oc.input(zHrShiftSwapDecide).output(zHrShiftSwapView),
+      reject: oc.input(zHrShiftSwapDecide).output(zHrShiftSwapView),
+    },
+    coverage: {
+      suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
+    },
+  },
+  team: {
+    directory: oc.input(zHrTeamDirectoryAsk).output(zHrTeamDirectoryResult),
+    orgChart: oc.input(zHrTeamOrgChartAsk).output(zHrTeamOrgChartResult),
+    absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
+    celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
+    absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+  },
+  attendance: {
+    list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
+    adjust: oc.input(zHrAttendanceAdjust).output(zHrAdminAttendanceRow),
+    qr: {
+      rotate: oc.input(zHrAttendanceQrRotate).output(zHrAttendanceQrRotateResult),
+    },
+    anomaliesBrief: oc.input(zHrAttendanceAnomaliesAsk).output(zHrAttendanceAnomaliesBrief),
+    rollupToPayroll: oc.input(zHrAttendanceRollupToPayroll).output(zHrAttendanceRollupResult),
+  },
+  onboarding: {
+    list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
+    approve: oc.input(zHrOnboardingDecide).output(zHrOnboardingApproveResult),
+    reject: oc.input(zHrOnboardingDecide).output(zHrOnboardingRejectResult),
+  },
+  overtimeRequests: {
+    list: oc.input(zHrOvertimeList).output(z.array(zHrOvertimeRequestView)),
+    approveL1: oc.input(zHrOvertimeDecide).output(zHrOvertimeActionResult),
+    approveFinal: oc.input(zHrOvertimeDecide).output(zHrOvertimeActionResult),
+    reject: oc.input(zHrOvertimeDecide).output(zHrOvertimeActionResult),
+    settings: {
+      get: oc.input(zHrOvertimeSettingsGet).output(zHrOvertimeSettings),
+      set: oc.input(zHrOvertimeSettingsSet).output(zHrOvertimeSettings),
+    },
+  },
+  salaryAdvances: {
+    list: oc.input(zHrAdvanceList).output(z.array(zHrAdvanceRequestView)),
+    approveL1: oc.input(zHrAdvanceDecide).output(zHrAdvanceActionResult),
+    approveFinal: oc.input(zHrAdvanceDecide).output(zHrAdvanceActionResult),
+    reject: oc.input(zHrAdvanceDecide).output(zHrAdvanceActionResult),
+  },
+  businessTrips: {
+    list: oc.input(zHrTripList).output(z.array(zHrTripRequestView)),
+    approveL1: oc.input(zHrTripDecide).output(zHrTripActionResult),
+    approveFinal: oc.input(zHrTripDecide).output(zHrTripActionResult),
+    reject: oc.input(zHrTripDecide).output(zHrTripActionResult),
+  },
+  probation: {
+    preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
+    draftSummary: oc.input(zHrProbationDraftAsk).output(zHrProbationDraftResult),
+    decide: oc.input(zHrProbationDecide).output(zHrProbationDecideResult),
+    list: oc.input(zHrProbationList).output(z.array(zHrProbationReviewView)),
+  },
+  addendum: {
+    list: oc.input(zHrAddendumList).output(z.array(zHrAddendumView)),
+    create: oc.input(zHrAddendumCreate).output(zHrAddendumWriteResult),
+    update: oc.input(zHrAddendumUpdate).output(zHrAddendumWriteResult),
+    issue: oc.input(zHrAddendumIssue).output(zHrAddendumWriteResult),
+    void: oc.input(zHrAddendumVoid).output(zHrAddendumWriteResult),
+    pdf: oc.input(zHrAddendumPdfAsk).output(zHrAddendumPdfResult),
+    check: oc.input(zHrAddendumCheckAsk).output(zHrAddendumCheckResult),
+  },
+  timeline: {
+    get: oc.input(zHrTimelineAsk).output(zHrTimelineResult),
+  },
+  assets: {
+    list: oc.input(zHrAssetList).output(z.array(zHrAssetView)),
+    assign: oc.input(zHrAssetAssign).output(zHrAssetWriteResult),
+    updateStatus: oc.input(zHrAssetUpdateStatus).output(zHrAssetWriteResult),
+  },
+  okr: {
+    tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),
+    projectOptions: oc.input(zHrOkrProjectOptionsAsk).output(zHrOkrProjectOptionsResult),
+    projectTasks: oc.input(zHrOkrProjectTasksAsk).output(zHrOkrProjectTasksResult),
+    draftCheckin: oc.input(zHrOkrDraftCheckinAsk).output(zHrOkrDraftCheckinResult),
+    objective: {
+      create: oc.input(zHrOkrObjectiveCreate).output(zHrOkrObjectiveMutationResult),
+      update: oc.input(zHrOkrObjectiveUpdate).output(zHrOkrObjectiveMutationResult),
+      updateStatus: oc.input(zHrOkrObjectiveSetStatus).output(zHrOkrObjectiveMutationResult),
+    },
+    kr: {
+      add: oc.input(zHrOkrKeyResultAdd).output(zHrOkrKeyResultMutationResult),
+      update: oc.input(zHrOkrKeyResultUpdate).output(zHrOkrKeyResultMutationResult),
+      remove: oc.input(zHrOkrKeyResultRemove).output(zHrOkrKeyResultRemoveResult),
+      checkin: oc.input(zHrOkrKeyResultCheckin).output(zHrOkrKeyResultMutationResult),
+      syncProjects: oc.input(zHrOkrKeyResultSyncProjects).output(zHrOkrKeyResultMutationResult),
+    },
+  },
+  leaveRequests: {
+    list: oc.input(zHrLeaveRequestList).output(z.array(zHrLeaveRequestView)),
+    approveL1: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
+    approveFinal: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
+    reject: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
+  },
+  payroll: {
+    employees: {
+      list: oc.input(zHrEmployeeList).output(z.array(zHrEmployeeSummary)),
+      get: oc.input(zHrEmployeeRef).output(zHrEmployee),
+      add: oc.input(zHrEmployeeAdd).output(zHrWritten),
+      edit: oc.input(zHrEmployeeEdit).output(zHrWritten),
+      linkMember: oc.input(zHrEmployeeLinkMember).output(zHrWritten),
+      finalization: oc.input(zHrFinalizationSet).output(zHrWritten),
+      end: oc.input(zHrEmployeeEnd).output(zHrWritten),
+      // An owner's erasure of an ended employee after the retention: shreds the person's key (R3).
+      erase: oc.input(zHrEmployeeRef).output(zHrEmployeeErased),
+      severance: oc.input(zHrEmployeeSeveranceAsk).output(zHrEmployeeSeveranceResult),
+      job_loss: oc.input(zHrEmployeeJobLossAsk).output(zHrEmployeeJobLossResult),
+      bulkTemplate: oc.input(zHrBulkTemplateAsk).output(zHrBulkFileExportResult),
+      bulkPreview: oc.input(zHrBulkImportPreviewInput).output(zHrBulkImportPreviewResult),
+      bulkCommit: oc.input(zHrBulkImportCommitInput).output(zHrBulkImportCommitResult),
+      bulkExport: oc.input(zHrBulkExportInput).output(zHrBulkFileExportResult),
+      ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
+    },
+    // The saved layouts of the banks' bulk-salary files (#2893), owners and admins: list, create, edit and delete; the export applies one.
+    bankTemplates: {
+      list: oc.input(zHrBankTemplateList).output(z.array(zHrBankTemplate)),
+      create: oc.input(zHrBankTemplateCreate).output(zHrBankTemplateWritten),
+      edit: oc.input(zHrBankTemplateEdit).output(zHrBankTemplateWritten),
+      delete: oc.input(zHrBankTemplateRef).output(zHrBankTemplateWritten),
+    },
+    // Pre-export readiness and Labor Code contract compliance review for labor_register and 01/PLI (#3372).
+    laborCheck: oc.input(zHrLaborCheckAsk).output(zHrLaborCheckResult),
+    employments: { add: oc.input(zHrEmploymentAdd).output(zHrWritten) },
+    dependents: { add: oc.input(zHrDependentAdd).output(zHrWritten), end: oc.input(zHrDependentEnd).output(zHrWritten) },
+    // The monthly pay run (#2531): open a month, type its inputs, read the sheet, approve it (R3, a fresh second factor), and correct an approved month by an adjustment line in a later run.
+    // Every read is a sensitive query. The payslip is a view of a stored line.
+    runs: {
+      list: oc.input(zHrRunList).output(z.array(zHrRunSummary)),
+      sheet: oc.input(zHrRunRef).output(zHrRunSheet),
+      open: oc.input(zHrRunOpen).output(zHrRunWritten),
+      recalculate: oc.input(zHrRunRecalculate).output(zHrRunWritten),
+      importTimekeeping: oc.input(zHrRunImportTimekeeping).output(zHrRunWritten),
+      thirteenthMonthPreview: oc.input(zHrRunThirteenthMonthPreview).output(zHrThirteenthMonthPreviewResult),
+      applyThirteenthMonth: oc.input(zHrRunApplyThirteenthMonth).output(zHrRunWritten),
+      syncLeave: oc.input(zHrRunRef).output(zHrRunWritten),
+      syncOvertime: oc.input(zHrRunRef).output(zHrRunWritten),
+      syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
+      approve: oc.input(zHrRunApprove).output(zHrRunWritten),
+    },
+    adjustments: {
+      list: oc.input(zHrAdjustmentList).output(z.array(zHrAdjustmentItemView)),
+      create: oc.input(zHrAdjustmentCreate).output(zHrAdjustmentActionResult),
+      approve: oc.input(zHrAdjustmentDecide).output(zHrAdjustmentActionResult),
+      reject: oc.input(zHrAdjustmentDecide).output(zHrAdjustmentActionResult),
+      cancel: oc.input(zHrAdjustmentRef).output(zHrAdjustmentActionResult),
+    },
+    // Annual leave ledger and statutory leave balance (#3394, #2540 slice 1c-2): owners and admins only, sensitive query for balance.
+    leave: {
+      balance: oc.input(zHrLeaveBalanceAsk).output(zHrLeaveBalanceResult),
+      set: oc.input(zHrLeaveSet).output(zHrLeaveWritten),
+      delete: oc.input(zHrLeaveDelete).output(zHrLeaveWritten),
+    },
+    // Where the posting and the payments of an approved month stand, for its card (#2532): from the books and the open proposals, no person and no amount; owners and admins.
+    settlement: oc.input(zPayrollSettlementRef).output(zPayrollSettlement),
+    // Continuous payroll fluctuation preview and What-Changed diff (#4445, Stage 5E): read-only, owners and admins, compares draft or projected month against prior finalized run.
+    previewDiff: oc.input(zHrPayrollPreviewDiffAsk).output(zHrPayrollPreviewDiff),
+    lines: {
+      setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
+      adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
+      payslip: oc.input(zHrPayslipRef).output(zHrPayslip),
+    },
+    // The finance coworker's part (#2534, #4445): prepare the month, flag anomalies, explain a payslip, narrate a What-Changed diff, on pseudonymized sheets. Read-only, owners and admins, AI off or spent: `ai` says so.
+    coworker: {
+      prepare: oc.input(zHrCoworkerAsk).output(zHrCoworkerPrepared),
+      flag: oc.input(zHrCoworkerAsk).output(zHrCoworkerFlagged),
+      explain: oc.input(zHrCoworkerPayslipAsk).output(zHrCoworkerExplained),
+      explainDiff: oc.input(zHrPayrollDiffExplainAsk).output(zHrPayrollDiffExplained),
+    },
+    payslips: {
+      publish: oc.input(zHrPayslipPublish).output(zHrPayslipPublishResult),
+      receipts: oc.input(zHrPayslipReceiptList).output(z.array(zHrPayslipReceiptView)),
+      resolveDispute: oc.input(zHrPayslipDisputeResolve).output(zHrPayslipReceiptView),
+    },
+  },
+  policies: {
+    notes: oc.input(z.strictObject({})).output(zHrPolicyNotesListResult),
+    publish: oc.input(zHrPolicyPublish).output(zHrPolicyPublishResult),
+    acknowledgements: oc.input(zHrPolicyAcknowledgementList).output(z.array(zHrPolicyAcknowledgementView)),
+  },
+  // Lightweight recruiting (#3425, Stage 3 slice 3b-2): openings, candidate pipeline, calendar interviews,
+  // 1-click hire to payroll employee + initial employment, and Ly pseudonymized screening brief.
+  recruiting: {
+    openings: {
+      list: oc.input(zHrOpeningList).output(z.array(zHrOpeningView)),
+      add: oc.input(zHrOpeningAdd).output(zHrOpeningWritten),
+      edit: oc.input(zHrOpeningEdit).output(zHrOpeningWritten),
+      close: oc.input(zHrOpeningClose).output(zHrOpeningWritten),
+    },
+    candidates: {
+      list: oc.input(zHrCandidateList).output(z.array(zHrCandidateView)),
+      get: oc.input(zHrCandidateRef).output(zHrCandidateView),
+      add: oc.input(zHrCandidateAdd).output(zHrCandidateWritten),
+      edit: oc.input(zHrCandidateEdit).output(zHrCandidateWritten),
+      moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),
+      scheduleInterview: oc.input(zHrCandidateScheduleInterview).output(zHrCandidateInterviewScheduled),
+      cancelInterview: oc.input(zHrCandidateRef).output(zHrCandidateInterviewCancelled),
+      hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
+      erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
+    },
+    interviewers: {
+      list: oc.output(z.array(zHrInterviewerOption)),
+    },
+    interviewSlots: oc.input(zHrInterviewSlotsAsk).output(zHrInterviewSlotsResult),
+    brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
+    analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
+    inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
+  },
+};

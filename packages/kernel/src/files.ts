@@ -17,9 +17,9 @@ export const zIngestFile = z.object({
   // social: an image or video for a Social post (#372, #409), stored like any file but never sent to extraction.
   // import: a spreadsheet for a module's import (#465), also never sent to extraction.
   // meeting_audio, meeting_video: encrypted meeting media (issue #2576, ADR-0047), never sent to extraction.
-  // sign_document, sign_sealed, sign_certificate, sign_attachment, sign_deposit_qr: eSign PDFs, canonical certificate JSON, verified signer supporting attachments, and org VietQR bank assets (#3323, #3818, #4723), never sent to Finance extraction.
+  // sign_document, sign_sealed, sign_certificate, sign_attachment, sign_deposit_qr, sign_template_docx: eSign PDFs, canonical certificate JSON, verified signer supporting attachments, org VietQR bank assets, and source .docx templates (#3323, #3818, #4723, #5436), never sent to Finance extraction.
   // agreement: the signed agreement of an e-invoice correction (#2504), an evidence file, never sent to extraction.
-  source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'agreement']),
+  source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement']),
   // A video's duration, read by the server from the file (#409).
   durationMs: z.number().int().min(0).max(86_400_000).optional(),
   // An image's size as shown, read by the server from its header (#636); both or neither.
@@ -37,7 +37,7 @@ export type IngestFile = z.infer<typeof zIngestFile>;
 
 // Sources whose files are accounting documents, read by the extraction job.
 const isDocumentSource = (source: string) => source === 'upload' || source === 'email';
-const SIGN_FILE_SOURCES: readonly IngestFile['source'][] = ['sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr'];
+const SIGN_FILE_SOURCES: readonly IngestFile['source'][] = ['sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx'];
 // Sources whose files are kept apart from every other use of the same bytes: eSign artifacts, and the signed agreement of an invoice correction (#2504), which is an evidence file and
 // must never be an Inbox document (nor a document an agreement).
 const ISOLATED_FILE_SOURCES: readonly IngestFile['source'][] = [...SIGN_FILE_SOURCES, 'agreement'];

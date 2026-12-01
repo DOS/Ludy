@@ -90,6 +90,8 @@ function mapOvertimeView(
 ): HrOvertimeRequestView {
   const rule = HR_OVERTIME_COMMENTARY_RULES[row.day_type];
   const erased = row.employee_name === null;
+  // Cap warnings describe active requests: a cancelled or rejected row keeps its totals but no warning badge (#4877).
+  const terminal = row.status === 'cancelled' || row.status === 'rejected';
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -113,9 +115,9 @@ function mapOvertimeView(
     reason: erased ? null : row.reason,
     decisionNote: erased ? null : row.decision_note,
     monthHoursTotal: formatHoursString(totals.monthTotal),
-    exceedsMonthlyCap: totals.monthTotal.greaterThan(money(HR_OVERTIME_MONTHLY_CAP_HOURS)),
+    exceedsMonthlyCap: !terminal && totals.monthTotal.greaterThan(money(HR_OVERTIME_MONTHLY_CAP_HOURS)),
     dayHoursTotal: formatHoursString(totals.dayTotal),
-    exceedsDailyCap: totals.dayTotal.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS)),
+    exceedsDailyCap: !terminal && totals.dayTotal.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS)),
     createdAt: new Date(row.created_at).toISOString(),
   };
 }

@@ -34,7 +34,7 @@ const APP_URL = 'https://ludy.example.com';
 // A business connection id as Telegram makes one: printable characters, and a second one that no connection of the org has.
 const CONN = 'AbCd-123_xyz=';
 const OTHER_CONN = 'ZZZZ-999_other=';
-const OWNER_TG = 900;
+const OWNER_TG = 900100000001;
 
 class MemoryStore implements BlobStore {
   private readonly blobs = new Map<string, Uint8Array>();
@@ -217,18 +217,39 @@ suite('Telegram Business mode on PostgreSQL (#3191)', () => {
     const shown = list.find((c) => c.id === a.connectionId)?.chatBusiness;
     expect(shown).toEqual([{ ref: expect.stringMatching(/^[0-9a-f]{12}$/), name: 'Lan Trần', username: 'lan_tran', enabled: true, canReply: true, approved: false }]);
     expect(JSON.stringify(list)).not.toContain(CONN);
-    // The account's id is a short number, so look for it as a value, not as a substring of a random UUID or fingerprint.
-    const values: unknown[] = [];
-    JSON.stringify(list, (_key, value: unknown) => {
-      values.push(value);
-      return value;
-    });
-    expect(values).not.toContain(OWNER_TG);
-    expect(values).not.toContain(String(OWNER_TG));
-    expect(values.filter((v) => typeof v === 'string' && new RegExp(`(^|[^0-9a-z])${OWNER_TG}($|[^0-9a-z])`, 'i').test(v))).toEqual([]);
+    // Strip UUID strings before raw substring checks so random UUIDv7 hex digits never collide with the numeric Telegram id.
+    const ownerTgText = String(OWNER_TG);
+    expect(JSON.stringify(list).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')).not.toContain(ownerTgText);
+    // Also inspect parsed keys and values directly so any leaked id in a field or key fails loudly.
+    const uuidExact = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const leaked: Array<{ path: string; value: unknown }> = [];
+    const scanValue = (value: unknown, path: string): void => {
+      if (value === OWNER_TG || value === ownerTgText) {
+        leaked.push({ path, value });
+        return;
+      }
+      if (typeof value === 'string') {
+        if (!uuidExact.test(value) && value.includes(ownerTgText)) {
+          leaked.push({ path, value });
+        }
+        return;
+      }
+      if (Array.isArray(value)) {
+        value.forEach((item, index) => scanValue(item, `${path}[${index}]`));
+        return;
+      }
+      if (value !== null && typeof value === 'object') {
+        for (const [key, entry] of Object.entries(value)) {
+          if (key.includes(ownerTgText)) leaked.push({ path: `${path}.${key} (key)`, value: key });
+          scanValue(entry, `${path}.${key}`);
+        }
+      }
+    };
+    scanValue(list, 'list');
+    expect(leaked).toEqual([]);
     ref = (shown as Array<{ ref: string }>)[0]?.ref as string;
     // Neither the audit log nor an event holds the business connection id, the account's id, its name or its @username.
-    for (const needle of [CONN, 'Lan Trần', 'lan_tran']) {
+    for (const needle of [CONN, ownerTgText, 'Lan Trần', 'lan_tran']) {
       expect((await rows('SELECT 1 FROM ludy_kernel.audit_event WHERE detail::text LIKE $1', [`%${needle}%`])).length).toBe(0);
       expect((await rows('SELECT 1 FROM ludy_kernel.outbox_event WHERE payload::text LIKE $1', [`%${needle}%`])).length).toBe(0);
     }

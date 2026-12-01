@@ -55,6 +55,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { GlobalTopBar } = await import('../src/components/global-top-bar.tsx');
 const { PhoneHeader } = await import('../src/components/phone-header.tsx');
+const { Logo, LogoMark } = await import('../src/components/ui.tsx');
 const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
 
 function render(locale: 'vi' | 'en', node: React.ReactNode): string {
@@ -402,5 +403,34 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(html).toContain('min-w-11');
     // Only the phone-home-link renders the brand keycap mark SVG (menu + search use nav-icon SVGs).
     expect(html.match(/viewBox="0 0 92 92"/g)?.length).toBe(1);
+  });
+
+  it('renders shared LogoMark cleanly in Logo and PhoneHeader with matching SVG paths', () => {
+    const markDefault = render('vi', <LogoMark />);
+    const markCustom = render('vi', <LogoMark className="h-8 w-8" />);
+    const logoHtml = render('vi', <Logo />);
+    const phoneHtml = render(
+      'vi',
+      <PhoneHeader
+        slug="acme"
+        orgName="Acme"
+        attention={false}
+        onOpenMenu={() => undefined}
+        onOpenPalette={() => undefined}
+      />,
+    );
+
+    expect(markDefault).toContain('<svg viewBox="0 0 92 92" class="size-6" aria-hidden="true">');
+    expect(markCustom).toContain('<svg viewBox="0 0 92 92" class="h-8 w-8" aria-hidden="true">');
+    expect(logoHtml).toContain('<svg viewBox="0 0 92 92" class="h-6 w-6" aria-hidden="true">');
+    expect(phoneHtml).toContain(markDefault);
+
+    const innerSvg = (html: string) => {
+      const match = /<svg[^>]*viewBox="0 0 92 92"[^>]*>([\s\S]*?)<\/svg>/.exec(html);
+      return match?.[1] ?? '';
+    };
+    expect(innerSvg(markDefault)).not.toBe('');
+    expect(innerSvg(logoHtml)).toBe(innerSvg(markDefault));
+    expect(innerSvg(phoneHtml)).toBe(innerSvg(markDefault));
   });
 });

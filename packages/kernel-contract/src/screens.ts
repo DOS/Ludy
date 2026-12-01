@@ -25,14 +25,14 @@ const KERNEL_SCREENS = {
     { path: 'ai-connections' },
     { path: 'settings' },
     // The other tabs of Settings (#3589), each with its own address; the first tab is `settings` itself. Ctrl K finds each by its tab name. The accounting tab opens where finance runs, the
-    // connections tab (the bank feed, the e-invoice provider, the bank account numbers) where finance runs, and the sales and quotes tabs (the deal board, the quotes) where crm runs.
+    // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs, and the sales and quotes tabs (the deal board, the quotes) where crm runs.
     { path: 'settings/members', find: 'settingsMembers' },
     { path: 'settings/apps', find: 'settingsApps' },
     { path: 'settings/bookings', find: 'settingsBookings' },
     { path: 'settings/sales', find: 'settingsSales', modules: ['crm'] },
     { path: 'settings/quotes', find: 'settingsQuotes', modules: ['crm'] },
     { path: 'settings/accounting', find: 'settingsAccounting', modules: ['finance'] },
-    { path: 'settings/connections', find: 'settingsConnections', modules: ['finance'] },
+    { path: 'settings/connections', find: 'settingsConnections', modules: ['finance', 'sign'] },
     { path: 'settings/notifications', find: 'settingsNotifications' },
     { path: 'settings/security', find: 'settingsSecurity' },
     { path: 'settings/data', find: 'settingsData' },
@@ -233,14 +233,14 @@ export const PROJECTS_SCREENS = {
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
 
-// eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
+// eSign (docs/plan/esign.md, #3325, #3526, #3551, #3554, #3820, #4797): Ky ket / eSign app in the switcher plus public signing links /-/sign, /-/sign/d, and /-/sign/p/$orgSlug.
 export const SIGN_SCREENS = {
   routes: [
     { path: 'sign/envelopes' },
     { path: 'sign/envelopes/$id', app: 'sign' },
-    { path: 'sign/templates' },
-    { path: 'sign/verify' },
-    { path: 'sign/settings' },
+    { path: 'sign/templates', app: 'sign', find: 'signTemplates' },
+    { path: 'sign/verify', app: 'sign' },
+    { path: 'sign/settings', app: 'sign', find: 'signSettings' },
   ],
   outside: [
     { path: '/-/sign', public: true },
@@ -249,9 +249,7 @@ export const SIGN_SCREENS = {
   ],
   nav: [
     { app: 'sign', group: 'sign', path: 'sign/envelopes', label: 'signEnvelopes' },
-    { app: 'sign', group: 'sign', path: 'sign/templates', label: 'signTemplates' },
-    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify' },
-    { app: 'sign', group: 'sign', path: 'sign/settings', label: 'signSettings' },
+    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify', more: true },
   ],
 } as const satisfies ModuleScreens;
 

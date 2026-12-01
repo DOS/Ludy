@@ -294,7 +294,7 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
     expect(await vouchersOf('cash_voucher', entity)).toBe(0);
   });
 
-  it('refuses to take a choice back while a posting proposal is dated from it on, reports PENDING_PROPOSALS in regime_state within RLS scope, and allows take-back once cleared', async () => {
+  it('refuses to take a choice back while a pending or unposted approved proposal is dated on or after effectiveFrom, reports PENDING_PROPOSALS in regime_state within RLS scope, and allows take-back once cleared', async () => {
     const entity = await newEntity('Hủy khi còn phiếu chờ');
     await setRegime(entity, '2041-01-01');
     const waiting = await askVoucher(entity, '2041-05-01');
@@ -315,7 +315,34 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
     await cancel(entity, '2041-01-01');
     expect(await rowsOf(entity)).toEqual([]);
 
-    // Undated pending proposals also block a scheduled choice; proposals dated before the choice do not.
+    // An unposted 'approved' posting proposal dated on or after effectiveFrom also blocks take-back and regime_state until cleared.
+    const approvedEntity = await newEntity('Hủy khi còn phiếu đã duyệt chưa ghi sổ');
+    await setRegime(approvedEntity, '2041-01-01');
+    const approvedWaiting = await admin(
+      async (a) =>
+        (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, legal_entity_id, eligible_approvers, authors, decided_by, decided_at) VALUES ($1, 'finance.journal_voucher', 'finance.journal_voucher.record', 'approved', 'Phiếu đã duyệt chưa ghi sổ', $2::jsonb, $3, ARRAY[$4::uuid], '[]', $4, now()) RETURNING id`,
+            [orgId, JSON.stringify({ date: '2041-02-01' }), approvedEntity, who.owner],
+          )
+        ).rows[0]?.id as string,
+    );
+    expect(await stateOf(approvedEntity)).toMatchObject({
+      scheduled: { effectiveFrom: '2041-01-01', cancellable: true },
+      nextSwitchDate: null,
+      blockers: [
+        { code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' },
+        { code: 'PENDING_PROPOSALS', proposalIds: [approvedWaiting], nextSwitchDate: null, effectiveFrom: '2041-01-01' },
+      ],
+    });
+    expect(await refusal(cancel(approvedEntity, '2041-01-01'))).toMatchObject({ code: 'BOOKS_PENDING_PROPOSALS', status: 409, details: { proposalIds: [approvedWaiting] } });
+    expect(await rowsOf(approvedEntity)).toHaveLength(1);
+    await admin((a) => a.query(`UPDATE ludy_kernel.proposal SET status = 'executed' WHERE org_id = $1 AND id = $2`, [orgId, approvedWaiting]));
+    expect((await stateOf(approvedEntity))?.blockers).toEqual([{ code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' }]);
+    await cancel(approvedEntity, '2041-01-01');
+    expect(await rowsOf(approvedEntity)).toEqual([]);
+
+    // Undated pending proposals also block a scheduled choice; proposals dated strictly before effectiveFrom (< effectiveFrom) do not, while proposals dated on effectiveFrom (= effectiveFrom) block.
     const undatedEntity = await newEntity('Hủy khi có phiếu không ngày');
     await setRegime(undatedEntity, '2041-01-01');
     const undatedId = await admin(
@@ -334,9 +361,17 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
       effectiveFrom: '2041-01-01',
     });
 
-    const earlierEntity = await newEntity('Hủy khi có phiếu ngày trước');
+    const earlierEntity = await newEntity('Hủy khi có phiếu trước và đúng mốc ngày hiệu lực');
     await setRegime(earlierEntity, '2041-01-01');
     await askVoucher(earlierEntity, '2040-12-31');
+    expect((await stateOf(earlierEntity))?.blockers).toEqual([{ code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' }]);
+    const onBoundary = await askVoucher(earlierEntity, '2041-01-01');
+    expect((await stateOf(earlierEntity))?.blockers).toEqual([
+      { code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' },
+      { code: 'PENDING_PROPOSALS', proposalIds: [onBoundary], nextSwitchDate: null, effectiveFrom: '2041-01-01' },
+    ]);
+    expect(await refusal(cancel(earlierEntity, '2041-01-01'))).toMatchObject({ code: 'BOOKS_PENDING_PROPOSALS', status: 409, details: { proposalIds: [onBoundary] } });
+    await rt.execute('kernel.proposal.reject', { id: onBoundary, reason: 'Từ chối phiếu đúng mốc hiệu lực' }, { actor: asUser(who.owner), orgId });
     expect((await stateOf(earlierEntity))?.blockers).toEqual([{ code: 'ALREADY_TT99', effectiveFrom: '2041-01-01' }]);
     await cancel(earlierEntity, '2041-01-01');
     expect(await rowsOf(earlierEntity)).toEqual([]);

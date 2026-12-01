@@ -5,7 +5,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HouseholdProfileView, HouseholdQtt, HouseholdS1a, HouseholdS2c } from '@ludy/kernel-contract';
+import type { HouseholdProfileView, HouseholdQtt, HouseholdQttExplanation, HouseholdS1a, HouseholdS2c } from '@ludy/kernel-contract';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -26,6 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { HouseholdPage } = await import('../src/routes/household.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { COWORKERS } = await import('../src/i18n/brand.ts');
 
 const LABEL_EN = 'Provisional figures: the accountant has not confirmed the percentages yet';
 const LABEL_VI = 'Số liệu tạm, kế toán chưa xác nhận tỷ lệ';
@@ -142,7 +143,7 @@ const qtt = (over: Partial<HouseholdQtt> = {}): HouseholdQtt => ({
 });
 const entity = { id: '00000000-0000-4000-8000-0000000000e1', name: 'Hộ kinh doanh Nguyễn Văn A', kind: 'household', taxCode: null, isDefault: false };
 
-function page(seed: { profile?: HouseholdProfileView; qtt?: HouseholdQtt } = {}, locale: 'vi' | 'en' = 'en'): string {
+function page(seed: { profile?: HouseholdProfileView; qtt?: HouseholdQtt; explain?: HouseholdQttExplanation } = {}, locale: 'vi' | 'en' = 'en'): string {
   setActiveLocale(locale);
   const qc = cache.current;
   qc.setQueryData(['org', 'get'], { role: 'owner' });
@@ -151,6 +152,7 @@ function page(seed: { profile?: HouseholdProfileView; qtt?: HouseholdQtt } = {},
   qc.setQueryData(['household', 's1a'], s1a);
   qc.setQueryData(['household', 's2c'], s2c);
   qc.setQueryData(['household', 'qtt'], seed.qtt ?? qtt());
+  if (seed.explain) qc.setQueryData(['household', 'qttExplain'], seed.explain);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <I18nProvider>
@@ -297,5 +299,40 @@ describe('the 02/CNKD-TNCN-QTT worksheet on the household screen (#5285)', () =>
     expect(text).toContain('[14] Thuế sàn đã khấu trừ (đồng)');
     expect(text).toContain('Giảm 30% thuế thu nhập cá nhân: số trước và sau khi giảm');
     expect(text).toContain('Thuế suất [12] là 15% (bậc doanh thu trên');
+  });
+
+  it('shows the finance coworker plain-words explanation with role="note" when used, and hides it cleanly when off/busy/budget/failed/quiet', () => {
+    const noteText = 'Doanh thu [09] 1.800.000.000 đồng trừ chi phí [10] 870.000.000 đồng ra thu nhập tính thuế [11] 930.000.000 đồng.';
+    const viHtml = page({ explain: { ai: 'used', text: noteText } }, 'vi');
+    expect(viHtml).toContain('data-testid="household-qtt-explanation"');
+    expect(viHtml).toContain('role="note"');
+    expect(viHtml).toContain(`Đồng nghiệp AI ${COWORKERS.finance} giải thích bảng tính này`);
+    expect(viHtml).not.toContain('trợ lý');
+    expect(viHtml).toContain(noteText);
+
+    cache.current.clear();
+    const enHtml = page({ explain: { ai: 'used', text: 'Revenue [09] comes from account 511.' } }, 'en');
+    expect(enHtml).toContain(`${COWORKERS.finance}, your AI coworker, explains this worksheet`);
+    expect(enHtml).not.toContain('{finance}');
+
+    cache.current.clear();
+    expect(page({})).not.toContain('data-testid="household-qtt-explanation"');
+    cache.current.clear();
+    const plainHtml = page({ explain: { ai: 'off', text: null } });
+    expect(plainHtml).not.toContain('data-testid="household-qtt-explanation"');
+    for (const ai of ['busy', 'budget', 'failed', 'quiet'] as const) {
+      cache.current.clear();
+      const html = page({ explain: { ai, text: null } });
+      expect(html).not.toContain('data-testid="household-qtt-explanation"');
+      expect(html).toBe(plainHtml);
+    }
+
+    cache.current.clear();
+    const heldHtml = page({
+      qtt: qtt({ holds: ['below_threshold'], rate: null, reduction: null }),
+      explain: { ai: 'used', text: 'Doanh thu không vượt ngưỡng nên phần tính thuế đang tạm giữ.' },
+    });
+    expect(heldHtml).toContain('data-testid="household-qtt-explanation"');
+    expect(heldHtml).toContain('Doanh thu không vượt ngưỡng nên phần tính thuế đang tạm giữ.');
   });
 });

@@ -7,7 +7,7 @@ import { InvoiceExtractor, type InvoiceReader } from '@ludy/agent';
 import { LocalDiskStore, S3BlobStore, type BlobStore } from '@ludy/kernel-runtime';
 import type { AlertSink } from '../src/alert.ts';
 import { loadConfig } from '../src/config.ts';
-import { createKernel, defaultAdapters, selfHostBilling, type Billing, type IdentityPort, type KernelAdapters } from '../src/kernel.ts';
+import { createKernel, createStopAll, defaultAdapters, selfHostBilling, singleShutdown, type Billing, type IdentityPort, type KernelAdapters } from '../src/kernel.ts';
 import { sendTestAlert, type ProberConfig } from '../src/prober.ts';
 
 const BASE = { DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: 'x'.repeat(32), AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' };
@@ -140,5 +140,89 @@ describe('the alert port', () => {
     expect(delivered).toEqual(['test']);
     expect(fetch).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith('[prober] test alert sent to pager');
+  });
+});
+
+describe('shutdown promise sharing (#3981)', () => {
+  it('shares one in-flight promise across concurrent singleShutdown calls and runs fn once', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fn = vi.fn(async () => {
+      await gate;
+    });
+    const shutdown = singleShutdown(fn);
+
+    let firstSettled = false;
+    let secondSettled = false;
+    const p1 = shutdown().then(() => {
+      firstSettled = true;
+    });
+    const p2 = shutdown().then(() => {
+      secondSettled = true;
+    });
+
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(firstSettled).toBe(false);
+    expect(secondSettled).toBe(false);
+
+    release();
+    await Promise.all([p1, p2]);
+    expect(firstSettled).toBe(true);
+    expect(secondSettled).toBe(true);
+
+    // Subsequent call after completion reuses the settled promise without invoking fn again.
+    await shutdown();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('createStopAll runs stops in reverse order, isolates errors, and shares the same in-flight promise', async () => {
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const order: string[] = [];
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const stopAll = createStopAll([
+        async () => {
+          order.push('flush');
+        },
+        async () => {
+          order.push('broken');
+          throw new Error('stop boom');
+        },
+        async () => {
+          order.push('worker-start');
+          await slowGate;
+          order.push('worker-end');
+        },
+      ]);
+
+      let secondDone = false;
+      const first = stopAll();
+      const second = stopAll();
+      expect(second).toBe(first);
+      void second.then(() => {
+        secondDone = true;
+      });
+
+      await Promise.resolve();
+      expect(order).toEqual(['worker-start']);
+      expect(secondDone).toBe(false);
+
+      releaseSlow();
+      await Promise.all([first, second]);
+      expect(secondDone).toBe(true);
+      expect(order).toEqual(['worker-start', 'worker-end', 'broken', 'flush']);
+      expect(logged).toHaveBeenCalledTimes(1);
+
+      await stopAll();
+      expect(order).toEqual(['worker-start', 'worker-end', 'broken', 'flush']);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

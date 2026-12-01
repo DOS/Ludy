@@ -5,7 +5,7 @@
 // - a kill switch of scope `module` for the command's module refuses the call with KILL_SWITCH_ON (403), writes nothing and writes the grant's refusal row under the command's own name;
 // - a kill switch of scope `agent` naming the grant refuses it the same way, and a second grant of the org is not touched;
 // - an app the org switched off (ADR-0053, `apps_off`) answers MODULE_OFF (404) with the same audit row, for a write and for a proposal (the gate reads the module of the command the proposal is for);
-// and that `crove_kernel.mcp_switch_check` is the API login's alone, with a pinned search path, refuses a name that is not a module, and answers only for the context the caller entered (its org and its grant). That a released switch lets the next call through, and that a person's own
+// and that `ludy_kernel.mcp_switch_check` is the API login's alone, with a pinned search path, refuses a name that is not a module, and answers only for the context the caller entered (its org and its grant). That a released switch lets the next call through, and that a person's own
 // commands are untouched, are product flows: apps/kernel/test/mcp-grant-switches.db.test.ts.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -30,7 +30,7 @@ const ADS = 'ludy.ads.draft';
 const SOCIAL = 'ludy.social.draft';
 
 suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
-  const dbName = `crove_test_mcp_grant_switches_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_grant_switches_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -57,7 +57,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     const grantId = randomUUID();
     const all = ['ludy.read', ...scopes];
     await q(
-      `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
        VALUES ($1, $2, $3, $4, 'Dy', 'dy.example.org', $5::text[], $6, now(), now() + interval '30 days', $3, 'company', NULL)`,
       [orgId, grantId, owner, `client-${grantId}`, all, `oauth-${grantId}`],
     );
@@ -74,18 +74,18 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
   }
   // The person's own switches, through their commands; the release is the test's own, as a row update (the release command is a person's step-up and is not what is under test).
   const stopModule = async (target: string) => (await runtime.execute<{ killSwitchId: string }>('kernel.agent.kill_switch.engage', { scope: 'module', target }, { actor: person(), orgId })).killSwitchId;
-  const releaseAll = () => q(`UPDATE crove_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, owner]);
+  const releaseAll = () => q(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, owner]);
   const setApp = (module: string, enabled: boolean) => runtime.execute('kernel.org.set_app', { module, enabled }, { actor: person(), orgId, idempotencyKey: randomUUID() });
   // A switch of scope `agent` naming a grant: the table accepts it (a uuid), though no command makes one for a grant today.
-  const stopGrant = (grantId: string) => q(`INSERT INTO crove_kernel.kill_switch (org_id, scope, target, reason, engaged_by) VALUES ($1, 'agent', $2, 'test', $3)`, [orgId, grantId, owner]);
+  const stopGrant = (grantId: string) => q(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by) VALUES ($1, 'agent', $2, 'test', $3)`, [orgId, grantId, owner]);
 
   async function audited(command: string, grantId: string, outcome: 'denied' | 'failed') {
-    const rows = (await q<{ detail: Record<string, unknown> }>(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = $4 AND detail ->> 'mcpGrant' = $3`, [orgId, command, grantId, outcome])).rows;
+    const rows = (await q<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = $4 AND detail ->> 'mcpGrant' = $3`, [orgId, command, grantId, outcome])).rows;
     expect(rows.length, `${command} ${outcome} audit rows of the grant`).toBeGreaterThan(0);
     expect(rows[0]?.detail).toMatchObject({ mcpCall: true, mcpGrant: grantId });
   }
   const rows = async (table: string) => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [orgId])).rows[0]?.n ?? 0;
-  const pending = async (command: string) => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM crove_kernel.proposal WHERE org_id = $1 AND command = $2 AND status = 'pending'`, [orgId, command])).rows[0]?.n ?? 0;
+  const pending = async (command: string) => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.proposal WHERE org_id = $1 AND command = $2 AND status = 'pending'`, [orgId, command])).rows[0]?.n ?? 0;
 
   interface Entry {
     label: string;
@@ -96,10 +96,10 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     count: () => Promise<number>;
   }
   const entries: Entry[] = [
-    { label: 'the kernel R1 twin (Hộp thư)', module: 'kernel', scope: ENGAGE, command: 'kernel.mcp.party_create', input: () => ({ kind: 'person', name: `Khách ${counter++}` }), count: () => rows('crove_kernel.party') },
-    { label: 'the CRM R1 twin', module: 'crm', scope: ENGAGE, command: 'crm.mcp.deal_create', input: () => ({ partyId: party, title: `Cơ hội ${counter++}`, amount: '1000000', expectedClose: null }), count: () => rows('crove_crm.deal') },
-    { label: 'the Ads draft', module: 'ads', scope: ADS, command: 'ads.mcp.campaign_draft_save', input: () => ({ adAccountId: adAccount, plan: { name: `Nháp ${counter++}`, objective: 'traffic', dailyBudget: '200000' } }), count: () => rows('crove_ads.ad_campaign_draft') },
-    { label: 'the Social draft', module: 'social', scope: SOCIAL, command: 'social.mcp.draft_create', input: () => ({ body: `Bài ${counter++}`, channels: [{ connectionId: socialChannel }] }), count: () => rows('crove_social.post') },
+    { label: 'the kernel R1 twin (Hộp thư)', module: 'kernel', scope: ENGAGE, command: 'kernel.mcp.party_create', input: () => ({ kind: 'person', name: `Khách ${counter++}` }), count: () => rows('ludy_kernel.party') },
+    { label: 'the CRM R1 twin', module: 'crm', scope: ENGAGE, command: 'crm.mcp.deal_create', input: () => ({ partyId: party, title: `Cơ hội ${counter++}`, amount: '1000000', expectedClose: null }), count: () => rows('ludy_crm.deal') },
+    { label: 'the Ads draft', module: 'ads', scope: ADS, command: 'ads.mcp.campaign_draft_save', input: () => ({ adAccountId: adAccount, plan: { name: `Nháp ${counter++}`, objective: 'traffic', dailyBudget: '200000' } }), count: () => rows('ludy_ads.ad_campaign_draft') },
+    { label: 'the Social draft', module: 'social', scope: SOCIAL, command: 'social.mcp.draft_create', input: () => ({ body: `Bài ${counter++}`, channels: [{ connectionId: socialChannel }] }), count: () => rows('ludy_social.post') },
   ];
   const call = (e: Entry, g: { actor: UserActor }) => runtime.execute(e.command, e.input(), { actor: g.actor, orgId });
 
@@ -114,9 +114,9 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     const pool = createDbPool({ connectionString: app.toString(), max: 6 }, dbIds);
     pools.push(pool);
@@ -127,13 +127,13 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     });
     owner = await upsertIdentity(db, { issuer: 'mcp-grant-switches', subject: `owner-${randomUUID()}`, email: `owner-${randomUUID().slice(0, 8)}@mcp-grant-switches.test`, name: 'owner' });
     orgId = (await createOrg(runtime, person(), 'Grant switches')).orgId;
-    party = (await q<{ id: string }>(`INSERT INTO crove_kernel.party (org_id, kind, name, source_trust) VALUES ($1, 'person', 'Khách có sẵn', 'user') RETURNING id`, [orgId])).rows[0]?.id as string;
+    party = (await q<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, kind, name, source_trust) VALUES ($1, 'person', 'Khách có sẵn', 'user') RETURNING id`, [orgId])).rows[0]?.id as string;
     const connection = randomUUID();
-    await q(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', 'act-1', 'Tài khoản QC', $3)`, [orgId, connection, owner]);
+    await q(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', 'act-1', 'Tài khoản QC', $3)`, [orgId, connection, owner]);
     adAccount = randomUUID();
-    await q(`INSERT INTO crove_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', 'act-1', 'Tài khoản QC', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')`, [orgId, adAccount, connection]);
+    await q(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', 'act-1', 'Tài khoản QC', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')`, [orgId, adAccount, connection]);
     socialChannel = randomUUID();
-    await q(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-social-1', 'Trang', $3)`, [orgId, socialChannel, owner]);
+    await q(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-social-1', 'Trang', $3)`, [orgId, socialChannel, owner]);
   }, 300_000);
 
   afterAll(async () => {
@@ -243,7 +243,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
   });
 
   it('gives the switch check to the API login alone, with a pinned search path, and refuses a name that is not a module', async () => {
-    const fn = 'crove_kernel.mcp_switch_check(uuid,uuid,text)';
+    const fn = 'ludy_kernel.mcp_switch_check(uuid,uuid,text)';
     const { rows: logins, activeAllowed } = await admin((c) => auditRoleFunctionExecute(c, dbIds, fn, ['crove_app'], 'non_system'));
     expect(logins.some((r) => r.rolname === activeAllowed[0] && r.ok), `active role ${activeAllowed[0]} executes the switch check`).toBe(true);
     for (const { rolname, ok, expected } of logins) {
@@ -251,7 +251,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     }
     expect((await q<{ ok: boolean }>(`SELECT has_function_privilege('public', '${fn}', 'EXECUTE') AS ok`)).rows[0]?.ok).toBe(false);
     expect((await q(`SELECT proconfig FROM pg_proc WHERE oid = '${fn}'::regprocedure`)).rows[0]).toEqual({ proconfig: ['search_path=pg_catalog, pg_temp'] });
-    await expect(q(`SELECT crove_kernel.mcp_switch_check($1::uuid, $2::uuid, 'Not A Module')`, [orgId, randomUUID()])).rejects.toThrow(/MCP_GRANT_SCOPE/);
+    await expect(q(`SELECT ludy_kernel.mcp_switch_check($1::uuid, $2::uuid, 'Not A Module')`, [orgId, randomUUID()])).rejects.toThrow(/MCP_GRANT_SCOPE/);
   });
 
   it('answers a switch check only for the context the caller entered: no context, another org or another grant is refused and tells nothing about a switch', async () => {
@@ -260,31 +260,31 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     await stopModule('crm');
     try {
       // No sealed context (the superuser's own session): refused before any switch row is read, so an engaged switch is not told.
-      await expect(q(`SELECT crove_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [orgId, g.grantId])).rejects.toThrow(/MCP_SWITCH_CONTEXT/);
+      await expect(q(`SELECT ludy_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [orgId, g.grantId])).rejects.toThrow(/MCP_SWITCH_CONTEXT/);
       // The API login, in the entered context of the first grant.
       const app = new URL(adminUrl);
-      app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+      app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       app.password = 'test-app-pw';
       const c = createDbClient({ connectionString: app.toString() }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
-        await c.query(`SELECT crove_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
+        await c.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
         // Another grant of the same org, and another org with the same grant: both are about a call that is not this one.
-        await expect(c.query(`SELECT crove_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [orgId, other.grantId])).rejects.toThrow(/MCP_SWITCH_CONTEXT/);
+        await expect(c.query(`SELECT ludy_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [orgId, other.grantId])).rejects.toThrow(/MCP_SWITCH_CONTEXT/);
         await c.query('ROLLBACK');
         await c.query('BEGIN');
-        await c.query(`SELECT crove_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
-        await expect(c.query(`SELECT crove_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [randomUUID(), g.grantId])).rejects.toThrow(/MCP_SWITCH_CONTEXT/);
+        await c.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
+        await expect(c.query(`SELECT ludy_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [randomUUID(), g.grantId])).rejects.toThrow(/MCP_SWITCH_CONTEXT/);
         await c.query('ROLLBACK');
         // The control: about its own org and grant the check still reads the switch, so the binding does not blind it.
         await c.query('BEGIN');
-        await c.query(`SELECT crove_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
-        await expect(c.query(`SELECT crove_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [orgId, g.grantId])).rejects.toThrow(/KILL_SWITCH_ON/);
+        await c.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
+        await expect(c.query(`SELECT ludy_kernel.mcp_switch_check($1::uuid, $2::uuid, 'crm')`, [orgId, g.grantId])).rejects.toThrow(/KILL_SWITCH_ON/);
         await c.query('ROLLBACK');
         await c.query('BEGIN');
-        await c.query(`SELECT crove_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
-        await expect(c.query(`SELECT crove_kernel.mcp_switch_check($1::uuid, $2::uuid, 'ads')`, [orgId, g.grantId])).resolves.toBeDefined();
+        await c.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgId, g.grantId, ENGAGE]);
+        await expect(c.query(`SELECT ludy_kernel.mcp_switch_check($1::uuid, $2::uuid, 'ads')`, [orgId, g.grantId])).resolves.toBeDefined();
         await c.query('ROLLBACK');
       } finally {
         await c.end();

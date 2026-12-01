@@ -32,7 +32,13 @@ const IMPORTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // The spreadsheets a report arrives as (an .xlsx may be stored as a ZIP), as the report readers take them.
 const SHEET_TYPES = ['application/zip', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv'];
 // A file the worker's readers took for a bank statement or a marketplace report is not this path's: only a spreadsheet whose latest run is `unsupported` and names none of those kinds is.
-const READ_KINDS = ['bank_statement', 'marketplace_orders', 'marketplace_income'];
+// Keep the literal NOT IN list in sync with partial index extraction_org_unrecognised_idx (migration 20270405260000) so Postgres proves predicate implication on custom and generic plans alike.
+const UNRECOGNISED_EXTRACTION = sql<boolean>`
+  EXISTS (
+    SELECT 1 FROM ludy_kernel.extraction x
+     WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method = 'unsupported'
+       AND x.version = (SELECT max(v.version) FROM ludy_kernel.extraction v WHERE v.org_id = x.org_id AND v.file_id = x.file_id)
+       AND coalesce(x.result ->> 'kind', '') NOT IN ('bank_statement', 'marketplace_orders', 'marketplace_income'))`;
 // A check asked this recently and still waiting is the running one; later than that a press asks again (a lost job must not block the file for ever).
 const RUNNING_MS = MARKETPLACE_COLUMN_RUNNING_MINUTES * 60 * 1000;
 
@@ -57,11 +63,7 @@ async function unrecognisedSheet(ctx: CommandContext | QueryContext, fileId: str
       FROM ludy_kernel.file f
      WHERE f.org_id = ${ctx.orgId}::uuid AND f.id = ${fileId}::uuid AND f.original_deleted_at IS NULL
        AND f.content_type = ANY(${SHEET_TYPES}::text[])
-       AND EXISTS (
-         SELECT 1 FROM ludy_kernel.extraction x
-          WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method = 'unsupported'
-            AND x.version = (SELECT max(v.version) FROM ludy_kernel.extraction v WHERE v.org_id = x.org_id AND v.file_id = x.file_id)
-            AND coalesce(x.result ->> 'kind', '') <> ALL(${READ_KINDS}::text[]))`.execute(ctx.trx);
+       AND ${UNRECOGNISED_EXTRACTION}`.execute(ctx.trx);
   return rows[0] ?? null;
 }
 
@@ -227,25 +229,26 @@ export const marketplaceColumns = defineQuery({
   },
 });
 
+/** Builds the exact SQL query used by `marketplaceColumnsFiles` so query-plan tests can EXPLAIN the compiled statement (#4216). */
+export function buildMarketplaceColumnsFilesQuery(orgId: string) {
+  return sql<{ id: string; filename: string; created_at: Date | string; state: string | null }>`
+      SELECT f.id::text AS id, f.filename, f.created_at, c.state
+        FROM ludy_kernel.file f
+        LEFT JOIN ludy_finance.marketplace_column_check c ON c.org_id = f.org_id AND c.file_id = f.id
+       WHERE f.org_id = ${orgId}::uuid AND f.original_deleted_at IS NULL
+         AND f.content_type = ANY(${SHEET_TYPES}::text[])
+         AND ${UNRECOGNISED_EXTRACTION}
+       ORDER BY f.created_at DESC, f.id DESC
+       LIMIT ${MARKETPLACE_COLUMN_FILES_LIMIT}`;
+}
+
 // The org's unrecognised spreadsheets for the screen's card: the same test as `unrecognisedSheet`, newest first, with where each check stands. Names and states only: no sheet, no preview.
 export const marketplaceColumnsFiles = defineQuery({
   name: 'finance.marketplace.columns_files',
   input: z.strictObject({}),
   access: IMPORTERS,
   handler: async (ctx): Promise<MarketplaceColumnsFile[]> => {
-    const { rows } = await sql<{ id: string; filename: string; created_at: Date | string; state: string | null }>`
-      SELECT f.id::text AS id, f.filename, f.created_at, c.state
-        FROM ludy_kernel.file f
-        LEFT JOIN ludy_finance.marketplace_column_check c ON c.org_id = f.org_id AND c.file_id = f.id
-       WHERE f.org_id = ${ctx.orgId}::uuid AND f.original_deleted_at IS NULL
-         AND f.content_type = ANY(${SHEET_TYPES}::text[])
-         AND EXISTS (
-           SELECT 1 FROM ludy_kernel.extraction x
-            WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method = 'unsupported'
-              AND x.version = (SELECT max(v.version) FROM ludy_kernel.extraction v WHERE v.org_id = x.org_id AND v.file_id = x.file_id)
-              AND coalesce(x.result ->> 'kind', '') <> ALL(${READ_KINDS}::text[]))
-       ORDER BY f.created_at DESC, f.id DESC
-       LIMIT ${MARKETPLACE_COLUMN_FILES_LIMIT}`.execute(ctx.trx);
+    const { rows } = await buildMarketplaceColumnsFilesQuery(ctx.orgId).execute(ctx.trx);
     return rows.map((r) => ({ fileId: r.id, filename: r.filename, createdAt: iso(r.created_at), state: (r.state ?? 'none') as MarketplaceColumnsFile['state'] }));
   },
 });

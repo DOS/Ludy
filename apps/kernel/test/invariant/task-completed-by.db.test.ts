@@ -72,13 +72,13 @@ suite('task.completed_by security invariants (#4821)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const uApp = new URL(adminUrl);
-    uApp.username = dbIds.roleName('crove_app');
+    uApp.username = dbIds.roleName('ludy_app');
     uApp.password = 'test-app-pw';
     const uWorker = new URL(adminUrl);
-    uWorker.username = dbIds.roleName('crove_worker');
+    uWorker.username = dbIds.roleName('ludy_worker');
     uWorker.password = 'test-worker-pw';
     workerUrl = uWorker.toString();
 
@@ -139,7 +139,7 @@ suite('task.completed_by security invariants (#4821)', () => {
     const otherOrg = await createOrg(appRt, asUser(otherOwner), 'Cong ty Khac Inv');
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
         [org.orgId, staffA, staffB, viewer],
       );
@@ -153,7 +153,7 @@ suite('task.completed_by security invariants (#4821)', () => {
       await enterUser(appClient, staffA, org.orgId);
 
       const spoofDoneIns = await appClient.query<{ id: string; completed_by: string | null; done_at: Date | null }>(
-        `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, status, completed_by)
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, status, completed_by)
          VALUES ($1, 'Spoofed done insert', 'human', 'user', 'done', $2)
          RETURNING id, completed_by, done_at`,
         [org.orgId, staffB],
@@ -162,7 +162,7 @@ suite('task.completed_by security invariants (#4821)', () => {
       expect(spoofDoneIns.rows[0]?.done_at).not.toBeNull();
 
       const spoofDoneUpd = await appClient.query<{ completed_by: string | null }>(
-        `UPDATE crove_kernel.task
+        `UPDATE ludy_kernel.task
             SET completed_by = $1
           WHERE org_id = $2 AND id = $3
           RETURNING completed_by`,
@@ -171,7 +171,7 @@ suite('task.completed_by security invariants (#4821)', () => {
       expect(spoofDoneUpd.rows[0]?.completed_by).toBe(staffA);
 
       const reopenUpd = await appClient.query<{ completed_by: string | null; done_at: Date | null }>(
-        `UPDATE crove_kernel.task
+        `UPDATE ludy_kernel.task
             SET status = 'todo', completed_by = $1
           WHERE org_id = $2 AND id = $3
           RETURNING completed_by, done_at`,
@@ -180,7 +180,7 @@ suite('task.completed_by security invariants (#4821)', () => {
       expect(reopenUpd.rows[0]).toEqual({ completed_by: null, done_at: null });
 
       const spoofTodoIns = await appClient.query<{ completed_by: string | null; done_at: Date | null }>(
-        `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, status, completed_by)
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, status, completed_by)
          VALUES ($1, 'Non-done with spoofed completed_by', 'human', 'user', 'todo', $2)
          RETURNING completed_by, done_at`,
         [org.orgId, staffA],
@@ -195,7 +195,7 @@ suite('task.completed_by security invariants (#4821)', () => {
     // 2. Superuser non-done INSERT triggers coerce completed_by to NULL; bypassing triggers hits CHECK constraint.
     await withAdmin(async (c) => {
       const coerced = await c.query<{ completed_by: string | null; done_at: Date | null }>(
-        `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, status, completed_by)
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, status, completed_by)
          VALUES ($1, 'Admin non-done coerced', 'human', 'user', 'todo', $2)
          RETURNING completed_by, done_at`,
         [org.orgId, staffA],
@@ -204,10 +204,10 @@ suite('task.completed_by security invariants (#4821)', () => {
 
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE crove_kernel.task DISABLE TRIGGER task_before_insert');
+        await c.query('ALTER TABLE ludy_kernel.task DISABLE TRIGGER task_before_insert');
         await expect(
           c.query(
-            `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, status, completed_by)
+            `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, status, completed_by)
              VALUES ($1, 'Bypass trigger insert', 'human', 'user', 'todo', $2)`,
             [org.orgId, staffA],
           ),
@@ -217,16 +217,16 @@ suite('task.completed_by security invariants (#4821)', () => {
       }
 
       const validDone = await c.query<{ id: string }>(
-        `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, status, done_at, completed_by)
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, status, done_at, completed_by)
          VALUES ($1, 'Done with completer', 'human', 'user', 'done', pg_catalog.now(), $2)
          RETURNING id`,
         [org.orgId, staffA],
       );
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE crove_kernel.task DISABLE TRIGGER task_before_update');
+        await c.query('ALTER TABLE ludy_kernel.task DISABLE TRIGGER task_before_update');
         await expect(
-          c.query(`UPDATE crove_kernel.task SET status = 'in_progress' WHERE org_id = $1 AND id = $2`, [org.orgId, validDone.rows[0]!.id]),
+          c.query(`UPDATE ludy_kernel.task SET status = 'in_progress' WHERE org_id = $1 AND id = $2`, [org.orgId, validDone.rows[0]!.id]),
         ).rejects.toThrow(/task_completed_by_done_only/);
       } finally {
         await c.query('ROLLBACK');
@@ -279,13 +279,13 @@ suite('task.completed_by security invariants (#4821)', () => {
     await workerClient.connect();
     try {
       await workerClient.query('BEGIN');
-      await workerClient.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+      await workerClient.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
         org.orgId,
         agentActor.agentId,
         agentActor.runId,
       ]);
       await expect(
-        workerClient.query('UPDATE crove_kernel.task SET completed_by = $1 WHERE id = $2', [owner, tAgentGuard]),
+        workerClient.query('UPDATE ludy_kernel.task SET completed_by = $1 WHERE id = $2', [owner, tAgentGuard]),
       ).rejects.toThrow(/AGENT_TASK_FIELD/);
     } finally {
       await workerClient.query('ROLLBACK').catch(() => {});
@@ -300,7 +300,7 @@ suite('task.completed_by security invariants (#4821)', () => {
 
     await withAdmin(async (c) => {
       const { rows } = await c.query<{ status: string; completed_by: string | null; done_at: Date | null }>(
-        'SELECT status, completed_by, done_at FROM crove_kernel.task WHERE org_id = $1 AND id = $2',
+        'SELECT status, completed_by, done_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
         [org.orgId, tAgentDone],
       );
       expect(rows[0]?.status).toBe('done');
@@ -325,7 +325,7 @@ suite('task.completed_by security invariants (#4821)', () => {
     const noCtxClient = await appPool.connect();
     try {
       const noCtxUpd = await noCtxClient.query(
-        `UPDATE crove_kernel.task
+        `UPDATE ludy_kernel.task
             SET completed_by = $1, done_at = '2026-01-01T00:00:00.000Z'
           WHERE org_id = $2 AND id = $3`,
         [staffB, org.orgId, tDoneImmutable],
@@ -338,7 +338,7 @@ suite('task.completed_by security invariants (#4821)', () => {
     await withAdmin(async (c) => {
       const before = (
         await c.query<{ completed_by: string | null; done_at: Date }>(
-          'SELECT completed_by, done_at FROM crove_kernel.task WHERE org_id = $1 AND id = $2',
+          'SELECT completed_by, done_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
           [org.orgId, tDoneImmutable],
         )
       ).rows[0]!;
@@ -346,7 +346,7 @@ suite('task.completed_by security invariants (#4821)', () => {
 
       const after = (
         await c.query<{ completed_by: string | null; done_at: Date }>(
-          `UPDATE crove_kernel.task
+          `UPDATE ludy_kernel.task
               SET completed_by = $1, done_at = '2026-01-01T00:00:00.000Z'
             WHERE org_id = $2 AND id = $3
             RETURNING completed_by, done_at`,

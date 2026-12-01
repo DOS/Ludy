@@ -1,5 +1,5 @@
-// BlobStore.list (issue #212): the retention job lists inbound/ and export/ page by page, in key order, and never sees
-// org/ or staging/ keys, temporary files or foreign objects. Local disk on a temporary directory; S3 on a fake client.
+// BlobStore.list (issue #212, #5009): the retention job lists inbound/, export/, tmp/, and org/ page by page, in key order, and never sees
+// staging/ keys, temporary files or foreign objects. Local disk on a temporary directory; S3 on a fake client.
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,7 @@ describe('LocalDiskStore.list', () => {
   const orgB = '00000000-0000-4000-8000-00000000000b';
   const inbound: string[] = [];
   const exports: string[] = [];
+  const orgBlobs: string[] = [];
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'ludy-blob-list-'));
@@ -33,23 +34,30 @@ describe('LocalDiskStore.list', () => {
         await store.put(key, bytes);
         exports.push(key);
       }
+      for (let i = 0; i < 2; i++) {
+        const bytes = encode(`${org} file ${i}`);
+        const key = fileKey(org, sha256Hex(bytes));
+        await store.put(key, bytes);
+        orgBlobs.push(key);
+      }
     }
     inbound.sort();
     exports.sort();
-    // Never listed: an org file, a temporary file of put, and a foreign name.
-    const file = encode('evidence');
-    await store.put(fileKey(orgA, sha256Hex(file)), file);
+    orgBlobs.sort();
+    // Never listed under inbound/ or export/: temporary files of put, and foreign names.
     await writeFile(join(root, 'inbound', `${'a'.repeat(64)}.123.${randomUUID()}.tmp`), 'partial');
     await writeFile(join(root, 'inbound', 'README'), 'x');
     await mkdir(join(root, 'export', 'not-an-org'), { recursive: true });
     await writeFile(join(root, 'export', 'not-an-org', 'b'.repeat(64)), 'x');
+    await writeFile(join(root, 'org', orgA, `${'c'.repeat(64)}.123.${randomUUID()}.tmp`), 'partial');
+    await writeFile(join(root, 'org', orgA, 'README'), 'x');
   });
 
   afterAll(async () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function all(prefix: 'inbound/' | 'export/', limit: number): Promise<{ keys: string[]; pages: number }> {
+  async function all(prefix: 'inbound/' | 'export/' | 'org/', limit: number): Promise<{ keys: string[]; pages: number }> {
     const keys: string[] = [];
     let after: string | null = null;
     let pages = 0;
@@ -69,6 +77,8 @@ describe('LocalDiskStore.list', () => {
     // Across org directories, resuming in the middle of one.
     expect(await all('export/', 2)).toEqual({ keys: exports, pages: 3 });
     expect(await all('export/', 6)).toEqual({ keys: exports, pages: 1 });
+    expect(await all('org/', 2)).toEqual({ keys: orgBlobs, pages: 2 });
+    expect(await all('org/', 10)).toEqual({ keys: orgBlobs, pages: 1 });
   });
 
   it('reports each blob with its modification time', async () => {
@@ -80,7 +90,7 @@ describe('LocalDiskStore.list', () => {
   });
 
   it('refuses a bad prefix, cursor or limit', async () => {
-    await expect(store.list('org/' as 'inbound/', null, 10)).rejects.toThrow(/invalid list prefix/);
+    await expect(store.list('staging/' as 'inbound/', null, 10)).rejects.toThrow(/invalid list prefix/);
     await expect(store.list('inbound/', 'export/x', 10)).rejects.toThrow(/invalid list cursor/);
     await expect(store.list('inbound/', null, 0)).rejects.toThrow(/invalid list limit/);
   });
@@ -89,6 +99,7 @@ describe('LocalDiskStore.list', () => {
     const empty = new LocalDiskStore(join(root, 'nothing-here'));
     expect(await empty.list('inbound/', null, 10)).toEqual({ blobs: [], next: null });
     expect(await empty.list('export/', null, 10)).toEqual({ blobs: [], next: null });
+    expect(await empty.list('org/', null, 10)).toEqual({ blobs: [], next: null });
   });
 });
 
@@ -136,12 +147,17 @@ describe('S3BlobStore.list', () => {
     expect(await store.list('inbound/', null, 10)).toEqual({ blobs: [], next: null });
   });
 
-  it('lists tmp/ the same way and never an org, export, staging or look-alike key the server returns (#3341)', async () => {
+  it('lists tmp/ and org/ the same way and never an unexpected prefix or look-alike key the server returns (#3341, #5009)', async () => {
     const org = randomUUID();
     const keys = [tmpKey(org, sha256Hex('1')), tmpKey(randomUUID(), sha256Hex('2'))].sort();
     const { store, sent } = fake([{ keys: [keys[0], `tmp/${org}/not-a-hash`, fileKey(org, sha256Hex('3')), exportKey(org, sha256Hex('4')), newStagingKey(), keys[1]] }]);
     expect(await store.list('tmp/', null, 100)).toEqual({ blobs: keys.map((key) => ({ key, lastModified: when })), next: null });
     expect(sent[0]?.input).toEqual({ Bucket: 'ludy-files', Prefix: 'tmp/', MaxKeys: 100 });
+
+    const orgKeys = [fileKey(org, sha256Hex('a')), fileKey(randomUUID(), sha256Hex('b'))].sort();
+    const orgFake = fake([{ keys: [orgKeys[0], `org/${org}/not-a-hash`, tmpKey(org, sha256Hex('c')), newStagingKey(), orgKeys[1]] }]);
+    expect(await orgFake.store.list('org/', null, 100)).toEqual({ blobs: orgKeys.map((key) => ({ key, lastModified: when })), next: null });
+    expect(orgFake.sent[0]?.input).toEqual({ Bucket: 'ludy-files', Prefix: 'org/', MaxKeys: 100 });
   });
 
   it('stops on an empty page that still claims more', async () => {

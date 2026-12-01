@@ -49,6 +49,12 @@ import type {
 import { DomainError } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
+export interface PayrollExplainAi {
+  reader: Pick<InboxReader, 'payrollExplain'> | null;
+  budget: DraftBudget;
+  explainBudget?: DraftBudget;
+}
+
 export interface PayrollAi {
   reader: (Pick<InboxReader, 'payrollPrepare' | 'payrollFlag' | 'payrollExplain'> & Partial<Pick<InboxReader, 'payrollDiffExplain'>>) | null;
   budget: DraftBudget;
@@ -67,6 +73,12 @@ export interface PayrollReads {
   previewDiff?: (input: HrPayrollPreviewDiffAsk) => Promise<HrPayrollPreviewDiff>;
 }
 
+export interface SelfPayrollExplainReads {
+  authorize?: () => Promise<unknown>;
+  isAiStopped?: () => Promise<boolean>;
+  payslip(lineId: string): Promise<HrPayslip>;
+}
+
 const monthBefore = (month: string, back: number): string => {
   const [year, m] = month.split('-').map(Number) as [number, number];
   const d = new Date(Date.UTC(year, m - 1 - back, 1));
@@ -74,7 +86,7 @@ const monthBefore = (month: string, back: number): string => {
 };
 
 const payLines = (sheet: HrRunSheet | null): HrLineView[] => (sheet ? sheet.lines.filter((l) => l.kind === 'pay' && l.status === 'calculated' && l.figures !== null) : []);
-const figuresOfLine = (l: HrLineView) => payrollFiguresOf(l.figures as NonNullable<HrLineView['figures']>, l.breakdown);
+const figuresOfLine = (l: HrLineView) => payrollFiguresOf(l.figures as NonNullable<HrLineView['figures']>, l.breakdown, l.inputs);
 
 // The insured wage was cut down to a cap: the insurable pay is above the cap of a fund.
 function insuredAboveCap(breakdown: HrLineView['breakdown']): boolean {
@@ -300,7 +312,14 @@ export async function flagMonth(ai: PayrollAi, reads: PayrollReads, orgId: strin
   }
 }
 
-export async function explainPayslip(ai: PayrollAi, reads: PayrollReads, orgId: string, userId: string, lineId: string, language: 'vi' | 'en'): Promise<HrCoworkerExplained> {
+export async function explainPayslip(
+  ai: PayrollExplainAi,
+  reads: Pick<PayrollReads, 'authorize' | 'payslip'>,
+  orgId: string,
+  userId: string,
+  lineId: string,
+  language: 'vi' | 'en',
+): Promise<HrCoworkerExplained> {
   await reads.authorize?.();
   const none = (state: State): HrCoworkerExplained => ({ ai: state, text: null });
   if (!ai.reader) {
@@ -323,7 +342,7 @@ export async function explainPayslip(ai: PayrollAi, reads: PayrollReads, orgId: 
     const insuranceSuspended = typeof breakdown.insurance?.suspended === 'string' ? breakdown.insurance.suspended : null;
     const request = {
       language,
-      figures: payrollFiguresOf(slip.figures, slip.breakdown),
+      figures: payrollFiguresOf(slip.figures, slip.breakdown, slip.inputs),
       dependentsCounted: dependentsCountedOf(slip.breakdown),
       ...(taxMode !== undefined ? { taxMode } : {}),
       ...(insuranceSuspended !== null ? { insuranceSuspended } : {}),
@@ -339,6 +358,22 @@ export async function explainPayslip(ai: PayrollAi, reads: PayrollReads, orgId: 
   } finally {
     ticket.release();
   }
+}
+
+export async function explainSelfPayslip(
+  ai: PayrollExplainAi,
+  reads: SelfPayrollExplainReads,
+  orgId: string,
+  userId: string,
+  lineId: string,
+  language: 'vi' | 'en',
+): Promise<HrCoworkerExplained> {
+  await reads.authorize?.();
+  if (reads.isAiStopped && (await reads.isAiStopped())) {
+    await reads.payslip(lineId);
+    return { ai: 'off', text: null };
+  }
+  return explainPayslip(ai, reads, orgId, userId, lineId, language);
 }
 
 const isPreviewQuiet = (diff: HrPayrollPreviewDiff): boolean =>

@@ -74,16 +74,23 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/(auth|sessions)[^/]*\.ts$/, 'identity adapter'],
   [/^apps\/kernel\/src\/http\.ts$/, 'HTTP edge (authentication, inbound secret)'],
   [/^apps\/kernel\/src\/oauth-(server|adapter)\.ts$/, 'OAuth 2.1 authorization server'],
-  [/^apps\/kernel\/src\/mcp-(endpoint|protocol|wake[^/]*)\.ts$/, 'MCP edge and wake-up webhook'],
-  [/^apps\/kernel\/src\/(sign-link|sign-direct-link|review-link|quote-link|report-link|booking-page)\.ts$/, 'public-link capability resolver'],
+  [/^apps\/kernel\/src\/mcp-(endpoint|protocol|engage-write|proposal-tools|wake[^/]*)\.ts$/, 'MCP edge, write/proposal tools and wake-up webhook'],
+  [/^apps\/kernel\/src\/(public-page-gate|sign-link|sign-direct-link|sign-public-hub|review-link|quote-link|report-link|minutes-link|booking-page|short-link|bio-page|calendar-feed|booking-feed|projects-public-roadmap)\.ts$/, 'public-link capability resolver'],
   [/^apps\/kernel\/src\/(media-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
   [/^apps\/kernel\/src\/credentials\.ts$/, 'credential broker'],
+  [/^apps\/kernel\/src\/credential-reseal\.ts$/, 'credential and key rotation resealer'],
+  [/^apps\/kernel\/src\/meeting-platform-credential\.ts$/, 'meeting platform OAuth credential lifecycle'],
   [/^apps\/kernel\/src\/export-seal\.ts$/, 'export sealing'],
-  // Sandboxes, media wrapper and browser extension permission policy.
+  [/^apps\/kernel\/src\/media-seal\.ts$/, 'media sealing'],
+  // Sandboxes, media wrapper, browser extension permission policy, and desktop trust boundary.
   [/^apps\/extract\/src\/sandbox\.ts$/, 'extraction parser sandbox'],
   [/^apps\/extract\/src\/seal\.ts$/, 'PDF inspection and sealing'],
   [/^apps\/media\/src\/ffmpeg\.ts$/, 'media processing wrapper'],
   [/^apps\/extension\/src\/manifest-policy\.ts$/, 'extension manifest permission policy'],
+  [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce|prefs)\.ts$/, 'desktop credential, config, and update trust boundary'],
+  [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts)$/, 'desktop capture preload, session permission, and local UI trust boundary'],
+  [/^apps\/desktop\/entitlements\/darwin[^/]*\.plist$/, 'desktop macOS Hardened Runtime entitlements'],
+  [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses)\.mjs$/, 'desktop build and installer packaging'],
   // Schema: every migration change (G6 lists GRANT/POLICY/DEFINER/ROLE; any SQL can drop a trigger or
   // replace a function, so all of them count).
   [/^supabase\/migrations\//, 'migration'],

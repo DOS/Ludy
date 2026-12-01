@@ -6,6 +6,7 @@ import type { FetchLike } from './exchange.ts';
 import type { CaptureHeld } from './capture/consent.ts';
 
 export interface PublicDesktopConfig {
+  desktopSignIn: boolean;
   meetingsDesktopCapture: boolean;
   uploads: 'presigned' | 'direct';
   modules: string[];
@@ -20,10 +21,20 @@ export interface DesktopFeatures {
 export interface DesktopMe {
   tokenId: string;
   orgId: string;
+  userId?: string;
   client: 'desktop' | 'extension';
   scopes: string[];
   expiresAt: string;
   features: DesktopFeatures;
+}
+
+export interface DesktopNotificationItem {
+  id: string;
+  kind: string;
+  subjectType: string | null;
+  subjectId: string | null;
+  createdAt: string;
+  read: boolean;
 }
 
 export interface AgendaEvent {
@@ -56,6 +67,7 @@ export class DesktopApiError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const REVOKE_TIMEOUT_MS = 3_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 async function readFailure(response: Response): Promise<DesktopApiError> {
@@ -99,6 +111,7 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
   return {
     tokenId: typeof body.tokenId === 'string' ? body.tokenId : '',
     orgId: typeof body.orgId === 'string' ? body.orgId : '',
+    ...(typeof body.userId === 'string' && body.userId.length > 0 ? { userId: body.userId } : {}),
     client,
     scopes,
     expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',
@@ -108,6 +121,38 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
       notes: f.notes === true,
     },
   };
+}
+
+export function readDesktopNotifications(raw: unknown): DesktopNotificationItem[] {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null) return [];
+  const { items } = body as { items?: unknown };
+  if (!Array.isArray(items)) return [];
+  const out: DesktopNotificationItem[] = [];
+  for (const row of items) {
+    if (typeof row !== 'object' || row === null) continue;
+    const rec = row as Record<string, unknown>;
+    if (
+      typeof rec.id !== 'string' ||
+      typeof rec.kind !== 'string' ||
+      typeof rec.createdAt !== 'string' ||
+      Number.isNaN(Date.parse(rec.createdAt)) ||
+      typeof rec.read !== 'boolean'
+    ) {
+      continue;
+    }
+    const subjectType = rec.subjectType === null ? null : typeof rec.subjectType === 'string' ? rec.subjectType : null;
+    const subjectId = rec.subjectId === null ? null : typeof rec.subjectId === 'string' ? rec.subjectId : null;
+    out.push({
+      id: rec.id,
+      kind: rec.kind,
+      subjectType,
+      subjectId,
+      createdAt: rec.createdAt,
+      read: rec.read,
+    });
+  }
+  return out;
 }
 
 export function readAgendaNext(raw: unknown): AgendaNext | null {
@@ -148,16 +193,28 @@ export async function fetchPublicConfig(fetchImpl: FetchLike, ludyUrl: string): 
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) return { meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    if (!response.ok) return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     return {
+      desktopSignIn: body?.desktopSignIn !== false,
       meetingsDesktopCapture: body?.meetingsDesktopCapture === true,
       uploads: body?.uploads === 'presigned' ? 'presigned' : 'direct',
       modules: Array.isArray(body?.modules) ? body.modules.filter((m): m is string => typeof m === 'string') : [],
     };
   } catch {
-    return { meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
   }
+}
+
+export async function revokeDesktopToken(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<void> {
+  const response = await fetchImpl(`${ludyUrl}/api/extension/revoke`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: '{}',
+    redirect: 'error',
+    signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+  });
+  await response?.body?.cancel().catch(() => undefined);
 }
 
 export type DesktopMeResult = { status: 'valid'; me: DesktopMe } | { status: 'revoked' } | { status: 'unreachable' };
@@ -201,7 +258,13 @@ export interface DesktopMeetingCreateInput {
   joinUrl?: string;
 }
 
-export async function createDesktopMeeting(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMeetingCreateInput): Promise<{ meetingId: string }> {
+export async function createDesktopMeeting(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: DesktopMeetingCreateInput,
+  options?: { signal?: AbortSignal },
+): Promise<{ meetingId: string }> {
   const capture: { agendaId?: string; joinUrl?: string } = {};
   if (input.agendaId) capture.agendaId = input.agendaId;
   if (input.joinUrl) capture.joinUrl = input.joinUrl;
@@ -217,12 +280,14 @@ export async function createDesktopMeeting(fetchImpl: FetchLike, ludyUrl: string
       ...(capture.agendaId || capture.joinUrl ? { capture } : {}),
     },
   };
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = options?.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
   const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/create`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify(payload),
     redirect: 'error',
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   });
   if (!response.ok) throw await readFailure(response);
   const out = (await response.json().catch(() => null)) as { json?: { meetingId?: unknown } } | null;
@@ -343,4 +408,66 @@ export async function uploadDesktopMedia(
     if (!res.ok) throw await readFailure(res);
     return (await res.json()) as { fileId: string };
   });
+}
+
+export async function fetchDesktopNotifications(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+): Promise<DesktopNotificationItem[]> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/notifications/desktopFeed`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ json: {} }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  return readDesktopNotifications(await response.json().catch(() => null));
+}
+
+export async function clipDesktopNote(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: { title: string; body: string; tags: string[] },
+): Promise<{ noteId: string }> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/notes/clip`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ json: { title: input.title, body: input.body, tags: input.tags } }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as { json?: { noteId?: unknown } } | null;
+  if (typeof out?.json?.noteId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  return { noteId: out.json.noteId };
+}
+
+export async function quickCaptureDesktopTodo(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: { title: string; details: string; dueOn: string | null; dueTime: string | null; timeZone?: string },
+): Promise<{ todoId: string }> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/notes/todos/quickCapture`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      json: {
+        title: input.title,
+        details: input.details,
+        dueOn: input.dueOn,
+        dueTime: input.dueTime,
+        ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+      },
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as { json?: { todoId?: unknown } } | null;
+  if (typeof out?.json?.todoId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  return { todoId: out.json.todoId };
 }

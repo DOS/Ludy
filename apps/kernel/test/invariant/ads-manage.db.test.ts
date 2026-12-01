@@ -12,7 +12,7 @@
 //   4. an UPDATE is the system's settlement of a queued change (applied, failed, unclear), or an owner's, an admin's or the system's cancel of one the job never begun; a
 //      settled change never changes; the stamps (the day it was applied, the time) are the database's; nothing identifying a change ever changes; nothing deletes one;
 //   5. one change of a family at a time while it waits for the platform;
-//   6. the commitment never drops before the platform confirms it (crove_ads.launch_hold, read by crove_ads.launch_commitments): a lower budget or a shorter schedule releases
+//   6. the commitment never drops before the platform confirms it (ludy_ads.launch_hold, read by ludy_ads.launch_commitments): a lower budget or a shorter schedule releases
 //      nothing until it is applied, a raise or an extension still queued or unclear is held as an upper bound, a failed or cancelled one is released, and an archived ad set or
 //      campaign stops committing at the day it was applied.
 // Keep this directory self-contained: import code under test, not fixtures from outside it. Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own
@@ -70,7 +70,7 @@ interface Change {
 const addDays = (day: string, days: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 suite('the changes of a running ad (#3835, W4)', () => {
-  const dbName = `crove_test_adsmanage_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_adsmanage_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -103,7 +103,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const org = await createOrg(runtime, { type: 'user', userId: ownerId, aal: 'aal1' }, `Công ty ${randomUUID().slice(0, 8)}`);
     const out: Org = { orgId: org.orgId, owner: ownerId, admin: await person('admin'), member: await person('member'), viewer: await person('viewer') };
     for (const [role, user] of [['admin', out.admin], ['member', out.member], ['viewer', out.viewer]] as const) {
-      await owner(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [org.orgId, user, role]);
+      await owner(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [org.orgId, user, role]);
     }
     return out;
   }
@@ -113,7 +113,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     return withClient(who === 'system' ? workerUrl : appUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        if (who === 'system') await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org.orgId]);
+        if (who === 'system') await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
         else await enterUser(c, org[who], org.orgId);
         const out = await fn(c);
         if (commit) await c.query('COMMIT');
@@ -132,11 +132,11 @@ suite('the changes of a running ad (#3835, W4)', () => {
       org,
       'owner',
       async (c) => {
-        await c.query('INSERT INTO crove_ads.ad_org_setting (org_id) VALUES ($1) ON CONFLICT DO NOTHING', [org.orgId]);
+        await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id) VALUES ($1) ON CONFLICT DO NOTHING', [org.orgId]);
         if (set.write !== undefined || set.blocked !== undefined) {
-          await c.query(`UPDATE crove_ads.ad_org_setting SET write_enabled = COALESCE($2, write_enabled), launches_blocked = COALESCE($3, launches_blocked) WHERE org_id = $1`, [org.orgId, set.write ?? null, set.blocked ?? null]);
+          await c.query(`UPDATE ludy_ads.ad_org_setting SET write_enabled = COALESCE($2, write_enabled), launches_blocked = COALESCE($3, launches_blocked) WHERE org_id = $1`, [org.orgId, set.write ?? null, set.blocked ?? null]);
         }
-        if (set.accountOn !== undefined) await c.query(`UPDATE crove_ads.ad_account SET write_enabled = $3 WHERE org_id = $1 AND id = $2`, [org.orgId, account, set.accountOn]);
+        if (set.accountOn !== undefined) await c.query(`UPDATE ludy_ads.ad_account SET write_enabled = $3 WHERE org_id = $1 AND id = $2`, [org.orgId, account, set.accountOn]);
       },
       true,
     );
@@ -147,34 +147,34 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const org = await makeOrg();
     const connection = randomUUID();
     const account = randomUUID();
-    await owner(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Thử', '{}', $4)`, [org.orgId, connection, `acct-${connection.slice(0, 8)}`, org.owner]);
-    await owner(`INSERT INTO crove_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Thử', '2025-10-01', 'VND', $5)`, [org.orgId, account, connection, `acct-${connection.slice(0, 8)}`, ZONE]);
+    await owner(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Thử', '{}', $4)`, [org.orgId, connection, `acct-${connection.slice(0, 8)}`, org.owner]);
+    await owner(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Thử', '2025-10-01', 'VND', $5)`, [org.orgId, account, connection, `acct-${connection.slice(0, 8)}`, ZONE]);
     await switches(org, account, { write: true, blocked: false, accountOn: true });
     const draft = randomUUID();
-    await owner(`INSERT INTO crove_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Thử', 'traffic', $4)`, [org.orgId, draft, account, org.owner]);
+    await owner(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Thử', 'traffic', $4)`, [org.orgId, draft, account, org.owner]);
     const launch = randomUUID();
     const start = D(-3);
     const end = D(10);
     await owner(
-      `INSERT INTO crove_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state)
+      `INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state)
        VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, '1400000', $8, $9, 'queued')`,
       [org.orgId, launch, account, draft, randomUUID(), HASH, start, end, org.owner],
     );
-    await inContext(org, 'system', (c) => c.query(`UPDATE crove_ads.ad_launch SET state = 'launching', step = 'campaign' WHERE org_id = $1 AND id = $2`, [org.orgId, launch]), true);
-    const tag = (await rows<{ tag: string }>(`SELECT tag FROM crove_ads.ad_launch WHERE org_id = $1 AND id = $2`, [org.orgId, launch]))[0]?.tag as string;
+    await inContext(org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_launch SET state = 'launching', step = 'campaign' WHERE org_id = $1 AND id = $2`, [org.orgId, launch]), true);
+    const tag = (await rows<{ tag: string }>(`SELECT tag FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [org.orgId, launch]))[0]?.tag as string;
     const ids = { campaign: `cmp-${launch.slice(0, 8)}`, ad_set: `set-${launch.slice(0, 8)}`, ad_1: `ad1-${launch.slice(0, 8)}` };
     for (const [slot, level] of [['campaign', 'campaign'], ['ad_set', 'ad_set'], ['ad_1', 'ad']] as const) {
-      await owner(`INSERT INTO crove_ads.ad_object (org_id, ad_account_id, launch_id, slot, level, external_id, name) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [org.orgId, account, launch, slot, level, ids[slot], `Thử ${tag} ${slot}`]);
+      await owner(`INSERT INTO ludy_ads.ad_object (org_id, ad_account_id, launch_id, slot, level, external_id, name) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [org.orgId, account, launch, slot, level, ids[slot], `Thử ${tag} ${slot}`]);
     }
     // Live: the activation's own rule is not what this file tests (its tests are in the launch's invariants), so the table's owner puts the row there with the guard of the
     // launch set aside for that one statement, as a backfill would.
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE crove_ads.ad_launch DISABLE TRIGGER launch_guard');
-        expect((await c.query(`UPDATE crove_ads.ad_launch SET state = 'live', step = 'live' WHERE org_id = $1 AND id = $2`, [org.orgId, launch])).rowCount).toBe(1);
-        await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
-        const on = await c.query(`SELECT tgenabled::text AS t FROM pg_trigger WHERE tgrelid = 'crove_ads.ad_launch'::regclass AND tgname = 'launch_guard'`);
+        await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+        expect((await c.query(`UPDATE ludy_ads.ad_launch SET state = 'live', step = 'live' WHERE org_id = $1 AND id = $2`, [org.orgId, launch])).rowCount).toBe(1);
+        await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+        const on = await c.query(`SELECT tgenabled::text AS t FROM pg_trigger WHERE tgrelid = 'ludy_ads.ad_launch'::regclass AND tgname = 'launch_guard'`);
         expect(on.rows).toEqual([{ t: 'A' }]);
         await c.query('COMMIT');
       } catch (e) {
@@ -191,7 +191,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const level = change.level ?? (slot === 'campaign' ? 'campaign' : slot === 'ad_set' ? 'ad_set' : 'ad');
     const objectId = change.objectId ?? (slot === 'campaign' ? r.ids.campaign : slot === 'ad_set' ? r.ids.ad_set : r.ids.ad_1);
     return [
-      `INSERT INTO crove_ads.ad_manage_change (org_id, ad_account_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, from_end_on, to_end_on, proposal_id, requested_by)
+      `INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, from_end_on, to_end_on, proposal_id, requested_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
       [r.org.orgId, r.account, r.launch, change.kind, slot, level, objectId, change.fromBudget ?? null, change.toBudget ?? null, change.fromEndOn ?? null, change.toEndOn ?? null, change.proposalId ?? null, r.org.owner],
     ];
@@ -218,12 +218,12 @@ suite('the changes of a running ad (#3835, W4)', () => {
   }
   // The system's settlement of a change (the record step of the job), committed.
   const settle = (r: Rig, id: string, state: 'applied' | 'failed' | 'unclear', code: string | null = null) =>
-    inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = $3, code = $4 WHERE org_id = $1 AND id = $2`, [r.org.orgId, id, state, code]), true);
+    inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = $3, code = $4 WHERE org_id = $1 AND id = $2`, [r.org.orgId, id, state, code]), true);
   const get = async (r: Rig, id: string) =>
-    (await rows<{ state: string; code: string | null; settled_on: string | null; settled_at: Date | null; requested_by: string; proposal_id: string | null; family: string }>(`SELECT state, code, settled_on::text, settled_at, requested_by, proposal_id, family FROM crove_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]))[0];
-  const hold = async (r: Rig) => (await rows<{ daily_budget: string; end_on: string }>(`SELECT daily_budget::text, end_on::text FROM crove_ads.launch_hold($1, $2)`, [r.org.orgId, r.launch]))[0];
+    (await rows<{ state: string; code: string | null; settled_on: string | null; settled_at: Date | null; requested_by: string; proposal_id: string | null; family: string }>(`SELECT state, code, settled_on::text, settled_at, requested_by, proposal_id, family FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]))[0];
+  const hold = async (r: Rig) => (await rows<{ daily_budget: string; end_on: string }>(`SELECT daily_budget::text, end_on::text FROM ludy_ads.launch_hold($1, $2)`, [r.org.orgId, r.launch]))[0];
   const committed = (r: Rig) =>
-    inContext(r.org, 'owner', async (c) => (await c.query<{ daily_budget: string; commit_until: string }>(`SELECT daily_budget, commit_until::text FROM crove_ads.launch_commitments('VND', $1::date, $2::date) WHERE ad_account_id = $3 ORDER BY start_on DESC, commit_until DESC`, [D(-30), D(300), r.account])).rows[0]);
+    inContext(r.org, 'owner', async (c) => (await c.query<{ daily_budget: string; commit_until: string }>(`SELECT daily_budget, commit_until::text FROM ludy_ads.launch_commitments('VND', $1::date, $2::date) WHERE ad_account_id = $3 ORDER BY start_on DESC, commit_until DESC`, [D(-30), D(300), r.account])).rows[0]);
 
   // The execution of an approved proposal, the way the approval runs it: a proposal of the command, approved by the person in context, decided in this very transaction,
   // and the INSERT of the change inside it. `commit` keeps both.
@@ -240,7 +240,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
       try {
         await enterUser(c, r.org[over.who ?? 'owner'], r.org.orgId);
         await c.query(
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id)
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id)
            VALUES ($1, 'ads.manage', $2, $3::text, 'Thử', $4::jsonb, ARRAY[]::uuid[], '[]'::jsonb, CASE WHEN $3::text = 'pending' THEN NULL ELSE $5::uuid END, CASE WHEN $3::text = 'pending' THEN NULL ELSE now() END, CASE WHEN $3::text = 'approved' THEN gen_random_uuid() ELSE NULL END)`,
           [r.org.orgId, command, over.status ?? 'approved', JSON.stringify(payload), over.decidedBy ?? r.org[over.who ?? 'owner']],
         );
@@ -264,15 +264,15 @@ suite('the changes of a running ad (#3835, W4)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     runtime = new Runtime(createDb(pool), { manifests: [...TEST_MANIFESTS, adsManifest.tables] }).register({ commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] });
     today = (await rows<{ d: string }>(`SELECT ((now() AT TIME ZONE $1)::date)::text AS d`, [ZONE]))[0]?.d as string;
@@ -288,53 +288,53 @@ suite('the changes of a running ad (#3835, W4)', () => {
   });
 
   it('gives tenant roles the table to read and its state columns to update, no delete, holds it with a definer guard that fires for every role, and keeps the helpers from every login', async () => {
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant'];
     const priv = await rows<{ role: string; select: boolean; update: boolean; del: boolean; truncate: boolean }>(
-      `SELECT r AS role, has_table_privilege(r, 'crove_ads.ad_manage_change', 'SELECT') AS select, has_table_privilege(r, 'crove_ads.ad_manage_change', 'UPDATE') AS update,
-              has_table_privilege(r, 'crove_ads.ad_manage_change', 'DELETE') AS del, has_table_privilege(r, 'crove_ads.ad_manage_change', 'TRUNCATE') AS truncate
+      `SELECT r AS role, has_table_privilege(r, 'ludy_ads.ad_manage_change', 'SELECT') AS select, has_table_privilege(r, 'ludy_ads.ad_manage_change', 'UPDATE') AS update,
+              has_table_privilege(r, 'ludy_ads.ad_manage_change', 'DELETE') AS del, has_table_privilege(r, 'ludy_ads.ad_manage_change', 'TRUNCATE') AS truncate
        FROM unnest($1::text[]) r`,
       [roles],
     );
     for (const p of priv) expect(p, p.role).toMatchObject({ select: true, update: false, del: false, truncate: false });
     const granted = await rows<{ column_name: string }>(
-      `SELECT a.attname AS column_name FROM pg_attribute a WHERE a.attrelid = 'crove_ads.ad_manage_change'::regclass AND a.attnum > 0 AND NOT a.attisdropped AND has_column_privilege('crove_tenant', a.attrelid, a.attnum, 'UPDATE') ORDER BY 1`,
+      `SELECT a.attname AS column_name FROM pg_attribute a WHERE a.attrelid = 'ludy_ads.ad_manage_change'::regclass AND a.attnum > 0 AND NOT a.attisdropped AND has_column_privilege('ludy_tenant', a.attrelid, a.attnum, 'UPDATE') ORDER BY 1`,
     );
     expect(granted.map((g) => g.column_name)).toEqual(STATE_COLUMNS);
     // The guard: a trigger for insert and update, enabled for every role (a replica role does not skip it), of a definer with a pinned search path that no login role runs.
     const guard = await rows<{ enabled: string; definer: boolean; config: string[] | null; app: boolean; worker: boolean; events: number }>(
-      `SELECT t.tgenabled AS enabled, p.prosecdef AS definer, p.proconfig AS config, has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app, has_function_privilege('crove_worker', p.oid, 'EXECUTE') AS worker, t.tgtype::int AS events
-       FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = 'crove_ads.ad_manage_change'::regclass AND t.tgname = 'manage_change_guard'`,
+      `SELECT t.tgenabled AS enabled, p.prosecdef AS definer, p.proconfig AS config, has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app, has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker, t.tgtype::int AS events
+       FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = 'ludy_ads.ad_manage_change'::regclass AND t.tgname = 'manage_change_guard'`,
     );
     expect(guard).toMatchObject([{ enabled: 'A', definer: true, config: ['search_path=pg_catalog, pg_temp'], app: false, worker: false }]);
     // Row level security is on and forced, with the legal-entity scope RESTRICTIVE as the ledger's.
-    const rls = await rows<{ on: boolean; forced: boolean }>(`SELECT relrowsecurity AS on, relforcerowsecurity AS forced FROM pg_class WHERE oid = 'crove_ads.ad_manage_change'::regclass`);
+    const rls = await rows<{ on: boolean; forced: boolean }>(`SELECT relrowsecurity AS on, relforcerowsecurity AS forced FROM pg_class WHERE oid = 'ludy_ads.ad_manage_change'::regclass`);
     expect(rls[0]?.on).toBe(true);
-    const policies = await rows<{ policyname: string; permissive: string }>(`SELECT policyname, permissive FROM pg_policies WHERE schemaname = 'crove_ads' AND tablename = 'ad_manage_change' ORDER BY policyname`);
+    const policies = await rows<{ policyname: string; permissive: string }>(`SELECT policyname, permissive FROM pg_policies WHERE schemaname = 'ludy_ads' AND tablename = 'ad_manage_change' ORDER BY policyname`);
     expect(policies.find((p) => p.policyname === 'le_scope')).toMatchObject({ permissive: 'RESTRICTIVE' });
     // Every helper is a definer with a pinned search path; the hold and the guard are no login role's, the requeue is the worker's alone, what a plan is judged against is the
     // app's and the worker's.
     const fns = await rows<{ sig: string; definer: boolean; config: string[] | null; app: boolean; worker: boolean; tenant: boolean; pub: boolean }>(
-      `SELECT p.oid::regprocedure::text AS sig, p.prosecdef AS definer, p.proconfig AS config, has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app, has_function_privilege('crove_worker', p.oid, 'EXECUTE') AS worker,
-              has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant, EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS pub
+      `SELECT p.oid::regprocedure::text AS sig, p.prosecdef AS definer, p.proconfig AS config, has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app, has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker,
+              has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant, EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS pub
        FROM pg_proc p
-       WHERE p.oid = ANY (ARRAY[to_regprocedure('crove_ads.launch_hold(uuid, uuid)'), to_regprocedure('crove_ads.manage_change_guard()'), to_regprocedure('crove_ads.manage_requeue(text[], integer)'),
-                                to_regprocedure('crove_ads.launch_commitments_except(text, date, date, uuid)'), to_regprocedure('crove_ads.launch_commitments(text, date, date)'),
-                                to_regprocedure('crove_ads.launch_commitments_of(text, date, date, uuid)'), to_regprocedure('crove_ads.launch_commitments_pick(text, date, date, uuid, uuid)')]::oid[])`,
+       WHERE p.oid = ANY (ARRAY[to_regprocedure('ludy_ads.launch_hold(uuid, uuid)'), to_regprocedure('ludy_ads.manage_change_guard()'), to_regprocedure('ludy_ads.manage_requeue(text[], integer)'),
+                                to_regprocedure('ludy_ads.launch_commitments_except(text, date, date, uuid)'), to_regprocedure('ludy_ads.launch_commitments(text, date, date)'),
+                                to_regprocedure('ludy_ads.launch_commitments_of(text, date, date, uuid)'), to_regprocedure('ludy_ads.launch_commitments_pick(text, date, date, uuid, uuid)')]::oid[])`,
     );
     expect(fns).toHaveLength(7);
     const by = (name: string) => fns.find((f) => f.sig.startsWith(name));
     for (const f of fns) expect(f, f.sig).toMatchObject({ definer: true, config: ['search_path=pg_catalog, pg_temp'], tenant: false, pub: false });
-    expect(by('crove_ads.launch_hold')).toMatchObject({ app: false, worker: false });
-    expect(by('crove_ads.manage_change_guard')).toMatchObject({ app: false, worker: false });
-    expect(by('crove_ads.manage_requeue')).toMatchObject({ app: false, worker: true });
-    expect(by('crove_ads.launch_commitments_except')).toMatchObject({ app: true, worker: true });
-    expect(by('crove_ads.launch_commitments(')).toMatchObject({ app: true, worker: true });
-    expect(by('crove_ads.launch_commitments_of')).toMatchObject({ app: true, worker: true });
+    expect(by('ludy_ads.launch_hold')).toMatchObject({ app: false, worker: false });
+    expect(by('ludy_ads.manage_change_guard')).toMatchObject({ app: false, worker: false });
+    expect(by('ludy_ads.manage_requeue')).toMatchObject({ app: false, worker: true });
+    expect(by('ludy_ads.launch_commitments_except')).toMatchObject({ app: true, worker: true });
+    expect(by('ludy_ads.launch_commitments(')).toMatchObject({ app: true, worker: true });
+    expect(by('ludy_ads.launch_commitments_of')).toMatchObject({ app: true, worker: true });
     // The one body behind them is nobody's but the definers'.
-    expect(by('crove_ads.launch_commitments_pick')).toMatchObject({ app: false, worker: false });
+    expect(by('ludy_ads.launch_commitments_pick')).toMatchObject({ app: false, worker: false });
     // The requeue refuses a login that is not the worker's, whatever it asks.
     await withClient(appUrl, async (c) => {
-      await expect(c.query(`SELECT crove_ads.manage_requeue(ARRAY['sandboxwrite_ads'], 10)`)).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`SELECT ludy_ads.manage_requeue(ARRAY['sandboxwrite_ads'], 10)`)).rejects.toMatchObject({ code: '42501' });
     });
   });
 
@@ -352,7 +352,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
       await admin(async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [r.org.orgId]);
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [r.org.orgId]);
           await refused(c, text, params, 'ADS_MANAGE_FORBIDDEN');
         } finally {
           await c.query('ROLLBACK').catch(() => undefined);
@@ -366,7 +366,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
       await expect(enterUser(c, stranger, r.org.orgId)).rejects.toBeTruthy();
       await c.query('ROLLBACK').catch(() => undefined);
     });
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
     // An owner and an admin do: each kind that only reduces or stops spend, for the objects the launch recorded.
     const made = [
       await request(r, { kind: 'pause', slot: 'ad_1' }, 'owner'),
@@ -393,7 +393,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     for (const [column, value] of [['state', "'applied'"], ['code', "'X'"], ['settled_on', "'2030-01-01'"], ['settled_at', 'now()']] as const) {
       await inContext(r.org, 'owner', (c) =>
         expect(
-          c.query(`INSERT INTO crove_ads.ad_manage_change (org_id, ad_account_id, launch_id, kind, slot, level, object_id, requested_by, ${column}) VALUES ($1, $2, $3, 'pause', 'campaign', 'campaign', $4, $5, ${value})`, [r.org.orgId, r.account, r.launch, r.ids.campaign, r.org.owner]),
+          c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, launch_id, kind, slot, level, object_id, requested_by, ${column}) VALUES ($1, $2, $3, 'pause', 'campaign', 'campaign', $4, $5, ${value})`, [r.org.orgId, r.account, r.launch, r.ids.campaign, r.org.owner]),
           column,
         ).rejects.toMatchObject({ code: expect.stringMatching(/^(42501|23514)$/) }),
       );
@@ -410,13 +410,13 @@ suite('the changes of a running ad (#3835, W4)', () => {
       await admin(async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('ALTER TABLE crove_ads.ad_launch DISABLE TRIGGER launch_guard');
-          await c.query(`UPDATE crove_ads.ad_launch SET state = $3::text, finished_at = CASE WHEN $3::text IN ('stopped', 'cancelled', 'failed') THEN now() ELSE NULL END, commit_until = CASE WHEN $3::text = 'cancelled' THEN NULL ELSE commit_until END WHERE org_id = $1 AND id = $2`, [other.org.orgId, other.launch, state]);
-          await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+          await c.query(`UPDATE ludy_ads.ad_launch SET state = $3::text, finished_at = CASE WHEN $3::text IN ('stopped', 'cancelled', 'failed') THEN now() ELSE NULL END, commit_until = CASE WHEN $3::text = 'cancelled' THEN NULL ELSE commit_until END WHERE org_id = $1 AND id = $2`, [other.org.orgId, other.launch, state]);
+          await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
           await c.query('COMMIT');
         } catch (e) {
           await c.query('ROLLBACK');
-          await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
           throw e;
         }
       });
@@ -432,8 +432,8 @@ suite('the changes of a running ad (#3835, W4)', () => {
     // An account that is not the launch's.
     const elsewhere = randomUUID();
     const connection = randomUUID();
-    await owner(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Khác', '{}', $4)`, [r.org.orgId, connection, `acct-${connection.slice(0, 8)}`, r.org.owner]);
-    await owner(`INSERT INTO crove_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Khác', '2025-10-01', 'VND', $5)`, [r.org.orgId, elsewhere, connection, `acct-${connection.slice(0, 8)}`, ZONE]);
+    await owner(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Khác', '{}', $4)`, [r.org.orgId, connection, `acct-${connection.slice(0, 8)}`, r.org.owner]);
+    await owner(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Khác', '2025-10-01', 'VND', $5)`, [r.org.orgId, elsewhere, connection, `acct-${connection.slice(0, 8)}`, ZONE]);
     const [text, params] = defaults(r, { kind: 'pause' });
     await inContext(r.org, 'owner', (c) => refused(c, text, [r.org.orgId, elsewhere, ...params.slice(2)], 'ADS_MANAGE_FORBIDDEN'));
   });
@@ -465,7 +465,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     await expect(owner(...defaults(r, { kind: 'pause', objectId: 'x'.repeat(65) }))).rejects.toMatchObject({ code: '23514' });
     await expect(owner(...defaults(r, { kind: 'delete' }))).rejects.toMatchObject({ code: '23514' });
     await expect(owner(...defaults(r, { kind: 'pause', slot: 'ad_4', level: 'ad' }))).rejects.toMatchObject({ code: '23514' });
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
   });
 
   it('judges the values a change moves from against what the launch holds now (ADS_MANAGE_STALE), the direction and the limits of a schedule, and what writing off and blocked launches stop', async () => {
@@ -508,12 +508,12 @@ suite('the changes of a running ad (#3835, W4)', () => {
         try {
           await enterUser(c, r.org.owner, r.org.orgId);
           const p = await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, decided_by, decided_at, executed_command_id) VALUES ($1, 'ads.manage', $2, 'approved', 'Thử', $3::jsonb, $4, now(), gen_random_uuid()) RETURNING id`,
+            `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, decided_by, decided_at, executed_command_id) VALUES ($1, 'ads.manage', $2, 'approved', 'Thử', $3::jsonb, $4, now(), gen_random_uuid()) RETURNING id`,
             [r.org.orgId, command, JSON.stringify({ launchId: r.launch, adAccountId: r.account, slot: change.slot ?? 'ad_set', amount: change.kind === 'budget_raise' ? '2100000' : change.kind === 'schedule_extend' ? '2400000' : '1400000', ...(change.toBudget ? { toBudget: change.toBudget } : {}), ...(change.toEndOn ? { toEndOn: change.toEndOn } : {}) }), r.org.owner],
           );
           const [text, params] = defaults(r, { ...change, proposalId: randomUUID() });
           const row = (await c.query<{ id: string }>(text, params)).rows[0] as { id: string };
-          const out = await c.query<{ proposal_id: string; requested_by: string }>(`SELECT proposal_id, requested_by FROM crove_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [r.org.orgId, row.id]);
+          const out = await c.query<{ proposal_id: string; requested_by: string }>(`SELECT proposal_id, requested_by FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [r.org.orgId, row.id]);
           return { proposal: p.rows[0]?.id, ...out.rows[0] };
         } finally {
           await c.query('ROLLBACK').catch(() => undefined);
@@ -549,7 +549,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     // The proposal of an earlier transaction is no licence (it was decided before this statement): committed first, then used from another.
     const earlier = await approved<{ id: string }>(r, RAISE, { commit: true });
     expect(earlier.id).toBeTruthy();
-    await rows(`DELETE FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]);
+    await rows(`DELETE FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]);
     const [text, params] = defaults(r, { ...RAISE, proposalId: randomUUID() });
     await inContext(r.org, 'owner', (c) => refused(c, text, params, 'ADS_MANAGE_FORBIDDEN'));
     // The 90 days of a flight are the database's too: an extension past the ninetieth day is refused even with the right amount.
@@ -565,29 +565,29 @@ suite('the changes of a running ad (#3835, W4)', () => {
     await refuse(EXTEND(r), {});
     await refuse(RESUME, {});
     await switches(r.org, r.account, { blocked: false });
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
   });
 
   it('lets the system settle a queued change and an owner, an admin or the system cancel one the job never begun, and no one else; a settled change never changes; the stamps are the database’s', async () => {
     const r = await rig();
-    const settleBy = (who: Who, id: string, set: string) => inContext(r.org, who, (c) => c.query(`UPDATE crove_ads.ad_manage_change SET ${set} WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]));
+    const settleBy = (who: Who, id: string, set: string) => inContext(r.org, who, (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET ${set} WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]));
     const first = await request(r, LOWER);
     // A person does not settle a change: applied, failed and unclear are the job's record.
     for (const who of ['owner', 'admin', 'member', 'viewer'] as const) {
       for (const state of ['applied', 'failed', 'unclear']) {
-        await inContext(r.org, who, (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = '${state}' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first], 'ADS_MANAGE_FORBIDDEN'));
+        await inContext(r.org, who, (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = '${state}' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first], 'ADS_MANAGE_FORBIDDEN'));
       }
     }
     // A member and a viewer do not cancel one either; an unknown state and a return to queued are no move.
-    for (const who of ['member', 'viewer'] as const) await inContext(r.org, who, (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = 'cancelled' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first], 'ADS_MANAGE_FORBIDDEN'));
+    for (const who of ['member', 'viewer'] as const) await inContext(r.org, who, (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = 'cancelled' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first], 'ADS_MANAGE_FORBIDDEN'));
     await expect(settleBy('system', first, `state = 'bogus'`)).rejects.toMatchObject({ code: '42501' });
     // Nothing that identifies a change ever changes: no column grant for a login, the guard for the table's owner.
     for (const [column, value] of [['kind', "'pause'"], ['to_budget', '1'], ['from_budget', '200000'], ['proposal_id', 'gen_random_uuid()'], ['requested_by', 'gen_random_uuid()'], ['launch_id', 'gen_random_uuid()'], ['object_id', "'x'"], ['slot', "'ad_1'"], ['created_at', 'now()']] as const) {
       await expect(settleBy('system', first, `${column} = ${value}`), column).rejects.toMatchObject({ code: '42501' });
-      await expect(owner(`UPDATE crove_ads.ad_manage_change SET ${column} = ${value} WHERE org_id = $1 AND id = $2`, [r.org.orgId, first]), `${column} (table's owner)`).rejects.toMatchObject({ code: expect.stringMatching(/^(42501|23514|23503)$/) });
+      await expect(owner(`UPDATE ludy_ads.ad_manage_change SET ${column} = ${value} WHERE org_id = $1 AND id = $2`, [r.org.orgId, first]), `${column} (table's owner)`).rejects.toMatchObject({ code: expect.stringMatching(/^(42501|23514|23503)$/) });
     }
     // The system settles it: the day it was applied and the time are the database's, whatever the statement said.
-    await inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = 'applied', settled_on = '2001-01-01', settled_at = '2001-01-01T00:00:00Z' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first]), true);
+    await inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'applied', settled_on = '2001-01-01', settled_at = '2001-01-01T00:00:00Z' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first]), true);
     const done = await get(r, first);
     expect(done).toMatchObject({ state: 'applied', code: null, settled_on: today });
     expect(done?.settled_at).toBeInstanceOf(Date);
@@ -595,22 +595,22 @@ suite('the changes of a running ad (#3835, W4)', () => {
     // A settled change never changes, whoever writes (an owner, the system, the table's owner too).
     for (const who of ['owner', 'admin', 'system'] as const) {
       for (const state of ['cancelled', 'failed', 'applied']) {
-        await inContext(r.org, who, (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = '${state}', code = 'AGAIN' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first], 'ADS_MANAGE_FROZEN'));
+        await inContext(r.org, who, (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = '${state}', code = 'AGAIN' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first], 'ADS_MANAGE_FROZEN'));
       }
     }
-    await expect(owner(`UPDATE crove_ads.ad_manage_change SET state = 'failed' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first])).rejects.toMatchObject({ code: '42501' });
+    await expect(owner(`UPDATE ludy_ads.ad_manage_change SET state = 'failed' WHERE org_id = $1 AND id = $2`, [r.org.orgId, first])).rejects.toMatchObject({ code: '42501' });
     expect((await get(r, first))?.state).toBe('applied');
     // Cancelled by an owner, by an admin, by the system (a stop found it queued): the day applied is for what was applied, never for a cancel.
     for (const who of ['owner', 'admin', 'system'] as const) {
       const id = await request(r, { kind: 'pause', slot: 'ad_1' });
-      await inContext(r.org, who, (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = 'cancelled', code = 'cancelled', settled_on = '2001-01-01' WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]), true);
+      await inContext(r.org, who, (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'cancelled', code = 'cancelled', settled_on = '2001-01-01' WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]), true);
       expect(await get(r, id), who).toMatchObject({ state: 'cancelled', code: 'cancelled', settled_on: null });
       // The stamp of a refused or failed one is the same: no day.
-      await owner(`DELETE FROM crove_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]);
+      await owner(`DELETE FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]);
     }
     for (const state of ['failed', 'unclear'] as const) {
       const id = await request(r, { kind: 'pause', slot: 'ad_1' });
-      await inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = '${state}', code = 'X', settled_on = '2001-01-01' WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]), true);
+      await inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = '${state}', code = 'X', settled_on = '2001-01-01' WHERE org_id = $1 AND id = $2`, [r.org.orgId, id]), true);
       expect(await get(r, id), state).toMatchObject({ state, code: 'X', settled_on: null });
     }
   });
@@ -632,7 +632,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     await settle(r, shorten, 'unclear', 'reconcile_unclear');
     const [again, againParams] = defaults(r, { kind: 'schedule_shorten', fromEndOn: r.end, toEndOn: D(6) });
     await inContext(r.org, 'owner', (c) => refused(c, again, againParams, 'ADS_MANAGE_UNCLEAR'));
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('3');
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('3');
     // A failed change was never made: the unclear one that is newest of the family stands until a read settles it, and once the system settles it the family is free.
     await settle(r, unclearLower, 'failed', 'unclear_not_applied');
     expect(await request(r, { kind: 'budget_lower', fromBudget: '100000', toBudget: '70000' })).toBeTruthy();
@@ -666,22 +666,22 @@ suite('the changes of a running ad (#3835, W4)', () => {
     // A person never settles it, and nothing but applied or failed is a move out of unclear: cancelled, queued, and a new unclear are frozen or no move.
     for (const who of ['owner', 'admin', 'member', 'viewer'] as const) {
       for (const state of ['applied', 'failed', 'cancelled']) {
-        await inContext(r.org, who, (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = '${state}', code = 'X' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
+        await inContext(r.org, who, (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = '${state}', code = 'X' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
       }
     }
-    await inContext(r.org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = 'cancelled', code = 'X' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
-    await inContext(r.org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = 'queued', code = NULL WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
+    await inContext(r.org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = 'cancelled', code = 'X' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
+    await inContext(r.org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = 'queued', code = NULL WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
     // Nothing that identifies the change moves, whoever writes it, from unclear as from queued.
     for (const [column, value] of [['to_budget', '1'], ['kind', "'pause'"], ['launch_id', 'gen_random_uuid()']] as const) {
-      await expect(inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET ${column} = ${value}, state = 'applied' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear])), column).rejects.toMatchObject({ code: '42501' });
+      await expect(inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET ${column} = ${value}, state = 'applied' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear])), column).rejects.toMatchObject({ code: '42501' });
     }
     expect((await get(r, unclear))?.state).toBe('unclear');
     // A newer change of the family that is queued, applied or unclear is what the platform shows: the older unclear one is not settled by a read of it. A raise approved behind it
     // (a raise is not held back by an unclear change) is such a change.
     const raise = await approved<{ id: string }>(r, RAISE, { commit: true });
-    await inContext(r.org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
+    await inContext(r.org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = 'applied' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
     await settle(r, raise.id, 'applied');
-    await inContext(r.org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = 'failed' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
+    await inContext(r.org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = 'failed' WHERE org_id = $1 AND id = $2`, [r.org.orgId, unclear], 'ADS_MANAGE_FROZEN'));
     expect((await get(r, unclear))?.state).toBe('unclear');
     // Another family does not overtake it: a pause is not a change of the budget.
     const other = await rig();
@@ -689,12 +689,12 @@ suite('the changes of a running ad (#3835, W4)', () => {
     await settle(other, lower, 'unclear', 'reconcile_unclear');
     await request(other, { kind: 'pause', slot: 'campaign' });
     // Applied by the system: the day is the database's, the time too, whatever the statement said; and the held budget is the confirmed one.
-    await inContext(other.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = 'applied', code = NULL, settled_on = '2001-01-01' WHERE org_id = $1 AND id = $2`, [other.org.orgId, lower]), true);
+    await inContext(other.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'applied', code = NULL, settled_on = '2001-01-01' WHERE org_id = $1 AND id = $2`, [other.org.orgId, lower]), true);
     expect(await get(other, lower)).toMatchObject({ state: 'applied', code: null, settled_on: today });
     expect(await hold(other)).toEqual({ daily_budget: '60000', end_on: other.end });
     // And it is settled for good: a settled change never changes.
     for (const state of ['failed', 'applied', 'unclear']) {
-      await inContext(other.org, 'system', (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = '${state}', code = 'AGAIN' WHERE org_id = $1 AND id = $2`, [other.org.orgId, lower], 'ADS_MANAGE_FROZEN'));
+      await inContext(other.org, 'system', (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = '${state}', code = 'AGAIN' WHERE org_id = $1 AND id = $2`, [other.org.orgId, lower], 'ADS_MANAGE_FROZEN'));
     }
     // Failed by the system (the object was as it was): nothing was released and nothing is held, and the lower budget the person wanted can be asked for again.
     const third = await rig();
@@ -709,37 +709,37 @@ suite('the changes of a running ad (#3835, W4)', () => {
   it('picks the unclear changes a worker may read, and only the worker: old enough, nothing newer of the family, an active write connection of a provider it has a manager for (#3898)', async () => {
     const r = await rig();
     const connection = randomUUID();
-    await owner(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandboxwrite_ads', $3, 'Thử ghi', '{}', $4)`, [r.org.orgId, connection, `write-${connection.slice(0, 8)}`, r.org.owner]);
+    await owner(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by) VALUES ($1, $2, 'sandboxwrite_ads', $3, 'Thử ghi', '{}', $4)`, [r.org.orgId, connection, `write-${connection.slice(0, 8)}`, r.org.owner]);
     // The account's write connection (its own guard is not what this test is about, so the table's owner sets it with that guard aside for the one statement, as a backfill would).
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE crove_ads.ad_account DISABLE TRIGGER write_connection_guard');
-        await c.query(`UPDATE crove_ads.ad_account SET write_connection_id = $3 WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account, connection]);
-        await c.query('ALTER TABLE crove_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+        await c.query(`UPDATE ludy_ads.ad_account SET write_connection_id = $3 WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account, connection]);
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
         await c.query('COMMIT');
       } catch (e) {
         await c.query('ROLLBACK');
         throw e;
       }
     });
-    const pick = (providers: string[] = ['sandboxwrite_ads']) => withClient(workerUrl, async (c) => (await c.query<{ org_id: string; change_id: string }>(`SELECT org_id, change_id FROM crove_ads.manage_unclear_pick($1::text[], 100)`, [providers])).rows.filter((x) => x.org_id === r.org.orgId));
+    const pick = (providers: string[] = ['sandboxwrite_ads']) => withClient(workerUrl, async (c) => (await c.query<{ org_id: string; change_id: string }>(`SELECT org_id, change_id FROM ludy_ads.manage_unclear_pick($1::text[], 100)`, [providers])).rows.filter((x) => x.org_id === r.org.orgId));
     const unclear = await request(r, LOWER);
     await settle(r, unclear, 'unclear', 'reconcile_unclear');
     // Without the ledger row of its call (begun and committed before the platform is called) there is nothing to read for.
     expect(await pick()).toEqual([]);
     const key = `ads.manage:${unclear}:apply`;
-    await owner(`INSERT INTO crove_kernel.external_call (org_id, key, module, target, step, retry_safety, started_at) VALUES ($1, $2, 'ads', 'launch', 'manage_budget_lower', 'idempotent', now())`, [r.org.orgId, key]);
-    await owner(`UPDATE crove_kernel.external_call SET state = 'ambiguous', error_kind = 'unknown', error_code = 'NETWORK' WHERE org_id = $1 AND key = $2`, [r.org.orgId, key]);
+    await owner(`INSERT INTO ludy_kernel.external_call (org_id, key, module, target, step, retry_safety, started_at) VALUES ($1, $2, 'ads', 'launch', 'manage_budget_lower', 'idempotent', now())`, [r.org.orgId, key]);
+    await owner(`UPDATE ludy_kernel.external_call SET state = 'ambiguous', error_kind = 'unknown', error_code = 'NETWORK' WHERE org_id = $1 AND key = $2`, [r.org.orgId, key]);
     // Too soon: a call whose answer was lost may still be landing.
     expect(await pick()).toEqual([]);
-    await owner(`UPDATE crove_kernel.external_call SET updated_at = now() - interval '11 minutes' WHERE org_id = $1 AND key = $2`, [r.org.orgId, key]);
+    await owner(`UPDATE ludy_kernel.external_call SET updated_at = now() - interval '11 minutes' WHERE org_id = $1 AND key = $2`, [r.org.orgId, key]);
     expect(await pick()).toEqual([{ org_id: r.org.orgId, change_id: unclear }]);
     // A provider the worker has no manager for, and a closed connection, are not picked.
     expect(await pick(['other_ads'])).toEqual([]);
-    await owner(`UPDATE crove_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [r.org.orgId, connection]);
+    await owner(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [r.org.orgId, connection]);
     expect(await pick()).toEqual([]);
-    await owner(`UPDATE crove_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [r.org.orgId, connection]);
+    await owner(`UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [r.org.orgId, connection]);
     expect(await pick()).toEqual([{ org_id: r.org.orgId, change_id: unclear }]);
     // A newer change of its family (queued here) is what the platform shows: the read would say nothing of the older one.
     const raise = await approved<{ id: string }>(r, RAISE, { commit: true });
@@ -749,20 +749,20 @@ suite('the changes of a running ad (#3835, W4)', () => {
     // What begin could only answer "not now" for is not picked, so it cannot crowd out the rest: a schedule change of an account whose zone is not read yet.
     const shorten = await request(r, SHORTEN(r));
     await settle(r, shorten, 'unclear', 'reconcile_unclear');
-    await owner(`INSERT INTO crove_kernel.external_call (org_id, key, module, target, step, retry_safety, started_at) VALUES ($1, $2, 'ads', 'launch', 'manage_schedule_shorten', 'idempotent', now())`, [r.org.orgId, `ads.manage:${shorten}:apply`]);
-    await owner(`UPDATE crove_kernel.external_call SET state = 'ambiguous', error_kind = 'unknown', error_code = 'NETWORK', updated_at = now() - interval '11 minutes' WHERE org_id = $1 AND key = $2`, [r.org.orgId, `ads.manage:${shorten}:apply`]);
+    await owner(`INSERT INTO ludy_kernel.external_call (org_id, key, module, target, step, retry_safety, started_at) VALUES ($1, $2, 'ads', 'launch', 'manage_schedule_shorten', 'idempotent', now())`, [r.org.orgId, `ads.manage:${shorten}:apply`]);
+    await owner(`UPDATE ludy_kernel.external_call SET state = 'ambiguous', error_kind = 'unknown', error_code = 'NETWORK', updated_at = now() - interval '11 minutes' WHERE org_id = $1 AND key = $2`, [r.org.orgId, `ads.manage:${shorten}:apply`]);
     expect((await pick()).map((x) => x.change_id).sort()).toEqual([shorten, unclear].sort());
-    await owner(`UPDATE crove_ads.ad_account SET time_zone = NULL WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account]);
+    await owner(`UPDATE ludy_ads.ad_account SET time_zone = NULL WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account]);
     expect(await pick()).toEqual([{ org_id: r.org.orgId, change_id: unclear }]);
-    await owner(`UPDATE crove_ads.ad_account SET time_zone = $3 WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account, ZONE]);
+    await owner(`UPDATE ludy_ads.ad_account SET time_zone = $3 WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account, ZONE]);
     // Only the worker's login picks, and it settles nothing: a login of the API refuses.
     await withClient(appUrl, async (c) => {
-      await expect(c.query(`SELECT * FROM crove_ads.manage_unclear_pick(ARRAY['sandboxwrite_ads'], 10)`)).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`SELECT * FROM ludy_ads.manage_unclear_pick(ARRAY['sandboxwrite_ads'], 10)`)).rejects.toMatchObject({ code: '42501' });
     });
     const fn = (await rows<{ definer: boolean; config: string[] | null; app: boolean; worker: boolean; tenant: boolean; pub: boolean }>(
-      `SELECT p.prosecdef AS definer, p.proconfig AS config, has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app, has_function_privilege('crove_worker', p.oid, 'EXECUTE') AS worker, has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant,
+      `SELECT p.prosecdef AS definer, p.proconfig AS config, has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app, has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker, has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant,
               EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS pub
-       FROM pg_proc p WHERE p.oid = to_regprocedure('crove_ads.manage_unclear_pick(text[], integer)')`,
+       FROM pg_proc p WHERE p.oid = to_regprocedure('ludy_ads.manage_unclear_pick(text[], integer)')`,
     ))[0];
     expect(fn).toMatchObject({ definer: true, config: ['search_path=pg_catalog, pg_temp'], app: false, worker: true, tenant: false, pub: false });
   });
@@ -771,20 +771,20 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const r = await rig();
     const id = await request(r, LOWER);
     // The job's begin commits the ledger row of the call under this key before the platform is called.
-    await owner(`INSERT INTO crove_kernel.external_call (org_id, key, module, target, step, retry_safety, started_at) VALUES ($1, $2, 'ads', 'launch', 'manage_budget_lower', 'idempotent', now())`, [r.org.orgId, `ads.manage:${id}:apply`]);
+    await owner(`INSERT INTO ludy_kernel.external_call (org_id, key, module, target, step, retry_safety, started_at) VALUES ($1, $2, 'ads', 'launch', 'manage_budget_lower', 'idempotent', now())`, [r.org.orgId, `ads.manage:${id}:apply`]);
     for (const who of ['owner', 'admin', 'system'] as const) {
-      await inContext(r.org, who, (c) => refused(c, `UPDATE crove_ads.ad_manage_change SET state = 'cancelled' WHERE org_id = $1 AND id = $2`, [r.org.orgId, id], 'ADS_MANAGE_FORBIDDEN'));
+      await inContext(r.org, who, (c) => refused(c, `UPDATE ludy_ads.ad_manage_change SET state = 'cancelled' WHERE org_id = $1 AND id = $2`, [r.org.orgId, id], 'ADS_MANAGE_FORBIDDEN'));
     }
     // The job still settles it.
     await settle(r, id, 'applied');
     expect((await get(r, id))?.state).toBe('applied');
     for (const who of ['owner', 'admin', 'system'] as const) {
-      await inContext(r.org, who, (c) => expect(c.query(`DELETE FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId])).rejects.toMatchObject({ code: '42501' }));
-      await inContext(r.org, who, (c) => expect(c.query(`TRUNCATE crove_ads.ad_manage_change`)).rejects.toMatchObject({ code: '42501' }));
+      await inContext(r.org, who, (c) => expect(c.query(`DELETE FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId])).rejects.toMatchObject({ code: '42501' }));
+      await inContext(r.org, who, (c) => expect(c.query(`TRUNCATE ludy_ads.ad_manage_change`)).rejects.toMatchObject({ code: '42501' }));
     }
     // The account's own deletion removes its changes with it (the purge's way).
-    await owner(`DELETE FROM crove_ads.ad_account WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account]);
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
+    await owner(`DELETE FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account]);
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
   });
 
   it('allows one change of a family at a time while it waits for the platform: the budget, the schedule and each object’s status are three families, and a settled change frees its family', async () => {
@@ -797,7 +797,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const c1 = await request(r, { kind: 'pause', slot: 'campaign' });
     const c2 = await request(r, { kind: 'pause', slot: 'ad_set' });
     expect([a, b, c1, c2].map((id) => id)).toHaveLength(4);
-    expect((await rows<{ family: string }>(`SELECT family FROM crove_ads.ad_manage_change WHERE org_id = $1 ORDER BY seq`, [r.org.orgId])).map((f) => f.family)).toEqual(['budget', 'schedule', 'status:campaign', 'status:ad_set']);
+    expect((await rows<{ family: string }>(`SELECT family FROM ludy_ads.ad_manage_change WHERE org_id = $1 ORDER BY seq`, [r.org.orgId])).map((f) => f.family)).toEqual(['budget', 'schedule', 'status:campaign', 'status:ad_set']);
     await expect(request(r, { kind: 'archive', slot: 'campaign' })).rejects.toMatchObject({ code: '23505' });
     // Settled, the family is free again (the new change goes from what the launch now holds).
     await settle(r, a, 'applied');
@@ -815,7 +815,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     expect(await committed(r)).toEqual({ daily_budget: '100000', commit_until: r.end });
     // The platform refused the lower budget: nothing was released; the shorter schedule was cancelled before it began: nothing either.
     await settle(r, lower, 'failed', 'REFUSED');
-    await inContext(r.org, 'owner', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = 'cancelled', code = 'cancelled' WHERE org_id = $1 AND id = $2`, [r.org.orgId, shorten]), true);
+    await inContext(r.org, 'owner', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'cancelled', code = 'cancelled' WHERE org_id = $1 AND id = $2`, [r.org.orgId, shorten]), true);
     expect(await committed(r)).toEqual({ daily_budget: '100000', commit_until: r.end });
     // Unclear (the answer could not be told) releases nothing either: it may not have applied.
     const unclearLower = await request(r, LOWER);
@@ -858,7 +858,7 @@ suite('the changes of a running ad (#3835, W4)', () => {
     expect(await hold(r)).toEqual({ daily_budget: '120000', end_on: r.end });
     // A raise that applied is the confirmed budget; a cancelled one never was held.
     const again = await approved<{ id: string }>(r, { kind: 'budget_raise', fromBudget: '120000', toBudget: '130000' }, { commit: true, amount: String(130000 * 14) });
-    await inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_manage_change SET state = 'cancelled', code = 'cap_lowered' WHERE org_id = $1 AND id = $2`, [r.org.orgId, again.id]), true);
+    await inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'cancelled', code = 'cap_lowered' WHERE org_id = $1 AND id = $2`, [r.org.orgId, again.id]), true);
     expect(await hold(r)).toEqual({ daily_budget: '120000', end_on: r.end });
     const third = await approved<{ id: string }>(r, { kind: 'budget_raise', fromBudget: '120000', toBudget: '140000' }, { commit: true, amount: String(140000 * 14) });
     await settle(r, third.id, 'applied');
@@ -889,12 +889,12 @@ suite('the changes of a running ad (#3835, W4)', () => {
   it('commits each day at the highest budget that may have been running on it: a lower budget releases only the days after it was confirmed, a raise counts from the day before it was asked for, an unclear raise keeps counting for the days it may have run', async () => {
     // The launch's commitment day by day (a launch with a change of the budget answers one row a day).
     const perDay = async (rg: Rig) => {
-      const out = await inContext(rg.org, 'owner', async (c) => (await c.query<{ daily_budget: string; start_on: string; commit_until: string }>(`SELECT daily_budget, start_on::text, commit_until::text FROM crove_ads.launch_commitments('VND', $1::date, $2::date) WHERE ad_account_id = $3`, [D(-30), D(300), rg.account])).rows);
+      const out = await inContext(rg.org, 'owner', async (c) => (await c.query<{ daily_budget: string; start_on: string; commit_until: string }>(`SELECT daily_budget, start_on::text, commit_until::text FROM ludy_ads.launch_commitments('VND', $1::date, $2::date) WHERE ad_account_id = $3`, [D(-30), D(300), rg.account])).rows);
       const days = new Map<string, number>();
       for (const row of out) for (let d = row.start_on; d <= row.commit_until; d = addDays(d, 1)) days.set(d, (days.get(d) ?? 0) + Number(row.daily_budget));
       return days;
     };
-    const asked = async (rg: Rig, id: string) => (await rows<{ d: string }>(`SELECT ((created_at AT TIME ZONE 'UTC')::date - 1)::text AS d FROM crove_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [rg.org.orgId, id]))[0]?.d as string;
+    const asked = async (rg: Rig, id: string) => (await rows<{ d: string }>(`SELECT ((created_at AT TIME ZONE 'UTC')::date - 1)::text AS d FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [rg.org.orgId, id]))[0]?.d as string;
     const upTo = (days: Map<string, number>, from: string, to: string) => [...days.entries()].filter(([d]) => d >= from && d <= to).map(([, v]) => v);
     const all = (v: number, n: number) => Array.from({ length: n }, () => v);
     const span = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
@@ -950,13 +950,13 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const extend = await approved<{ id: string }>(r, EXTEND(r), { commit: true, amount: String(100000 * 24) });
     await settle(r, extend.id, 'applied');
     // Stopped today (the first end, D(10), is in the future; the extended end is D(20)) and wound down: the pause job's work is done.
-    await inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_launch SET state = 'stopped', stop_reason = 'stopped', commit_until = $3::date WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch, today]), true);
+    await inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_launch SET state = 'stopped', stop_reason = 'stopped', commit_until = $3::date WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch, today]), true);
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE crove_ads.ad_launch DISABLE TRIGGER launch_guard');
-        await c.query(`UPDATE crove_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch]);
-        await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+        await c.query(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch]);
+        await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
         await c.query('COMMIT');
       } catch (e) {
         await c.query('ROLLBACK');
@@ -974,13 +974,13 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const r = await rig();
     await approved<{ id: string }>(r, EXTEND(r), { commit: true, amount: String(100000 * 24) });
     // Stopped today (the first end, D(10), is in the future; the extended end is D(20)) and wound down: the pause job's work is done.
-    await inContext(r.org, 'system', (c) => c.query(`UPDATE crove_ads.ad_launch SET state = 'stopped', stop_reason = 'stopped', commit_until = $3::date WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch, today]), true);
+    await inContext(r.org, 'system', (c) => c.query(`UPDATE ludy_ads.ad_launch SET state = 'stopped', stop_reason = 'stopped', commit_until = $3::date WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch, today]), true);
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE crove_ads.ad_launch DISABLE TRIGGER launch_guard');
-        await c.query(`UPDATE crove_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch]);
-        await c.query('ALTER TABLE crove_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+        await c.query(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.launch]);
+        await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
         await c.query('COMMIT');
       } catch (e) {
         await c.query('ROLLBACK');
@@ -1013,10 +1013,10 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const queued = await request(r, LOWER);
     const settled = await request(r, { kind: 'pause', slot: 'campaign' });
     await settle(r, settled, 'applied');
-    const entity = (await rows<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [r.org.orgId, r.org.owner]))[0]?.id as string;
+    const entity = (await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [r.org.orgId, r.org.owner]))[0]?.id as string;
     const before = [await get(r, queued), await get(r, settled)];
-    await admin((c) => c.query(`UPDATE crove_ads.ad_account SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account, entity]));
-    const moved = await rows<{ legal_entity_id: string }>(`SELECT legal_entity_id FROM crove_ads.ad_manage_change WHERE org_id = $1 AND ad_account_id = $2`, [r.org.orgId, r.account]);
+    await admin((c) => c.query(`UPDATE ludy_ads.ad_account SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2`, [r.org.orgId, r.account, entity]));
+    const moved = await rows<{ legal_entity_id: string }>(`SELECT legal_entity_id FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND ad_account_id = $2`, [r.org.orgId, r.account]);
     expect(moved.map((m) => m.legal_entity_id)).toEqual([entity, entity]);
     expect([await get(r, queued), await get(r, settled)]).toEqual(before);
   });
@@ -1026,14 +1026,14 @@ suite('the changes of a running ad (#3835, W4)', () => {
     const raise = await approved<{ id: string }>(r, RAISE, { commit: true });
     expect(raise.id).toBeTruthy();
     const except = (who: Who, launch: string | null) =>
-      inContext(r.org, who, async (c) => (await c.query<{ ad_account_id: string; daily_budget: string }>(`SELECT ad_account_id, daily_budget FROM crove_ads.launch_commitments_except('VND', $1::date, $2::date, $3::uuid)`, [D(-30), D(300), launch])).rows);
+      inContext(r.org, who, async (c) => (await c.query<{ ad_account_id: string; daily_budget: string }>(`SELECT ad_account_id, daily_budget FROM ludy_ads.launch_commitments_except('VND', $1::date, $2::date, $3::uuid)`, [D(-30), D(300), launch])).rows);
     // A launch with a raise answers a row a day: the days before the raise was asked for at the old budget, the days after at the raised one.
     expect([...new Set((await except('owner', null)).map((x) => x.daily_budget))].sort()).toEqual(['100000', '150000']);
     expect(await except('admin', r.launch)).toEqual([]);
     expect([...new Set((await except('system', randomUUID())).map((x) => x.daily_budget))].sort()).toEqual(['100000', '150000']);
     for (const who of ['member', 'viewer'] as const) {
-      await inContext(r.org, who, (c) => refused(c, `SELECT * FROM crove_ads.launch_commitments_except('VND', $1::date, $2::date, NULL)`, [D(-30), D(300)], 'ADS_LAUNCH_FORBIDDEN'));
-      await inContext(r.org, who, (c) => refused(c, `SELECT * FROM crove_ads.launch_commitments('VND', $1::date, $2::date)`, [D(-30), D(300)], 'ADS_LAUNCH_FORBIDDEN'));
+      await inContext(r.org, who, (c) => refused(c, `SELECT * FROM ludy_ads.launch_commitments_except('VND', $1::date, $2::date, NULL)`, [D(-30), D(300)], 'ADS_LAUNCH_FORBIDDEN'));
+      await inContext(r.org, who, (c) => refused(c, `SELECT * FROM ludy_ads.launch_commitments('VND', $1::date, $2::date)`, [D(-30), D(300)], 'ADS_LAUNCH_FORBIDDEN'));
     }
     // Another org's launches are never in the answer. The other org's launch holds the same budget (100 000) as this one's, so the set of budgets cannot show a leak: the rows
     // are compared before and after the other org exists, and every row is this org's own account.
@@ -1043,22 +1043,22 @@ suite('the changes of a running ad (#3835, W4)', () => {
     expect(after).toEqual(own);
     expect(new Set(after.map((x) => x.ad_account_id))).toEqual(new Set([r.account]));
     expect(after.some((x) => x.ad_account_id === other.account)).toBe(false);
-    expect((await inContext(other.org, 'owner', async (c) => (await c.query(`SELECT * FROM crove_ads.launch_commitments('VND', $1::date, $2::date)`, [D(-30), D(300)])).rows)).length).toBe(1);
+    expect((await inContext(other.org, 'owner', async (c) => (await c.query(`SELECT * FROM ludy_ads.launch_commitments('VND', $1::date, $2::date)`, [D(-30), D(300)])).rows)).length).toBe(1);
   });
 
   it('shows a change to the org that made it and to no other: an owner of another org reads and writes none of these rows', async () => {
     const a = await rig();
     const b = await rig();
     const id = await request(a, LOWER);
-    const seen = (r: Rig) => inContext(r.org, 'owner', async (c) => (await c.query<{ id: string }>(`SELECT id FROM crove_ads.ad_manage_change`)).rows.map((x) => x.id));
+    const seen = (r: Rig) => inContext(r.org, 'owner', async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_ads.ad_manage_change`)).rows.map((x) => x.id));
     expect(await seen(a)).toEqual([id]);
     expect(await seen(b)).toEqual([]);
     // The other org's owner cannot settle or cancel it, and an insert of a row of this org from the other's context is refused by row security.
-    await inContext(b.org, 'owner', async (c) => expect((await c.query(`UPDATE crove_ads.ad_manage_change SET state = 'cancelled' WHERE id = $1`, [id])).rowCount).toBe(0));
+    await inContext(b.org, 'owner', async (c) => expect((await c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'cancelled' WHERE id = $1`, [id])).rowCount).toBe(0));
     const [text, params] = defaults(a, { kind: 'pause' });
     await inContext(b.org, 'owner', (c) => expect(c.query(text, params)).rejects.toBeTruthy());
     expect((await get(a, id))?.state).toBe('queued');
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [a.org.orgId]))[0]?.n).toBe('1');
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [a.org.orgId]))[0]?.n).toBe('1');
   });
 
   it('is run by no agent and by none of the commands outside their roles: an agent, a member and a viewer get FORBIDDEN, and the job’s two commands are the system’s alone', async () => {
@@ -1101,6 +1101,6 @@ suite('the changes of a running ad (#3835, W4)', () => {
         expect(refusal, `${name} as ${actor.type}`).toMatchObject({ code: 'FORBIDDEN', status: 403 });
       }
     }
-    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM crove_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
+    expect((await rows<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1`, [r.org.orgId]))[0]?.n).toBe('0');
   });
 });

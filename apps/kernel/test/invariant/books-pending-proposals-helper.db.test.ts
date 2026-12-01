@@ -14,7 +14,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the books regime pending-proposal helper is no definer and pins its search_path (#5320)', () => {
-  const dbName = `crove_test_books_helper_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_books_helper_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -46,7 +46,7 @@ suite('the books regime pending-proposal helper is no definer and pins its searc
         await c.query<{ definer: boolean; config: string[] | null }>(
           `SELECT p.prosecdef AS definer, p.proconfig AS config
            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-           WHERE n.nspname = 'crove_finance' AND p.proname = 'books_pending_proposals'`,
+           WHERE n.nspname = 'ludy_finance' AND p.proname = 'books_pending_proposals'`,
         )
       ).rows;
       expect(rows).toEqual([{ definer: false, config: ['search_path=pg_catalog, pg_temp'] }]);

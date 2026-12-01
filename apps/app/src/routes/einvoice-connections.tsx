@@ -236,7 +236,7 @@ export function EInvoiceConnectionsCard({ role }: { role: Role }) {
   // No provider on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !einvoiceCardShown(offered, list)) return null;
   return (
-    <Card className="block p-4" aria-label={t('title')}>
+    <Card className="block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {loading ? (

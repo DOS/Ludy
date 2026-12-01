@@ -247,4 +247,45 @@ describe('approval executors with biometric step-up and strict offline guard', (
     expect(auth.prompts).toHaveLength(2);
     expect(calls).toEqual(['adv_final', 'trip_l1', 'trip_l1', 'leave_final', 'social_approved']);
   });
+
+  it('completes in-session server MFA step-up and retries approval with the same idempotencyKey', async () => {
+    const auth = fakeLocalAuth({ level: 'biometric', answers: [true, true] });
+    const seenKeys: string[] = [];
+    let attempt = 0;
+    const stepUp = createStepUpGate({
+      localAuth: auth,
+      now: () => 1000,
+      freshMs: 0,
+      serverStepUp: async () => ({ ok: true }),
+    });
+    const client = {
+      inbox: {
+        approve: async (input: { idempotencyKey: string }) => {
+          seenKeys.push(input.idempotencyKey);
+          attempt += 1;
+          if (attempt === 1) throw Object.assign(new Error('Need 2FA'), { code: 'STEP_UP_REQUIRED', status: 403 });
+          return { ok: true };
+        },
+      },
+    } as unknown as LudyClient;
+
+    const ok = await approveInboxProposal(
+      { client, stepUp, crypto: nodeCrypto },
+      { id: 'sp-1', revision: 1, prompt: 'Approve supplier payment' },
+    );
+    expect(ok).toEqual({ ok: true, value: { ok: true } });
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[0]).toBe(seenKeys[1]);
+
+    const mismatchGate = createStepUpGate({
+      localAuth: fakeLocalAuth(),
+      now: () => 1000,
+      serverStepUp: async () => ({ ok: false, reason: 'account-mismatch' }),
+    });
+    const mismatchRes = await approveInboxProposal(
+      { client: { inbox: { approve: async () => { throw Object.assign(new Error('Need 2FA'), { code: 'STEP_UP_REQUIRED', status: 403 }); } } } as unknown as LudyClient, stepUp: mismatchGate, crypto: nodeCrypto },
+      { id: 'sp-1', revision: 1, prompt: 'Approve supplier payment' },
+    );
+    expect(mismatchRes).toEqual({ ok: false, reason: 'server-mfa-account-mismatch' });
+  });
 });

@@ -47,6 +47,7 @@ function appWith(options: { crm?: boolean; entitled?: boolean; found?: ReturnTyp
     installed: (module: string) => (module === 'crm' ? (options.crm ?? true) : true),
     modules: () => ['kernel', 'crm'],
     appOn: async (_orgId: string, module: string) => (module === 'crm' ? (options.entitled ?? true) : true),
+    appEntitled: async (_orgId: string, module: string) => (module === 'crm' ? (options.entitled ?? true) : true),
     orgless: async <O>(fn: (db: unknown) => Promise<O>) => fn(fakeDb),
   } as unknown as Runtime;
   const store = { put: async () => '', get: options.get ?? (async () => options.stored ?? PNG), delete: async () => undefined } as unknown as BlobStore;

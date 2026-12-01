@@ -544,6 +544,11 @@ describe('TaskChecklistSection mounted DOM overlapping edits & 44px targets (#47
       pending[5]!.reject(new Error('NETWORK_ERROR'));
     });
     expect(invalidateSpy).toHaveBeenCalled();
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual([
+      { queryKey: ['tasks'] },
+      { queryKey: ['projects'] },
+      { queryKey: ['notes'] },
+    ]);
     expect(checkboxes().map((cb) => cb.checked)).toEqual([true, true]);
     expect(badgeText()).toBe('2/2');
     invalidateSpy.mockRestore();
@@ -644,10 +649,16 @@ describe('TaskChecklistSection mounted DOM overlapping edits & 44px targets (#47
       expect(checkboxes()[0]!.checked).toBe(false);
       expect(checkboxes()[0]!.disabled).toBe(true);
 
+      invalidateSpy.mockClear();
       await act(async () => {
         pending[1]!.resolve({ taskId: TASK_B, revision: 2 });
       });
-      expect(invalidateSpy).toHaveBeenCalled();
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+      expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual([
+        { queryKey: ['tasks'] },
+        { queryKey: ['projects'] },
+        { queryKey: ['notes'] },
+      ]);
       expect(checkboxes()[0]!.disabled).toBe(false);
       expect(badgeText()).toBe('0/1');
 
@@ -732,11 +743,112 @@ describe('TaskChecklistSection mounted DOM overlapping edits & 44px targets (#47
         { queryKey: ['notes'] },
       ]);
 
+      invalidateSpy.mockClear();
       await act(async () => {
         pending[5]!.reject(new Error('network timeout'));
       });
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+      expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual([
+        { queryKey: ['tasks'] },
+        { queryKey: ['projects'] },
+        { queryKey: ['notes'] },
+      ]);
       expect(container.querySelectorAll('[data-slot="alert"][role="alert"]')).toHaveLength(0);
       expect(checkboxes()[0]!.checked).toBe(false);
+
+      // 7. A -> B -> A return sequence + detached non-stale error invalidation (#5244):
+      // start save on TASK_A, swap to TASK_B, return to TASK_A, start a new save + queued edit before old save resolves,
+      // then verify the stale TASK_A response neither alters the new save's revision nor flushes its queue early.
+      await act(async () => {
+        updateHostProps({
+          taskId: TASK_A,
+          checklist: [
+            { text: 'Việc A1', done: false },
+            { text: 'Việc A2', done: false },
+          ],
+          revision: 5,
+        });
+      });
+      await act(async () => {
+        const cb0 = checkboxes()[0]!;
+        cb0.checked = true;
+        cb0.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      });
+      expect(pending).toHaveLength(7);
+      expect(pending[6]!.variables).toMatchObject({ id: TASK_A, expectedRevision: 5 });
+
+      await act(async () => {
+        updateHostProps({
+          taskId: TASK_B,
+          checklist: [{ text: 'Việc B1', done: true }],
+          revision: 2,
+        });
+      });
+      await act(async () => {
+        updateHostProps({
+          taskId: TASK_A,
+          checklist: [
+            { text: 'Việc A1', done: false },
+            { text: 'Việc A2', done: false },
+          ],
+          revision: 5,
+        });
+      });
+      await act(async () => {
+        const cb0 = checkboxes()[0]!;
+        const cb1 = checkboxes()[1]!;
+        cb0.checked = true;
+        cb0.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+        cb1.checked = true;
+        cb1.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      });
+      expect(pending).toHaveLength(8);
+      expect(pending[7]!.variables).toMatchObject({ id: TASK_A, expectedRevision: 5 });
+
+      invalidateSpy.mockClear();
+      await act(async () => {
+        pending[6]!.resolve({ taskId: TASK_A, revision: 99 });
+      });
+      expect(pending).toHaveLength(8);
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+      expect(checkboxes().map((cb) => cb.disabled)).toEqual([true, true]);
+
+      await act(async () => {
+        pending[7]!.resolve({ taskId: TASK_A, revision: 6 });
+      });
+      expect(pending).toHaveLength(9);
+      expect(pending[8]!.variables).toMatchObject({ id: TASK_A, expectedRevision: 6 });
+      await act(async () => {
+        pending[8]!.resolve({ taskId: TASK_A, revision: 7 });
+      });
+      expect(checkboxes().map((cb) => cb.checked)).toEqual([true, true]);
+      expect(badgeText()).toBe('2/2');
+
+      // Single detached in-flight write rejected with non-stale network error after swap still invalidates stale caches.
+      await act(async () => {
+        const cb0 = checkboxes()[0]!;
+        cb0.checked = false;
+        cb0.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      });
+      expect(pending).toHaveLength(10);
+      await act(async () => {
+        updateHostProps({
+          taskId: TASK_B,
+          checklist: [{ text: 'Việc B1', done: true }],
+          revision: 2,
+        });
+      });
+      invalidateSpy.mockClear();
+      await act(async () => {
+        pending[9]!.reject(new Error('detached write timeout'));
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+      expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual([
+        { queryKey: ['tasks'] },
+        { queryKey: ['projects'] },
+        { queryKey: ['notes'] },
+      ]);
+      expect(checkboxes()[0]!.checked).toBe(true);
     } finally {
       invalidateSpy.mockRestore();
     }

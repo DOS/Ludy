@@ -18,6 +18,8 @@ export interface StoredSession {
   refreshToken: string;
   // The slug of the org the phone works in (one org, one member), or null before the person has chosen.
   orgSlug: string | null;
+  // Kernel user id bound to this stored session once verified online, used to unlock user-bound offline caches safely.
+  userId?: string | null;
 }
 
 export const SESSION_KEY = 'ludy.session.v1';
@@ -40,6 +42,7 @@ function isStoredSession(value: unknown): value is StoredSession & { v: 1 } {
     typeof s.refreshToken === 'string' &&
     s.refreshToken !== '' &&
     (s.orgSlug === null || typeof s.orgSlug === 'string') &&
+    (s.userId === undefined || s.userId === null || (typeof s.userId === 'string' && s.userId.length > 0)) &&
     typeof s.endpoints === 'object' &&
     s.endpoints !== null &&
     typeof s.endpoints.clientId === 'string' &&
@@ -61,7 +64,15 @@ export function createVault(kv: KeyValue): Vault {
       if (raw === null) return null;
       try {
         const value: unknown = JSON.parse(raw);
-        if (isStoredSession(value)) return { serverUrl: value.serverUrl, endpoints: value.endpoints, refreshToken: value.refreshToken, orgSlug: value.orgSlug };
+        if (isStoredSession(value)) {
+          return {
+            serverUrl: value.serverUrl,
+            endpoints: value.endpoints,
+            refreshToken: value.refreshToken,
+            orgSlug: value.orgSlug,
+            ...(value.userId !== undefined ? { userId: value.userId } : {}),
+          };
+        }
       } catch {
         // falls through to the removal below
       }

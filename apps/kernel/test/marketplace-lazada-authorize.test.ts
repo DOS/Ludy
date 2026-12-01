@@ -37,6 +37,15 @@ describe('the address of Lazada\'s consent page', () => {
 });
 
 describe('the trade of the code', () => {
+  it('ignores what the return carried besides the code (Shopee\'s shop id, #5491 slice 3): the same grant, nothing of it in the secret', async () => {
+    const { provider } = setup();
+    const result = await provider.authorize!(SECRET, 'auth-code-1', { shopId: '77777' });
+    if (!('granted' in result)) throw new Error('not granted');
+    expect(result.granted.sellerRef).toBe('1000100');
+    expect(result.granted.secret).not.toContain('77777');
+    expect(Object.hasOwn(JSON.parse(result.granted.secret) as object, 'shopId')).toBe(false);
+  });
+
   it('gives the new sealed secret and the dates for a good code, once', async () => {
     const { provider, fake } = setup();
     const result = await provider.authorize!(SECRET, 'auth-code-1');

@@ -298,6 +298,7 @@ export function TaskChecklistSection({
   const activeKeyRef = useRef<string | null>(null);
   const queuedStepsRef = useRef<TaskChecklistStep[] | null>(null);
   const needsInvalidateRef = useRef(false);
+  const detachedInFlightKeysRef = useRef(new Set<string>());
 
   const setStepsSynced = (next: TaskChecklistStep[]) => {
     stepsRef.current = next;
@@ -317,6 +318,7 @@ export function TaskChecklistSection({
     orpc.tasks.update.mutationOptions({
       onSuccess: (result, variables) => {
         if (variables.id !== taskIdRef.current || variables.idempotencyKey !== activeKeyRef.current) {
+          if (variables.idempotencyKey) detachedInFlightKeysRef.current.delete(variables.idempotencyKey);
           return invalidateTaskQueries();
         }
         if (typeof result?.revision === 'number' && (revisionRef.current === undefined || result.revision > revisionRef.current)) {
@@ -344,7 +346,10 @@ export function TaskChecklistSection({
       },
       onError: (err, variables) => {
         if (variables.id !== taskIdRef.current || variables.idempotencyKey !== activeKeyRef.current) {
-          if (isTaskStaleRevision(err)) {
+          const wasDetachedWrite = variables.idempotencyKey
+            ? detachedInFlightKeysRef.current.delete(variables.idempotencyKey)
+            : false;
+          if (isTaskStaleRevision(err) || wasDetachedWrite) {
             void invalidateTaskQueries();
           }
           return;
@@ -362,7 +367,10 @@ export function TaskChecklistSection({
         }
       },
       onSettled: (_data, _err, variables) => {
-        if (variables.id !== taskIdRef.current || variables.idempotencyKey !== activeKeyRef.current) return;
+        if (variables.id !== taskIdRef.current || variables.idempotencyKey !== activeKeyRef.current) {
+          if (variables.idempotencyKey) detachedInFlightKeysRef.current.delete(variables.idempotencyKey);
+          return;
+        }
         queuedStepsRef.current = null;
         activeKeyRef.current = null;
         inFlightRef.current = false;
@@ -391,6 +399,9 @@ export function TaskChecklistSection({
     if (taskId !== taskIdRef.current) {
       taskIdRef.current = taskId;
       const hadPendingInvalidate = needsInvalidateRef.current;
+      if (inFlightRef.current && activeKeyRef.current !== null) {
+        detachedInFlightKeysRef.current.add(activeKeyRef.current);
+      }
       inFlightRef.current = false;
       activeKeyRef.current = null;
       queuedStepsRef.current = null;

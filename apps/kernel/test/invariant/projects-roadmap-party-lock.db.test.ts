@@ -53,7 +53,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -73,10 +73,10 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
 
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds.roleName('crove_app');
+    appUrl.username = dbIds.roleName('ludy_app');
     appUrl.password = 'test-app-pw';
 
     pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
@@ -135,7 +135,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
       async (c) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.party (org_id, name, kind, email) VALUES ($1, $2, 'person', $3) RETURNING id`,
+            `INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, $2, 'person', $3) RETURNING id`,
             [orgId, name1, email1],
           )
         ).rows[0]!.id,
@@ -153,7 +153,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
       async (c) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.party (org_id, name, kind, email) VALUES ($1, $2, 'person', $3) RETURNING id`,
+            `INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, $2, 'person', $3) RETURNING id`,
             [orgId, name2, email2],
           )
         ).rows[0]!.id,
@@ -207,14 +207,14 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
 
     // Direction 1: signal.create acquires party FOR SHARE first and waits on roadmap_item FOR SHARE;
     // personalDataErase waits on party FOR NO KEY UPDATE until commit, then erases the newly inserted signal.
-    const gate1 = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const gate1 = createDbClient({ connectionString: adminUrl }, dbIds);
     await gate1.connect();
     const d1Errors: unknown[] = [];
     const d1Started: Array<Promise<unknown>> = [];
     try {
       const gate1Pid = (await gate1.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await gate1.query('BEGIN');
-      await gate1.query('SELECT 1 FROM crove_projects.roadmap_item WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, item1.id]);
+      await gate1.query('SELECT 1 FROM ludy_projects.roadmap_item WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, item1.id]);
       const sigPromise1 = track(
         exec<RoadmapSignalCreateResult>(
           'projects.roadmap.signal.create',
@@ -248,7 +248,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
       async (c) =>
         (
           await c.query<{ account_label: string | null; source_party_id: string | null }>(
-            `SELECT account_label, source_party_id FROM crove_projects.roadmap_signal
+            `SELECT account_label, source_party_id FROM ludy_projects.roadmap_signal
               WHERE org_id = $1 AND roadmap_item_id = $2 AND source_type = 'crm.deal' AND source_id = $3`,
             [orgId, item1.id, deal1.id],
           )
@@ -258,14 +258,14 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
 
     // Direction 2: personalDataErase acquires party FOR NO KEY UPDATE first and waits on existingSig2 UPDATE;
     // concurrent signal.create waits on party FOR SHARE instead of reading the stale party name.
-    const gate2 = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const gate2 = createDbClient({ connectionString: adminUrl }, dbIds);
     await gate2.connect();
     const d2Errors: unknown[] = [];
     const d2Started: Array<Promise<unknown>> = [];
     try {
       const gate2Pid = (await gate2.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await gate2.query('BEGIN');
-      await gate2.query('SELECT 1 FROM crove_projects.roadmap_signal WHERE org_id = $1 AND id = $2 FOR UPDATE', [
+      await gate2.query('SELECT 1 FROM ludy_projects.roadmap_signal WHERE org_id = $1 AND id = $2 FOR UPDATE', [
         orgId,
         existingSig2.signal.id,
       ]);
@@ -281,13 +281,13 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
       const erasePid2 = await waitBlocked(gate2Pid, '%update%roadmap_signal%', d2Errors);
       // Prove behaviorally (before queueing a conflicting FOR SHARE waiter on the tuple lock) that personalDataErase
       // holds FOR NO KEY UPDATE rather than FOR UPDATE: FOR KEY SHARE must succeed immediately without blocking.
-      const keyShareProbe = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const keyShareProbe = createDbClient({ connectionString: adminUrl }, dbIds);
       await keyShareProbe.connect();
       try {
         await keyShareProbe.query('BEGIN');
         await keyShareProbe.query("SET LOCAL lock_timeout = '500ms'");
         const keyShareRes = await keyShareProbe.query<{ id: string }>(
-          'SELECT id FROM crove_kernel.party WHERE org_id = $1 AND id = $2 FOR KEY SHARE',
+          'SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR KEY SHARE',
           [orgId, party2],
         );
         expect(keyShareRes.rows).toEqual([{ id: party2 }]);
@@ -319,7 +319,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
       async (c) =>
         (
           await c.query<{ account_label: string | null; source_party_id: string | null }>(
-            `SELECT account_label, source_party_id FROM crove_projects.roadmap_signal
+            `SELECT account_label, source_party_id FROM ludy_projects.roadmap_signal
               WHERE org_id = $1 AND roadmap_item_id = $2 AND source_type = 'crm.deal' AND source_id = $3`,
             [orgId, item1.id, deal2.id],
           )

@@ -10,7 +10,15 @@ type ApprovalActionOutcome<T> =
   | { ok: true; value: T }
   | {
       ok: false;
-      reason: 'biometric' | 'kernel-step-up' | 'offline' | 'auth' | 'refused';
+      reason:
+        | 'biometric'
+        | 'kernel-step-up'
+        | 'server-mfa-cancelled'
+        | 'server-mfa-account-mismatch'
+        | 'server-mfa-failed'
+        | 'offline'
+        | 'auth'
+        | 'refused';
       code?: string | null;
       message?: string;
     };

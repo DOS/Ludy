@@ -84,7 +84,7 @@ One configuration row per GitHub-enabled project:
 - `project_id uuid NOT NULL` -> FK `(org_id, project_id)` to `ludy_projects.project (org_id, id) ON DELETE CASCADE`, `CONSTRAINT github_binding_project_uq UNIQUE (org_id, project_id)`
 - `channel_connection_id uuid NOT NULL` -> composite FK `(org_id, channel_connection_id)` to `ludy_kernel.channel_connection (org_id, id) ON DELETE RESTRICT` (allowed cross-module FK to `ludy_kernel` per `conformance.db.test.ts`; prevents deleting a live connection row while projects depend on it without revoking cleanly)
 - `enabled boolean NOT NULL DEFAULT false`
-- `task_key_prefix text CHECK (task_key_prefix IS NULL OR task_key_prefix ~ '^[A-Z][A-Z0-9]{1,9}$')`
+- `task_key_prefix text CHECK (task_key_prefix IS NULL OR task_key_prefix ~ '^[A-Z][A-Z0-9]{1,7}$')` (2-8 chars)
 - `next_task_number integer NOT NULL DEFAULT 1 CHECK (next_task_number >= 1)`
 - `auto_link_mentions boolean NOT NULL DEFAULT true`
 - `inbound_in_progress_on_pr boolean NOT NULL DEFAULT true`
@@ -228,8 +228,8 @@ GitHub Issue and PR titles, descriptions, branch names, and author logins on pub
 
 1. **Mention & branch extraction (on `pull_request` events from bound repos):**
    - When `binding.auto_link_mentions = true` and `binding.task_key_prefix` is set (e.g., `WEB`), scan `pull_request.title`, `pull_request.body` (first 8 KB), and `pull_request.head.ref` (branch name) for:
-     - Closing patterns: `/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#?(?:#\/)?([A-Z][A-Z0-9]{1,9}-\d+)/gi`
-     - Reference patterns: `/(?:^|[\s/(\[#])(?:#\/)?([A-Z][A-Z0-9]{1,9}-\d+)(?=$|[\s\])/.,:;])/g`
+     - Closing patterns: `/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#?(?:#\/)?([A-Z][A-Z0-9]{1,7}-\d+)/gi`
+     - Reference patterns: `/(?:^|[\s/(\[#])(?:#\/)?([A-Z][A-Z0-9]{1,7}-\d+)(?=$|[\s\])/.,:;])/g`
      - Or explicit Ludy task URLs matching `/o/<slug>/projects/<projectId>...task=<taskId>` for the same org/project.
    - Note: Bare GitHub issue references like `Fixes #42` (without project prefix) are **not** matched against Ludy task numbers to prevent collisions with GitHub issue numbers; instead, when GitHub closes issue `#42`, GitHub emits `issues.closed` for `#42` and Ludy updates every `github_task_link` pointing to `(repo_full_name, 'issue', 42)`.
    - All matching `project_task` rows in the bound project get an idempotent `github_task_link` row (`link_source = 'mention' | 'branch'`).

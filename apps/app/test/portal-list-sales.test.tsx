@@ -44,7 +44,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
 }));
 
 vi.mock('../src/components/entity-switcher.tsx', () => ({
-  useChosenEntity: () => ({ ready: true, legalEntityId: ENTITY_ID }),
+  useChosenEntity: () => ({ ready: true, legalEntityId: ENTITY_ID, entities: [{ id: ENTITY_ID, name: 'Test Entity', isDefault: true }] }),
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -53,7 +53,8 @@ vi.mock('../src/lib/auth.ts', () => ({
 
 const { PortalListPage } = await import('../src/routes/portal-list.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
-const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { setActiveLocale, translatorFor } = await import('../src/i18n/runtime.ts');
+const { ApiError, describeError } = await import('../src/lib/errors.ts');
 
 type ReconcileItem = PortalReconciliation['items'][number];
 type PortalRow = NonNullable<ReconcileItem['portal']>;
@@ -190,5 +191,62 @@ describe('PortalListPage sales customer name display (#2151)', () => {
     const html = render('vi', data);
     expect(html).toContain('1C26TAA-201');
     expect(html).toContain('>-<');
+  });
+
+  it('shows both another seller and another legal entity when sales rows are dropped (#5622)', () => {
+    try {
+      for (const count of [1, 2] as const) {
+        const data = sampleData();
+        data.lists = data.lists.map((l) => ({ ...l, otherBuyerCount: count }));
+
+        const enHtml = render('en', data);
+        const enNoun = count === 1 ? '1 row' : `${count} rows`;
+        const enVerb = count === 1 ? '1 row is' : `${count} rows are`;
+        expect(enHtml).toContain(`${enNoun} of another seller or another legal entity left out`);
+        expect(enHtml).toContain(`ban-ra-09.xlsx: ${enVerb} for another seller or another legal entity`);
+        expect(enHtml).not.toMatch(/[\u2013\u2014]/);
+
+        const viHtml = render('vi', data);
+        expect(viHtml).toContain(`${count} dòng của người bán khác hoặc pháp nhân khác, đã bỏ qua`);
+        expect(viHtml).toContain(`ban-ra-09.xlsx: ${count} dòng là hóa đơn của người bán khác hoặc pháp nhân khác`);
+        expect(viHtml).not.toMatch(/[\u2013\u2014]/);
+      }
+    } finally {
+      setActiveLocale('vi');
+    }
+  });
+});
+
+describe('entity and books switch error fallback copy (#5622, #5443)', () => {
+  it('uses entity-aware English and Vietnamese fallbacks for TAX_CODE_REQUIRED when server text is absent or suppressed', () => {
+    const serverMsg = 'Hãy nhập mã số thuế của pháp nhân "Chi nhánh B" trong Cài đặt trước khi nhập danh sách hóa đơn từ cổng thuế';
+    const err = new ApiError('TAX_CODE_REQUIRED', 409, serverMsg);
+    const enMsg = describeError(err, translatorFor('en'), 'en');
+    expect(enMsg).toBe('This legal entity has no tax code yet. Set it in Settings, then try again.');
+    expect(enMsg).not.toContain('organization');
+    expect(describeError(err, translatorFor('vi'), 'vi')).toBe(serverMsg);
+
+    const viFallback = describeError(new ApiError('TAX_CODE_REQUIRED', 409, ''), translatorFor('vi'), 'vi');
+    expect(viFallback).toBe('Pháp nhân này chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi thử lại.');
+    expect(viFallback).not.toContain('Tổ chức');
+    expect(viFallback).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('covers both accounting regime and chart-of-accounts version in MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH fallbacks', () => {
+    const enMsg = describeError(new ApiError('MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH', 422, 'server text'), translatorFor('en'), 'en');
+    expect(enMsg).toBe(
+      'This settlement has delivery months under another accounting regime or chart-of-accounts version than at the period end; split the settlement across the switch date before posting',
+    );
+    expect(enMsg).toContain('accounting regime');
+    expect(enMsg).toContain('chart-of-accounts version');
+    expect(enMsg).not.toMatch(/[\u2013\u2014]/);
+
+    const viFallback = describeError(new ApiError('MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH', 422, null), translatorFor('vi'), 'vi');
+    expect(viFallback).toBe(
+      'Kỳ đối soát này có tháng giao hàng thuộc chế độ kế toán hoặc phiên bản hệ thống tài khoản khác với cuối kỳ; hãy tách kỳ đối soát qua ngày chuyển chế độ kế toán hoặc ngày đổi hệ thống tài khoản trước khi hạch toán',
+    );
+    expect(viFallback).toContain('chế độ kế toán');
+    expect(viFallback).toContain('phiên bản hệ thống tài khoản');
+    expect(viFallback).not.toMatch(/[\u2013\u2014]/);
   });
 });

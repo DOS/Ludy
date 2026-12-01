@@ -18,13 +18,13 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const RECORD = 'crove_kernel.inbound_drop_record(text)';
-const COUNT = 'crove_kernel.inbound_drop_count()';
+const RECORD = 'ludy_kernel.inbound_drop_record(text)';
+const COUNT = 'ludy_kernel.inbound_drop_count()';
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('inbound drop count invariants on PostgreSQL', () => {
-  const dbName = `crove_test_dropinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_dropinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -64,14 +64,14 @@ suite('inbound drop count invariants on PostgreSQL', () => {
   }
   const withAdmin = <T>(fn: (c: pg.Client) => Promise<T>) => withClient(adminUrl, fn);
 
-  // The worker's call, as crove_worker, in its own transaction.
-  const record = (token: string) => withClient(workerUrl, (c) => c.query('SELECT crove_kernel.inbound_drop_record($1)', [token]));
+  // The worker's call, as ludy_worker, in its own transaction.
+  const record = (token: string) => withClient(workerUrl, (c) => c.query('SELECT ludy_kernel.inbound_drop_record($1)', [token]));
 
   const drops = () =>
     withAdmin(async (c) => {
       const { rows } = await c.query<{ org_id: string; token: string; dropped_count: string }>(
-        `SELECT d.org_id, a.token, d.dropped_count::text FROM crove_kernel.inbound_drop d
-         JOIN crove_kernel.inbound_address a ON a.org_id = d.org_id AND a.id = d.address_id ORDER BY a.token`,
+        `SELECT d.org_id, a.token, d.dropped_count::text FROM ludy_kernel.inbound_drop d
+         JOIN ludy_kernel.inbound_address a ON a.org_id = d.org_id AND a.id = d.address_id ORDER BY a.token`,
       );
       return rows;
     });
@@ -81,8 +81,8 @@ suite('inbound drop count invariants on PostgreSQL', () => {
     withClient(appUrl, async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-        const { rows } = await c.query<{ n: string }>('SELECT crove_kernel.inbound_drop_count() AS n');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        const { rows } = await c.query<{ n: string }>('SELECT ludy_kernel.inbound_drop_count() AS n');
         return Number(rows[0]?.n);
       } finally {
         await c.query('ROLLBACK');
@@ -90,7 +90,7 @@ suite('inbound drop count invariants on PostgreSQL', () => {
     });
 
   const tokenOf = (orgId: string) =>
-    withAdmin(async (c) => (await c.query<{ t: string }>('SELECT inbound_token AS t FROM crove_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.t ?? '');
+    withAdmin(async (c) => (await c.query<{ t: string }>('SELECT inbound_token AS t FROM ludy_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.t ?? '');
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -102,15 +102,15 @@ suite('inbound drop count invariants on PostgreSQL', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
@@ -137,7 +137,7 @@ suite('inbound drop count invariants on PostgreSQL', () => {
   });
 
   it('lets only the worker login role record a drop and only the API login role read the count (EXECUTE matrix)', async () => {
-    const roles = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+    const roles = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
     const { matrix, shape } = await withAdmin(async (c) => {
       const { rows } = await c.query<{ fn: string; role: string }>(
         `SELECT f AS fn, r AS role FROM unnest($1::text[]) f CROSS JOIN unnest($2::text[]) r
@@ -147,35 +147,35 @@ suite('inbound drop count invariants on PostgreSQL', () => {
       const { rows: defs } = await c.query<{ fn: string; definer: boolean; config: string[]; public: boolean; owns_table: boolean }>(
         `SELECT p.oid::regprocedure::text AS fn, p.prosecdef AS definer, p.proconfig AS config,
                 EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS public,
-                p.proowner = (SELECT relowner FROM pg_class WHERE oid = 'crove_kernel.inbound_drop'::regclass) AS owns_table
+                p.proowner = (SELECT relowner FROM pg_class WHERE oid = 'ludy_kernel.inbound_drop'::regclass) AS owns_table
          FROM pg_proc p WHERE p.oid IN ($1::regprocedure, $2::regprocedure) ORDER BY 1`,
         [RECORD, COUNT],
       );
       return { matrix: rows, shape: defs };
     });
     expect(matrix).toEqual([
-      { fn: COUNT, role: 'crove_app' },
-      { fn: RECORD, role: 'crove_worker' },
+      { fn: COUNT, role: 'ludy_app' },
+      { fn: RECORD, role: 'ludy_worker' },
     ]);
     expect(shape).toEqual(
       [COUNT, RECORD].map((fn) => ({ fn, definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false, owns_table: true })),
     );
 
     // Each login role is refused the other's function by the database.
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_kernel.inbound_drop_record($1)', [retiredA]))).rejects.toThrow(
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_kernel.inbound_drop_record($1)', [retiredA]))).rejects.toThrow(
       /permission denied for function inbound_drop_record/,
     );
-    await expect(withClient(workerUrl, (c) => c.query('SELECT crove_kernel.inbound_drop_count()'))).rejects.toThrow(
+    await expect(withClient(workerUrl, (c) => c.query('SELECT ludy_kernel.inbound_drop_count()'))).rejects.toThrow(
       /permission denied for function inbound_drop_count/,
     );
 
-    // The session_user check holds on its own: with EXECUTE granted to crove_app (rolled back), recording is refused.
+    // The session_user check holds on its own: with EXECUTE granted to ludy_app (rolled back), recording is refused.
     await withAdmin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`GRANT EXECUTE ON FUNCTION ${RECORD} TO crove_app`);
-        await c.query('SET SESSION AUTHORIZATION crove_app');
-        await expect(c.query('SELECT crove_kernel.inbound_drop_record($1)', [retiredA])).rejects.toMatchObject({
+        await c.query(`GRANT EXECUTE ON FUNCTION ${RECORD} TO ludy_app`);
+        await c.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(c.query('SELECT ludy_kernel.inbound_drop_record($1)', [retiredA])).rejects.toMatchObject({
           code: '42501',
           message: 'INBOUND_DROP_WORKER_ONLY',
         });
@@ -189,18 +189,18 @@ suite('inbound drop count invariants on PostgreSQL', () => {
   it('keeps the counts definer-only and stores nothing about the message', async () => {
     const shape = await withAdmin(async (c) => {
       const { rows: columns } = await c.query<{ name: string }>(
-        `SELECT attname::text AS name FROM pg_attribute WHERE attrelid = 'crove_kernel.inbound_drop'::regclass AND attnum > 0 AND NOT attisdropped
+        `SELECT attname::text AS name FROM pg_attribute WHERE attrelid = 'ludy_kernel.inbound_drop'::regclass AND attnum > 0 AND NOT attisdropped
          ORDER BY attnum`,
       );
       const { rows: grants } = await c.query<{ role: string; op: string }>(
         `SELECT r.rolname AS role, p AS op
          FROM pg_roles r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
-         WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND has_table_privilege(r.oid, 'crove_kernel.inbound_drop'::regclass, p)
+         WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND has_table_privilege(r.oid, 'ludy_kernel.inbound_drop'::regclass, p)
          ORDER BY 1, 2`,
       );
       const { rows: table } = await c.query<{ rls: boolean; policies: number }>(
         `SELECT c.relrowsecurity AS rls, (SELECT count(*)::int FROM pg_policy WHERE polrelid = c.oid) AS policies
-         FROM pg_class c WHERE c.oid = 'crove_kernel.inbound_drop'::regclass`,
+         FROM pg_class c WHERE c.oid = 'ludy_kernel.inbound_drop'::regclass`,
       );
       return { columns: columns.map((r) => r.name), grants, table: table[0] };
     });
@@ -226,7 +226,7 @@ suite('inbound drop count invariants on PostgreSQL', () => {
     }
     await expect(countAs(users.other, orgB)).resolves.toBe(0);
     // Without a context, nothing.
-    await expect(withClient(appUrl, (c) => c.query('SELECT crove_kernel.inbound_drop_count()'))).rejects.toMatchObject({
+    await expect(withClient(appUrl, (c) => c.query('SELECT ludy_kernel.inbound_drop_count()'))).rejects.toMatchObject({
       code: '42501',
       message: 'NO_CONTEXT',
     });
@@ -246,7 +246,7 @@ suite('inbound drop count invariants on PostgreSQL', () => {
     const oldId = randomUUID();
     await withAdmin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.inbound_address (org_id, id, token, created_at, retired_at)
+        `INSERT INTO ludy_kernel.inbound_address (org_id, id, token, created_at, retired_at)
          VALUES ($1, $2, $3, now() - interval '40 days', now() - interval '31 days')`,
         [orgB, oldId, old],
       ),
@@ -256,7 +256,7 @@ suite('inbound drop count invariants on PostgreSQL', () => {
     // A count left from inside the window stops showing once the window has passed.
     await withAdmin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.inbound_drop (org_id, address_id, dropped_count, first_dropped_at, last_dropped_at)
+        `INSERT INTO ludy_kernel.inbound_drop (org_id, address_id, dropped_count, first_dropped_at, last_dropped_at)
          VALUES ($1, $2, 5, now() - interval '30 days', now() - interval '30 days')`,
         [orgB, oldId],
       ),

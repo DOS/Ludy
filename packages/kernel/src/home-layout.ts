@@ -33,7 +33,11 @@ const FINANCE_TAX_ROLE_KEYS = [
   'external_accountant',
 ] as const;
 
-export type HomeLayoutAppsOptions = Pick<OrgAppsOptions, 'deployment' | 'entitlements'>;
+export type EntitlementsPort = (orgId: string) => Promise<readonly string[]>;
+
+export type HomeLayoutAppsOptions = Pick<OrgAppsOptions, 'deployment' | 'entitlements'> & {
+  readonly entitlementsReader?: EntitlementsPort | undefined;
+};
 
 export interface HomeBlockEligibility {
   readonly id: HomeBlockId;
@@ -165,7 +169,7 @@ const ENTITLEMENT_TIMEOUT_MS = 3_000;
 const ENTITLEMENT_RETRY_MS = 10_000;
 const ENTITLEMENT_CACHE_MAX = 5_000;
 
-type EntitlementsPort = (orgId: string) => Promise<readonly string[]>;
+const SHARED_ENTITLEMENTS_READERS = new WeakSet<EntitlementsPort>();
 
 /**
  * Wraps a billing entitlements port with ADR-0053 resilience: 60s per-org cache, inflight dedupe,
@@ -189,7 +193,7 @@ export function createEntitlementsReader(
     }
   };
 
-  return async (orgId: string): Promise<readonly string[]> => {
+  const reader: EntitlementsPort = async (orgId: string): Promise<readonly string[]> => {
     const now = clock();
     const cached = cache.get(orgId);
     if (cached && now - cached.at < ENTITLEMENT_TTL_MS) return cached.keys;
@@ -234,6 +238,8 @@ export function createEntitlementsReader(
     inflight.set(orgId, call);
     return call;
   };
+  SHARED_ENTITLEMENTS_READERS.add(reader);
+  return reader;
 }
 
 /**
@@ -278,14 +284,18 @@ function resolveAppsOptions(apps?: HomeLayoutAppsOptions): ResolvedAppsOptions |
   if (!apps) return undefined;
   return {
     deployment: apps.deployment,
-    readEntitlements: createEntitlementsReader(apps.entitlements),
+    readEntitlements:
+      apps.entitlementsReader ??
+      (SHARED_ENTITLEMENTS_READERS.has(apps.entitlements)
+        ? apps.entitlements
+        : createEntitlementsReader(apps.entitlements)),
   };
 }
 
-async function loadHomeLayoutState(
+async function loadHomeBlockEligibility(
   ctx: QueryContext,
   apps?: ResolvedAppsOptions,
-): Promise<{ userId: string; eligibility: HomeBlockEligibility[]; saved: StoredHomeLayout | null }> {
+): Promise<{ userId: string; eligibility: HomeBlockEligibility[] }> {
   const { userId, role } = requireUser(ctx);
   const entitlements = apps ? await apps.readEntitlements(ctx.orgId) : null;
   const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
@@ -305,15 +315,7 @@ async function loadHomeLayoutState(
     .where('org_id', '=', ctx.orgId)
     .where('user_id', '=', userId)
     .execute();
-  const row = await ctx.trx
-    .selectFrom('ludy_kernel.member_home_layout')
-    .select('layout_json')
-    .where('org_id', '=', ctx.orgId)
-    .where('user_id', '=', userId)
-    .executeTakeFirst();
 
-  const parsed = row ? zStoredHomeLayout.safeParse(row.layout_json) : null;
-  const saved = parsed?.success ? parsed.data : null;
   const eligibility = computeHomeBlockEligibility({
     role,
     permissions: new Set(permissionList),
@@ -322,13 +324,28 @@ async function loadHomeLayoutState(
   });
 
   // Preserve canonical ordering from HOME_BLOCK_IDS if computeHomeBlockEligibility ever expands.
-  const orderedEligibility = HOME_BLOCK_IDS.flatMap((id) => eligibility.filter((e) => e.id === id));
-  return { userId, eligibility: orderedEligibility, saved };
+  return {
+    userId,
+    eligibility: HOME_BLOCK_IDS.flatMap((id) => eligibility.filter((e) => e.id === id)),
+  };
+}
+
+async function loadSavedHomeLayout(ctx: QueryContext, userId: string): Promise<StoredHomeLayout | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.member_home_layout')
+    .select('layout_json')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+
+  const parsed = row ? zStoredHomeLayout.safeParse(row.layout_json) : null;
+  return parsed?.success ? parsed.data : null;
 }
 
 async function resolveHomeLayout(ctx: QueryContext, apps?: ResolvedAppsOptions): Promise<HomeLayoutView> {
-  const state = await loadHomeLayoutState(ctx, apps);
-  return mergeHomeLayout(state.eligibility, state.saved);
+  const { userId, eligibility } = await loadHomeBlockEligibility(ctx, apps);
+  const saved = await loadSavedHomeLayout(ctx, userId);
+  return mergeHomeLayout(eligibility, saved);
 }
 
 export function homeLayoutGetQuery(options: { apps?: HomeLayoutAppsOptions } = {}) {
@@ -350,10 +367,10 @@ export function homeLayoutSaveCommand(options: { apps?: HomeLayoutAppsOptions } 
     sideEffect: 'internal',
     access: ALL,
     handler: async (ctx: CommandContext, input): Promise<HomeLayoutView> => {
-      const { userId } = requireUser(ctx);
-      const isReset = 'reset' in input;
+      // Load entitlement and role eligibility before acquiring row write locks so billing timeouts never stall DB locks.
+      const { userId, eligibility } = await loadHomeBlockEligibility(ctx, resolvedApps);
 
-      if (isReset) {
+      if ('reset' in input) {
         await ctx.trx
           .deleteFrom('ludy_kernel.member_home_layout')
           .where('org_id', '=', ctx.orgId)
@@ -361,11 +378,11 @@ export function homeLayoutSaveCommand(options: { apps?: HomeLayoutAppsOptions } 
           .execute();
         ctx.audit({ reset: true, blockCount: 0 });
         await ctx.emit('kernel.member.home_layout_updated', { userId, reset: true, blockCount: 0 });
-        return resolveHomeLayout(ctx, resolvedApps);
+        return mergeHomeLayout(eligibility, null);
       }
 
-      const state = await loadHomeLayoutState(ctx, resolvedApps);
-      const mergedBlocks = mergeSavedBlocks(input.blocks, state.saved);
+      const saved = await loadSavedHomeLayout(ctx, userId);
+      const mergedBlocks = mergeSavedBlocks(input.blocks, saved);
       const nextSaved: StoredHomeLayout = { v: 1, blocks: mergedBlocks };
       const payloadJson = JSON.stringify(nextSaved);
       await ctx.trx
@@ -386,7 +403,7 @@ export function homeLayoutSaveCommand(options: { apps?: HomeLayoutAppsOptions } 
 
       ctx.audit({ reset: false, blockCount: mergedBlocks.length });
       await ctx.emit('kernel.member.home_layout_updated', { userId, reset: false, blockCount: mergedBlocks.length });
-      return mergeHomeLayout(state.eligibility, nextSaved);
+      return mergeHomeLayout(eligibility, nextSaved);
     },
   });
 }

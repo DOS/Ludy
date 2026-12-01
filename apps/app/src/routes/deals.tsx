@@ -270,6 +270,8 @@ export function DealsPage() {
   // the list read the same filter, so one view shows the same deals as cards and as rows; the sort is the list's.
   const [bar, setBar] = useState<DealFilterState>(EMPTY_DEAL_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
+  // Bumped when the screen sets the filter itself ("Xem tất cả" of a closed column): the saved-view tabs drop the picked view (#3489).
+  const [viewClear, setViewClear] = useState(0);
   const filters: FilterAst = dealFilterToAst(bar);
   const filtered = filters.all.length > 0;
   // The search waits for a pause in typing; the rest of the bar applies at once.
@@ -328,7 +330,7 @@ export function DealsPage() {
         <DealNextSteps canEdit={canEdit} />
       ) : (
         <>
-      {!noDeals && <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} />}
+      {!noDeals && <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />}
       {!noDeals && (
         <DealFilterBar
           bar={bar}
@@ -357,6 +359,7 @@ export function DealsPage() {
           onShowAll={(kind) => {
             setBar(showAllClosed(kind));
             setSort(null);
+            setViewClear((n) => n + 1);
             setView('list');
           }}
         />
