@@ -124,6 +124,7 @@ export interface LudyFinanceSchema {
 export interface LudyHrSchema {
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
@@ -2152,6 +2153,38 @@ export interface HrAttendanceQrConfigTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   qr_secret_hash: ColumnType<string, string, NotGranted>;
   active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.business_trip_expense */
+export interface HrBusinessTripExpenseTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  trip_request_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: ColumnType<string | null, string | null, NotGranted>;
+  category: string;
+  expense_on: string;
+  amount: string;
+  vendor_name: string | null;
+  invoice_number: string | null;
+  description: string | null;
+  receipt_filename: string | null;
+  receipt_mime_type: string | null;
+  receipt_size_bytes: number | null;
+  receipt_sha256: string | null;
+  ocr_suggested: Generated<boolean>;
+  status: Generated<string>;
+  settlement_mode: string | null;
+  settlement_month: string | null;
+  payroll_run_id: string | null;
+  finance_proposal_id: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

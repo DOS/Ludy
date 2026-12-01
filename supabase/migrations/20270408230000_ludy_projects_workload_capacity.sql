@@ -3,7 +3,7 @@
 --   * ludy_projects.member_capacity: optional per-member weekly capacity overrides (zero-setup defaults: 2400 min/week, 8 active tasks/week).
 --     Protected by apply_tenant_rls (#285 agent_write_guard), briefing_sealed_closed, and D-2 RBAC RLS policies.
 --   * ludy_projects.project_task.estimated_minutes: optional task effort estimate (15..60000 minutes, NULL default).
---   * ludy_kernel.org_purge: restated from 20270408200000_ludy_kernel_org_purge_stage8b_geofence.sql with ludy_projects.member_capacity
+--   * ludy_kernel.org_purge: restated from 20270409000000_ludy_kernel_org_purge_stage8a_trip_expense.sql with ludy_projects.member_capacity
 --     added to v_kernel_first ahead of ludy_kernel.tenant_member.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -299,6 +299,9 @@ BEGIN
   DELETE FROM ludy_hr.payroll_adjustment_item a WHERE a.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_adjustment_item', v_n);
+  DELETE FROM ludy_hr.business_trip_expense bte WHERE bte.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_expense', v_n);
   DELETE FROM ludy_hr.business_trip_request b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_request', v_n);

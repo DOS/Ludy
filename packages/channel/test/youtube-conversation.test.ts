@@ -147,10 +147,11 @@ describe('YouTubeConversations.history (#3134)', () => {
   });
 
   it('maps a spent project quota to a held poll until the reset, and counts the refused request as a unit', async () => {
+    const fixedNow = () => new Date('2026-11-13T12:00:00Z');
     const { fetchImpl } = google({ [LIST]: [refusal(403, 'quotaExceeded')] });
-    const answer = await read(adapter(fetchImpl));
+    const answer = await read(new YouTubePublisher(APP, fetchImpl, fixedNow).conversations);
     expect(answer).toMatchObject({ kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units: 1 });
-    expect(answer.kind === 'failed' && answer.quotaUntil instanceof Date && answer.quotaUntil.getTime() > Date.now()).toBe(true);
+    expect(answer.kind === 'failed' && answer.quotaUntil?.toISOString()).toBe('2026-11-14T08:01:00.000Z');
   });
 
   it('tells a failure worth trying again from one only a person can fix, and never reads without a token', async () => {

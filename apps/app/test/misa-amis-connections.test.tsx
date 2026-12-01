@@ -68,8 +68,11 @@ describe('MisaAmisConnectionsCard', () => {
     expect(html).toContain(en.misaAmisConnections.noConnections);
     expect(html).toContain(`aria-label="${en.misaAmisConnections.connectTitle}"`);
     // A visible label above the field, tied to it, not a placeholder.
-    const id = /<label[^>]*\bfor="([^"]+)"[^>]*>Connection code from AMIS<\/label>/.exec(html)?.[1];
+    const labelMatch = /<label\b([^>]*)\bfor="([^"]+)"[^>]*>Connection code from AMIS<\/label>/.exec(html);
+    const id = labelMatch?.[2];
     expect(id).toBeTruthy();
+    expect(labelMatch?.[0]).toContain('data-slot="label"');
+    expect(labelMatch?.[0]).toContain('font-normal');
     expect(html).toMatch(new RegExp(`<input[^>]*id="${id}"[^>]*type="password"|<input[^>]*type="password"[^>]*id="${id}"`));
     expect(html).not.toContain('placeholder=');
     expect(html).toContain('autoComplete="off"');
@@ -187,6 +190,27 @@ describe('the product of a connection (#4111, S2 of #4103)', () => {
     expect(select.indexOf('MISA AMIS Kế toán')).toBeGreaterThanOrEqual(0);
     expect(select.indexOf('MISA ASP')).toBeGreaterThan(select.indexOf('MISA AMIS Kế toán'));
     expect(html).toContain(`aria-label="${en.misaAmisConnections.connectTitle}"`);
+  });
+
+  it('ties every ConnectForm Label to a control with data-slot="label", font-normal, and unique for/id pairs (#5720)', () => {
+    const entities = [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)];
+    const html = card('owner', { aspOffered: true, entities, connections: [] });
+    const labels = [...html.matchAll(/<label\b([^>]*)>/g)];
+    expect(labels).toHaveLength(3);
+    const seenFor = new Set<string>();
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
+      expect(attrs).toContain('data-slot="label"');
+      expect(attrs).toContain('font-normal');
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
+      expect(forId).toBeTruthy();
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
+      const escapedId = forId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      expect(html).toMatch(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${escapedId}"[^>]*>`));
+    }
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('offers only ASP where the deployment holds the ASP ClientID alone: no choice, ASP\'s own words and code field', () => {

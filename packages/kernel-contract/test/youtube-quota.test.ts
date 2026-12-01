@@ -6,9 +6,13 @@ import {
   CONVERSATION_PROVIDER_RULES,
   YOUTUBE_COMMENT_SCOPE,
   YOUTUBE_MODERATE_UNITS,
+  YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   YOUTUBE_POLL_BUDGET_UNITS,
   YOUTUBE_POLL_DELAYS_MINUTES,
   YOUTUBE_POLL_MAX_UNITS,
+  YOUTUBE_REPLY_UNITS,
+  youtubeOrgBudgetAllowed,
+  youtubeOrgQuotaNow,
   youtubePollAllowed,
   youtubePollDelayMinutes,
   youtubeQuotaNow,
@@ -101,5 +105,67 @@ describe('hiding a YouTube comment', () => {
   it('does not change what the other channels may do', () => {
     const hides = Object.entries(CONVERSATION_PROVIDER_RULES).filter(([, rule]) => rule.canHide).map(([provider]) => provider).sort();
     expect(hides).toEqual(['facebook_page', 'instagram', 'sandbox', 'youtube']);
+  });
+});
+
+// Shared Google quota fair share per org (#3149): sums polls and 50-unit replies/hides across all channels of the org
+// in the current Pacific day, accounts for in-flight sends, propagates project quota blocks org-wide, and resets at Pacific midnight.
+describe('the per-org daily Google quota fair share (#3149)', () => {
+  it('defaults to an SME-friendly fair-share cap well below the 10,000-unit Google project quota', () => {
+    expect(YOUTUBE_ORG_DAILY_BUDGET_UNITS).toBe(1_000);
+    expect(YOUTUBE_ORG_DAILY_BUDGET_UNITS).toBeGreaterThanOrEqual(YOUTUBE_POLL_BUDGET_UNITS + 10 * YOUTUBE_REPLY_UNITS);
+    expect(YOUTUBE_ORG_DAILY_BUDGET_UNITS).toBeLessThan(10_000);
+  });
+
+  it('aggregates poll and reply units across multiple channels, ignores stale days, and enforces org budget with in-flight sends', () => {
+    const now = new Date('2026-11-13T12:00:00Z');
+    const liveReset = new Date('2026-11-14T08:01:00Z');
+    const oldReset = new Date('2026-11-13T08:01:00Z');
+    const org = youtubeOrgQuotaNow(
+      [
+        fresh({ resetAt: liveReset, pollUnits: 120, replyUnits: 400 }),
+        fresh({ resetAt: liveReset, pollUnits: 80, replyUnits: 350 }),
+        fresh({ resetAt: oldReset, pollUnits: 150, replyUnits: 500 }),
+      ],
+      now,
+    );
+    expect(org).toEqual({ totalUnits: 950, resetAt: liveReset, blockedUntil: null });
+    // 950 + 50 = 1000 fits; adding another 50 (or 50 in-flight) is refused until reset.
+    expect(youtubeOrgBudgetAllowed(org, now, YOUTUBE_REPLY_UNITS)).toEqual({ allowed: true });
+    expect(youtubeOrgBudgetAllowed(org, now, YOUTUBE_REPLY_UNITS, YOUTUBE_ORG_DAILY_BUDGET_UNITS, YOUTUBE_REPLY_UNITS)).toEqual({
+      allowed: false,
+      until: liveReset,
+      reason: 'org_budget',
+    });
+    // A custom lower cap holds polls too once the org crosses it.
+    expect(youtubeOrgBudgetAllowed(org, now, YOUTUBE_POLL_MAX_UNITS, 955)).toEqual({
+      allowed: false,
+      until: liveReset,
+      reason: 'org_budget',
+    });
+    // At the Pacific reset, totals drop to zero and sending resumes.
+    const afterReset = youtubeOrgQuotaNow([fresh({ resetAt: liveReset, pollUnits: 120, replyUnits: 900 })], liveReset);
+    expect(afterReset.totalUnits).toBe(0);
+    expect(youtubeOrgBudgetAllowed(afterReset, liveReset, YOUTUBE_REPLY_UNITS)).toEqual({ allowed: true });
+  });
+
+  it('propagates the latest active project quota block across all channels of the org', () => {
+    const now = new Date('2026-11-13T12:00:00Z');
+    const earlier = new Date('2026-11-13T18:00:00Z');
+    const later = new Date('2026-11-14T08:01:00Z');
+    const org = youtubeOrgQuotaNow(
+      [
+        fresh({ blockedUntil: earlier }),
+        fresh({ blockedUntil: later }),
+        fresh({ blockedUntil: new Date('2026-11-13T10:00:00Z') }),
+      ],
+      now,
+    );
+    expect(org.blockedUntil).toEqual(later);
+    expect(youtubeOrgBudgetAllowed(org, now, YOUTUBE_REPLY_UNITS, 10_000)).toEqual({
+      allowed: false,
+      until: later,
+      reason: 'blocked',
+    });
   });
 });

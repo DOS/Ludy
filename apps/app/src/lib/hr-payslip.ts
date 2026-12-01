@@ -26,3 +26,21 @@ export function splitBonusAndRetroPay(
   }
   return { bonus: b.pay.bonus, retroPay: '0' };
 }
+
+/**
+ * Reads non-taxable business trip expense reimbursement on a payroll/payslip breakdown (#5420 Stage 8A),
+ * falling back to integer-rounded `inputs.expenseReimbursement` when needed.
+ */
+export function expenseReimbursementOf(
+  b: PayrollBreakdown,
+  inputs: Record<string, unknown>,
+): string {
+  if (typeof b.pay.expenseReimbursement === 'string') {
+    return b.pay.expenseReimbursement;
+  }
+  const inputReimb = typeof inputs.expenseReimbursement === 'string' ? inputs.expenseReimbursement : '0';
+  if (!money(inputReimb).greaterThan(0)) {
+    return '0';
+  }
+  return toMoney(money(inputReimb).toDecimalPlaces(0));
+}

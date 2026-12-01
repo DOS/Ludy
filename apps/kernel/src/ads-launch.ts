@@ -41,6 +41,8 @@ export interface AdsLaunchDeps {
   // Without one that can open a token (no credential key) nothing is begun.
   broker: CredentialBroker;
   writers: Readonly<Record<string, LaunchWriter>>;
+  // Clock for the send deadline check (defaults to Date.now; tests can advance it to simulate a stalled worker).
+  now?: () => number;
 }
 
 export interface AdsLaunchResult {
@@ -130,6 +132,31 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
     return ended(await record(work.action, result), code);
   }
 
+  // Late-start guard: a create must not be sent after the deadline from begin (or from a reconcile that re-armed the row), so a worker that stalled
+  // cannot race another run's reconcile. Recording LATE_START leaves the call ambiguous for the next run to reconcile by tag.
+  const now = deps.now ?? Date.now;
+  let sendBeforeMs = Date.parse(work.sendBefore);
+  const isLate = () => !Number.isFinite(sendBeforeMs) || now() >= sendBeforeMs;
+
+  if (work.action === 'call' && isLate()) {
+    return ended(await record('call', { kind: 'unknown', error: 'unknown', code: 'LATE_START' }), 'LATE_START');
+  }
+
+  // Before the first create and before every reconcile (including a create that follows a missing result): verify the token reaches the account, can run ads,
+  // and matches the approved currency (changes nothing). A missing currency is refused here, never silently skipped.
+  if (work.verify) {
+    if (typeof work.account.currency !== 'string' || work.account.currency.trim() === '') {
+      return ended(await record(work.action, { kind: 'blocked', code: 'CURRENCY_UNKNOWN' }), 'CURRENCY_UNKNOWN');
+    }
+    try {
+      const verified = await timed(() => writer.verify(secret, work.account));
+      if (!verified.canRunAds) return ended(await record(work.action, { kind: 'blocked', code: 'cannot_run_ads' }), 'cannot_run_ads');
+    } catch (error) {
+      const result = beforeCall(error);
+      return ended(await record(work.action, result), result.kind);
+    }
+  }
+
   if (work.action === 'reconcile') {
     let result: LaunchResult;
     try {
@@ -155,17 +182,11 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
     const recorded = await record('reconcile', result);
     // Found: recorded, and the run goes on. Missing: the row is armed for one more call, made below. Anything else ends the run.
     if (!(result.kind === 'missing' && recorded.recorded && recorded.next === 'call')) return ended(recorded, result.kind);
+    if (recorded.sendBefore !== undefined) sendBeforeMs = Date.parse(recorded.sendBefore);
   }
 
-  // Before the first create: the token reaches the account and can run ads (changes nothing).
-  if (work.verify) {
-    try {
-      const verified = await timed(() => writer.verify(secret, work.account));
-      if (!verified.canRunAds) return ended(await record('call', { kind: 'blocked', code: 'cannot_run_ads' }), 'cannot_run_ads');
-    } catch (error) {
-      const result = beforeCall(error);
-      return ended(await record('call', result), result.kind);
-    }
+  if (isLate()) {
+    return ended(await record('call', { kind: 'unknown', error: 'unknown', code: 'LATE_START' }), 'LATE_START');
   }
 
   const request = work.request;
@@ -193,6 +214,10 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
       gender: names.gender,
       interests: resolved.interests.map((i) => ({ id: i.id, name: i.name })),
     };
+  }
+
+  if (isLate()) {
+    return ended(await record('call', { kind: 'unknown', error: 'unknown', code: 'LATE_START' }), 'LATE_START');
   }
 
   let result: LaunchResult;
