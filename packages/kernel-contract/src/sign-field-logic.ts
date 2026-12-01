@@ -73,7 +73,7 @@ export interface SignDecimalLike {
   toFixed(dp?: number): string;
 }
 
-export type SignDecimalCtor = new (value: SignDecimalLike | string | number) => SignDecimalLike;
+export type SignDecimalCtor = new (value: string | number) => SignDecimalLike;
 
 export const zSignFieldKey = z
   .string()
