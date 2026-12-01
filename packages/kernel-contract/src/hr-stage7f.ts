@@ -102,6 +102,11 @@ export const zHrCandidateCvResult = z.strictObject({
 });
 export type HrCandidateCvResult = z.infer<typeof zHrCandidateCvResult>;
 
+export const zHrCandidateCvOrphanCheck = z.strictObject({
+  storageKey: z.string().min(1).max(512),
+});
+export type HrCandidateCvOrphanCheck = z.infer<typeof zHrCandidateCvOrphanCheck>;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // 2. Standardized 3-to-5-Criterion Interview Scorecards
 // ---------------------------------------------------------------------------------------------------------------------

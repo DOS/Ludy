@@ -9,6 +9,7 @@ import { sql } from 'kysely';
 import {
   auditValue,
   tableWrite,
+  zHrCandidateCvOrphanCheck,
   zHrCandidateRef,
   zHrJdDraftAsk,
   zHrJdDraftAudit,
@@ -40,7 +41,6 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
-import { z } from 'zod';
 import { sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
 import { MANAGERS, OWNERS, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
@@ -346,7 +346,7 @@ export const candidateCvEraseTargetQuery = defineQuery({
 export const candidateCvOrphanCheckQuery = defineQuery({
   name: 'hr.recruiting.candidate.cv_orphan_check',
   runsWhenOff: 'PDPL Art. 16 CV blob orphan check after applicant erasure while HR is off (#5383)',
-  input: z.strictObject({ storageKey: z.string().min(1).max(512) }),
+  input: zHrCandidateCvOrphanCheck,
   access: OWNERS,
   handler: async (ctx, input): Promise<{ deletable: boolean }> => {
     if (!input.storageKey.startsWith(`org/${ctx.orgId}/`)) {
