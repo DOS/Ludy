@@ -16,6 +16,7 @@ export function createBlobStore(config: Config): BlobStore {
     forcePathStyle: config.S3_FORCE_PATH_STYLE === 'true',
     versioning: config.S3_VERSIONING,
     presign: config.S3_PRESIGNED_URLS === 'true',
+    platformFetchUrls: config.S3_PLATFORM_FETCH_URLS !== 'off',
     publicEndpoint: config.S3_PUBLIC_ENDPOINT,
     archiveLock: config.S3_ARCHIVE_LOCK_DAYS > 0 ? { mode: config.ARCHIVE_LOCK_MODE, retentionDays: config.S3_ARCHIVE_LOCK_DAYS } : undefined,
   });
