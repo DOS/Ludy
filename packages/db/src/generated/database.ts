@@ -198,6 +198,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.meeting_platform_recording': KernelMeetingPlatformRecordingTable;
   'ludy_kernel.member_availability': KernelMemberAvailabilityTable;
   'ludy_kernel.member_briefing_table': KernelMemberBriefingTableTable;
+  'ludy_kernel.member_coworker_thread': KernelMemberCoworkerThreadTable;
   'ludy_kernel.member_home_layout': KernelMemberHomeLayoutTable;
   'ludy_kernel.member_invite': KernelMemberInviteTable;
   'ludy_kernel.member_permission_override': KernelMemberPermissionOverrideTable;
@@ -212,6 +213,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.number_series': KernelNumberSeriesTable;
   'ludy_kernel.number_series_policy': KernelNumberSeriesPolicyTable;
   'ludy_kernel.number_void': KernelNumberVoidTable;
+  'ludy_kernel.org_coworker_entitlement': KernelOrgCoworkerEntitlementTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
   'ludy_kernel.party': KernelPartyTable;
@@ -3399,6 +3401,20 @@ export interface KernelMemberBriefingTableTable {
   adr: ColumnType<string, NotGranted, NotGranted>;
 }
 
+/** ludy_kernel.member_coworker_thread */
+export interface KernelMemberCoworkerThreadTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  member_user_id: ColumnType<string, string, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  external_agent_id: ColumnType<string, string, NotGranted>;
+  external_session_id: ColumnType<string, string, NotGranted>;
+  title: string | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.member_home_layout */
 export interface KernelMemberHomeLayoutTable {
   id: ColumnType<string, string | undefined, NotGranted>;
@@ -3571,6 +3587,18 @@ export interface KernelNumberVoidTable {
   reason: ColumnType<string, NotGranted, NotGranted>;
   voided_by: ColumnType<string | null, NotGranted, NotGranted>;
   voided_at: ColumnType<Date, NotGranted, NotGranted>;
+}
+
+/** ludy_kernel.org_coworker_entitlement */
+export interface KernelOrgCoworkerEntitlementTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  status: string;
+  external_agent_id: string | null;
+  external_grant_id: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
 }
 
 /** ludy_kernel.org_usage */

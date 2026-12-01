@@ -325,6 +325,8 @@ import {
   SIGN_KYC_CHECK_STATUSES,
   SIGN_KYC_CHECK_MODES,
   SIGN_DEPOSIT_CURRENCIES,
+  ORG_COWORKER_KEYS,
+  ORG_COWORKER_ENTITLEMENT_STATUSES,
   type Database,
 } from '../src/schema.ts';
 
@@ -528,6 +530,9 @@ const UNIONS = unions({
   'ludy_kernel.agent.kind': AGENT_KINDS,
   'ludy_kernel.agent.status': AGENT_STATUSES,
   'ludy_kernel.member_permission_override.permission': MEMBER_PERMISSION_OVERRIDE_PERMISSIONS,
+  'ludy_kernel.member_coworker_thread.coworker_key': ORG_COWORKER_KEYS,
+  'ludy_kernel.org_coworker_entitlement.coworker_key': ORG_COWORKER_KEYS,
+  'ludy_kernel.org_coworker_entitlement.status': ORG_COWORKER_ENTITLEMENT_STATUSES,
   'ludy_kernel.member_vy_result.status': MEMBER_VY_RESULT_STATUSES,
   'ludy_kernel.member_vy_table.mode': MEMBER_VY_TABLE_MODES,
   'ludy_kernel.mcp_member_table.mode': MCP_MEMBER_TABLE_MODES,
