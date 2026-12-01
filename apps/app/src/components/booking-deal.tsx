@@ -127,6 +127,11 @@ export function BookingDeal({ booking }: { booking: BookingItem }) {
         <p className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground" data-testid="booking-deal-linked">
           <span>{t('linked', { title: booking.deal.title })}</span>
           <Badge variant="outline">{booking.deal.stage}</Badge>
+          {booking.deal.source === 'page' && (
+            <Badge variant="outline" data-testid="booking-deal-via-link">
+              {t('viaLink')}
+            </Badge>
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -192,6 +197,11 @@ export function DealBookings({ deal, canEdit }: { deal: { id: string; title: str
               <span>{b.eventType.title}</span>
               <span className="text-muted-foreground">{b.visitor.name ?? tb('erased')}</span>
               <Badge variant={b.status === 'confirmed' ? 'success' : 'outline'}>{tb(`status.${b.status === 'confirmed' ? 'confirmed' : 'cancelled'}`)}</Badge>
+              {b.deal?.source === 'page' && (
+                <Badge variant="outline" data-testid="deal-booking-via-link">
+                  {t('viaLink')}
+                </Badge>
+              )}
               <Button
                 size="sm"
                 variant="ghost"

@@ -8677,6 +8677,7 @@ export const en = {
       emptyUpcoming: 'No upcoming bookings.',
       emptyPast: 'No past bookings.',
       linked: 'Deal: {title}',
+      viaLink: 'Via the deal\'s booking link',
       unlink: 'Unlink',
       unlinkOf: 'Unlink the deal "{title}" from this booking',
       unlinkFrom: 'Unlink the booking {when} from this deal',

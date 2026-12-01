@@ -55,7 +55,7 @@ const booking = (id: string, over: Partial<BookingItem> = {}): BookingItem => ({
   partyId: null,
   calendarEventId: '00000000-0000-4000-8000-000000000060',
   meeting: { state: 'none', url: null },
-  deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open' },
+  deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'manual' },
   dealSuggestions: [],
   ...over,
 });
@@ -139,6 +139,18 @@ describe('the deal panel (#3103)', () => {
   it('shows a viewer nothing: a viewer reads no booking', () => {
     expect(panel(false, { upcoming: [booking('00000000-0000-4000-8000-000000000071')], past: [] })).toBe('');
   });
+
+  it('labels a booking that came through the deal\'s booking link and leaves manual or legacy links plain (#3116)', () => {
+    const html = panel(true, {
+      upcoming: [
+        booking('00000000-0000-4000-8000-000000000071', { deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'page' } }),
+        booking('00000000-0000-4000-8000-000000000072', { deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'manual' } }),
+      ],
+      past: [booking('00000000-0000-4000-8000-000000000073', { deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: null } })],
+    });
+    expect(count(html, 'data-testid="deal-booking-via-link"')).toBe(1);
+    expect(html).toContain('Qua liên kết đặt lịch của cơ hội');
+  });
 });
 
 describe('the deal of a booking on the Lịch hẹn screen (#3103)', () => {
@@ -151,6 +163,13 @@ describe('the deal of a booking on the Lịch hẹn screen (#3103)', () => {
     expect(html).toContain('Báo giá');
     expect(count(html, 'data-testid="booking-deal-unlink"')).toBe(1);
     expect(count(html, 'data-testid="booking-deal-suggestion"')).toBe(0);
+    expect(count(html, 'data-testid="booking-deal-via-link"')).toBe(0);
+  });
+
+  it('labels a page-linked booking on the Lịch hẹn screen too (#3116)', () => {
+    const html = cell(booking('00000000-0000-4000-8000-000000000071', { deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'page' } }));
+    expect(count(html, 'data-testid="booking-deal-via-link"')).toBe(1);
+    expect(html).toContain('Qua liên kết đặt lịch của cơ hội');
   });
 
   it('shows the coworker\'s suggestions, each with its reason and a "Liên kết" button, in the proposal style', () => {
